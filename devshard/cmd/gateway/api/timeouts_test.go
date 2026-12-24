@@ -133,6 +133,51 @@ func TestTimeoutPayloadIsRebuiltFromTheCommittedRecord(t *testing.T) {
 }
 
 // Test flow:
+//  1. Commit two nonces on a live escrow and send the first, whose host answers with a signed receipt while the record is still pending.
+//  2. Assert the escrow's votes keep the prompt for it: a confirmation that never lands leaves a refusal vote, which every verifier checks against the prompt.
+//  3. Commit a third nonce, whose diff carries the confirmation, and ask again for the started nonce, for the silent one, for both, and for one the escrow never had.
+//  4. Assert only the started nonce lets the prompt go, and the rest of its payload stays.
+func TestVotesLetThePromptGoOnceTheNonceIsStarted(t *testing.T) {
+	session, machine := newLiveSession(t, &flushingHost{}, &flushingHost{})
+	votes := escrowVotes{session: registry.NewSessionHandle(session, machine), prompt: livePrompt}
+	started, silent := prepareNonce(t, session), prepareNonce(t, session)
+	if _, err := session.SendOnly(context.Background(), started, nil, func() {}); err != nil {
+		t.Fatalf("SendOnly() error = %v", err)
+	}
+	if kind, _ := session.TimeoutDeadline(started.Nonce(), time.Time{}); kind != string(engine.TimeoutKindExecution) {
+		t.Fatalf("vote kind = %q, want execution: the receipt is in", kind)
+	}
+	if _, shed := votes.WithoutPrompt([]uint64{started.Nonce()}); shed {
+		t.Error("the prompt went while the receipt's confirmation was still queued")
+	}
+	last := prepareNonce(t, session)
+	if record, _ := machine.Inference(started.Nonce()); record.Status != types.StatusStarted {
+		t.Fatalf("status = %v, want a record the next diff started", record.Status)
+	}
+	for name, testCase := range map[string]struct {
+		nonces []uint64
+		sheds  bool
+	}{
+		"the started one":        {[]uint64{started.Nonce()}, true},
+		"the silent one":         {[]uint64{silent.Nonce()}, false},
+		"both":                   {[]uint64{started.Nonce(), silent.Nonce()}, false},
+		"one it never committed": {[]uint64{last.Nonce() + 1}, false},
+	} {
+		poster, shed := votes.WithoutPrompt(testCase.nonces)
+		if shed != testCase.sheds {
+			t.Errorf("%s: shed = %v, want %v", name, shed, testCase.sheds)
+			continue
+		}
+		if !shed {
+			continue
+		}
+		if payload := poster.(escrowVotes).payload(started.Nonce()); payload == nil || payload.Prompt != nil || payload.Model != liveModel {
+			t.Errorf("%s: payload = %+v, want the record without a prompt", name, payload)
+		}
+	}
+}
+
+// Test flow:
 //  1. Build a live session and a `fixedEscrows` publishing only that escrow.
 //  2. Ask `sessions.Poster` for an escrow ID it does not hold.
 //  3. Assert it reports not found.

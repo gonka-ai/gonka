@@ -205,7 +205,7 @@ func match(binding HostBinding, waiting []*waiter, participants []string, avail 
 		case blockNone:
 			return serve{waiter: queued}
 		case blockExcluded:
-			if excludedOnly == nil && avail.onlyThisHostIsLeft(participant, participants, queued) {
+			if excludedOnly == nil && !queued.profile.StrictExclude && avail.onlyThisHostIsLeft(participant, participants, queued) {
 				excludedOnly = queued
 			}
 		}

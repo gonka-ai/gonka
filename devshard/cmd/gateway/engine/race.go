@@ -210,7 +210,7 @@ func runRace(clientCtx context.Context, deps raceDeps, request raceRequest) (Rac
 		switch {
 		case len(outcome.Attempts) == 0 && coordinator.startErr != nil:
 			return outcome, coordinator.startErr
-		case !outcome.Succeeded && !outcome.winnerStreamed() && coordinator.refusedByCap():
+		case !outcome.Succeeded && !outcome.winnerStreamed() && !outcome.everyAttempt(refusesMedia) && coordinator.refusedByCap():
 			return outcome, scheduler.ErrRequestCapped
 		}
 		return outcome, nil

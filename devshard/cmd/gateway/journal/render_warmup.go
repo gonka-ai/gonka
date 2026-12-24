@@ -27,6 +27,17 @@ func (j *Journal) EscrowWarmed(escrowID, model string, nonce uint64, served bool
 	})
 }
 
+// WarmupSentNoProbe renders a warmup that spent no nonce because the model makes videos, naming a catch-up failure only when there was one.
+func (j *Journal) WarmupSentNoProbe(escrowID, model string, catchUpErr error) {
+	j.emitLine(KindEscrowTransition, func(lines logSink) {
+		fields := []any{logkey.Escrow, escrowID, logkey.Model, model}
+		if catchUpErr != nil {
+			fields = append(fields, logkey.CatchUpError, catchUpErr)
+		}
+		lines.Info("escrow warmup sent no probe", fields...)
+	})
+}
+
 // WarmupLedgerOpenFailed renders a ledger that refused the escrow the probe is about to be recorded against.
 func (j *Journal) WarmupLedgerOpenFailed(escrowID string, err error) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {

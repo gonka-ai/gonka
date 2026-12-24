@@ -61,10 +61,13 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		HasOutcome: true, PhaseAborted: c.phaseAborted(attempt, *attempt.outcome), Outcome: *attempt.outcome,
 	})
 	if signal := CapabilityOf(*attempt.outcome); signal.Refused() {
-		RecordCapability(c.deps.Perf, attempt.participant, c.request.Model, signal)
+		if !c.request.Media.IsEmpty() || !signal.MediaUnsupported {
+			RecordCapability(c.deps.Perf, attempt.participant, c.request.Model, signal)
+		}
 		c.exclude(attempt.participant)
 	}
-	if rulesOutRetry(*attempt.outcome, c.deps.ModelContextLength, c.request.InputTokensFromBytes+c.request.OutputTokens) {
+	estimatedTokens := estimateAgainstRefusal(!c.request.Media.IsEmpty(), c.request.InputTokensFromBytes, c.request.OutputTokens)
+	if rulesOutRetry(*attempt.outcome, c.deps.ModelContextLength, estimatedTokens) {
 		c.retryRuledOut = true
 		c.stopPicking()
 	}
@@ -159,7 +162,7 @@ func (c *raceCoordinator) traceUnreported(attempt *liveAttempt, reason FailureRe
 }
 
 func (c *raceCoordinator) feedsFleet(attempt *liveAttempt) bool {
-	return attempt == c.attempts[0] && c.decision == StartPrimary
+	return attempt == c.attempts[0] && c.decision == StartPrimary && c.request.Media.IsEmpty()
 }
 
 func (c *raceCoordinator) retire(attempt *liveAttempt) {
@@ -243,6 +246,7 @@ func (c *raceCoordinator) raceFacts() RaceOutcome {
 		Model:                c.request.Model,
 		InputTokens:          c.request.InputTokens,
 		InputTokensSource:    c.request.InputTokensSource,
+		Media:                c.request.Media,
 		InputTokensFromBytes: c.request.InputTokensFromBytes,
 		OutputTokens:         c.request.OutputTokens,
 		ClientStream:         c.request.ClientStream,

@@ -7,7 +7,7 @@ Per-host history, and the one verdict derived from it that routing honours.
 - **Samples and windows** (`sample.go`, `host.go`) — decayed success and failure counts, and two latency rings: the quantiles the escalation ladder measures a host against, and the baseline each ring is compared with.
 - **Ejection** (`ejection.go`) — Envoy-style outlier detection: a host far worse than its peers is taken out of the rota, capped so ejection can never remove more than a fraction of the hosts serving a model.
 - **In-flight load** (`inflight.go`) — what each host is carrying right now.
-- **Capability refusals** (`capability.go`) — counts of what a host's build refused: an unsupported protocol version, a tool call it does not implement, a context length it will not take, plus the smallest context it has admitted to and the answers it wrote past the output tokens their nonce reserved.
+- **Capability refusals** (`capability.go`) — counts of what a host's build refused: an unsupported protocol version, a tool call it does not implement, images, videos or audio it does not take, a context length it will not take, plus the smallest context it has admitted to and the answers it wrote past the output tokens their nonce reserved.
 
 ## Boundaries
 
@@ -31,7 +31,7 @@ Two shapes, for two different questions.
 
 A host is judged against its own history rather than a configured number of seconds: what counts as slow depends on the model and on the hardware behind it, so a fixed threshold would be wrong for both. Each latency ring keeps a **baseline** beside its samples, the best p75 that ring has held (`host.go`, `latencyWindow.trackBaseline`). The baseline falls to a new best at once and rises a thousandth of the gap towards the current p75 on every sample, so a lucky minimum is forgotten over about a thousand answers instead of being held against the host forever. That rise is an order of magnitude slower than the ring fills, and the gap is the point: a baseline that kept up with the ring would track the latency the host currently holds, and a host degrading steadily would never read as anything but normal.
 
-`Tracker.Pressure` is the current p75 over that baseline, for first content and for time per output token, and zero for a ring with fewer than ten samples or no baseline yet (`tracker.go`, `Tracker.Pressure`; `host.go`, `latencyWindow.pressure`). It is the delay signal the congestion windows read: past `host_congestion_slack` a host's own healthy answer narrows its window instead of widening it, which is admission backing off before anything has failed ([`limits/README.md`](../limits/README.md), "What blames which window"). Pressure withholds nothing from routing — it has no part in the ejection verdict.
+`Tracker.Pressure` is the current p75 over that baseline, for first content and for time per output token, and zero for a ring with fewer than ten samples or no baseline yet (`tracker.go`, `Tracker.Pressure`; `host.go`, `latencyWindow.pressure`). It is the delay signal the congestion windows read: past `host_congestion_slack` a host's own healthy answer narrows its window instead of widening it, which is admission backing off before anything has failed ([`limits/README.md`](../limits/README.md), "What blames which window"). Pressure withholds nothing from routing — it has no part in the ejection verdict. An answer to a request with images, video or audio adds no first-content time to the ring (`engine/judgement.go`, `RaceOutcome.Sample`): that time includes decoding the files, and the p75 sets the deadline of text requests. Nor does the first-content pressure narrow a window for such an answer (`engine/engine.go`, `latencyPressure`).
 
 ## Ejection, and its two views
 
@@ -50,6 +50,6 @@ State for a host and model unseen for the staleness window is evicted, swept at 
 
 ## What a capability refusal is keyed on
 
-A tool call and a context length are properties of what the *model* asks for, so those refusals are keyed by participant **and** model. A protocol version is a property of the *build*, so that one is keyed by participant alone.
+A tool call, media and a context length are properties of what the *model* asks for, so those refusals are keyed by participant **and** model. A protocol version is a property of the *build*, so that one is keyed by participant alone.
 
 For context, the **smallest** refusal is the bound that holds: a later, larger refusal does not lift it. Each recorder reports whether the observation was new, which lets its caller narrate once instead of on every repeat, outside the lock.

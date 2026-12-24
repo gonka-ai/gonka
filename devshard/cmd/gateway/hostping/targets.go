@@ -2,12 +2,9 @@
 package hostping
 
 import (
-	"strings"
-
 	"common/probe"
 
 	"devshard/cmd/gateway/registry"
-	"devshard/transport"
 )
 
 const (
@@ -33,20 +30,9 @@ func (t Targets) Targets() []probe.Target {
 	for _, dial := range dials {
 		targets = append(targets, probe.Target{
 			Key:         dial.ParticipantKey,
-			ClockURL:    probeURL(dial, clockLeaf),
-			FallbackURL: probeURL(dial, healthLeaf),
+			ClockURL:    dial.URL(clockLeaf),
+			FallbackURL: dial.URL(healthLeaf),
 		})
 	}
 	return targets
-}
-
-func probeURL(dial registry.HostDial, leaf string) string {
-	prefix := strings.TrimSpace(dial.RoutePrefix)
-	if prefix == "" {
-		prefix = transport.DefaultRoutePrefix()
-	}
-	if !strings.HasPrefix(prefix, "/") {
-		prefix = "/" + prefix
-	}
-	return strings.TrimRight(dial.BaseURL, "/") + strings.TrimRight(prefix, "/") + leaf
 }

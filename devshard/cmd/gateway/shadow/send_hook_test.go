@@ -71,7 +71,7 @@ func TestShadowProbeSendTimeIsStampedByTheSendHook(t *testing.T) {
 	clock := newManualClock()
 	fixture := newFixture(t, func(ctx context.Context, session registry.EscrowSession, prepared *user.PreparedInference, answer io.Writer, onReceipt func()) (*host.HostResponse, error) {
 		clock.advance(hookCatchUpTime)
-		response, err := dispatch(ctx, session, prepared, answer, func() {})
+		response, err := registry.SendAndApply(ctx, session, prepared, answer, func() {})
 		clock.advance(hookReceiptTime)
 		onReceipt()
 		if _, writeErr := answer.Write([]byte(roleEvent)); writeErr != nil {

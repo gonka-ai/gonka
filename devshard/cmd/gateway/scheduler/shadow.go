@@ -21,17 +21,26 @@ type ProbeRequest struct {
 
 func (d *dispatcher) shadowDecision() Decision {
 	if d.shadow != nil {
-		for _, queued := range d.waiting {
-			if queued.abandoned.Load() {
-				continue
-			}
-			profile := queued.profile
-			if params, skip := d.shadow.Params(&profile, d.now().Unix()); skip == ProbeSkipNone {
+		for _, carriesMedia := range []bool{false, true} {
+			if params, built := d.probeParams(carriesMedia); built {
 				return probe{params: params}
 			}
 		}
 	}
 	return hold{until: d.now().Add(shadowHold)}
+}
+
+func (d *dispatcher) probeParams(carriesMedia bool) (any, bool) {
+	for _, queued := range d.waiting {
+		if queued.abandoned.Load() || queued.profile.CarriesMedia != carriesMedia {
+			continue
+		}
+		profile := queued.profile
+		if params, skip := d.shadow.Params(&profile, d.now().Unix()); skip == ProbeSkipNone {
+			return params, true
+		}
+	}
+	return nil, false
 }
 
 func (d *dispatcher) sendProbe(sent probe, taken reservation, prepared Prepared) {

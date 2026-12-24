@@ -47,6 +47,7 @@ type escrowLedger struct {
 	firstContentBuckets   FirstContentBuckets
 	response              map[uint32]ResponseTiming
 	responseBuckets       ResponseBuckets
+	media                 map[uint32]MediaTotals
 	events                []protocolEvent
 	retired               bool
 
@@ -84,6 +85,7 @@ func newEscrowLedger(metadata EscrowMetadata) *escrowLedger {
 		firstContentBuckets: make(FirstContentBuckets),
 		response:            make(map[uint32]ResponseTiming),
 		responseBuckets:     make(ResponseBuckets),
+		media:               make(map[uint32]MediaTotals),
 	}
 }
 
@@ -96,6 +98,7 @@ type nonceRecord struct {
 	outputAdded       bool
 	firstContentTimed bool
 	responseTimed     bool
+	mediaCounted      bool
 	raced             bool
 	sealed            bool
 	usage             Usage
@@ -294,6 +297,7 @@ func (b *Book) RecordRace(escrowID string, attempts []Attempt) error {
 			escrow.addProduced(attempt.Nonce, record, attempt.OutputTokens)
 			escrow.addFirstContent(attempt.Nonce, record, attempt.FirstContentDelay)
 			escrow.addResponse(attempt.Nonce, record, attempt.ResponseDuration, attempt.OutputTokens)
+			escrow.addMedia(attempt.Nonce, record, attempt.Media)
 			escrow.reclassify(attempt.Nonce, record)
 			if record.sealed {
 				escrow.forgetSealed(attempt.Nonce)

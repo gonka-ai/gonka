@@ -2,6 +2,7 @@ package filters
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -202,6 +203,13 @@ func flattenMessageTextParts(messages []any) ([]any, bool, error) {
 		if !ok {
 			continue
 		}
+		if slices.ContainsFunc(parts, isMediaPart) {
+			if err := rebuildTextBesideMedia(parts); err != nil {
+				return nil, false, fmt.Errorf("messages[%d].content%w", index, err)
+			}
+			changed = true
+			continue
+		}
 		combined, err := combineTextContentParts(parts)
 		if err != nil {
 			return nil, false, fmt.Errorf("messages[%d].content%w", index, err)
@@ -214,12 +222,16 @@ func flattenMessageTextParts(messages []any) ([]any, bool, error) {
 	return messages, changed, nil
 }
 
-func requiredTextContentPart(part map[string]any, partIndex int) (string, error) {
+func requiredTextContentPart(rawPart any, partIndex int) (string, error) {
+	part, isObject := rawPart.(map[string]any)
+	if !isObject {
+		return "", fmt.Errorf("[%d] must be an object", partIndex)
+	}
 	partType, err := requiredNonEmptyStringField(part, "type")
 	if err != nil {
 		return "", fmt.Errorf("[%d].type: %w", partIndex, err)
 	}
-	if partType != "text" {
+	if partType != partTypeText {
 		return "", fmt.Errorf("[%d].type has unsupported value %q", partIndex, partType)
 	}
 	text, err := requiredNonEmptyStringField(part, "text")
@@ -232,11 +244,7 @@ func requiredTextContentPart(part map[string]any, partIndex int) (string, error)
 func combineTextContentParts(parts []any) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for partIndex, rawPart := range parts {
-		part, ok := rawPart.(map[string]any)
-		if !ok {
-			return "", fmt.Errorf("[%d] must be an object", partIndex)
-		}
-		text, err := requiredTextContentPart(part, partIndex)
+		text, err := requiredTextContentPart(rawPart, partIndex)
 		if err != nil {
 			return "", err
 		}

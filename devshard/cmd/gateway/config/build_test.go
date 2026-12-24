@@ -57,6 +57,23 @@ func TestBuildAppliesPrecedenceDefaultsEnvOverrides(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a config with `MaxMediaRequestBytes` set to 1 GiB in the environment, then again with an override of 512 MiB on top.
+//  2. Assert the environment value replaces the default and the override replaces the environment value.
+func TestBuildTakesTheMediaRequestBytesFromTheEnvironmentAndTheOverride(t *testing.T) {
+	values := env.Values{Tunables: env.Tunables{MaxMediaRequestBytes: int64Pointer(1 << 30)}}
+
+	fromEnvironment, environmentErr := Build(values, Overrides{})
+	overridden, overrideErr := Build(values, Overrides{Tunables: env.Tunables{MaxMediaRequestBytes: int64Pointer(512 << 20)}})
+
+	if environmentErr != nil || fromEnvironment.Limits.MaxMediaRequestBytes != 1<<30 {
+		t.Errorf("from the environment = (%d, %v), want %d", fromEnvironment.Limits.MaxMediaRequestBytes, environmentErr, int64(1<<30))
+	}
+	if overrideErr != nil || overridden.Limits.MaxMediaRequestBytes != 512<<20 {
+		t.Errorf("overridden = (%d, %v), want %d", overridden.Limits.MaxMediaRequestBytes, overrideErr, int64(512<<20))
+	}
+}
+
+// Test flow:
 //  1. Build a config with `MaxQueuedRequestBytes` set to 6 GiB in the environment, then again with an override of 2 GiB on top.
 //  2. Assert the environment value replaces the 4 GiB default and the override replaces the environment value.
 func TestBuildTakesTheQueuedRequestBytesFromTheEnvironmentAndTheOverride(t *testing.T) {

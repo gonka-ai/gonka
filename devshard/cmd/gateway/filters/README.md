@@ -1,14 +1,14 @@
 # `filters` — the request and response boundary
 
-Everything a client sends is normalised here before it reaches a host, and everything a host returns is folded and stripped here before it reaches a client. This is the only package in the gateway with no dependency on any other: it is pure, and its behaviour is pinned byte-for-byte against the goldens in `testdata/`.
+Everything a client sends is normalised here before it reaches a host, and everything a host returns is folded and stripped here before it reaches a client. It depends on no other layer of the gateway but [`modalities`](../modalities/README.md), which checks images, video, audio and text files: it is pure, and its behaviour is pinned byte-for-byte against the goldens in `testdata/`.
 
 ## What it owns
 
 **The request side.**
 - `table.go` — one rule table, one row per top-level chat-completion parameter, each naming the stage it runs in and what it does. A parameter absent from the table is rejected: the gateway does not forward what it has not been taught.
-- `presets/*.json` — the built-in presets and the models they bind; `presets.go` loads them and composes settings; `filter_knobs.go`, `template_kwargs.go` — the knobs and their bounds; `profiles.go` — the `Profile` every rule reads; `profile_set.go` — the operator's bindings the request path reads; `rules_sampling.go` — the per-model sampling limits.
+- `presets/*.json` — the built-in presets and the models they bind; `presets.go` loads them and composes settings; `merge_patch.go` — an operator's patch over a stored setting; `filter_knobs.go`, `template_kwargs.go` — the knobs and their bounds; `profiles.go` — the `Profile` every rule reads; `profile_set.go` — the operator's bindings the request path reads; `rules_sampling.go` — the per-model sampling limits.
 - `rules_*.go` — the rule bodies: types, ranges, arrays, schemas, token budgets, reasoning controls.
-- `messages.go`, `messages_validate.go` — message hygiene, which is separate from parameter rules because a message is a nested document: one file rewrites the array, the other decides whether what is left is admissible.
+- `messages.go`, `messages_validate.go` — message hygiene, which is separate from parameter rules because a message is a nested document: one file rewrites the array, the other decides whether what is left is admissible. `media.go` hands the image, video, audio and file parts of a message to `modalities` before either runs.
 
 **The response side.**
 - `fold.go` — `BodyFolder` folds the host's SSE stream into one JSON body **as chunks arrive**, stripping the fields the client must not see before merging rather than after. A client that did not ask for logprobs never accumulates them. `fold_template.go` appends the text of a chunk that differs from the last merged one only in its content, without decoding it.
@@ -34,7 +34,7 @@ Everything a client sends is normalised here before it reaches a host, and every
 2. Unwrap `extra_body`.
 3. Reject any parameter absent from the table.
 4. Run every `StagePreValidation` rule.
-5. Normalise the messages, then validate them.
+5. Check the images, videos and audio the model takes, turn its text files into text, normalise the messages, then validate them.
 6. Decode the typed `requestView`: `model`, `stream`, `max_tokens`, `max_completion_tokens`, `n`.
 7. Resolve the output-token limits and write them back into the document.
 8. Read the client's `LogprobIntent`.
@@ -77,6 +77,15 @@ Four bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw b
 The same pass is where the request record's `nodes` and `max_members` come from (`docs/operations.md`, "The request record"): `nodes` is the count `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest container, so an empty container has none and a bracket-less stray outside any container is not counted. `messages` and `tools` are the lengths of those two arrays as the client sent them, read after `extra_body` is unwrapped and before any message is normalised or any tool validated, so a request a later rule rejects still reports them. `NormalizeRequest` returns the four as `Result.Shape` when it rejects too: a structural bound reports the counts at the moment it fired, and a count not reached is zero.
 
 `MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
+
+## Files are cut out before the decode
+
+Parsing, encoding and hashing a body each copy it, and the base64 of a picture, a video or audio is nearly all of it. So `cutMedia` (`media_cut.go`) first replaces every quoted data URL of at least `mediaCutFloor` (4 KiB), and every string as long under a `"data"` key, which is where audio has its base64, with a short mark, the pipeline runs over the small body that is left, and the files are put back into one buffer of the final size. The prompt hash is taken over the same pieces, so `Result.PromptHash` answers without reading the body again, and `Result.TextBody` is the small body for a reader that needs only the text.
+
+- **The answer is the one the whole body gives, or it is thrown away.** The cut stands only when nothing was refused and every mark was accepted as a file in a user message. A file in any other place, a repeated key, an unsupported file or broken JSON is normalised whole, so every refusal keeps its text. Such a body costs a second full parse when files are only a small part of it, because the cut body is then nearly as long as the whole one. A body over `MaxBodyBytes` is not cut; the whole path refuses it.
+- **Only a file that JSON never escapes is cut**: letters, digits and `+/=:;,.-`. One with escaped slashes is normalised whole.
+- **A mark cannot be forged.** It starts with 128 random bits drawn for the request.
+- **Nothing keeps the received body.** The `Result` holds the final body, the small one and the hash. A body whose cut files were all text files has no mark left, so it is the final one and is held once.
 
 ## Which JSON decoder, and why
 
@@ -136,7 +145,7 @@ What the gateway forces, and what it strips:
 
 ## The prompt text
 
-`PromptText` reads a normalized body back into the text a host's chat template renders: each message's content, each tool call's name and arguments, and the `tools` array as its JSON, in order, without the template's own tokens. A content that was text parts is one string by then (`flattenMessageTextParts`). A field that is not a string is written as compact JSON without HTML escapes, so a body that carries `\u003c` or `\u0026` as a client wrote it renders `<` and `&` as themselves, as the templates do, and with its numbers as the client wrote them. Reasoning fields are left out: templates differ on whether they render a past turn's reasoning, and the check that reads this text ([`docs/request.md`](../docs/request.md), "Step 6 in detail") must not count what a host may drop, since an over-count refuses a request a host would serve while an under-count only leaves it unchecked. It decodes the body a second time, and only for a model with a loaded tokenizer; a string value is decoded straight into a string, and only a value that is not one goes through the generic decode and re-encoding.
+`PromptText` reads a normalized body back into the text a host's chat template renders: each message's content, each tool call's name and arguments, and the `tools` array as its JSON, in order, without the template's own tokens. A content that was text parts is one string by then (`flattenMessageTextParts`); one that carries media gives its text parts alone. A field that is not a string is written as compact JSON without HTML escapes, so a body that carries `\u003c` or `\u0026` as a client wrote it renders `<` and `&` as themselves, as the templates do, and with its numbers as the client wrote them. Reasoning fields are left out: templates differ on whether they render a past turn's reasoning, and the check that reads this text ([`docs/request.md`](../docs/request.md), "Step 6 in detail") must not count what a host may drop, since an over-count refuses a request a host would serve while an under-count only leaves it unchecked. It decodes the body a second time, and only for a model with a loaded tokenizer; a string value is decoded straight into a string, and only a value that is not one goes through the generic decode and re-encoding.
 
 ## Stop token ids
 
@@ -150,18 +159,19 @@ A request's profile is resolved once, by `Options.Profiles.For(model)`: an opera
 
 ### Presets live in `presets/`
 
-Every built-in preset is a JSON file in [`presets/`](./presets), embedded into the binary. `default.json` spells out every choice a profile must make (thinking, its template key, the reasoning_effort mode, tools, parallel_tool_calls); every other preset is composed over it, so an unset choice can only come from a broken file, and the loader refuses it. A file is `{"models": [...], "filters": {...}}`. The `filters` object is the same one a `PUT /v1/admin/filters/{model}` carries, so a built-in preset and an operator setting are written the same way; `models` binds models to the preset when no operator setting names them. The preset's name is the file name. `loadPresets` decodes every file through `strictjson.DecodeKnownFields`, one value and no unknown keys, and composes it like an operator setting, and refuses the whole folder on any bad file or on a model two files bind, so a typo fails `TestEveryEmbeddedPresetComposes` rather than booting as half a profile. Adding a preset is adding a file; no Go code names a model.
+Every built-in preset is a JSON file in [`presets/`](./presets), embedded into the binary. `default.json` spells out every choice a profile must make (thinking, its template key, the reasoning_effort mode, tools, parallel_tool_calls, images, videos, video generation and their limits); every other preset is composed over it, so an unset choice can only come from a broken file, and the loader refuses it. A file is `{"models": [...], "filters": {...}}`. The `filters` object is the same one a `PUT /v1/admin/filters/{model}` carries, so a built-in preset and an operator setting are written the same way; `models` binds models to the preset when no operator setting names them. The preset's name is the file name. `loadPresets` decodes every file through `strictjson.DecodeKnownFields`, one value and no unknown keys, and composes it like an operator setting, and refuses the whole folder on any bad file or on a model two files bind, so a typo fails `TestEveryEmbeddedPresetComposes` rather than booting as half a profile. Adding a preset is adding a file; no Go code names a model.
 
 | Preset | Built-in binding | Deltas |
 | --- | --- | --- |
 | `kimi` | `moonshotai/Kimi-K2.6` | Zero penalties forced, `structured_outputs` rejected, `safety_identifier` allowed, thinking mirrored into `chat_template_kwargs.thinking`, a `thinking_token_budget` resolution, the empty-answer exemption, an output budget under 16 raised to its own floor instead of refused. |
 | `minimax` | `MiniMaxAI/MiniMax-M2.7` | Thinking fields stripped, `reasoning_split` kept. |
+| `minimax_h3` | `MiniMaxAI/MiniMax-H3` | Videos of 4 to 15 seconds at 24 fps, sides of at least 32 pixels, in the ratios 21:9, 16:9, 4:3, 1:1, 3:4 and 9:16; generation stays off. |
 | `glm_flash` | `zai-org/GLM-5.3-Flash` | Thinking forced on in `chat_template_kwargs.enable_thinking`. |
 | `default` | everything else | None. |
 
 ### Knobs
 
-`ComposeProfile(model, ModelSetting)` turns a setting into a fresh profile: the named preset, or the model's own built-in preset when none is named, or `default`; then each `FilterKnobs` field that is set; then `validate`. A knobs-only setting is therefore a tweak of the model's preset, never a reset: Kimi keeps its budget and exemption when an operator only raises its floor. A partial `reasoning_effort` object keeps the preset's mode or allowed list for the half it leaves out. Every knob only removes, zeroes, refuses, narrows or raises what the client sent, and none can loosen a guard in the rule table, except that `tools_max_count` and `pattern_budget_bytes` move a request-cost limit inside a ceiling the code fixes.
+`ComposeProfile(model, ModelSetting)` turns a setting into a fresh profile: the named preset, or the model's own built-in preset when none is named, or `default`; then each `FilterKnobs` field that is set; then `validate`. A knobs-only setting is therefore a tweak of the model's preset, never a reset: Kimi keeps its budget and exemption when an operator only raises its floor. A partial `reasoning_effort` object keeps the preset's mode or allowed list for the half it leaves out. Every knob only removes, zeroes, refuses, narrows or raises what the client sent, and none can loosen a guard in the rule table, except that `tools_max_count`, `pattern_budget_bytes` and the media limits move a request-cost limit inside a ceiling the code fixes, and `images` and `videos` let in a kind of content the default refuses.
 
 | Knob | Shape | Default | Rule it changes |
 | --- | --- | --- | --- |
@@ -179,6 +189,21 @@ Every built-in preset is a JSON file in [`presets/`](./presets), embedded into t
 | `tools` | `allow`, `reject` | `allow` | `tools` is a 400 when rejected |
 | `parallel_tool_calls` | `keep`, `strip` | `keep` | `parallel_tool_calls` |
 | `reject_json_schema` | bool | false | `response_format` of type `json_schema` is a 400 |
+| `images`, `videos`, `audio` | `allow`, `reject` | `reject` | `image_url`, `video_url` and `input_audio` content parts ("Media parts") |
+| `files` | `allow`, `reject` | `reject` | `file` content parts that hold text ("Media parts") |
+| `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 1 to 999 | 600, 10, 10, 10 | the most files of a kind one request may carry; for images the model's context window sets a limit of its own ([`modalities/README.md`](../modalities/README.md), "The context window") |
+| `images_max_pixels` | 1 to 178 956 970 | 178 956 970 | the most pixels the images of one request may have together |
+| `image_tokens_cap` | 1 to 1 048 576 | 4096 | the most prompt tokens one image is counted as, for the limiters and the ledgers; a smaller one counts a token per 28 × 28 pixels, at least 64, and every image 2 marker tokens on top |
+| `video_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one video is counted as, for the same two |
+| `audio_tokens_estimate` | 1 to 1 048 576 | 8192 | the prompt tokens one audio clip is counted as, for the same two |
+| `video_generation` | `allow`, `reject` | `reject` | `POST /v1/videos` for the model ([`videos/README.md`](../videos/README.md)); no part of a chat request |
+| `video_generation_max_per_host` | 1 to 64 | 2 | how many videos one host makes for this gateway at once |
+| `video_generation_max_tokens` | 1 to 235 929 600 | 500 000 | the dearest video a client may order, in tokens |
+| `video_generation_min_seconds`, `video_generation_max_seconds` | 1 to 120 | 1, 120 | the length of a video a client may order |
+| `video_generation_min_fps`, `video_generation_max_fps` | 1 to 120 | 1, 120 | its frame rate |
+| `video_generation_min_width`, `video_generation_max_width` | 16 to 4096 | 16, 4096 | its width |
+| `video_generation_min_height`, `video_generation_max_height` | 16 to 4096 | 16, 4096 | its height |
+| `video_generation_aspect_ratios` | a list of `W:H` | `[]`, any | its shape ([`modalities/README.md`](../modalities/README.md), "Aspect ratios") |
 | `output_tokens_floor` | 0 to `MaxOutputTokensFloor` | 0 | `max_tokens`, `max_completion_tokens` |
 | `tools_max_count` | 1 to `MaxToolsMaxCount` (256) | 256 | the most entries `tools` may carry; a longer array is a 400 |
 | `pattern_budget_bytes` | 1 to `MaxPatternBudgetBytes` (8192) | 4096 | the bytes of distinct pattern text one request may carry across every schema and `structured_outputs` regular expression |
@@ -187,7 +212,7 @@ A budget cannot go with `thinking: force_on`, nor with its own `thinking_templat
 
 `thinking_template_key` is the key the `thinking` field's mirror, `force_on` and the budget silence write. A top-level `enable_thinking` is always mirrored into `chat_template_kwargs.enable_thinking`, whatever the key: that field already names its kwarg.
 
-`Profile` carries no JSON of its own. `Profile.Knobs` writes it out as a fully set `FilterKnobs`, the same object a PUT carries, and that is what the admin API shows as a model's effective filters and as the preset catalog. A nil profile resolves to the `default` preset everywhere, so the default is defined once, in `presets/default.json`. `PresetCatalog` is the admin API's preset listing. Profiles come from `ComposeProfile` and the preset files, which validate them: a hand-built `Profile` that leaves `ToolsMaxCount` or `PatternBudgetBytes` at zero refuses every tool and every pattern. Every composed profile and every catalog copy is a deep copy: no caller shares a pointer, slice or map with the catalog. Only `PresetDefault` is named in Go; the other presets are named by their files.
+`Profile` carries no JSON of its own. `Profile.Knobs` writes it out as a fully set `FilterKnobs`, the same object a PUT carries, and that is what the admin API shows as a model's effective filters and as the preset catalog. A nil profile resolves to the `default` preset everywhere, so the default is defined once, in `presets/default.json`. `PresetCatalog` is the admin API's preset listing. Profiles come from `ComposeProfile` and the preset files, which validate them: a hand-built `Profile` that leaves `ToolsMaxCount` or `PatternBudgetBytes` at zero refuses every tool and every pattern, and one with no `Modalities` refuses all media. Every composed profile and every catalog copy is a deep copy: no caller shares a pointer, slice or map with the catalog. Only `PresetDefault` is named in Go; the other presets are named by their files.
 
 Denied kwargs keys are removed, not refused: the thinking rules write keys such as `enable_thinking` into the object first, so a refusal would turn away requests whose client never sent the key. The globally forbidden keys stay a 400.
 
@@ -268,7 +293,7 @@ Each constraint pairs with its own validator in a map, so a new constraint field
 
 ### `chat_template_kwargs`
 
-Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`. `add_generation_prompt` is not banned.
+Forbidden keys are rejected before the object bounds run. They are the ones that override `apply_hf_chat_template`'s positional arguments instead of becoming template variables: `chat_template` (CVE-2025-61620, arbitrary Jinja template), `tokenize` (CVE-2025-62426, stalls the request handler), plus `tools`, `documents`, `conversation`, `continue_final_message`, `padding`, `truncation`, `max_length`, `return_tensors`, `return_dict`, `return_assistant_tokens_mask` and `tokenizer_kwargs`. vLLM 0.25.1 and 0.30 both tokenize inside the template call when `return_assistant_tokens_mask` is set, whatever `tokenize` says, and from 0.15.0 to before 0.35.0 nothing on the host bounds `padding` with `max_length`, so 180 bytes run its server out of memory (GHSA-6gwm-4grm-wq99); `tokenizer_kwargs` hands the same tokenizer call the same options. `add_generation_prompt` is not banned.
 
 ## Message hygiene
 
@@ -292,6 +317,19 @@ Validation then requires a non-empty `messages` array, and keys every message on
 An explicit `null` counts as present for the disallowed-field check. Inside `tool_calls` and `function_call`, though, a null value is treated as absent and silently removed — some SDKs serialise empty slots that way. `tool_calls` ids must be unique, and every entry must be `type: "function"` with a `name`.
 
 Content is accepted as a non-blank string, or as a non-empty array of `{type: "text", text}` parts. `isEmptyContent` reports a blank string or a zero-length parts array; anything else, `nil` included, is not empty — a missing field is a different failure from an empty one.
+
+### Media parts
+
+`acceptMedia` (`media.go`) runs before the normalisation chain. In a `role: "user"` message it hands each content part to the model's `modalities.Settings`, which checks an image, a video or audio of a kind that is on and gives back a `modalities.Part`. The later rules pass that type alone, so a part of a kind that is off, or in any other role, is refused by the same rule as an unknown part type. A content array that carries media keeps its parts and their order; one of text alone is still flattened. What a part and its file must be, and why: [`modalities/README.md`](../modalities/README.md).
+
+A `file` part goes another way: `modalities.Settings.ReadTextFile` gives its text and `acceptMedia` puts a plain `text` part in its place, so no later rule can tell it from a paste and `Result.Media` does not count it ([`modalities/README.md`](../modalities/README.md), "Text files"). Two limits hold it before that:
+
+- **The request as it arrives fits `MaxBodyBytes`**, like any other: which parts a body has is known only once it is parsed. Base64 takes a third more than the file, so this limit is never looser than for a paste, except for text JSON has to escape.
+- **The text of all files together fits `MaxBodyBytes` once escaped** (`encodedTextBytes`), or the request is a 413. A control byte is one byte of a file and six of a body, so without this a 10 MiB request could grow to 45 MiB before the limit on what a host is sent refuses it.
+
+`Result.Media` counts the media files, the images' pixels, the bytes the files take in the body and the tokens they are estimated at. `Result.EstimatedTextTokens` leaves those bytes out, `EstimatedMediaTokens` is that estimate, and `EstimatedInputTokens` is their sum.
+
+Special-token literals in text are not removed: the crash they cause in a vision model (CVE-2026-44222) is fixed in vLLM 0.20.0, older than any release media may be turned on for ([`docs/operations.md`](../docs/operations.md), "Media and text files").
 
 ## Response stripping
 
@@ -359,9 +397,11 @@ Reading the choices is what the answer costs: the walk is about 1.6 times the pr
 
 ### Capability errors
 
-`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. These phrases are matched here and nowhere else.
+`CapabilityLimits` parses vLLM's context-window refusal for the host's limit and the tokens the request needed, and `ToolChoiceUnsupportedMessage` is the tool-choice refusal verbatim. `MediaUnsupported` reads a build that takes no images, no videos or no audio: `At most 0 image(s) may be provided in one prompt.` from `vllm/multimodal/processing/context.py`, where a model that reads both kinds as one says `vision_chunk(s)` (`vllm/entrypoints/chat_utils.py`), and `{model} is not a multimodal model` from `vllm/multimodal/registry.py`, the same in vLLM 0.25.1 and 0.28.0. A limit above 0 counts the request's own files, and a file that is broken or too large is the request's fault too, so neither is read as one. These phrases are matched here and nowhere else.
 
-The limit always follows `maximum context length is `. The tokens needed are read from whichever wording the host's vLLM release writes, in this order:
+A prompt with media is measured only after its files are read, by `v1/engine/input_processor.py`: `The decoder prompt (length {input}) is longer than the maximum model length of {limit}`, or `… plus the number of requested output tokens (at least 1) is longer than …`. Both read as the same refusal, over text alone too, so neither claims a miss.
+
+In every other wording the limit follows `maximum context length is `. The tokens needed are read from whichever wording the host's vLLM release writes, in this order:
 
 - v0.25.1 and later (`vllm/renderers/params.py`): `for a total of {total} tokens`, with `at least ` before the number when the tokenizer cut the prompt short. The number after `you requested ` in this wording counts the output tokens alone, so it is never read when a total is present.
 - v0.25.1 and later, the character pre-check: `you requested {output} output tokens and your prompt contains {characters} characters (more than {bound} characters, which is the upper bound for {input} input tokens)`. The prompt is longer than `{input}` tokens, so the request needs at least `{input} + {output} + 1`.

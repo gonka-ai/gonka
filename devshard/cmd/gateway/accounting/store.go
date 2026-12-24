@@ -32,6 +32,7 @@ type EscrowSnapshot struct {
 	FirstContentBuckets FirstContentBuckets           `json:"first_content_buckets,omitempty"`
 	Response            map[uint32]ResponseTiming     `json:"response,omitempty"`
 	ResponseBuckets     ResponseBuckets               `json:"response_buckets,omitempty"`
+	Media               map[uint32]MediaTotals        `json:"media,omitempty"`
 	Counters            []PersistedCounter            `json:"counters,omitempty"`
 	Nonces              []PersistedNonce              `json:"nonces,omitempty"`
 	ServiceNonces       []PersistedServiceCount       `json:"service_nonces,omitempty"`
@@ -201,6 +202,7 @@ func snapshotEscrow(escrow *escrowLedger) EscrowSnapshot {
 	stored.FirstContentBuckets = maps.Clone(escrow.firstContentBuckets)
 	stored.Response = maps.Clone(escrow.response)
 	stored.ResponseBuckets = maps.Clone(escrow.responseBuckets)
+	stored.Media = maps.Clone(escrow.media)
 	for key, count := range escrow.serviceNonces {
 		stored.ServiceNonces = append(stored.ServiceNonces, PersistedServiceCount{SlotID: key.slotID, Purpose: key.purpose, Count: count})
 	}
@@ -272,6 +274,7 @@ func (b *Book) Restore(snapshot Snapshot) error {
 		maps.Copy(escrow.firstContentBuckets, stored.FirstContentBuckets)
 		maps.Copy(escrow.response, stored.Response)
 		maps.Copy(escrow.responseBuckets, stored.ResponseBuckets)
+		maps.Copy(escrow.media, stored.Media)
 		for slotID, activity := range stored.SlotActivity {
 			escrow.challenged[slotID] = activity.Challenged
 			escrow.validations[slotID] = activity.Validations

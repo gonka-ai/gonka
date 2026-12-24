@@ -325,6 +325,25 @@ func TestMatchKeysExclusionByParticipantNotSlot(t *testing.T) {
 }
 
 // Test flow:
+//  1. Queue a waiter that excludes the only host, once strictly and once not, and match it past the stale window.
+//  2. Assert the strict one burns the nonce as excluded, and the other is served despite its exclusion.
+func TestMatchNeverServesAStrictlyExcludedHost(t *testing.T) {
+	t.Parallel()
+	binding := HostBinding{Nonce: 4, HostIdx: 0, Participant: hostA}
+	past := baseTime.Add(matchWaitWindow)
+	strict, lenient := queuedWaiter(baseTime, "model-a", hostA), queuedWaiter(baseTime, "model-a", hostA)
+	strict.profile.StrictExclude = true
+
+	wantBurn(t, match(binding, []*waiter{strict}, soleHost, openAvailability(), past, matchWaitWindow), ghostExclude)
+
+	decision := match(binding, []*waiter{lenient}, soleHost, openAvailability(), past, matchWaitWindow)
+	wantServe(t, decision, lenient)
+	if !decision.(serve).despiteExclusion {
+		t.Error("the lenient waiter was served without being marked despite its exclusion")
+	}
+}
+
+// Test flow:
 //  1. Match a binding against a nil queue, for each table case of no filters, poc required, or state blocked.
 //  2. Assert an empty queue with no filters declines, never holds.
 //  3. Assert a host-level filter still burns even with nobody queued.

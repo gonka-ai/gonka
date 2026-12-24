@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"devshard/cmd/gateway/chain"
@@ -102,9 +103,12 @@ func modelTokenLimits(configuration *config.Config) func(string) (uint64, uint64
 
 func (s *Server) modelList(models []string) modelListResponse {
 	configuration := s.config.Load()
+	profiles := s.modelFilters.Profiles()
 	created := s.now().Unix()
 	data := make([]modelDescriptor, 0, len(models))
 	for _, model := range models {
+		settings := profiles.For(model).ModalitySettings()
+		inputModalities, outputModalities := settings.Input(), settings.Output()
 		tokenCap := configuration.For(model).Limits.OutputTokenCap()
 		data = append(data, modelDescriptor{
 			ID:                  model,
@@ -115,9 +119,9 @@ func (s *Server) modelList(models []string) modelListResponse {
 			ContextLength:       tokenCap,
 			MaxCompletionTokens: tokenCap,
 			Architecture: modelArchitecture{
-				Modality:         "text->text",
-				InputModalities:  []string{"text"},
-				OutputModalities: []string{"text"},
+				Modality:         strings.Join(inputModalities, modalitySeparator) + modalityArrow + strings.Join(outputModalities, modalitySeparator),
+				InputModalities:  inputModalities,
+				OutputModalities: outputModalities,
 				Tokenizer:        "Other",
 			},
 			Pricing:     modelPricing{Prompt: "0", Completion: "0", Request: "0"},

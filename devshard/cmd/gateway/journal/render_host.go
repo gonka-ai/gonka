@@ -53,6 +53,14 @@ func (j *Journal) HostToolsUnsupported(participant, model string) {
 	})
 }
 
+// HostMediaUnsupported renders a host build's first refusal of images, videos or audio.
+func (j *Journal) HostMediaUnsupported(participant, model string) {
+	j.emitLine(KindHostTransition, func(lines logSink) {
+		lines.Info("host build takes no images, no videos or no audio", logkey.Host, logkey.ShortHost(participant),
+			logkey.Model, model)
+	})
+}
+
 // HostVersionUnsupported renders a host build's first protocol-version refusal.
 func (j *Journal) HostVersionUnsupported(participant string) {
 	j.emitLine(KindHostTransition, func(lines logSink) {

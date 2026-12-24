@@ -301,6 +301,7 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_RESERVED_BUFFERED_REQUEST_BYTES", &values.ReservedBufferedRequestBytes)
 	readStrictInt("GATEWAY_MAX_CONCURRENT_NORMALIZATIONS", &values.MaxConcurrentNormalizations)
 	readStrictInt("GATEWAY_MAX_QUEUED_REQUEST_BYTES", &values.MaxQueuedRequestBytes)
+	readStrictInt("GATEWAY_MAX_MEDIA_REQUEST_BYTES", &values.MaxMediaRequestBytes)
 	readStrictInt("GATEWAY_MIN_CLIENT_READ_BYTES_PER_SECOND", &values.MinClientReadBytesPerSecond)
 	readStrictBool("GATEWAY_WARM_NEW_ESCROWS", &values.WarmNewEscrows)
 	readStrictInt("GATEWAY_ROTATION_SETTLE_MARGIN_BLOCKS", &values.RotationSettleMarginBlocks)

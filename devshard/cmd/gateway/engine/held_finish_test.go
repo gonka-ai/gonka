@@ -10,10 +10,13 @@ import (
 
 type heldFinishResponse struct {
 	fakeResponse
-	releases *atomic.Int32
+	releases  *atomic.Int32
+	disproves bool
 }
 
 func (r heldFinishResponse) ReleaseFinish() { r.releases.Add(1) }
+
+func (r heldFinishResponse) FinishDisproves([]byte) bool { return r.disproves }
 
 type provingClassifier struct {
 	*fakeClassifier
@@ -27,10 +30,16 @@ func (c provingClassifier) releaseMissProof() {}
 
 func runHeldFinishAttempt(t *testing.T, facts chunkFacts) (AttemptOutcome, *atomic.Int32) {
 	t.Helper()
+	return runHeldFinishAttemptOver(t, facts, false, false)
+}
+
+func runHeldFinishAttemptOver(t *testing.T, facts chunkFacts, carriesMedia, finishDisproves bool) (AttemptOutcome, *atomic.Int32) {
+	t.Helper()
 	releases := &atomic.Int32{}
-	dispatch := &fakeDispatcher{receipt: true, chunks: []string{"data: chunk\n\n"}, response: heldFinishResponse{fakeResponse: fakeResponse{confirmed: true}, releases: releases}}
+	dispatch := &fakeDispatcher{receipt: true, chunks: []string{"data: chunk\n\n"}, response: heldFinishResponse{fakeResponse: fakeResponse{confirmed: true}, releases: releases, disproves: finishDisproves}}
 	fixture := newAttemptFixture(dispatch, &fakeClassifier{perChunk: []chunkFacts{facts}})
 	fixture.spec.Classifier = provingClassifier{fakeClassifier: fixture.classifier}
+	fixture.spec.CarriesMedia = carriesMedia
 
 	runAttempt(context.Background(), fixture.spec)
 
@@ -57,6 +66,42 @@ func TestAnAttemptWithNoMissToClaimReleasesItsFinish(t *testing.T) {
 
 	require.False(t, outcome.claimsMiss())
 	require.Equal(t, int32(1), releases.Load(), "an answered attempt's Finish must reach the next diff")
+}
+
+// Test flow:
+//  1. Answer a request with an image, and one of text alone, with a 400 about the request itself: a picture the host cannot open, an image past the host's encoder cache.
+//  2. Answer the image request with a server failure too.
+//  3. Repeat the server failure over an image and over text with a Finish that disproves the claim.
+//  4. Assert the image request's 400 and its disproved failure claim no miss and give their Finish back, and every other answer is still claimed.
+func TestAHostIsNotChargedForAPictureItCannotOpen(t *testing.T) {
+	const (
+		noReleases = int32(0)
+		oneRelease = int32(1)
+	)
+	rejection := func(message string) chunkFacts {
+		return chunkFacts{
+			Error: true, ErrorSource: "sse", ErrorCode: "400", ErrorType: "BadRequestError", ErrorMessage: message,
+			ErrorPayload: `{"error":{"code":400,"message":"` + message + `","type":"BadRequestError"}}`,
+		}
+	}
+	failure := chunkFacts{Error: true, ErrorSource: "sse", ErrorCode: "500", ErrorType: "InternalServerError", ErrorMessage: "boom", ErrorPayload: `{"error":{"code":500,"message":"boom","type":"InternalServerError"}}`}
+	for name, testCase := range map[string]struct {
+		facts           chunkFacts
+		carriesMedia    bool
+		finishDisproves bool
+		releases        int32
+	}{
+		"an unreadable picture":              {rejection(vllmBrokenImageMessage), true, false, oneRelease},
+		"a picture past the encoder":         {rejection(vllmOversizedImageMessage), true, false, oneRelease},
+		"a failure over a picture":           {failure, true, false, noReleases},
+		"a disproved failure over a picture": {failure, true, true, oneRelease},
+		"a disproved failure over text":      {failure, false, true, noReleases},
+		"a 400 over text":                    {rejection("bad request"), false, false, noReleases},
+	} {
+		outcome, releases := runHeldFinishAttemptOver(t, testCase.facts, testCase.carriesMedia, testCase.finishDisproves)
+		require.Equal(t, testCase.releases == noReleases, outcome.claimsMiss(), name)
+		require.Equal(t, testCase.releases, releases.Load(), name)
+	}
 }
 
 type releaseWatchingPoster struct {

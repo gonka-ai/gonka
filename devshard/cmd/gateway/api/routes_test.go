@@ -13,6 +13,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/escrow"
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
@@ -515,7 +516,7 @@ func TestTheByteEstimateHasAFloorOfOne(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := (&Server{}).countPrompt("qwen", requestPrompt{bodyBytes: len(testCase.body)}).tokens; got != testCase.want {
+			if got := (&Server{}).countPrompt("qwen", requestPrompt{estimatedText: filters.Result{Body: []byte(testCase.body)}.EstimatedTextTokens()}).tokens; got != testCase.want {
 				t.Fatalf("got %d, want %d", got, testCase.want)
 			}
 		})

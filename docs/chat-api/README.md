@@ -98,7 +98,7 @@ Enforced by the gateway's message validator:
 - Assistant `content` may be empty/null only when `tool_calls` or `function_call` is present.
 - Tool messages require `tool_call_id` matching a prior assistant `tool_calls[].id`.
 - Function messages require `name`.
-- Content parts: only `{"type": "text", "text": "..."}` is accepted. Typed arrays of text parts are flattened to a single string before forwarding.
+- Content parts: `{"type": "text", "text": "..."}`, and in a `user` message, when the model has the kind turned on (every kind is off by default; see [operations.md](../../devshard/cmd/gateway/docs/operations.md), "Media and text files", and [Kimi K2.6](kimi-k2.6.md)): `image_url` / `video_url` with a base64 `data:` URL, `input_audio` with base64 WAV or MP3 in `data` and `wav` or `mp3` in `format`, and `file` with a `filename` and a UTF-8 text file as a base64 `data:` URL in `file_data`. A `file` part becomes a text part. Typed arrays of text parts alone are flattened to a single string before forwarding.
 - Empty tool `content` is normalized to a sentinel string; missing tool `content` is also normalized.
 - **Lenient SDK compat:** explicit JSON `null` for assistant `tool_calls` / `function_call` is treated as field-absent and the key is dropped before forwarding. OpenAI-Python and several LangChain-derived clients serialize empty slots as `null`; rejecting was a gateway-side false-positive.
 - **Lenient SDK compat:** `name` on `role: "tool"` messages is silently stripped before validation. The field was required in the legacy `role: "function"` API; modern [[OpenAI-1]](references.md#openai) documents only `role` / `content` / `tool_call_id` on tool messages, and vLLM ignores extra keys.

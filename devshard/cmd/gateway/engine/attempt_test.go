@@ -61,10 +61,11 @@ type fakeResponse struct {
 	bytesRead   int64
 }
 
-func (r fakeResponse) Confirmed() bool    { return r.confirmed }
-func (r fakeResponse) ConfirmedAt() int64 { return r.confirmedAt }
-func (r fakeResponse) StreamBytes() int64 { return r.bytesRead }
-func (r fakeResponse) ReleaseFinish()     {}
+func (r fakeResponse) Confirmed() bool             { return r.confirmed }
+func (r fakeResponse) ConfirmedAt() int64          { return r.confirmedAt }
+func (r fakeResponse) StreamBytes() int64          { return r.bytesRead }
+func (r fakeResponse) ReleaseFinish()              {}
+func (r fakeResponse) FinishDisproves([]byte) bool { return false }
 
 // fakeDispatcher runs a script in place of a host: it writes the scripted chunks, optionally announcing a receipt first, then returns the scripted reply.
 type fakeDispatcher struct {

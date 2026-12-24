@@ -422,15 +422,16 @@ func TestAProbeThatCannotBeBuiltHoldsTheNonceUntilItCan(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a harness with `hostB` shadowed and a prober that cannot build a probe from the request named "unbuildable", and submit that request and then a request named "fine".
+//  1. Build a harness with `hostB` shadowed and a prober that cannot build a probe from the request named "unbuildable", queue that request and then a request named "fine", and start the dispatcher.
 //  2. Await the first request's reply.
 //  3. Assert the probe was built from the second request, so the first does not hold the shadow host's nonce, nothing was burned and no hold was recorded.
 func TestAnUnbuildableHeadRequestDoesNotHoldTheShadowNonce(t *testing.T) {
 	prober := &recordingProber{skipWith: ProbeSkipNoRoom, skipParams: "unbuildable"}
-	test := newHarness(t, harnessConfig{shadowed: shadowing(hostB), prober: prober})
+	test := newHarness(t, harnessConfig{shadowed: shadowing(hostB), prober: prober, holdStart: true})
 
 	head := test.submitCosting(t, RequestProfile{Model: modelA, Params: "unbuildable"}, test.clock.Now())
 	test.submitCosting(t, RequestProfile{Model: modelA, Params: "fine"}, test.clock.Now())
+	test.dispatcher.start()
 
 	wantAssignment(t, awaitReply(t, head), hostA, 2)
 	test.dispatcher.stop()
@@ -459,6 +460,43 @@ func TestShadowDecisionRepeatsTheOldestLiveRequest(t *testing.T) {
 
 	if triggers := prober.triggered(); len(triggers) != 1 || triggers[0] != any("oldest") {
 		t.Errorf("triggers = %v, want the oldest live request's params once", triggers)
+	}
+}
+
+// Test flow:
+//  1. For each queue (a request with media ahead of one without, media alone, media beside a request without that no probe can be built from), build a dispatcher with a recording prober.
+//  2. Ask for the shadow decision.
+//  3. Assert the probe repeats the request without media whenever one can be repeated, and the one with media only otherwise.
+func TestShadowDecisionRepeatsMediaOnlyWhenNothingElseCanBe(t *testing.T) {
+	t.Parallel()
+	media := RequestProfile{Params: "media", CarriesMedia: true}
+	text := RequestProfile{Params: "text"}
+	for name, testCase := range map[string]struct {
+		queue       []RequestProfile
+		unbuildable any
+		repeated    string
+	}{
+		"media ahead of text":      {queue: []RequestProfile{media, text}, repeated: "text"},
+		"media alone":              {queue: []RequestProfile{media}, repeated: "media"},
+		"text nobody can probe on": {queue: []RequestProfile{text, media}, unbuildable: "text", repeated: "media"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			prober := &recordingProber{}
+			if testCase.unbuildable != nil {
+				prober.skipWith, prober.skipParams = ProbeSkipNoRoom, testCase.unbuildable
+			}
+			queue := &dispatcher{dispatcherDeps: dispatcherDeps{shadow: prober, now: func() time.Time { return baseTime }}}
+			for _, profile := range testCase.queue {
+				queue.waiting = append(queue.waiting, newWaiter(profile, time.Time{}))
+			}
+
+			sent, probing := queue.shadowDecision().(probe)
+
+			if !probing || sent.params != any([2]any{any(testCase.repeated), baseTime.Unix()}) {
+				t.Errorf("decision = %+v, want a probe repeating %q", sent, testCase.repeated)
+			}
+		})
 	}
 }
 

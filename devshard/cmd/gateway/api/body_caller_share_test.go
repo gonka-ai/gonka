@@ -167,15 +167,15 @@ func TestARefusedCallerGivesBackOnlyWhatItsOwnReadCharged(t *testing.T) {
 	second := budget.forCaller("second", 100)
 	sixty := strings.Repeat("a", 60)
 
-	firstBody, err := readAll(strings.NewReader(sixty), first)
+	firstBody, err := readAll(strings.NewReader(sixty), noDeclaredLength, first)
 	if err != nil {
 		t.Fatalf("first read: %v", err)
 	}
-	secondBody, err := readAll(strings.NewReader(sixty), second)
+	secondBody, err := readAll(strings.NewReader(sixty), noDeclaredLength, second)
 	if err != nil {
 		t.Fatalf("second caller's read: %v", err)
 	}
-	_, err = readAll(strings.NewReader(sixty), first)
+	_, err = readAll(strings.NewReader(sixty), noDeclaredLength, first)
 
 	if !errors.Is(err, ErrCallerBodyShareFull) {
 		t.Errorf("read past the share = %v, want ErrCallerBodyShareFull", err)

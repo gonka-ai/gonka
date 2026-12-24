@@ -23,6 +23,7 @@ type Tunables struct {
 	ReservedBufferedRequestBytes           *int64   `json:"reserved_buffered_request_bytes,omitempty"`
 	MaxConcurrentNormalizations            *int64   `json:"max_concurrent_normalizations,omitempty"`
 	MaxQueuedRequestBytes                  *int64   `json:"max_queued_request_bytes,omitempty"`
+	MaxMediaRequestBytes                   *int64   `json:"max_media_request_bytes,omitempty"`
 	MinClientReadBytesPerSecond            *int64   `json:"min_client_read_bytes_per_second,omitempty"`
 	WarmNewEscrows                         *bool    `json:"warm_new_escrows,omitempty"`
 	Disabled                               *bool    `json:"disabled,omitempty"`

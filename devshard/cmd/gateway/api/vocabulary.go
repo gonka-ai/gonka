@@ -1,5 +1,7 @@
 package api
 
+import "devshard/cmd/gateway/store"
+
 // The strings the HTTP boundary puts on the wire and into the record: response headers a client reads,
 // the verdict a finished request is logged under, and the trigger a capture file is named for. Declared
 // here so a rename reaches the log, the tests and the docs through the compiler.
@@ -10,8 +12,34 @@ const (
 	RequestIDHeader = "X-Request-Id"
 )
 
-// The content type of a streamed reply.
-const contentTypeEventStream = "text/event-stream"
+// The content type of a streamed reply, and of a generated video whatever its host calls it.
+const (
+	contentTypeEventStream = "text/event-stream"
+	contentTypeVideo       = "video/mp4"
+)
+
+// How a client asks for a part of a video and is told which part it got.
+const (
+	rangeHeader        = "Range"
+	contentRangeHeader = "Content-Range"
+)
+
+// How a video is named in OpenAI's video API.
+const (
+	videoIDPrefix      = "video_"
+	videoObject        = "video"
+	videoObjectDeleted = "video.deleted"
+)
+
+// What a client reads about a video that was not made, by the reason it is stored under.
+var videoFailureMessages = map[store.VideoFailure]string{
+	store.VideoFailureRequestRefused: "the host refused the request",
+	store.VideoFailureHostBusy:       "the host was already generating as many videos as it can; send the request again",
+	store.VideoFailureGeneration:     "the host failed to generate the video",
+	store.VideoFailureTimedOut:       "the video was not ready in time",
+	store.VideoFailureHostSilent:     "the host stopped answering",
+	store.VideoFailureInterrupted:    "the gateway and the host restarted while the video was being generated; send the request again",
+}
 
 // How a finished request was delivered. A stream commits 200 on its first byte, so this is the only
 // place that tells a reply the client can retry from one it cannot.
@@ -53,6 +81,10 @@ const (
 	captureFilterRejected = "filter_rejected"
 	captureAttemptsFailed = "all_attempts_failed"
 )
+
+type captureOmission string
+
+const captureOmittedMedia captureOmission = "media"
 
 // How a chain inference record reads in an admin answer, one name per protocol status.
 const (
@@ -96,8 +128,15 @@ const (
 	limitsSourceGlobal     limitsSource = "global"
 )
 
+// How a model list writes its modality, as in "text+image->text".
+const (
+	modalitySeparator = "+"
+	modalityArrow     = "->"
+)
+
 // The model-filter routes' error codes and the query parameter that skips the chain check.
 const (
+	errorCodeUnreadableModelFilter  = "stored_filter_unreadable"
 	errorCodeModelNotOnChain        = "model_not_on_chain"
 	errorCodeChainModelsUnavailable = "chain_models_unavailable"
 	allowOffChainParameter          = "allow_off_chain"
@@ -132,6 +171,8 @@ const (
 	refusalAccessDenied       = "access_denied"
 	refusalBodyShareFull      = "body_share_full"
 	refusalBodyBudgetFull     = "body_budget_full"
+	refusalMediaShareFull     = "media_share_full"
+	refusalMediaBudgetFull    = "media_budget_full"
 	refusalNormalizationsFull = "normalizations_full"
 	refusalBodyTooLarge       = "body_too_large"
 	refusalFilterRejected     = "filter_rejected"
@@ -140,6 +181,7 @@ const (
 	refusalModelUnavailable   = "model_unavailable"
 	refusalChainBlocked       = "chain_blocked"
 	refusalChainStale         = "chain_stale"
+	refusalVideoHostsFull     = "video_hosts_full"
 	refusalOther              = "other"
 )
 

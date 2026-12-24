@@ -146,6 +146,9 @@ func (s *recordingSession) UnpinPendingFinish(uint64) {
 	s.calls = append(s.calls, "UnpinPendingFinish")
 }
 
+func (s *recordingSession) FinishTxFor(nonce uint64) []byte {
+	return user.MarshalFinishTx(s.reply.Mempool, nonce)
+}
 func (s *recordingSession) IsNonceFinished(uint64) bool        { return true }
 func (s *recordingSession) HostParticipantKeyList() []string   { return []string{"hostA", "hostB"} }
 func (s *recordingSession) RewindHostCatchUp(int, string) bool { return true }
@@ -239,6 +242,40 @@ func TestAReplysFinishIsReleasedOnceHoweverOftenItIsAsked(t *testing.T) {
 
 	if got, want := recorded.calls, []string{"SendOnly", "PinPendingFinish", "ProcessResponse", "UnpinPendingFinish"}; !slices.Equal(got, want) {
 		t.Errorf("call order = %v, want %v", got, want)
+	}
+}
+
+// Test flow:
+//  1. Send through a `recordingSession` that holds a pending Finish over the host's plain error body, over the stream a miss claim proves, for another nonce, or none.
+//  2. Assert only the Finish of this nonce that signs neither its response nor its served view over the stream disproves the claim.
+func TestAFinishOverAnotherPayloadDisprovesAMissClaim(t *testing.T) {
+	t.Parallel()
+	const plain = `{"error":{"code":500,"message":"boom"}}`
+	proof := []byte(`{"events":["data: {\"error\":{\"code\":500,\"message\":\"boom\"}}","data: [DONE]"]}`)
+	overPlain, overStream := sha256.Sum256([]byte(plain)), sha256.Sum256(proof)
+	session, _ := newLiveSession(t)
+	prepared := prepareNonce(t, session)
+	for name, testCase := range map[string]struct {
+		finish *types.MsgFinishInference
+		want   bool
+	}{
+		"plain body":              {&types.MsgFinishInference{InferenceId: prepared.Nonce(), ResponseHash: overPlain[:], ServedHash: overPlain[:]}, true},
+		"stream as the response":  {&types.MsgFinishInference{InferenceId: prepared.Nonce(), ResponseHash: overStream[:], ServedHash: overPlain[:]}, false},
+		"stream as the served":    {&types.MsgFinishInference{InferenceId: prepared.Nonce(), ResponseHash: overPlain[:], ServedHash: overStream[:]}, false},
+		"plain body, other nonce": {&types.MsgFinishInference{InferenceId: prepared.Nonce() + 1, ResponseHash: overPlain[:], ServedHash: overPlain[:]}, false},
+		"no finish":               {nil, false},
+	} {
+		reply := &host.HostResponse{}
+		if testCase.finish != nil {
+			reply.Mempool = []*types.DevshardTx{{Tx: &types.DevshardTx_FinishInference{FinishInference: testCase.finish}}}
+		}
+		response, err := (escrowTarget{session: &recordingSession{reply: reply}}).Send(context.Background(), prepared, io.Discard, nil)
+		if err != nil {
+			t.Fatalf("%s: Send = %v, want nil", name, err)
+		}
+		if got := response.FinishDisproves(proof); got != testCase.want {
+			t.Errorf("%s: FinishDisproves = %t, want %t", name, got, testCase.want)
+		}
 	}
 }
 

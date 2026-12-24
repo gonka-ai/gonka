@@ -14,6 +14,7 @@ type HostStates interface {
 	Snapshot() []perf.HostState
 	Degraded(participant, model string) bool
 	Capability(participant, model string) (contextLimit, versionRefusals, toolRefusals, contextRefusals uint64)
+	MediaRefusals(participant, model string) uint64
 }
 
 // HostWindows is the admission side of a host: what it may take right now.
@@ -40,6 +41,7 @@ type hostView struct {
 	VersionRefusals       uint64  `json:"version_refusals"`
 	ToolRefusals          uint64  `json:"tool_refusals"`
 	ContextRefusals       uint64  `json:"context_refusals"`
+	MediaRefusals         uint64  `json:"media_refusals"`
 }
 
 type hostKey struct {
@@ -76,6 +78,7 @@ func (s *Server) hostViews() []hostView {
 			view.DecodeSecondsPerToken = state.TimePerOutputToken.Seconds()
 			view.ContextLimit, view.VersionRefusals, view.ToolRefusals, view.ContextRefusals =
 				s.hostStates.Capability(state.Participant, state.Model)
+			view.MediaRefusals = s.hostStates.MediaRefusals(state.Participant, state.Model)
 		}
 	}
 	if s.hostWindows != nil {

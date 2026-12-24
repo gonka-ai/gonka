@@ -457,6 +457,37 @@ func TestEveryAttemptOfARaceCarriesTheRequestsTokenizerCountIntoTheLedger(t *tes
 }
 
 // Test flow:
+//  1. Assign a nonce to a request with media, race it, and observe it finished with the body length of a megabyte of base64.
+//  2. Assert the ledger estimates the nonce by the media estimate, not by its bytes, and marks nothing tokenized.
+func TestANonceWithMediaIsEstimatedByTheMediaEstimate(t *testing.T) {
+	const estimate = 1_050
+	ledger := newLedgerForTest(t)
+	ledger.NonceAssigned("escrow-1", 4, scheduler.RequestProfile{RequestID: "request-1", InputTokens: estimate, InputTokensSource: filters.InputTokensMediaEstimate})
+	ledger.RecordRace(engine.RaceOutcome{
+		EscrowID:          "escrow-1",
+		Succeeded:         true,
+		WinnerNonce:       4,
+		InputTokens:       estimate,
+		InputTokensSource: filters.InputTokensMediaEstimate,
+		Attempts:          []engine.AttemptOutcome{{Nonce: 4, SendTime: time.Unix(100, 0), NonceFinished: true, Terminal: engine.TerminalWon}},
+	})
+	if err := ledger.service.Book.ObserveInferences("escrow-1", map[uint64]*types.InferenceRecord{
+		4: {Status: types.StatusFinished, InputLength: 1 << 20},
+	}); err != nil {
+		t.Fatalf("ObserveInferences(): %v", err)
+	}
+
+	var estimated, tokenized uint64
+	for _, record := range ledger.service.Book.Query(accounting.QueryFilter{}) {
+		estimated += record.EstimatedInput
+		tokenized += record.TokenizedInput
+	}
+	if estimated != estimate || tokenized != 0 {
+		t.Fatalf("estimated %d, tokenized %d, want %d and 0", estimated, tokenized, estimate)
+	}
+}
+
+// Test flow:
 //  1. Assign a nonce to a request that carries a tokenizer count, then sweep the escrow with the nonce finished and again with it sealed, before its race reports.
 //  2. Report the race, with the sealed nonce as its loser.
 //  3. Assert the sealed nonce was estimated by the count it was assigned with, marked tokenized, and no input count is left behind.

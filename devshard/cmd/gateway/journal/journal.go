@@ -200,7 +200,7 @@ func (j *Journal) DiffComposed(escrowID string, diff *types.Diff) {
 	j.emit(queuedEvent{kind: KindDiffComposed, escrowID: escrowID, facts: facts})
 }
 
-// ProbeRecorded hands a gateway-owned probe's nonce, a warmup's or a shadow participant's, to the ledger, after the escrow it was spent on was opened there.
+// ProbeRecorded hands a nonce spent outside a race, a warmup's, a shadow participant's or a video's, to the ledger, after the escrow it was spent on was opened there.
 func (j *Journal) ProbeRecorded(escrowID string, attempt accounting.Attempt) {
 	j.emit(queuedEvent{kind: KindWarmupProbe, escrowID: escrowID, attempt: &attempt})
 }
@@ -358,7 +358,7 @@ func (j *Journal) deliver(entry *queuedEvent) {
 		renderRequestRefused(j.lines, entry.request)
 	case KindReplyNotCached:
 		renderReplyNotCached(j.lines, entry.request)
-	case KindHostTransition, KindExcludedHostServed, KindForcedSend, KindEscrowTransition, KindChainTransition, KindFundingTransition, KindShadowProbe:
+	case KindHostTransition, KindExcludedHostServed, KindForcedSend, KindEscrowTransition, KindChainTransition, KindFundingTransition, KindShadowProbe, KindVideoFinished:
 		entry.render(j.lines)
 	}
 }

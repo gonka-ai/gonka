@@ -12,9 +12,9 @@ type promptBody struct {
 }
 
 type promptMessage struct {
-	Content      promptField  `json:"content"`
-	ToolCalls    []promptCall `json:"tool_calls"`
-	FunctionCall *promptCall  `json:"function_call"`
+	Content      promptContent `json:"content"`
+	ToolCalls    []promptCall  `json:"tool_calls"`
+	FunctionCall *promptCall   `json:"function_call"`
 }
 
 type promptCall struct {
@@ -25,7 +25,34 @@ type promptCall struct {
 
 type promptField string
 
+type promptContent []string
+
+type promptPart struct {
+	Text string `json:"text"`
+}
+
 const noPromptText promptField = ""
+
+func (c *promptContent) UnmarshalJSON(data []byte) error {
+	if !bytes.HasPrefix(data, jsonArrayStart) {
+		var text promptField
+		if err := text.UnmarshalJSON(data); err != nil {
+			return err
+		}
+		*c = promptContent{string(text)}
+		return nil
+	}
+	var parts []promptPart
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return err
+	}
+	texts := make(promptContent, 0, len(parts))
+	for _, part := range parts {
+		texts = append(texts, part.Text)
+	}
+	*c = texts
+	return nil
+}
 
 func (f *promptField) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(data, jsonNull) {
@@ -76,7 +103,9 @@ func PromptText(body []byte) ([]string, error) {
 	}
 	for messageIndex := range decoded.Messages {
 		message := &decoded.Messages[messageIndex]
-		add(message.Content)
+		for _, text := range message.Content {
+			add(promptField(text))
+		}
 		for callIndex := range message.ToolCalls {
 			addCall(&message.ToolCalls[callIndex])
 		}

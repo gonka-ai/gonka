@@ -67,7 +67,7 @@ func TestTheProfilerIsNotPartOfTheRouteMetrics(t *testing.T) {
 
 	live.request(t, http.MethodGet, "/debug/pprof/goroutine?debug=1", "", adminHeaders())
 
-	if got := live.telemetry.served; got != "" {
+	if got := live.telemetry.lastServed(); got != "" {
 		t.Fatalf("a profiler request was counted under route label %q; the profiler carries no label", got)
 	}
 }

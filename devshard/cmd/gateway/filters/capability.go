@@ -1,6 +1,7 @@
 package filters
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -9,6 +10,9 @@ import (
 const (
 	ToolChoiceUnsupportedMessage = "tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"
 	contextLimitPhrase           = "maximum context length is "
+	modelLengthPhrase            = "maximum model length of "
+	promptLengthPhrase           = "prompt (length "
+	roomToAnswerPhrase           = "requested output tokens ("
 	contextTotalPhrase           = "for a total of "
 	lowerBoundQualifier          = "at least "
 	inputBoundPhrase             = "which is the upper bound for "
@@ -19,7 +23,15 @@ const (
 
 // CapabilityLimits reads the context window and the tokens needed from a vLLM refusal, in any release's phrasing; 0 when absent.
 func CapabilityLimits(message string) (contextLimit, contextRequested uint64) {
+	if modelLength := uintAfterPhrase(message, modelLengthPhrase); modelLength > 0 {
+		return modelLength, uintAfterPhrase(message, promptLengthPhrase) + uintAfterPhrase(message, roomToAnswerPhrase)
+	}
 	return uintAfterPhrase(message, contextLimitPhrase), requestedTokens(message)
+}
+
+// MediaUnsupported reports a vLLM refusal of images, videos or audio as such, not of the files a request carries.
+func MediaUnsupported(message string) bool {
+	return slices.ContainsFunc(mediaUnsupportedPhrases, func(phrase string) bool { return strings.Contains(message, phrase) })
 }
 
 func requestedTokens(message string) uint64 {

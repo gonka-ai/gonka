@@ -298,5 +298,5 @@ func namesMomentaryFailure(class string) bool {
 // isCapabilityRefusal keeps a refusal out of the cache: it is one host's unverified word on what it can run, and a replay would answer for hosts that never refused.
 func isCapabilityRefusal(message string) bool {
 	contextLimit, _ := CapabilityLimits(message)
-	return strings.Contains(message, ToolChoiceUnsupportedMessage) || contextLimit > 0
+	return strings.Contains(message, ToolChoiceUnsupportedMessage) || MediaUnsupported(message) || contextLimit > 0
 }

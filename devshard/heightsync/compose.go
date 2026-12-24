@@ -2,8 +2,8 @@ package heightsync
 
 import "devshard/types"
 
-// FilterHostRaises drops host-signed stamps that would raise F without matching
-// this hop's response-leg envelope (spec §14 rule 2 at honest compose).
+// FilterHostRaises drops host-signed stamps that would raise F without the backing of envelopeH (spec §14 rule 2): an own ack or a ConfirmStart must equal it, a Finish must not exceed it.
+// For a Finish, which may arrive on a later reply than its run's, pass the highest envelope its executor or the responding host has reported.
 //
 // A carry (stamp ≤ floor) always stays. Sequencer-composed txs stay: they
 // never raise F. When envelopePresent is false the hop omitted the section
@@ -48,8 +48,10 @@ func omitHostRaise(floor, envelopeH uint64, ownSlots map[uint32]struct{}, tx *ty
 			return false
 		}
 		return h != envelopeH
-	case tx.GetConfirmStart() != nil, tx.GetFinishInference() != nil:
+	case tx.GetConfirmStart() != nil:
 		return h != envelopeH
+	case tx.GetFinishInference() != nil:
+		return h > envelopeH
 	default:
 		return false
 	}

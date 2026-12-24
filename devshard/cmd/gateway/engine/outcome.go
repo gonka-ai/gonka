@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/modalities"
 	"devshard/types"
 )
 
@@ -32,6 +33,7 @@ type RaceOutcome struct {
 	Model                string
 	InputTokens          uint64
 	InputTokensSource    filters.InputTokensSource
+	Media                modalities.Usage
 	InputTokensFromBytes uint64
 	OutputTokens         uint64
 	Decision             StartReason

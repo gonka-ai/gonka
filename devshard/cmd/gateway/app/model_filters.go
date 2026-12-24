@@ -12,6 +12,7 @@ import (
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/store"
 	"devshard/logging"
 )
@@ -79,6 +80,10 @@ func newModelFilterState(records map[string]api.ModelFilterRecord, byModel map[s
 
 func (m *modelFilters) Profiles() *filters.ProfileSet {
 	return m.current.Load().profiles
+}
+
+func (m *modelFilters) makesVideos(model string) bool {
+	return m.Profiles().For(model).ModalitySettings().VideoGeneration.Policy == modalities.Allow
 }
 
 func (m *modelFilters) Snapshot() (map[string]api.ModelFilterRecord, *filters.ProfileSet) {

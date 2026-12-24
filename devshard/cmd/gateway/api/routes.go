@@ -38,6 +38,9 @@ func (s *Server) routes() []route {
 		{pattern: "/healthz", alwaysOn: true, handler: s.handleHealthz},
 		{pattern: "/v1/models", label: "/v1/models", handler: s.handleModels},
 		{pattern: "/v1/chat/completions", label: "/v1/chat/completions", handler: s.handleChat},
+		{pattern: "/v1/videos", label: "/v1/videos", handler: s.handleVideos},
+		{pattern: "/v1/videos/{id}", label: "/v1/videos/{id}", handler: s.handleVideo},
+		{pattern: "/v1/videos/{id}/content", label: "/v1/videos/{id}/content", handler: s.handleVideoContent},
 		{pattern: "/v1/status", label: "/v1/status", alwaysOn: true, handler: s.handleStatus},
 		// Admin-only: the row has no caller to authorise against. See operations.md, "What is exposed".
 		{pattern: "/v1/requests/{id}", label: "/v1/requests/{id}", admin: true, alwaysOn: true, handler: s.handleRequestAccounting},
@@ -279,12 +282,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 	counted := s.countPrompt(normalized.Model, prompt)
 	outputTokens := outputTokenBudget(normalized)
 	cost := limits.TokenCost{Input: int64(counted.tokens), Output: int64(outputTokens)}
+	mediaBody, err := s.holdMediaBody(normalized, identity)
+	if err != nil {
+		refuse.withCost(cost).write(w, err)
+		return
+	}
+	defer mediaBody.done()
 	err = s.limiter.AcquireForModel(r.Context(), normalized.Model, cost, int64(len(normalized.Body)), s.capacity.ForModel(normalized.Model))
 	if err != nil {
 		refuse.withCost(cost).atLimiter(w, err)
 		return
 	}
-	slot := newLimiterSlot(func() { s.limiter.ReleaseForModel(normalized.Model, cost) })
+	slot := newSharedHold(func() { s.limiter.ReleaseForModel(normalized.Model, cost) })
 	defer slot.done()
 	// The limiter can hold a request for minutes: a block that began meanwhile refuses it before any nonce is spent.
 	afterWait := s.config.Load()
@@ -295,18 +304,18 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, escrowPin string) 
 
 	if s.cache == nil || !directive.stores() {
 		// Nothing to store, so the outcome and the hidden failure the cache path reads are both moot.
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, mediaBody, nil)
 		return
 	}
 	generation := s.cache.currentGeneration()
 	if normalized.ClientStream {
 		log := newStreamLog(key, s.cache.entryLimit(), s.buffers, s.streams, generation)
-		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, log)
+		_, _ = s.race(w, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, mediaBody, log)
 		return
 	}
 	recorder := newCacheRecorder(w, s.cache.entryLimit(), normalized.ClientStream, s.buffers)
 	defer recorder.releaseBudget()
-	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, nil)
+	outcome, hiddenFailure := s.race(recorder, r, requestID, identity.caller(), normalized, normalizeTime, counted, outputTokens, escrowPin, configuration.For(normalized.Model).Limits.LogprobsOptimization, slot, mediaBody, nil)
 	unstorable := cmp.Or(r.Context().Err(), hiddenFailure)
 	entry, storable := recorder.entry(outcome.EscrowID, normalized.ClientStream, unstorable)
 	if !storable {
@@ -406,7 +415,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 }
 
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
-func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, outputTokens uint64, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
+func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, outputTokens uint64, escrowPin string, logprobsOptimization *bool, slot, mediaBody *sharedHold, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
 	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
 	client.recordTo(log)
@@ -427,18 +436,21 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 		Escrow:                  escrowPin,
 		InputTokens:             prompt.tokens,
 		InputTokensSource:       prompt.source,
-		InputTokensFromBytes:    filters.EstimatedPromptTokens(len(normalized.Body)),
+		InputTokensFromBytes:    normalized.EstimatedInputTokens(),
 		InputBytes:              uint64(len(normalized.Body)),
 		OutputTokens:            outputTokens,
 		ClientStream:            normalized.ClientStream,
 		EmptyAnswerCountsTokens: normalized.EmptyAnswerCountsTokens,
+		Media:                   normalized.Media,
 		OnEscrow:                func(escrowID string) { client.Header().Set(EscrowHeader, escrowID); log.noteEscrow(escrowID) },
 		OnOutcome:               relay.report,
-		OnFinished:              slot.share(),
+		OnFinished:              finishBoth(slot.share(), mediaBody.share()),
+		HoldPrompt:              mediaBody.share,
 
 		Params: user.InferenceParams{
 			Model:                        normalized.Model,
 			Prompt:                       normalized.Body,
+			PromptHash:                   promptHashOf(normalized),
 			InputLength:                  uint64(len(normalized.Body)),
 			MaxTokens:                    outputTokens,
 			StartedAt:                    s.now().Unix(),

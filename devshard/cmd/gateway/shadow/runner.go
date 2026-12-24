@@ -3,7 +3,6 @@ package shadow
 
 import (
 	"context"
-	"errors"
 	"io"
 	"sync/atomic"
 	"time"
@@ -67,7 +66,7 @@ type sendFunc func(ctx context.Context, session registry.EscrowSession, prepared
 var _ scheduler.ShadowProber = (*Runner)(nil)
 
 func New(now func() time.Time, bounds Bounds) *Runner {
-	return &Runner{now: now, bounds: bounds, send: dispatch}
+	return &Runner{now: now, bounds: bounds, send: registry.SendAndApply}
 }
 
 // Bind is called once, before the gateway serves; a runner never bound sends no probe.
@@ -150,15 +149,6 @@ func (r *Runner) report(result Result) {
 	if r.binding.Outcomes != nil {
 		r.binding.Outcomes.ShadowProbed(result)
 	}
-}
-
-func dispatch(ctx context.Context, session registry.EscrowSession, prepared *user.PreparedInference, answer io.Writer, onReceipt func()) (*host.HostResponse, error) {
-	userSession := session.UserSession()
-	response, err := registry.SendRecovering(ctx, userSession, prepared, answer, onReceipt)
-	if response != nil {
-		err = errors.Join(err, userSession.ProcessResponse(prepared.HostIdx(), response, prepared.Nonce()))
-	}
-	return response, err
 }
 
 func (r *Runner) result(probe sentProbe, answer *capture, total time.Duration, err error) Result {

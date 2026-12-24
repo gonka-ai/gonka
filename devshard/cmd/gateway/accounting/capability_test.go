@@ -63,17 +63,25 @@ func TestCapabilityStillReportsAHostWhoseVerdictExpired(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build one participant record.
-//  2. Attach capabilities using a lookup that reports only output overruns.
-//  3. Assert the record carries a capability block with the overrun count.
-func TestCapabilityReportsAHostThatOverranItsReservation(t *testing.T) {
-	records := []ParticipantRecord{{Participant: "overran"}}
+//  1. For each case, build one participant record.
+//  2. Attach capabilities using a lookup that reports one count and nothing else: output overruns, or refusals of media.
+//  3. Assert the record carries a capability block with exactly that count.
+func TestCapabilityReportsAHostKnownByOneCount(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		known HostCapability
+	}{
+		{"overran its reservation", HostCapability{OutputOverruns: 4}},
+		{"refused media", HostCapability{MediaRefusals: 2}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			records := []ParticipantRecord{{Participant: "host"}}
 
-	attachCapabilities(records, func(string, string) HostCapability {
-		return HostCapability{OutputOverruns: 4}
-	})
+			attachCapabilities(records, func(string, string) HostCapability { return testCase.known })
 
-	if records[0].Capability == nil || records[0].Capability.OutputOverruns != 4 {
-		t.Fatalf("capability = %+v, want the four overruns", records[0].Capability)
+			if records[0].Capability == nil || *records[0].Capability != testCase.known {
+				t.Fatalf("capability = %+v, want %+v", records[0].Capability, testCase.known)
+			}
+		})
 	}
 }

@@ -12,14 +12,14 @@ type inputCount struct {
 	source filters.InputTokensSource
 }
 
-// PersistedInputCount is the gateway's tokenizer count of one nonce's prompt, held until the nonce's cost is sealed. See docs/accounting.md, "Money and tokens".
+// PersistedInputCount is the gateway's own count of one nonce's prompt, held until the nonce's cost is sealed. See docs/accounting.md, "Money and tokens".
 type PersistedInputCount struct {
 	Nonce  uint64                    `json:"nonce"`
 	Tokens uint64                    `json:"tokens"`
 	Source filters.InputTokensSource `json:"source"`
 }
 
-// RecordInputCount files the gateway's count of an assigned nonce's prompt, kept only when a tokenizer made it. See docs/accounting.md, "Money and tokens".
+// RecordInputCount files the gateway's count of an assigned nonce's prompt, kept only when it outranks the byte estimate. See docs/accounting.md, "Money and tokens".
 func (b *Book) RecordInputCount(escrowID string, nonce, tokens uint64, source filters.InputTokensSource) error {
 	return b.withEscrow(escrowID, func(escrow *escrowLedger) error {
 		escrow.recordInputCount(nonce, tokens, source)
@@ -28,7 +28,7 @@ func (b *Book) RecordInputCount(escrowID string, nonce, tokens uint64, source fi
 }
 
 func (e *escrowLedger) recordInputCount(nonce, tokens uint64, source filters.InputTokensSource) {
-	if !source.Tokenized() || e.isGhost(nonce) || e.sealedBySweep(nonce) {
+	if !source.OutranksBytes() || e.isGhost(nonce) || e.sealedBySweep(nonce) {
 		return
 	}
 	e.inputCounts[nonce] = inputCount{tokens: tokens, source: source}
@@ -51,7 +51,7 @@ func (e *escrowLedger) sealedBySweep(nonce uint64) bool {
 
 func (e *escrowLedger) estimatedInput(nonce uint64, cost nonceCost) (tokens uint64, tokenized bool) {
 	if counted, known := e.inputCounts[nonce]; known {
-		return counted.tokens, true
+		return counted.tokens, counted.source.Tokenized()
 	}
 	return filters.EstimatedPromptTokens(int(cost.inputLength)), false
 }

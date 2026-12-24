@@ -1,5 +1,4 @@
-// Package warmup spends one nonce on a newly published escrow so every host in its group learns the
-// escrow exists, and settles that nonce itself: nothing else ever will.
+// Package warmup spends one nonce on a newly published escrow so every host in its group learns the escrow exists, and settles that nonce itself: nothing else ever will. The escrow of a model that makes videos spends none.
 package warmup
 
 import (
@@ -47,6 +46,7 @@ type Probes interface {
 type warmupNarrator interface {
 	WarmupFoundNoNonce(escrowID string, probeErr error)
 	EscrowWarmed(escrowID, model string, nonce uint64, served bool, catchUpErr error)
+	WarmupSentNoProbe(escrowID, model string, catchUpErr error)
 	WarmupLedgerOpenFailed(escrowID string, err error)
 	WarmupVoted(escrowID string, nonce uint64, action engine.TimeoutAction, reason engine.TimeoutReason)
 }
@@ -58,17 +58,18 @@ type Epochs interface {
 
 // EscrowPublished is announced under the registry's lock, so it must return without doing work.
 type Prober struct {
-	escrows  Escrows
-	ledger   ledger
-	epochs   Epochs
-	posters  Posters
-	timeouts Timeouts
-	probes   Probes
-	narrator warmupNarrator
-	probe    func(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func()) (uint64, bool, error)
-	catchUp  func(ctx context.Context, session registry.EscrowSession) error
-	stop     <-chan struct{}
-	now      func() time.Time
+	escrows     Escrows
+	ledger      ledger
+	epochs      Epochs
+	posters     Posters
+	timeouts    Timeouts
+	probes      Probes
+	narrator    warmupNarrator
+	makesVideos func(model string) bool
+	probe       func(ctx context.Context, session registry.EscrowSession, params user.InferenceParams, nonceCommitted func()) (uint64, bool, error)
+	catchUp     func(ctx context.Context, session registry.EscrowSession) error
+	stop        <-chan struct{}
+	now         func() time.Time
 }
 
 func New(configuration *config.Holder, ledger *accounting.Book, epochs Epochs, now func() time.Time) *Prober {
@@ -126,6 +127,11 @@ func (w *Prober) warm(escrowID, model string) {
 		return
 	}
 
+	if w.makesVideos != nil && w.makesVideos(model) {
+		w.warmWithoutProbe(ctx, escrowID, model, session)
+		return
+	}
+
 	// The probe's diff is signed before its send, so the group can be taught now instead of an inference later.
 	var catchUp chan error
 	onNonceCommitted := func() {
@@ -161,6 +167,17 @@ func (w *Prober) warm(escrowID, model string) {
 
 	if w.narrator != nil {
 		w.narrator.EscrowWarmed(escrowID, model, nonce, probeErr == nil, catchUpErr)
+	}
+}
+
+func (w *Prober) warmWithoutProbe(ctx context.Context, escrowID, model string, session registry.EscrowSession) {
+	// An order that took a nonce during the waits needs the ledger open now, and its diff is all the catch-up has to send.
+	w.openLedger(escrowID, model, session)
+	catchUpCtx, cancelCatchUp := context.WithTimeout(ctx, catchUpTimeout)
+	defer cancelCatchUp()
+	catchUpErr := w.catchUp(catchUpCtx, session)
+	if w.narrator != nil {
+		w.narrator.WarmupSentNoProbe(escrowID, model, catchUpErr)
 	}
 }
 
@@ -247,6 +264,13 @@ func (w *Prober) Serve(escrows Escrows) {
 func (w *Prober) Settle(posters Posters, timeouts Timeouts, probes Probes) {
 	if w != nil {
 		w.posters, w.timeouts, w.probes = posters, timeouts, probes
+	}
+}
+
+// SkipProbeFor binds the models whose escrows get no chat probe, asked when the probe is due. See README.md, "Boundaries".
+func (w *Prober) SkipProbeFor(makesVideos func(model string) bool) {
+	if w != nil {
+		w.makesVideos = makesVideos
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/videos"
 	"devshard/logging"
 	"devshard/transport"
 	"devshard/types"
@@ -34,6 +35,7 @@ import (
 const (
 	noHostRetryAfter       = time.Second
 	requestCapRetryAfter   = 30 * time.Second
+	videoHostRetryAfter    = 30 * time.Second
 	maxHostExcerptBytes    = 512
 	noHostExcerpt          = ""
 	invalidUTF8Replacement = ""
@@ -170,6 +172,9 @@ func statusForError(err error) int {
 	if errors.As(err, &denied) {
 		return http.StatusUnauthorized
 	}
+	if errors.Is(err, videos.ErrRecordsUnusable) {
+		return http.StatusInternalServerError
+	}
 	var unread *BodyReadError
 	if errors.As(err, &unread) {
 		return http.StatusBadRequest
@@ -191,26 +196,26 @@ func statusForError(err error) int {
 	if callerOverShare(err) {
 		return http.StatusTooManyRequests
 	}
-	if shardHasNoRoom(err) || requestCapped(err) {
+	if shardHasNoRoom(err) || requestCapped(err) || videoHostsFull(err) {
 		return http.StatusServiceUnavailable
 	}
 	switch {
 	case errors.Is(err, scheduler.ErrEscrowGone):
 		return http.StatusConflict
-	case errors.Is(err, engine.ErrStopped), errors.Is(err, registry.ErrClosed):
+	case errors.Is(err, engine.ErrStopped), errors.Is(err, registry.ErrClosed), errors.Is(err, videos.ErrStopped):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrPrivateKeyEnvRequired), errors.Is(err, ErrInvalidEscrowID), errors.Is(err, config.ErrInvalid), errors.Is(err, escrow.ErrAmountBelowFloor):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDevshardNotActivatable), errors.Is(err, store.ErrAPIKeyIDTaken), errors.Is(err, ErrLastAPIKey), errors.Is(err, ErrEnvAPIKey):
 		return http.StatusConflict
-	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey):
+	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey), errors.Is(err, videos.ErrNotOnHost):
 		return http.StatusNotFound
 	case errors.Is(err, escrow.ErrEscrowPruned), errors.Is(err, escrow.ErrEscrowSettledOnChain):
 		return http.StatusGone
 	case errors.Is(err, chain.ErrWalletUnderfunded):
 		return http.StatusPaymentRequired
 	case errors.Is(err, escrow.ErrDevshardBusy), errors.Is(err, escrow.ErrSettlementInFlight), errors.Is(err, escrow.ErrSettlementUnsignable),
-		errors.Is(err, ErrDevshardExists), errors.Is(err, registry.ErrDraining):
+		errors.Is(err, ErrDevshardExists), errors.Is(err, registry.ErrDraining), errors.Is(err, videos.ErrStillRunning):
 		return http.StatusConflict
 	}
 	return engine.StatusForError(err)
@@ -299,8 +304,12 @@ func requestCapped(err error) bool {
 	return errors.Is(err, scheduler.ErrRequestCapped)
 }
 
+func videoHostsFull(err error) bool {
+	return errors.Is(err, videos.ErrHostsFull)
+}
+
 func callerOverShare(err error) bool {
-	return errors.Is(err, ErrCallerBodyShareFull)
+	return errors.Is(err, ErrCallerBodyShareFull) || errors.Is(err, ErrCallerMediaShareFull)
 }
 
 func shardHasNoRoom(err error) bool {
@@ -309,6 +318,7 @@ func shardHasNoRoom(err error) bool {
 		errors.Is(err, scheduler.ErrEscrowBusy) ||
 		errors.Is(err, ErrResponseBufferFull) ||
 		errors.Is(err, ErrRequestBodiesFull) ||
+		errors.Is(err, ErrMediaBodiesFull) ||
 		errors.Is(err, ErrNormalizationsFull) ||
 		queuedBytesFull(err)
 }
@@ -338,6 +348,8 @@ func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	case requestCapped(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(requestCapRetryAfter.Seconds()), 10))
+	case videoHostsFull(err):
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(videoHostRetryAfter.Seconds()), 10))
 	case ours, callerOverShare(err), shardHasNoRoom(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(noHostRetryAfter.Seconds()), 10))
 	}

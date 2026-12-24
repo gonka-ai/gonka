@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ func TestBootStartsTheChainObserverFirstAndTheListenerLast(t *testing.T) {
 
 	want := []string{
 		"chain observer", "warmup prober", "host pings", "seed devshards", "publish escrows",
-		"nonce ledger", "owed refusal votes", "escrow lifecycle", "devshard write republish", "http listener",
+		"nonce ledger", "owed refusal votes", "unfinished videos", "escrow lifecycle", "devshard write republish", "http listener",
 	}
 	assertSame(t, "boot sequence", bootStepNames(steps), want)
 }
@@ -152,6 +153,71 @@ func TestAFailedBootCancelsTheBackgroundWorkBeforeTheShutdownSteps(t *testing.T)
 		t.Fatalf("serve() = %v, want %v", err, api.ErrInvalidEscrowID)
 	}
 	assertBackgroundCancelled(t, seen)
+}
+
+// Test flow:
+//  1. Serve a gateway whose boot step fails: because the stop came while it was reading the store, for a reason of its own during a stop, and with a cancellation nobody asked for.
+//  2. Assert only the first is a clean stop; the other two are returned.
+func TestABootCutShortByAStopIsNoFailure(t *testing.T) {
+	broken := errors.New("disk I/O error")
+	for _, testCase := range []struct {
+		name    string
+		stopped bool
+		failure error
+		want    error
+	}{
+		{"stopped while reading", true, fmt.Errorf("listing videos: %w", context.Canceled), nil},
+		{"broken during a stop", true, broken, broken},
+		{"cancelled by itself", false, context.Canceled, context.Canceled},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			composed := servableGateway(t, freePort(t))
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			composed.bootSteps = func(*gateway, context.Context, context.Context, *config.Config, *bootState) []bootStep {
+				return []bootStep{{name: "a step", start: func() error {
+					if testCase.stopped {
+						stop()
+					}
+					return testCase.failure
+				}}}
+			}
+			if err := composed.serve(ctx); !errors.Is(err, testCase.want) {
+				t.Errorf("serve() = %v, want %v", err, testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Start run() with a context already cancelled, so the stop comes while the gateway is still being composed.
+//  2. Assert run returns nil.
+func TestAStopWhileComposingIsNotAFailure(t *testing.T) {
+	gatewayEnvironment(t)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+
+	if err := run(ctx); err != nil {
+		t.Fatalf("run() = %v, want nil", err)
+	}
+}
+
+// Test flow:
+//  1. Compose a gateway whose boot step fails with a cancellation nobody asked for, and cancel its context once the shutdown stops the http server.
+//  2. Serve it.
+//  3. Assert serve still returns the step's error: a stop after the failure does not hide it.
+func TestAStopAfterAFailedBootKeepsTheFailure(t *testing.T) {
+	composed := servableGateway(t, freePort(t))
+	composed.bootSteps = func(*gateway, context.Context, context.Context, *config.Config, *bootState) []bootStep {
+		return []bootStep{{name: "a step", start: func() error { return context.Canceled }}}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	composed.server.RegisterOnShutdown(stop)
+
+	if err := composed.serve(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("serve() = %v, want %v", err, context.Canceled)
+	}
 }
 
 // Test flow:

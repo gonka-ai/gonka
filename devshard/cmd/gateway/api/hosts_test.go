@@ -13,7 +13,7 @@ import (
 )
 
 // Test flow:
-//  1. Seed the harness with one host state, one degraded flag and one host window for the same participant/model pair.
+//  1. Seed the harness with one host state, one degraded flag, a count of media refusals and one host window for the same participant/model pair.
 //  2. Request the /v1/admin/hosts endpoint.
 //  3. Assert the single returned host row carries the routing state and window fields from both sources.
 func TestAdminHostsReportsRoutingStateAndWindow(t *testing.T) {
@@ -23,6 +23,7 @@ func TestAdminHostsReportsRoutingStateAndWindow(t *testing.T) {
 		TimePerOutputToken: 25 * time.Millisecond,
 	}}
 	live.hosts.degraded = map[string]bool{"gonka1aaaa|qwen": true}
+	live.hosts.mediaRefusals = map[string]uint64{"gonka1aaaa|qwen": 4}
 	live.hosts.windows = []limits.HostWindow{{
 		Participant: "gonka1aaaa", Model: "qwen",
 		InputWindowTokens: 8_192, OutputWindowTokens: 4_096,
@@ -43,6 +44,7 @@ func TestAdminHostsReportsRoutingStateAndWindow(t *testing.T) {
 	require.Equal(t, "qwen", host["model"])
 	require.Equal(t, true, host["ejected"])
 	require.Equal(t, true, host["degraded"])
+	require.Equal(t, float64(4), host["media_refusals"])
 	require.Equal(t, float64(8_192), host["input_window_tokens"])
 	require.Equal(t, float64(4_096), host["output_window_tokens"])
 	require.Equal(t, float64(2_048), host["inflight_input_tokens"])

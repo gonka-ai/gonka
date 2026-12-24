@@ -5,10 +5,12 @@ package accounting
 type HostCapability struct {
 	ProtocolVersionUnsupported bool   `json:"protocol_version_unsupported,omitempty"`
 	ToolChoiceUnsupported      bool   `json:"tool_choice_unsupported,omitempty"`
+	MediaUnsupported           bool   `json:"media_unsupported,omitempty"`
 	ContextLimit               uint64 `json:"context_limit,omitempty"`
 	VersionRefusals            uint64 `json:"version_refusals,omitempty"`
 	ToolRefusals               uint64 `json:"tool_refusals,omitempty"`
 	ContextRefusals            uint64 `json:"context_refusals,omitempty"`
+	MediaRefusals              uint64 `json:"media_refusals,omitempty"`
 	OutputOverruns             uint64 `json:"output_overruns,omitempty"`
 
 	InputWindowTokens        uint64 `json:"input_window_tokens,omitempty"`
@@ -24,8 +26,8 @@ type HostCapability struct {
 }
 
 func (c HostCapability) empty() bool {
-	return !c.ProtocolVersionUnsupported && !c.ToolChoiceUnsupported && c.ContextLimit == 0 &&
-		c.VersionRefusals == 0 && c.ToolRefusals == 0 && c.ContextRefusals == 0 && c.OutputOverruns == 0 &&
+	return !c.ProtocolVersionUnsupported && !c.ToolChoiceUnsupported && !c.MediaUnsupported && c.ContextLimit == 0 &&
+		c.VersionRefusals == 0 && c.ToolRefusals == 0 && c.ContextRefusals == 0 && c.MediaRefusals == 0 && c.OutputOverruns == 0 &&
 		c.InputWindowTokens == 0 && c.OutputWindowTokens == 0 &&
 		c.InputWindowFloorTokens == 0 && c.OutputWindowFloorTokens == 0 &&
 		c.InflightInputTokens == 0 && c.InflightOutputTokens == 0 &&

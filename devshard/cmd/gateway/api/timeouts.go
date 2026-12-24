@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"devshard/cmd/gateway/engine"
@@ -29,10 +30,26 @@ type escrowVotes struct {
 	prompt  []byte
 }
 
-var _ engine.TimeoutPoster = escrowVotes{}
+var (
+	_ engine.TimeoutPoster = escrowVotes{}
+	_ engine.PromptShedder = escrowVotes{}
+)
 
 func (v escrowVotes) SettleTimeout(ctx context.Context, step engine.TimeoutStep) (engine.TimeoutVote, error) {
 	return engine.NewSessionTimeouts(v.session.UserSession(), v.payload(step.Nonce)).SettleTimeout(ctx, step)
+}
+
+// WithoutPrompt lets the prompt go once the committed record of every nonce has left Pending: only a pending one can still be voted refused.
+func (v escrowVotes) WithoutPrompt(nonces []uint64) (engine.TimeoutPoster, bool) {
+	if slices.ContainsFunc(nonces, v.mayBeVotedRefused) {
+		return nil, false
+	}
+	return escrowVotes{session: v.session}, true
+}
+
+func (v escrowVotes) mayBeVotedRefused(nonce uint64) bool {
+	record, committed := v.session.Inference(nonce)
+	return !committed || record.Status == types.StatusPending
 }
 
 func (v escrowVotes) payload(nonce uint64) *host.InferencePayload {

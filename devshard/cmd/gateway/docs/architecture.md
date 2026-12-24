@@ -19,6 +19,8 @@ graph TD
     subgraph boundary["boundary"]
         API["api<br/>HTTP, auth, admission, cache"]
         FIL["filters<br/>request rules, response fold"]
+        MOD["modalities<br/>images, video, audio, text files"]
+        VID["videos<br/>generated videos"]
     end
     subgraph routing["routing and execution"]
         SCH["scheduler<br/>escrow, host, nonce"]
@@ -55,6 +57,7 @@ graph TD
     SCH --> CHN
     ENG --> LIM
     ENG --> FIL
+    ENG --> MOD
     REG --> SCH
     REG --> CHN
     ESC --> CHN
@@ -73,10 +76,16 @@ graph TD
     ACC --> SCH
     CFG --> CHN
     CFG --> FIL
+    FIL --> MOD
+    API --> MOD
+    API --> VID
+    VID --> SCH
+    VID --> REG
+    VID --> STO
     STO --> CFG
 ```
 
-`filters` depends on no layer package: it is pure, and its behaviour is pinned byte-for-byte against goldens. `env` is read once at startup and never again. Everything else reads an immutable `config` snapshot that is swapped whole on reconfiguration.
+`filters` depends on no layer package but `modalities`, which depends on none: both are pure, and the behaviour of `filters` is pinned byte-for-byte against goldens. `env` is read once at startup and never again. Everything else reads an immutable `config` snapshot that is swapped whole on reconfiguration.
 
 The graph shows the layer packages, so the composition root, `app`, is not on it: `app` imports every box above and `app/compose.go` wires them, and the five adapters that hand one event to two readers — a race outcome to the metrics recorder and the nonce ledger, a warmup's vote to that same recorder without a race's line, a burn to its log line, its metric and the ledger, a shadow probe's result to its metric and its log line, a phase poll to a line only when something changed — live in `app/observers.go` rather than in a layer package. See the root [`README.md`](../README.md), "Two readers of one fact".
 
@@ -85,14 +94,14 @@ The graph shows the layer packages, so the composition root, `app`, is not on it
 The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {{.Imports}}' ./...` reports them from `devshard/cmd/gateway`, with the standard library, third-party and `devshard/...` libraries left out:
 
 - `accounting` imports `engine`, `filters`, `scheduler`
-- `api` imports `chain`, `config`, `engine`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`
-- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `warmup`
+- `api` imports `accounting`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `modalities`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`, `videos`
+- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `modalities`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `videos`, `warmup`
 - `chain` imports `internal/safemath`, `internal/strictjson`
-- `config` imports `chain`, `env`, `filters`
-- `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `perf`, `scheduler`
+- `config` imports `chain`, `env`, `filters`, `internal/logkey`
+- `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `modalities`, `perf`, `quorum`, `scheduler`
 - `env` imports `internal/logkey`
 - `escrow` imports `chain`, `config`, `filters`, `funding`, `internal/safemath`, `liquidity`, `scheduler`, `store`
-- `filters` imports `internal/strictjson`, `internal/tokensource`
+- `filters` imports `internal/strictjson`, `internal/tokensource`, `modalities`
 - `funding` imports `internal/safemath`, `liquidity`
 - `heights` imports `config`, `internal/logkey`
 - `hostping` imports `config`, `internal/logkey`, `registry`
@@ -102,18 +111,24 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `internal/safemath` imports no gateway package
 - `internal/strictjson` imports no gateway package
 - `internal/tokensource` imports no gateway package
-- `journal` imports `accounting`, `chain`, `engine`, `internal/logkey`, `perf`, `scheduler`, `shadow`, `store`
+- `journal` imports `accounting`, `chain`, `engine`, `filters`, `internal/logkey`, `perf`, `scheduler`, `shadow`, `store`, `videos`
 - `limits` imports `chain`, `config`, `internal/safemath`
 - `liquidity` imports `internal/safemath`
 - `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`
+- `modalities` imports no gateway package
+- `modalities/evals/images` imports no gateway package
+- `modalities/evals/images/run` imports `modalities/evals/images`
 - `nonces` imports `accounting`, `chain`, `config`, `engine`, `internal/logkey`, `registry`, `scheduler`
 - `perf` imports `config`
-- `registry` imports `chain`, `scheduler`
-- `scheduler` imports `chain`, `config`, `internal/tokensource`, `limits`
-- `shadow` imports `accounting`, `registry`, `scheduler`, `warmup`
+- `quorum` imports no gateway package
+- `registry` imports `chain`, `quorum`, `scheduler`
+- `scenarios` imports no gateway package
+- `scheduler` imports `chain`, `config`, `internal/safemath`, `internal/tokensource`, `limits`
+- `shadow` imports `accounting`, `config`, `engine`, `filters`, `registry`, `scheduler`, `warmup`
 - `store` imports `config`, `internal/tokensource`
 - `tokenizer` imports `internal/logkey`
-- `warmup` imports `accounting`, `chain`, `config`, `engine`, `registry`
+- `videos` imports `accounting`, `engine`, `filters`, `internal/logkey`, `internal/strictjson`, `registry`, `scheduler`, `store`
+- `warmup` imports `accounting`, `chain`, `config`, `engine`, `modalities`, `registry`
 - `(root)` imports `app`
 
 ## One request

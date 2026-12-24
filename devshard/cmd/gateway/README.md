@@ -19,6 +19,8 @@ The hard part is not proxying. It is that **every nonce costs the escrow money w
 | Package | What it owns |
 | --- | --- |
 | [`filters/`](./filters/) | the request and response boundary: parameter rules, model profiles, response folding and stripping |
+| [`modalities/`](./modalities/) | images, video, audio and text files: a model's switches and limits, and the checks on each file |
+| [`videos/`](./videos/) | videos a host generates: one nonce each, followed to the end, and the file handed over |
 | [`api/`](./api/) | HTTP: routes, auth, admission, cache, the client writer, error mapping, the admin surface |
 | [`scheduler/`](./scheduler/) | which escrow, which host, which nonce — and burning the nonces nobody can serve |
 | [`engine/`](./engine/) | the speculative race: attempts, escalation, crowning, streaming, and the votes the losers owe |
@@ -81,7 +83,7 @@ The per-weight *allowance* is the exception: it follows the raw chain phase rath
 
 ### Shutdown
 
-Fourteen steps, in a fixed order, described in [`docs/operations.md`](./docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
+Fifteen steps, in a fixed order, described in [`docs/operations.md`](./docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
 
 Five positions in that order are load-bearing:
 

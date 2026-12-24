@@ -33,7 +33,7 @@ func (s *Store) Load(ctx context.Context) (Snapshot, error) {
 	}
 	for _, read := range []func(context.Context, map[string]*EscrowSnapshot) error{
 		s.readSlots, s.readHostStats, s.readSlotActivity, s.readServiceNonces, s.readMoney, s.readFirstContent,
-		s.readFirstContentBuckets, s.readResponse, s.readResponseBuckets, s.readCounters, s.readNonces, s.readCosts, s.readInputCounts,
+		s.readFirstContentBuckets, s.readResponse, s.readResponseBuckets, s.readMedia, s.readCounters, s.readNonces, s.readCosts, s.readInputCounts,
 	} {
 		if err := read(ctx, escrows); err != nil {
 			return Snapshot{}, err
@@ -107,6 +107,7 @@ func (s *Store) readEscrows(ctx context.Context) (map[string]*EscrowSnapshot, []
 			stored.FirstContentBuckets = make(FirstContentBuckets)
 			stored.Response = make(map[uint32]ResponseTiming)
 			stored.ResponseBuckets = make(ResponseBuckets)
+			stored.Media = make(map[uint32]MediaTotals)
 			escrows[stored.Metadata.EscrowID] = &stored
 			order = append(order, stored.Metadata.EscrowID)
 			return nil
@@ -258,6 +259,25 @@ func (s *Store) readResponse(ctx context.Context, escrows map[string]*EscrowSnap
 func (s *Store) readResponseBuckets(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return readBuckets(ctx, s, escrows, responseDistributionTable, responseScale,
 		func(escrow *EscrowSnapshot) map[ResponseBucket]uint64 { return escrow.ResponseBuckets })
+}
+
+func (s *Store) readMedia(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
+	return s.eachRow(ctx,
+		`SELECT escrow_id, slot_id, image_requests, images, image_pixels, image_tokens, video_requests, videos,
+		        audio_requests, audio_clips, generated_videos, generated_video_seconds, failed_videos FROM accounting_media`, "media",
+		func(rows *sql.Rows) error {
+			var escrowID string
+			var slotID uint32
+			var media MediaTotals
+			if err := rows.Scan(&escrowID, &slotID, &media.ImageRequests, &media.Images, &media.ImagePixels, &media.ImageTokens,
+				&media.VideoRequests, &media.Videos, &media.AudioRequests, &media.AudioClips, &media.GeneratedVideos, &media.GeneratedVideoSeconds, &media.FailedVideos); err != nil {
+				return err
+			}
+			if escrow, known := escrows[escrowID]; known {
+				escrow.Media[slotID] = media
+			}
+			return nil
+		})
 }
 
 func readBuckets[Bucket ~uint8](ctx context.Context, s *Store, escrows map[string]*EscrowSnapshot, table string, scale bucketScale, target func(*EscrowSnapshot) map[Bucket]uint64) error {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"slices"
+	"time"
 
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
@@ -24,6 +25,7 @@ const (
 	ExemptNeverDispatched
 	ExemptClientCancelled
 	ExemptNeverReported
+	ExemptMediaLeftOpen
 )
 
 type AttemptLabels struct {
@@ -68,9 +70,13 @@ func (o RaceOutcome) emptyOnAnotherHost(a AttemptOutcome) bool {
 		})
 }
 
+func (o RaceOutcome) emptyOverMediaLeftOpen(a AttemptOutcome) bool {
+	return !o.Media.IsEmpty() && a.Terminal == TerminalEmptyStream && !a.NonceFinished
+}
+
 // exemptOnBothLadders holds the rungs the verdict ladder shares with the sample ladder. See race.md, "The exemption ladder".
 func (o RaceOutcome) exemptOnBothLadders(a AttemptOutcome) bool {
-	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.longResponseExempt(a) || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a)
+	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.longResponseExempt(a) || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a) || o.emptyOverMediaLeftOpen(a)
 }
 
 // sampleExemption is the whole ladder of reasons an attempt contributes no perf sample. See README, "The exemption ladder".
@@ -102,11 +108,13 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 		return ExemptEmptyStreamNoWinner
 	case a.Terminal == TerminalClientCancelled && !o.silentPastDeadline(a):
 		return ExemptClientCancelled
+	case o.emptyOverMediaLeftOpen(a):
+		return ExemptMediaLeftOpen
 	}
 	return SampleRecorded
 }
 
-// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss.
+// silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss. See race.md, "The exemption ladder".
 func (o RaceOutcome) silentPastDeadline(a AttemptOutcome) bool {
 	return o.Succeeded && !o.Lifecycle.ClientGone && !o.PoCBypassActive && !o.IsWinner(a) &&
 		!a.NonceFinished && a.FirstToken.IsZero() && a.missedADeadline()
@@ -120,11 +128,18 @@ func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
 		ParticipantKey: a.Participant,
 		Model:          o.Model,
 		Responsive:     o.responsive(a),
-		FirstContent:   a.FirstContentDelay(),
+		FirstContent:   o.sampledFirstContent(a),
 
 		TimePerOutputToken: TimePerOutputToken(a),
 		LaunchedAt:         a.LaunchedAt,
 	}, SampleRecorded
+}
+
+func (o RaceOutcome) sampledFirstContent(a AttemptOutcome) time.Duration {
+	if !o.Media.IsEmpty() {
+		return NoFirstContent
+	}
+	return a.FirstContentDelay()
 }
 
 func (o RaceOutcome) Verdict(a AttemptOutcome) (limits.Verdict, bool) {

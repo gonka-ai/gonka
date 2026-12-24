@@ -60,6 +60,7 @@ type hostNarrator interface {
 	HostReturned(participant, model string, ejectionCount int)
 	HostContextLimit(participant, model string, contextLimit, previousContextLimit uint64)
 	HostToolsUnsupported(participant, model string)
+	HostMediaUnsupported(participant, model string)
 	HostVersionUnsupported(participant string)
 }
 
@@ -277,6 +278,13 @@ func (t *Tracker) RecordToolUnsupported(participant, model string) {
 	}
 }
 
+// RecordMediaUnsupported counts a host's refusal of images, videos or audio on this model.
+func (t *Tracker) RecordMediaUnsupported(participant, model string) {
+	if t.capability.recordMediaUnsupported(participant, model) && t.narrator != nil {
+		t.narrator.HostMediaUnsupported(participant, model)
+	}
+}
+
 func (t *Tracker) RecordVersionUnsupported(participant string) {
 	if t.capability.recordVersionUnsupported(participant) && t.narrator != nil {
 		t.narrator.HostVersionUnsupported(participant)
@@ -365,6 +373,11 @@ func maxEjectable(perf config.Perf, knownForModel int) int {
 
 func (t *Tracker) Capability(participant, model string) (contextLimit, versionRefusals, toolRefusals, contextRefusals uint64) {
 	return t.capability.capability(participant, model)
+}
+
+// MediaRefusals returns how many times the host refused images, videos or audio on this model.
+func (t *Tracker) MediaRefusals(participant, model string) uint64 {
+	return t.capability.refusedMedia(participant, model)
 }
 
 func (t *Tracker) OutputOverruns(participant, model string) uint64 {

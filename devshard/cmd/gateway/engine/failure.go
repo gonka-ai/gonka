@@ -58,7 +58,7 @@ func (o RaceOutcome) winnerHolds(holds func(AttemptOutcome) bool) bool {
 	return false
 }
 
-// hostError prefers the crowned attempt's refusal, then a trusted refusal or rejection that rules out a retry; a shorter host's context refusal answers only when every host refused. See race.md, "Escalation".
+// hostError prefers the crowned attempt's refusal, then a trusted refusal or rejection that rules out a retry; a shorter host's context refusal or a refusal of media answers only when every host refused. See race.md, "Escalation".
 func (o RaceOutcome) hostError() *HostApplicationError {
 	var found *AttemptOutcome
 	foundRetryRuledOut := false
@@ -71,7 +71,7 @@ func (o RaceOutcome) hostError() *HostApplicationError {
 			found = attempt
 			break
 		}
-		if o.refusedByAShorterHost(*attempt) {
+		if o.refusedByAShorterHost(*attempt) || (refusesMedia(*attempt) && !o.everyAttempt(refusesMedia)) {
 			continue
 		}
 		retryRuledOut := answersForEveryHost(*attempt)
@@ -94,7 +94,7 @@ func (o RaceOutcome) hostError() *HostApplicationError {
 }
 
 func (o RaceOutcome) refusedByAShorterHost(attempt AttemptOutcome) bool {
-	return CapabilityOf(attempt).servableElsewhere(o.ModelContextLength, o.InputTokensFromBytes+o.OutputTokens)
+	return CapabilityOf(attempt).servableElsewhere(o.ModelContextLength, estimateAgainstRefusal(!o.Media.IsEmpty(), o.InputTokensFromBytes, o.OutputTokens))
 }
 
 // longestShorterHostRefusal names the most any host offered, and only once every host refused: a host that failed otherwise may have run the whole length.

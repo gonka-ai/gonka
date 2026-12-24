@@ -20,6 +20,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/cmd/gateway/modalities"
 )
 
 const (
@@ -41,6 +42,8 @@ type capturedRequest struct {
 	Stream     bool            `json:"stream,omitempty"`
 	Body       json.RawMessage `json:"body,omitempty"`
 	BodyBase64 string          `json:"body_base64,omitempty"`
+
+	BodyOmitted captureOmission `json:"body_omitted,omitempty"`
 }
 
 type requestCapture struct {
@@ -125,9 +128,12 @@ func (c *requestCapture) record(kind string, r *http.Request, requestID, model s
 		Escrow:     r.PathValue("id"),
 		Stream:     stream,
 	}
-	if stdjson.Valid(body) {
+	switch {
+	case modalities.MentionsMedia(body):
+		record.BodyOmitted = captureOmittedMedia
+	case stdjson.Valid(body):
 		record.Body = json.RawMessage(body)
-	} else {
+	default:
 		record.BodyBase64 = base64.StdEncoding.EncodeToString(body)
 	}
 	if err := c.write(record); err != nil {

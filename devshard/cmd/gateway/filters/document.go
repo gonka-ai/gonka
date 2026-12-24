@@ -37,6 +37,7 @@ type Document struct {
 	raw      map[string]any
 	patterns *patternBudget
 	shape    Shape
+	cut      *mediaCut
 }
 
 func (d *Document) countMessagesAndTools() {

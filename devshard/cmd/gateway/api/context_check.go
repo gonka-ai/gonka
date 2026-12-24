@@ -6,6 +6,7 @@ import (
 
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/tokenizer"
 )
 
@@ -72,29 +73,34 @@ type promptCount struct {
 }
 
 type requestPrompt struct {
-	bodyBytes int
-	text      PromptText
-	count     promptCount
-	counted   bool
+	estimatedText  uint64
+	estimatedMedia uint64
+	text           PromptText
+	count          promptCount
+	counted        bool
 }
 
 func (s *Server) checkContext(ctx context.Context, configuration *config.Config, normalized filters.Result) (requestPrompt, error) {
-	prompt := requestPrompt{bodyBytes: len(normalized.Body)}
+	prompt := requestPrompt{estimatedText: normalized.EstimatedTextTokens(), estimatedMedia: normalized.EstimatedMediaTokens()}
+	contextLength := configuration.For(normalized.Model).Limits.ContextLength(s.snapshots.Snapshot().Models[normalized.Model].MaxModelLen)
+	if err := checkImages(contextLength, normalized); err != nil {
+		return prompt, err
+	}
 	if s.promptTokens == nil {
 		return prompt, nil
 	}
-	contextLength := configuration.For(normalized.Model).Limits.ContextLength(s.snapshots.Snapshot().Models[normalized.Model].MaxModelLen)
 	if contextLength == config.NoContextLength && !s.statsTokenizerEnabled {
 		return prompt, nil
 	}
-	text, known := s.promptTokens.Prompt(normalized.Model, normalized.Body)
+	text, known := s.promptTokens.Prompt(normalized.Model, normalized.TextBody())
 	if !known {
 		return prompt, nil
 	}
 	if s.statsTokenizerEnabled {
 		prompt.text = text
 	}
-	if contextLength == config.NoContextLength || text.MaximumTokens()+chatTemplateMinimumTokens+normalized.MaxTokens <= contextLength {
+	imageTokens := normalized.Media.ImageAreaTokens
+	if contextLength == config.NoContextLength || text.MaximumTokens()+imageTokens+chatTemplateMinimumTokens+normalized.MaxTokens <= contextLength {
 		return prompt, nil
 	}
 	count, err := s.countHoldingSlot(ctx, prompt, text.Count)
@@ -105,25 +111,42 @@ func (s *Server) checkContext(ctx context.Context, configuration *config.Config,
 	if !prompt.count.source.Tokenized() {
 		return prompt, nil
 	}
-	promptTokens := prompt.count.minimum + chatTemplateMinimumTokens
+	promptTokens := prompt.count.minimum + imageTokens + chatTemplateMinimumTokens
 	if promptTokens+normalized.MaxTokens <= contextLength {
 		return prompt, nil
 	}
 	return prompt, &ContextLengthError{ContextLength: contextLength, PromptTokens: promptTokens, MaxTokens: normalized.MaxTokens}
 }
 
+func checkImages(contextLength uint64, normalized filters.Result) error {
+	if contextLength == config.NoContextLength || normalized.Media.Images == 0 {
+		return nil
+	}
+	if err := normalized.Media.FitsWindow(contextLength); err != nil {
+		return filters.Reject("%v", err)
+	}
+	if imageTokens := normalized.Media.ImageAreaTokens; imageTokens+normalized.MaxTokens > contextLength {
+		return &ContextLengthError{ContextLength: contextLength, PromptTokens: imageTokens, MaxTokens: normalized.MaxTokens}
+	}
+	return nil
+}
+
 func (s *Server) countPrompt(model string, prompt requestPrompt) promptCount {
+	return prompt.withMedia(s.countText(model, prompt))
+}
+
+func (s *Server) countText(model string, prompt requestPrompt) promptCount {
 	if prompt.counted {
 		return prompt.count
 	}
 	if prompt.text == nil {
-		return byteEstimate(prompt.bodyBytes)
+		return prompt.byteEstimate()
 	}
 	if !s.promptCounts.tryAcquire() {
 		if s.statsTokenizerFallbacks != nil {
 			s.statsTokenizerFallbacks.GateFull(model)
 		}
-		return byteEstimate(prompt.bodyBytes)
+		return prompt.byteEstimate()
 	}
 	defer s.promptCounts.release()
 	return prompt.countWith(prompt.text.CountWithPieceCap)
@@ -139,15 +162,22 @@ func (s *Server) countHoldingSlot(ctx context.Context, prompt requestPrompt, cou
 
 func (prompt requestPrompt) countSoFar() promptCount {
 	if prompt.counted {
-		return prompt.count
+		return prompt.withMedia(prompt.count)
 	}
-	return byteEstimate(prompt.bodyBytes)
+	return prompt.withMedia(prompt.byteEstimate())
+}
+
+func (prompt requestPrompt) withMedia(text promptCount) promptCount {
+	if prompt.estimatedMedia == modalities.NoTokens {
+		return text
+	}
+	return promptCount{tokens: text.tokens + prompt.estimatedMedia, source: filters.InputTokensMediaEstimate}
 }
 
 func (prompt requestPrompt) countWith(count func() (TokenizedPrompt, bool)) promptCount {
 	counted, known := count()
 	if !known {
-		return byteEstimate(prompt.bodyBytes)
+		return prompt.byteEstimate()
 	}
 	source := filters.InputTokensTokenizerExact
 	if counted.Sampled {
@@ -156,8 +186,8 @@ func (prompt requestPrompt) countWith(count func() (TokenizedPrompt, bool)) prom
 	return promptCount{tokens: counted.Tokens, minimum: counted.MinimumTokens, source: source}
 }
 
-func byteEstimate(bodyBytes int) promptCount {
-	return promptCount{tokens: filters.EstimatedPromptTokens(bodyBytes), source: filters.InputTokensBytesEstimate}
+func (prompt requestPrompt) byteEstimate() promptCount {
+	return promptCount{tokens: prompt.estimatedText, source: filters.InputTokensBytesEstimate}
 }
 
 type promptCountGate chan struct{}

@@ -112,7 +112,7 @@ func TestAFailedProbeVoteReachesTheLedgerWithoutARaceLine(t *testing.T) {
 //  1. Install a `logcapture` recorder and build a journal whose ledger refuses every probe with a known error.
 //  2. Record a probe via `ProbeRecorded`.
 //  3. Flush the journal.
-//  4. Assert the logged "escrow warmup could not settle its nonce" line carries the escrow, nonce, and the ledger's refusal error.
+//  4. Assert the logged "a nonce outside a race was not recorded in the ledger" line carries the escrow, nonce, and the ledger's refusal error.
 func TestAProbeTheLedgerRefusedIsLogged(t *testing.T) {
 	logged := logcapture.Install(t)
 	refusal := fmt.Errorf("%w: %s", accounting.ErrUnknownEscrow, "escrow-9")
@@ -121,7 +121,7 @@ func TestAProbeTheLedgerRefusedIsLogged(t *testing.T) {
 	events.ProbeRecorded("escrow-9", accounting.Attempt{Nonce: 7, Sent: true, Acknowledged: true, Terminal: accounting.TerminalWarmupProbe})
 	events.Flush()
 
-	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "escrow warmup could not settle its nonce", Fields: []any{
+	logged.RequireLine(t, logcapture.Entry{Level: "warn", Msg: "a nonce outside a race was not recorded in the ledger", Fields: []any{
 		"escrow", "escrow-9", "nonce", uint64(7), "error", fmt.Errorf("%w: %s", accounting.ErrUnknownEscrow, "escrow-9"),
 	}})
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -34,7 +35,10 @@ type modelLimitsView struct {
 	Source           limitsSource `json:"source"`
 }
 
-var errEmptyModelSetting = errors.New("name a preset, filters, or both")
+var (
+	errEmptyModelSetting         = errors.New("name a preset, filters, or both")
+	errNothingLeftInModelSetting = errors.New("the patch leaves the model no setting; DELETE returns it to its built-in filters")
+)
 
 func (s *Server) handleAdminFilters(w http.ResponseWriter, r *http.Request) {
 	if !allowMethods(w, r, http.MethodGet) {
@@ -42,6 +46,15 @@ func (s *Server) handleAdminFilters(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot := s.snapshots.Snapshot()
 	records, profiles := s.modelFilters.Snapshot()
+	models := configurableModels(records, snapshot)
+	entries := make([]filterEntry, 0, len(models))
+	for _, model := range models {
+		entries = append(entries, s.filterEntryFor(model, records, profiles, snapshot))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": entries})
+}
+
+func configurableModels(records map[string]ModelFilterRecord, snapshot chain.PhaseSnapshot) []string {
 	models := map[string]bool{}
 	for _, model := range filters.BuiltInModels() {
 		models[model] = true
@@ -52,11 +65,7 @@ func (s *Server) handleAdminFilters(w http.ResponseWriter, r *http.Request) {
 	for model := range snapshot.Models {
 		models[model] = true
 	}
-	entries := make([]filterEntry, 0, len(models))
-	for _, model := range slices.Sorted(maps.Keys(models)) {
-		entries = append(entries, s.filterEntryFor(model, records, profiles, snapshot))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": entries})
+	return slices.Sorted(maps.Keys(models))
 }
 
 func (s *Server) handleAdminFilterPresets(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +76,7 @@ func (s *Server) handleAdminFilterPresets(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleAdminModelFilter(w http.ResponseWriter, r *http.Request) {
-	if !allowMethods(w, r, http.MethodGet, http.MethodPut, http.MethodDelete) {
+	if !allowMethods(w, r, http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete) {
 		return
 	}
 	model := strings.TrimSpace(r.PathValue("model"))
@@ -78,13 +87,59 @@ func (s *Server) handleAdminModelFilter(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodPut:
 		s.putModelFilter(w, r, model)
+	case http.MethodPatch:
+		s.patchModelFilter(w, r, model)
 	case http.MethodDelete:
-		if writeControlFailure(w, s.modelFilters.Delete(r.Context(), model)) {
-			return
-		}
-		auditAdmin("model filters removed", logkey.Model, model)
-		s.writeFilterEntry(w, model)
+		s.deleteModelFilter(w, r, model)
 	default:
+		s.writeFilterEntry(w, model)
+	}
+}
+
+func (s *Server) deleteModelFilter(w http.ResponseWriter, r *http.Request, model string) {
+	s.filterWrites.Lock()
+	defer s.filterWrites.Unlock()
+	if writeControlFailure(w, s.modelFilters.Delete(r.Context(), model)) {
+		return
+	}
+	auditAdmin("model filters removed", logkey.Model, model)
+	s.writeFilterEntry(w, model)
+}
+
+func (s *Server) patchModelFilter(w http.ResponseWriter, r *http.Request, model string) {
+	var patch json.RawMessage
+	if err := decodeAdminBodyStrictly(w, r, &patch); err != nil {
+		s.writeErrorFor(w, badRequestUnlessOversized(err))
+		return
+	}
+	if len(patch) == 0 {
+		writeError(w, http.StatusBadRequest, errEmptyModelSetting.Error())
+		return
+	}
+	allowOffChain, err := allowOffChainFrom(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.filterWrites.Lock()
+	defer s.filterWrites.Unlock()
+	records, _ := s.modelFilters.Snapshot()
+	record := records[model]
+	if record.Unreadable() {
+		writeCodedError(w, http.StatusConflict, errorCodeUnreadableModelFilter,
+			fmt.Sprintf("the stored filters of %q are unreadable (%s); replace them with PUT or remove them with DELETE", model, record.Problem))
+		return
+	}
+	setting, err := record.Setting.Merged(patch)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if setting.IsEmpty() {
+		writeError(w, http.StatusBadRequest, errNothingLeftInModelSetting.Error())
+		return
+	}
+	if s.storeModelFilter(w, r, model, setting, allowOffChain) {
 		s.writeFilterEntry(w, model)
 	}
 }
@@ -104,21 +159,29 @@ func (s *Server) putModelFilter(w http.ResponseWriter, r *http.Request, model st
 		writeError(w, http.StatusBadRequest, errEmptyModelSetting.Error())
 		return
 	}
+	s.filterWrites.Lock()
+	defer s.filterWrites.Unlock()
+	if s.storeModelFilter(w, r, model, setting, allowOffChain) {
+		s.writeFilterEntry(w, model)
+	}
+}
+
+func (s *Server) storeModelFilter(w http.ResponseWriter, r *http.Request, model string, setting filters.ModelSetting, allowOffChain bool) (stored bool) {
 	profile, err := filters.ComposeProfile(model, setting)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		return
+		return false
 	}
 	needsChain := profile.RequiresRegisteredModel()
 	if (!allowOffChain || needsChain) && !s.requireOnChain(w, model, needsChain) {
-		return
+		return false
 	}
 	if writeControlFailure(w, s.modelFilters.Put(r.Context(), model, setting)) {
-		return
+		return false
 	}
 	auditAdmin("model filters set", logkey.Model, model, logkey.Preset, setting.PresetFor(model), logkey.AllowOffChain, allowOffChain,
 		logkey.EngineCrashRisk, profile.AddsThinkingBudgetTo(model))
-	s.writeFilterEntry(w, model)
+	return true
 }
 
 func (s *Server) requireOnChain(w http.ResponseWriter, model string, knobsNeedChain bool) bool {

@@ -12,6 +12,7 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/perf"
 )
 
@@ -82,13 +83,15 @@ type Deps struct {
 	Timeouts  func(escrowID string, params any) (TimeoutPoster, bool)
 	OwedVotes owedVoteBook
 
+	MediaVotes *MediaVotes
+
 	Now   func() time.Time
 	Timer func() raceTimer
 
 	E2E E2EOverrides
 }
 
-// Request is one client request as a race sees it; OnEscrow fires at the last moment a header can still be set, OnOutcome receives the race's final outcome once, and Run calls OnFinished exactly once, after the race's last report.
+// Request is one client request as a race sees it; OnEscrow fires at the last moment a header can still be set, OnOutcome receives the race's final outcome once, Run calls OnFinished exactly once, after the race's last report, and HoldPrompt, when set, counts one more holder of the prompt in Params until its release runs.
 type Request struct {
 	RequestID               string
 	Model                   string
@@ -100,12 +103,14 @@ type Request struct {
 	OutputTokens            uint64
 	ClientStream            bool
 	EmptyAnswerCountsTokens bool
+	Media                   modalities.Usage
 
 	Params any
 
 	OnEscrow   func(escrowID string)
 	OnOutcome  func(outcome RaceOutcome)
 	OnFinished func()
+	HoldPrompt func() (release func())
 }
 
 // Engine admits races and is the barrier that outlives them. See race.md, "Stop".
@@ -117,6 +122,7 @@ type Engine struct {
 	crown          *crownStrikes
 	lookups        *lookupRefusals
 	settles        *settleQueue
+	mediaSettles   *settleQueue
 	heldWinners    *heldWinners
 	stopping       context.Context
 	cancelStopping context.CancelFunc
@@ -146,6 +152,9 @@ func NewEngine(deps Deps) (*Engine, error) {
 	if clock == nil {
 		clock = time.Now
 	}
+	if deps.MediaVotes == nil {
+		deps.MediaVotes = NewMediaVotes()
+	}
 	stopping, cancelStopping := context.WithCancel(context.Background())
 	return &Engine{
 		deps:           deps,
@@ -155,6 +164,7 @@ func NewEngine(deps Deps) (*Engine, error) {
 		crown:          newCrownStrikes(deps.Journal),
 		lookups:        newLookupRefusals(),
 		settles:        newSettleQueue(clock),
+		mediaSettles:   newSettleQueue(clock),
 		heldWinners:    newHeldWinners(),
 		stopping:       stopping,
 		cancelStopping: cancelStopping,
@@ -169,6 +179,8 @@ func (e *Engine) Run(ctx context.Context, request Request, client io.Writer) (Ra
 		request.OnFinished()
 		return RaceOutcome{}, ErrStopped
 	}
+	registration.holdPrompt = request.HoldPrompt
+	registration.mediaBytes = request.mediaBytes()
 	// A panicking race still owes the barrier its release. See race.md, "Stop".
 	defer func() {
 		if panicked := recover(); panicked != nil {
@@ -193,7 +205,7 @@ func finishOnce(finished func()) func() {
 }
 
 // OwedTimeoutVotes reports the votes taken and not yet posted. See race.md, "The timeout-vote queue".
-func (e *Engine) OwedTimeoutVotes() int64 { return e.settles.Owed() }
+func (e *Engine) OwedTimeoutVotes() int64 { return e.settles.Owed() + e.mediaSettles.Owed() }
 
 // ResetLookupRefusals forgets every host's run of escrow-lookup refusals, as a restart does.
 func (e *Engine) ResetLookupRefusals() { e.lookups.reset() }
@@ -224,8 +236,10 @@ func (e *Engine) admit() *raceRegistration {
 
 // raceRegistration is one race's place in the Stop barrier; releasing is idempotent. See README, "The Stop barrier and the escrow hold".
 type raceRegistration struct {
-	engine   *Engine
-	released atomic.Bool
+	engine     *Engine
+	holdPrompt func() (release func())
+	mediaBytes int
+	released   atomic.Bool
 
 	mu         sync.Mutex
 	escrowHold func()
@@ -348,10 +362,14 @@ func (e *Engine) classify(model string, emptyAnswerCountsTokens bool) func(strin
 	}
 }
 
-// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary. See capacity.md, "The participant limiter: IOCW".
-func latencyPressure(tracker hostPerf, participant, model string) limits.Pressure {
-	observed := tracker.Pressure(participant, model)
-	return limits.Pressure{Input: observed.FirstContent, Output: observed.Decode}
+// latencyPressure reads how far a host sits above its own best, in the windows' vocabulary; the first-content baseline is text's, so an answer over media is not read against it. See capacity.md, "The participant limiter: IOCW".
+func latencyPressure(tracker hostPerf, participant string, outcome RaceOutcome) limits.Pressure {
+	observed := tracker.Pressure(participant, outcome.Model)
+	pressure := limits.Pressure{Output: observed.Decode}
+	if outcome.Media.IsEmpty() {
+		pressure.Input = observed.FirstContent
+	}
+	return pressure
 }
 
 // record translates one outcome into every consumer's vocabulary, applying the exemption ladder once. See rules.md, "2. Exactly one outcome and exactly one winner per race, on every path".
@@ -370,7 +388,7 @@ func (e *Engine) record(outcome RaceOutcome, params any, registration *raceRegis
 				Model:       outcome.Model,
 				Verdict:     verdict,
 				Carried:     limits.TokenCost{Input: int64(outcome.InputTokens), Output: int64(outcome.OutputTokens)},
-				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome.Model),
+				Pressure:    latencyPressure(e.deps.Perf, attempt.Participant, outcome),
 				LaunchedAt:  attempt.LaunchedAt,
 			})
 		}
@@ -395,13 +413,13 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 		registration.release()
 		return
 	}
-	poster := e.poster(outcome.EscrowID, params)
-	groups := voteGroups(outcome.TimeoutPlan(), poster)
+	voter := raceVoter{poster: e.poster(outcome.EscrowID, params), mediaBytes: registration.mediaBytes, holdPrompt: registration.holdPrompt}
+	groups := voteGroups(outcome.TimeoutPlan(), voter.poster)
 	markPosted := afterAll(len(groups), outcome.releaseHeldFinishes)
 	markSettled := afterAll(len(groups), registration.release)
 	for _, group := range groups {
-		e.oweRefusals(outcome, params, poster, group.steps)
-		e.queueVotes(outcome, poster, group.steps, func() {
+		e.oweRefusals(outcome, params, voter.poster, group.steps)
+		e.queueVotes(outcome, voter, group.steps, func() {
 			e.decideHeldWinners(outcome.EscrowID, group.steps, registration)
 			markPosted()
 		}, markSettled, firstVoteRound)
@@ -418,34 +436,41 @@ func (e *Engine) poster(escrowID string, params any) TimeoutPoster {
 	return nil
 }
 
-func (e *Engine) queueVotes(outcome RaceOutcome, poster TimeoutPoster, steps []TimeoutStep, afterPost, markSettled func(), round int) {
+func (e *Engine) queueVotes(outcome RaceOutcome, voter raceVoter, steps []TimeoutStep, afterPost, markSettled func(), round int) {
+	group, recheck := voter.forGroup(steps), e.settles.now().Add(PromptRecheckDelay)
 	task := settleTask{
-		deadline: func() time.Time { return earliestDue(steps, poster) },
+		deadline: func() time.Time { return group.wakesAt(recheck) },
 		post: func() {
-			pass := settleSteps(settleContext(outcome.RequestID), poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
+			defer group.releasePrompt()
+			if group.waitsWithPrompt(e.settles.now()) || group.postsMedia() && group.waitsWithPrompt(recheck) {
+				e.queueVotes(outcome, group.raceVoter, steps, afterPost, markSettled, round)
+				return
+			}
+			defer e.holdMediaRoom(group)()
+			pass := settleSteps(settleContext(outcome.RequestID), group.poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			e.payRefusals(outcome.EscrowID, steps, pass.pending())
-			e.followVotes(outcome, poster, pass, afterPost, markSettled, round)
+			e.followVotes(outcome, group.raceVoter, pass, afterPost, markSettled, round)
 		},
 	}
-	e.settles.Add(task, int(e.deps.Config.Load().Engine.MaxConcurrentTimeoutVotes))
+	e.addVote(task, group.postsMedia() && !group.waitsWithPrompt(recheck))
 }
 
-func (e *Engine) followVotes(outcome RaceOutcome, poster TimeoutPoster, pass votePass, afterPost, markSettled func(), round int) {
-	groups := voteGroups(pass.deferred, poster)
+func (e *Engine) followVotes(outcome RaceOutcome, voter raceVoter, pass votePass, afterPost, markSettled func(), round int) {
+	groups := voteGroups(pass.deferred, voter.poster)
 	if len(groups) == 0 {
 		afterPost()
-		e.retryRefusedVotes(outcome, poster, pass.retries, markSettled, round)
+		e.retryRefusedVotes(outcome, voter, pass.retries, markSettled, round)
 		return
 	}
 	deferredPosted := afterAll(len(groups), afterPost)
 	settled := afterAll(len(groups)+1, markSettled)
 	for _, group := range groups {
-		e.queueVotes(outcome, poster, group.steps, deferredPosted, settled, round)
+		e.queueVotes(outcome, voter, group.steps, deferredPosted, settled, round)
 	}
-	e.retryRefusedVotes(outcome, poster, pass.retries, settled, round)
+	e.retryRefusedVotes(outcome, voter, pass.retries, settled, round)
 }
 
-func (e *Engine) retryRefusedVotes(outcome RaceOutcome, poster TimeoutPoster, steps []TimeoutStep, markSettled func(), round int) {
+func (e *Engine) retryRefusedVotes(outcome RaceOutcome, voter raceVoter, steps []TimeoutStep, markSettled func(), round int) {
 	if len(steps) == 0 || round >= refusedVoteRetries || e.stopping.Err() != nil {
 		if e.stopping.Err() == nil {
 			e.payRefusals(outcome.EscrowID, steps, nil)
@@ -453,17 +478,19 @@ func (e *Engine) retryRefusedVotes(outcome RaceOutcome, poster TimeoutPoster, st
 		markSettled()
 		return
 	}
-	retryAt := e.settles.now().Add(refusedVoteFirstRetryDelay << round)
+	group, retryAt := voter.forGroup(steps), e.settles.now().Add(refusedVoteFirstRetryDelay<<round)
 	task := settleTask{
 		deadline: func() time.Time { return retryAt },
 		wake:     e.stopping,
 		post: func() {
-			pass := postTimeouts(settleContext(outcome.RequestID), poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
+			defer group.releasePrompt()
+			defer e.holdMediaRoom(group)()
+			pass := postTimeouts(settleContext(outcome.RequestID), group.poster, steps, outcome.Lifecycle.EscrowMissing, e.reportTimeout)
 			e.payRefusals(outcome.EscrowID, steps, pass.pending())
-			e.followVotes(outcome, poster, pass, func() {}, markSettled, round+1)
+			e.followVotes(outcome, group.raceVoter, pass, func() {}, markSettled, round+1)
 		},
 	}
-	e.settles.Add(task, int(e.deps.Config.Load().Engine.MaxConcurrentTimeoutVotes))
+	e.addVote(task, group.postsMedia())
 }
 
 func (e *Engine) reportTimeout(event TimeoutEvent) {

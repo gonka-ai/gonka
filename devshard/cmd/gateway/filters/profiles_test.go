@@ -51,12 +51,12 @@ func TestBuiltInProfileForUnknownModelReturnsNil(t *testing.T) {
 
 // Test flow:
 //  1. List the built-in models and look each one's preset up.
-//  2. Assert the three bound models are listed in order with their presets, and an unbound model has none.
+//  2. Assert the four bound models are listed in order with their presets, and an unbound model has none.
 func TestBuiltInBindingsByPreset(t *testing.T) {
-	want := map[string]PresetName{glm53FlashModelID: presetGLMFlashForTest, kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest}
+	want := map[string]PresetName{glm53FlashModelID: presetGLMFlashForTest, kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest, minimaxH3ModelID: presetMinimaxH3ForTest}
 	models := BuiltInModels()
-	if len(models) != len(want) || models[0] != minimaxModelID || models[1] != kimiModelID || models[2] != glm53FlashModelID {
-		t.Fatalf("BuiltInModels() = %v, want the three bound models in byte order", models)
+	if len(models) != len(want) || models[0] != minimaxH3ModelID || models[1] != minimaxModelID || models[2] != kimiModelID || models[3] != glm53FlashModelID {
+		t.Fatalf("BuiltInModels() = %v, want the four bound models in byte order", models)
 	}
 	for model, preset := range want {
 		if got, bound := BuiltInPresetFor(model); !bound || got != preset {

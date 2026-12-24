@@ -1,0 +1,12 @@
+{
+  "models": ["MiniMaxAI/MiniMax-H3"],
+  "filters": {
+    "video_generation_min_seconds": 4,
+    "video_generation_max_seconds": 15,
+    "video_generation_min_fps": 24,
+    "video_generation_max_fps": 24,
+    "video_generation_min_width": 32,
+    "video_generation_min_height": 32,
+    "video_generation_aspect_ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+  }
+}

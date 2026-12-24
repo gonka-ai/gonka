@@ -142,6 +142,7 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Limits.ReservedBufferedRequestBytes, tunables.ReservedBufferedRequestBytes)
 	overrideIfSet(&configuration.Limits.MaxConcurrentNormalizations, tunables.MaxConcurrentNormalizations)
 	overrideIfSet(&configuration.Limits.MaxQueuedRequestBytes, tunables.MaxQueuedRequestBytes)
+	overrideIfSet(&configuration.Limits.MaxMediaRequestBytes, tunables.MaxMediaRequestBytes)
 	overrideIfSet(&configuration.Limits.MinClientReadBytesPerSecond, tunables.MinClientReadBytesPerSecond)
 	overrideIfSet(&configuration.Scheduler.WarmNewEscrows, tunables.WarmNewEscrows)
 	overrideIfSet(&configuration.Chain.SnapshotMaxAgeSeconds, tunables.ChainSnapshotMaxAgeSeconds)

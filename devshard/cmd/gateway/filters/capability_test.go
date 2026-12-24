@@ -89,6 +89,18 @@ func TestCapabilityLimitsReadsEveryVLLMWording(t *testing.T) {
 			contextRequested: 8193,
 		},
 		{
+			name:             "v0.25.1 v1/engine/input_processor.py media prompt over the length",
+			message:          "The decoder prompt (length 9000) is longer than the maximum model length of 8192. Make sure that `max_model_len` is no smaller than the number of text tokens plus multimodal tokens. For image inputs, the number of image tokens depends on the number of images, and possibly their aspect ratios as well.",
+			contextLimit:     8192,
+			contextRequested: 9000,
+		},
+		{
+			name:             "v0.25.1 v1/engine/input_processor.py media prompt that leaves no room to answer",
+			message:          "The decoder prompt (length 8192) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 8192. Make sure that `max_model_len` is no smaller than the number of text tokens (prompt + requested output tokens).",
+			contextLimit:     8192,
+			contextRequested: 8193,
+		},
+		{
 			name:             "main renderers/params.py:499 exact total",
 			message:          "This model's maximum context length is 131072 tokens. However, you requested 4096 output tokens and your prompt contains 200000 input tokens, for a total of 204096 tokens. Please reduce the length of the input prompt or the number of requested output tokens.",
 			contextLimit:     131072,
@@ -119,7 +131,7 @@ func TestCapabilityLimitsIgnoresAPhraseWithoutDigits(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build an error body for each case's capability-refusal message via `errorBody`, varying the phrasing between a shortening-lowercase message, a message whose digits end it, and the tool-choice-unsupported message.
+//  1. Build an error body for each case's capability-refusal message via `errorBody`, varying the phrasing between a shortening-lowercase message, a message whose digits end it, the tool-choice-unsupported message, and a refusal of images and of videos.
 //  2. Assert CacheRefusal reports the 400 response as not cacheable.
 //  3. Assert HasNonCacheableError reports the body as a non-cacheable error.
 func TestContextRefusalStaysOutOfTheCacheHoweverItIsSpelled(t *testing.T) {
@@ -131,6 +143,9 @@ func TestContextRefusalStaysOutOfTheCacheHoweverItIsSpelled(t *testing.T) {
 		{name: "shortening_lowercase", message: kelvinSign + " Maximum context length is 8192 tokens"},
 		{name: "digits_end_the_message", message: "This model's maximum context length is 8192"},
 		{name: "tool_choice", message: ToolChoiceUnsupportedMessage},
+		{name: "no_images", message: "At most 0 image(s) may be provided in one prompt."},
+		{name: "no_videos", message: "At most 0 video(s) may be provided in one prompt."},
+		{name: "no_audio", message: "At most 0 audio(s) may be provided in one prompt."},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

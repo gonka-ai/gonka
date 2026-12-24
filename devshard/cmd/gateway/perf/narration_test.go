@@ -17,6 +17,7 @@ type recordingHostNarrator struct {
 	returned            []recordedReturn
 	contextLimits       [][2]uint64
 	toolsUnsupported    []string
+	mediaUnsupported    []string
 	versionsUnsupported []string
 }
 
@@ -34,6 +35,10 @@ func (n *recordingHostNarrator) HostContextLimit(_, _ string, contextLimit, prev
 
 func (n *recordingHostNarrator) HostToolsUnsupported(participant, model string) {
 	n.toolsUnsupported = append(n.toolsUnsupported, participant+"/"+model)
+}
+
+func (n *recordingHostNarrator) HostMediaUnsupported(participant, model string) {
+	n.mediaUnsupported = append(n.mediaUnsupported, participant+"/"+model)
 }
 
 func (n *recordingHostNarrator) HostVersionUnsupported(participant string) {
@@ -141,8 +146,8 @@ func TestASampleThatChangesNothingIsNotNarrated(t *testing.T) {
 // Test flow:
 //  1. Build a tracker with a recording narrator attached.
 //  2. Record context limits 8192, then 16384, then 4096 for participant-a/model-a.
-//  3. Record two tool-unsupported refusals and two version-unsupported refusals for participant-a.
-//  4. Assert only the tightening context-limit transitions were narrated ({8192,0} and {4096,8192}), along with a single tools-unsupported entry and a single version-unsupported entry.
+//  3. Record two tool-unsupported, two media-unsupported and two version-unsupported refusals for participant-a.
+//  4. Assert only the tightening context-limit transitions were narrated ({8192,0} and {4096,8192}), along with a single tools-unsupported, a single media-unsupported and a single version-unsupported entry.
 func TestACapabilityRefusalIsNarratedOnceAndOnlyWhenItTightens(t *testing.T) {
 	tracker := newTestTracker(testPerf(), fixedNow(testEpoch))
 	narrator := &recordingHostNarrator{}
@@ -153,11 +158,14 @@ func TestACapabilityRefusalIsNarratedOnceAndOnlyWhenItTightens(t *testing.T) {
 	tracker.RecordContextLimit("participant-a", "model-a", 4096)
 	tracker.RecordToolUnsupported("participant-a", "model-a")
 	tracker.RecordToolUnsupported("participant-a", "model-a")
+	tracker.RecordMediaUnsupported("participant-a", "model-a")
+	tracker.RecordMediaUnsupported("participant-a", "model-a")
 	tracker.RecordVersionUnsupported("participant-a")
 	tracker.RecordVersionUnsupported("participant-a")
 
 	require.Equal(t, [][2]uint64{{8192, 0}, {4096, 8192}}, narrator.contextLimits)
 	require.Equal(t, []string{"participant-a/model-a"}, narrator.toolsUnsupported)
+	require.Equal(t, []string{"participant-a/model-a"}, narrator.mediaUnsupported)
 	require.Equal(t, []string{"participant-a"}, narrator.versionsUnsupported)
 }
 

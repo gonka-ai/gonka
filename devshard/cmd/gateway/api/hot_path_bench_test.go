@@ -89,6 +89,7 @@ func benchServer(b *testing.B, chunks []string) *Server {
 		Operations:   &fakeOperations{},
 		Suspicious:   &fakeSuspicious{},
 		ModelFilters: newFakeModelFilters(),
+		Videos:       &fakeVideos{},
 		Telemetry:    &fakeTelemetry{},
 		Rejections:   &spyRejections{},
 		Journal:      events,

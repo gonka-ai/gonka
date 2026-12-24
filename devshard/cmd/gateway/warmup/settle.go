@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/modalities"
 	"devshard/user"
 )
 
@@ -12,11 +13,14 @@ type Timeouts interface {
 	RecordTimeout(event engine.TimeoutEvent)
 }
 
-// Voter settles a nonce the gateway committed outside the scheduler's serving path, which nothing else ever would.
+// Voter settles a nonce the gateway committed outside the scheduler's serving path, which nothing else ever would. With OnlyDue it leaves a nonce whose deadline is still ahead as deferred instead of waiting for it.
 type Voter struct {
 	Posters  Posters
 	Timeouts Timeouts
 	Pace     *VotePacer
+	OnlyDue  bool
+
+	MediaVotes *engine.MediaVotes
 }
 
 // Settle resolves a nonce no reply finished and reports the vote it posted; voted is false when no poster could be resolved, which it records as skipped.
@@ -57,17 +61,54 @@ func (v Voter) Settle(ctx context.Context, escrowID, model string, params user.I
 	if v.Pace != nil {
 		step.Pace = v.Pace.Wait
 	}
-	vote, err := poster.SettleTimeout(ctx, step)
-	for vote.Deferred {
-		if err = SleepFor(ctx, time.Until(poster.VoteDeadline(nonce, step.StartedAt))); err != nil {
+	mediaBytes := v.mediaBytes(params)
+	vote, err := v.settleStep(ctx, poster, step, mediaBytes)
+	for vote.Deferred && !v.OnlyDue {
+		var carriesPrompt bool
+		poster, carriesPrompt = engine.ShedPrompt(poster, nonce)
+		wait := time.Until(poster.VoteDeadline(nonce, step.StartedAt))
+		if carriesPrompt {
+			wait = min(wait, engine.PromptRecheckDelay)
+		}
+		if err = SleepFor(ctx, wait); err != nil {
 			vote = engine.TimeoutVote{}
 			break
 		}
-		vote, err = poster.SettleTimeout(ctx, step)
+		vote, err = v.settleStep(ctx, poster, step, mediaBytes)
 	}
 	posted.Action, posted.Reason = engine.TimeoutOutcome(vote, err, false)
+	if vote.Deferred {
+		posted.Action = engine.TimeoutActionDeferred
+	}
 	v.recordTimeout(posted)
 	return posted, true
+}
+
+func (v Voter) mediaBytes(params user.InferenceParams) int {
+	if v.MediaVotes == nil || !modalities.CarriesFile(params.Prompt) {
+		return engine.NoMediaBytes
+	}
+	return len(params.Prompt)
+}
+
+func (v Voter) settleStep(ctx context.Context, poster engine.TimeoutPoster, step engine.TimeoutStep, mediaBytes int) (engine.TimeoutVote, error) {
+	if mediaBytes == engine.NoMediaBytes {
+		return poster.SettleTimeout(ctx, step)
+	}
+	release, pace := func() {}, step.Pace
+	defer func() { release() }()
+	step.Pace = func(ctx context.Context) (err error) {
+		if pace != nil {
+			if err := pace(ctx); err != nil {
+				return err
+			}
+		}
+		if _, carriesPrompt := engine.ShedPrompt(poster, step.Nonce); carriesPrompt {
+			release, err = v.MediaVotes.Acquire(ctx, mediaBytes)
+		}
+		return err
+	}
+	return poster.SettleTimeout(ctx, step)
 }
 
 func (v Voter) recordTimeout(event engine.TimeoutEvent) {

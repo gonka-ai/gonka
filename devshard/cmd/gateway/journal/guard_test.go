@@ -15,7 +15,7 @@ import (
 var lifecyclePackages = []string{"api", "chain", "engine", "escrow", "limits", "perf", "registry", "scheduler", "warmup"}
 
 // narratingPackages reach the journal through interfaces they declare; api alone imports it, for RequestLine.
-var narratingPackages = []string{"chain", "engine", "escrow", "limits", "nonces", "perf", "registry", "scheduler", "warmup"}
+var narratingPackages = []string{"chain", "engine", "escrow", "limits", "nonces", "perf", "registry", "scheduler", "videos", "warmup"}
 
 // plainLoggingFiles write an operator's own action or a refused admin call, which belong to no lifecycle.
 func plainLoggingFiles() []string {

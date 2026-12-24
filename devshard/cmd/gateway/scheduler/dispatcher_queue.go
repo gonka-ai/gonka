@@ -301,7 +301,7 @@ func servable(queued *waiter, participants []string, avail availability) (canSer
 		case blockPoCRequired:
 			anyChainBlocked = true
 		case blockExcluded:
-			anyExcluded = true
+			anyExcluded = !queued.profile.StrictExclude
 		}
 	}
 	return false, anyBusy, anyChainBlocked, anyExcluded

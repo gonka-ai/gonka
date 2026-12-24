@@ -246,17 +246,21 @@ func TestTrackerEjectedCapNeverEjectsTheOnlyKnownHost(t *testing.T) {
 
 // Test flow:
 //  1. Build a tracker.
-//  2. Record a tool-unsupported refusal for participant-a and a context limit for participant-b.
-//  3. Assert `Capability` reports the tool refusal for participant-a and the limit plus context refusal for participant-b.
+//  2. Record a tool-unsupported and a media-unsupported refusal for participant-a and a context limit for participant-b.
+//  3. Assert `Capability` reports the tool refusal and `MediaRefusals` the media one for participant-a, on that model alone, and `Capability` the limit plus context refusal for participant-b.
 //  4. Assert `Capability` for an unrecorded participant-c reports nothing.
 func TestTrackerCapabilityDelegatesToTheRefusalCounts(t *testing.T) {
 	tracker := newTestTracker(testPerf(), fixedNow(testEpoch))
 
 	tracker.RecordToolUnsupported("participant-a", capabilityModel)
+	tracker.RecordMediaUnsupported("participant-a", capabilityModel)
 	tracker.RecordContextLimit("participant-b", capabilityModel, 100)
 
 	if _, _, toolRefusals, _ := tracker.Capability("participant-a", capabilityModel); toolRefusals != 1 {
 		t.Errorf("tool refusals = %d, want the one recorded", toolRefusals)
+	}
+	if got, elsewhere := tracker.MediaRefusals("participant-a", capabilityModel), tracker.MediaRefusals("participant-a", "model-b"); got != 1 || elsewhere != 0 {
+		t.Errorf("media refusals = %d here and %d on another model, want 1 and 0", got, elsewhere)
 	}
 	if limit, _, _, contextRefusals := tracker.Capability("participant-b", capabilityModel); limit != 100 || contextRefusals != 1 {
 		t.Errorf("limit/refusals = %d/%d, want 100 and one refusal", limit, contextRefusals)

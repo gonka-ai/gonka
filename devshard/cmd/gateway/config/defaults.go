@@ -45,6 +45,7 @@ func Defaults() Config {
 			ReservedBufferedRequestBytes:     32 << 20,
 			MaxConcurrentNormalizations:      64,
 			MaxQueuedRequestBytes:            4 << 30,
+			MaxMediaRequestBytes:             256 << 20,
 			MinClientReadBytesPerSecond:      64 << 10,
 			MaxTokensCap:                     int64(filters.RequestMaxTokensCap),
 			Concurrency: Concurrency{

@@ -19,6 +19,7 @@ const (
 
 // The members of a chat request body a probe rewrites.
 const (
+	fieldMessages            = "messages"
 	fieldMaxTokens           = "max_tokens"
 	fieldMaxCompletionTokens = "max_completion_tokens"
 	fieldMinTokens           = "min_tokens"

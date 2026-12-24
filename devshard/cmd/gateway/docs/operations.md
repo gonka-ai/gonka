@@ -9,6 +9,7 @@ Three tiers, and the tier decides both who may call it and whether the kill swit
 | Route | Auth | Survives the kill switch |
 | --- | --- | --- |
 | `/v1/chat/completions` | per-model (below) | no |
+| `/v1/videos`, `/v1/videos/{id}`, `/v1/videos/{id}/content` | per-model for an order; a video is read and deleted by its caller or the admin ("Video generation") | no |
 | `/v1/models` | none — it lists what is routable, nothing caller-specific | no |
 | `/v1/status` | none, as above | yes — a gateway disabled on purpose is not unhealthy |
 | `/devshard/{id}/v1/chat/completions`, `.../models`, `.../status` | as above, pinned to one escrow | no |
@@ -32,7 +33,7 @@ The `/devshard/{id}/…` prefix pins a request to one escrow instead of letting 
 
 ### Configuring a model's filters
 
-Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
+Each model's request filters are a preset, filters set over it, or both (`api/admin_filters.go`). A model nobody configured runs its built-in binding — Kimi-K2.6 `kimi`, MiniMax-M2.7 `minimax`, MiniMax-H3 `minimax_h3`, GLM-5.3-Flash `glm_flash` — or `default`. A setting applies to the next request; no restart.
 
 ```sh
 curl -X PUT -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
@@ -55,6 +56,9 @@ Every filter a built-in preset uses is a knob; [`filters/README.md`](../filters/
 | `template_kwargs` | `{forced: {...}, denied: [...]}` | kwargs the template always gets, or never sees |
 | `tools`, `parallel_tool_calls`, `reject_json_schema` | `allow`/`reject`, `keep`/`strip`, bool | for a model served without tool calling or schema-guided decoding |
 | `force_zero_penalties`, `reject_structured_outputs`, `allow_safety_identifier`, `keep_reasoning_split`, `default_reasoning_split`, `output_tokens_floor` | as named | Kimi's and MiniMax's deltas, open to any model |
+| `images`, `videos`, `audio`, `files`, `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count`, `images_max_pixels`, `image_tokens_cap`, `video_tokens_estimate`, `audio_tokens_estimate` | `allow`/`reject`, integers | whether a request may carry images, video, audio or text files, off for every model, and how much of them ("Media and text files") |
+| `video_generation`, `video_generation_max_per_host`, `video_generation_max_tokens` | `allow`/`reject`, integers | whether the model generates videos through `/v1/videos`, off for every model, how many one host makes at once and the dearest one ("Video generation") |
+| `video_generation_min_seconds`, `video_generation_max_seconds`, `video_generation_min_fps`, `video_generation_max_fps`, `video_generation_min_width`, `video_generation_max_width`, `video_generation_min_height`, `video_generation_max_height`, `video_generation_aspect_ratios` | integers, a list of ratios | the length, frame rate, size and shape of a video the model takes ("Video generation") |
 | `tools_max_count`, `pattern_budget_bytes` | integers, 1 to 256 and 1 to 8192 | how many entries `tools` may carry (default 256) and how many bytes of distinct regular-expression text one request's schemas may carry (default 4096); any value from 1 up to the ceiling is accepted and a value outside that range is a 400; a setting that stores either knob is unreadable to a gateway release that predates it, which runs the model's built-in filters instead |
 
 A new model with a Kimi-like template but its own key and a cooler temperature is one call:
@@ -67,9 +71,165 @@ curl -X PUT -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
 
 A PUT that names no preset changes the model's own preset: `{"filters":{"output_tokens_floor":32}}` on Kimi keeps everything else Kimi's preset does. Name `"preset":"default"` to start from the default instead.
 
+A PUT replaces the whole setting. A PATCH (a JSON merge patch) changes only what it names, key by key inside nested filters such as `sampling`, and `null` removes a key. A PATCH that would leave the model no setting is a 400, and one over a stored setting the gateway could not read is a 409 `stored_filter_unreadable`; replace that one with PUT or remove it with DELETE.
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"allow"}}'
+```
+
 The entry also shows the model's token limits under `limits`, with `"source": "models"` when the model's default or cap differs from the gateway-wide one (set under `models` in `/v1/admin/settings` or `GATEWAY_MODELS_JSON`) and `"global"` when it runs the gateway-wide default and cap (`GATEWAY_DEFAULT_MAX_TOKENS`, `GATEWAY_MAX_TOKENS_CAP` or their settings keys). A filter PUT cannot change them.
 
-A PUT checks that the chain registers the model. An unknown model answers 404 `model_not_on_chain`, and a gateway that has not read the chain's model list yet answers 503 `chain_models_unavailable`. `?allow_off_chain=true` skips the check, for a model that is not registered yet; the answer then carries `on_chain: false`. A setting with `thinking_token_budget` or `empty_answer_counts_tokens` is refused off chain even with the flag, and its audit line carries `engine_crash_risk=true` when the model has no built-in budget. A model that leaves the chain keeps its setting.
+A PUT or PATCH checks that the chain registers the model. An unknown model answers 404 `model_not_on_chain`, and a gateway that has not read the chain's model list yet answers 503 `chain_models_unavailable`. `?allow_off_chain=true` skips the check, for a model that is not registered yet; the answer then carries `on_chain: false`. A setting with `thinking_token_budget` or `empty_answer_counts_tokens` is refused off chain even with the flag, and its audit line carries `engine_crash_risk=true` when the model has no built-in budget. A model that leaves the chain keeps its setting.
+
+#### Media and text files
+
+Images, video, audio and text files are off for every model until an operator turns them on, one model and one kind at a time. A PATCH of `/v1/admin/filters/{model}` does that; a change applies to the next request, without a restart, and is kept across one.
+
+```sh
+# what every model takes: the media filters under `effective`
+curl -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" "$GATEWAY/v1/admin/filters"
+
+# turn images on for one model, at most 8 in a request
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"allow","images_max_count":8}}'
+
+# turn them off again; the other filters stay as they were set
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/moonshotai/Kimi-K2.6" \
+  -d '{"filters":{"images":"reject"}}'
+```
+
+`GET` and `PATCH` of one model answer its entry, and the list holds one entry per model. What holds for the model is under `effective`, whether its preset or its stored setting put it there. An entry, trimmed to the media filters and the token limits:
+
+```json
+{
+  "model": "moonshotai/Kimi-K2.6",
+  "on_chain": true,
+  "effective": {
+    "images": "allow", "images_max_count": 8, "images_max_pixels": 178956970, "image_tokens_cap": 4096,
+    "videos": "reject", "videos_max_count": 10, "video_tokens_estimate": 8192,
+    "audio": "reject", "audio_max_count": 10, "audio_tokens_estimate": 8192,
+    "files": "reject", "files_max_count": 10,
+    "video_generation": "reject", "video_generation_max_per_host": 2, "video_generation_max_tokens": 500000,
+    "video_generation_min_seconds": 1, "video_generation_max_seconds": 120, "video_generation_min_fps": 1, "video_generation_max_fps": 120,
+    "video_generation_min_width": 16, "video_generation_max_width": 4096, "video_generation_min_height": 16, "video_generation_max_height": 4096,
+    "video_generation_aspect_ratios": []
+  },
+  "limits": {"default_max_tokens": 4096, "max_tokens_cap": 4096, "max_model_len": 262144, "source": "global"}
+}
+```
+
+`videos` is video a client sends; `video_generation` is video a host makes ("Video generation" below).
+
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `images`, `videos`, `audio`, `files`: `allow` or `reject` | `reject` | | a request with a kind that is off is a 400 |
+| `images_max_count`, `videos_max_count`, `audio_max_count`, `files_max_count` | 600, 10, 10, 10 | 1 to 999 | the most files of the kind in one request |
+| `images_max_pixels` | 178 956 970 | 1 to 178 956 970 | the most pixels the images of one request have together, which bounds the memory a host decodes them in |
+| `image_tokens_cap` | 4096 | 1 to 1 048 576 | the most prompt tokens the limiters and the ledgers count for one image, marked `media_estimate`, before its 2 marker tokens; a smaller image counts one token per 28 × 28 pixels, at least 64. 4096 is Kimi-K2.6's limit; set 16384 for a Qwen vision model |
+| `video_tokens_estimate` | 8192 | 1 to 1 048 576 | the prompt tokens one video is counted as in the same places. Neither estimate prices the request, and this one refuses nothing |
+| `audio_tokens_estimate` | 8192 | 1 to 1 048 576 | the same for one audio clip |
+
+The model's context length sets two more limits: how many images a request may carry and how many pixels one image may have. They hold beside `images_max_count` and `images_max_pixels`, and a request past any of the four is a 400 that names the limit. The entry does not show these two. To find them, look up the entry's `limits.max_model_len` in the table of [`modalities/README.md`](../modalities/README.md), "The context window". When the entry has no `max_model_len`, the gateway does not know the context length and neither applies.
+
+To give a filter back to its preset, set it to `null`; when the setting holds nothing else that is a 400, so use `DELETE /v1/admin/filters/{model}`, which drops the model's whole setting, media included. `/v1/models` lists what is on in the model's `input_modalities`. A default for several models at once belongs in their preset file ([`filters/README.md`](../filters/README.md), "Presets live in `presets/`").
+
+**Turn a kind on only for a model whose hosts take it.** Check first that:
+
+- the model reads that kind of file, and its hosts run vLLM 0.28.0 or later. On an older one an image that came with a refused request fails when it is sent again (CVE-2026-105753), and the gateway cannot prevent that;
+- its hosts run devshard v6.2.0 or later. On an older build the executor signs no finish for a file its ML node refuses, so an honest host is charged a miss for a client's unreadable picture ([`docs/race.md`](./race.md), "Error misses");
+- its hosts take the kind at all. A host that answers it takes none is passed over for another, and the client gets its 400 only when every host asked said the same; `media_refusals` in `/v1/admin/hosts` counts those answers per host;
+- every host's vLLM can decode audio, checked with one clip per host before `audio` is turned on. An engine `5xx` other than `502`, `503` and `504` on a request with files ends in a finish at zero cost; on text it stays a miss. When that finish is sampled, other hosts run the request, and the host gets an invalid result if they can serve it ([`inference-lifecycle.md`](../../../docs/inference-lifecycle.md#7-a-refused-request-finishes-at-zero-cost), section 7). A failure that passes by itself can therefore be judged invalid when other hosts serve the file. `media_refusals` does not count an engine failure;
+- one real request is answered, and the validation verdicts on it are clean;
+- the model tells pictures apart: ask it about a few pictures whose content you know.
+
+**Leave video off for clients you do not trust.** The gateway bounds a video's bytes and count, never its length or dimensions, which it cannot read without decoding, so a small file can cost a host a lot of memory. vLLM bounds that memory for one request only from 0.35.0 (GHSA-7rxr-ww25-94x6, GHSA-f5pj-75hm-7f5c), so hosts on 0.30 are still exposed.
+
+**Leave audio off for clients you do not trust, and try the model first.** No real audio model has been tried with this gateway. A clip's length is not read, so a small MP3 can hold hours of sound that a host decodes; vLLM's main branch bounds that with `VLLM_MAX_AUDIO_DECODE_DURATION_S` and `VLLM_MAX_AUDIO_DECODE_BYTES`, which the hosts set, not the gateway; check that their release has them.
+
+What a client may send, and what it costs:
+
+- Files come inside the request, as `data:image/png;base64,...`; a remote URL is a 400.
+- Audio comes as `{"type":"input_audio","input_audio":{"data":"<base64>","format":"wav"}}`, WAV or MP3, with no `data:` prefix; `audio_url` is a 400.
+- A text file comes as `{"type":"file","file":{"filename":"notes.md","file_data":"data:text/markdown;base64,..."}}`: plain text, Markdown, CSV, JSON, source code, anything that is UTF-8. A PDF or another binary file is a 400, and so is `file_id`. The gateway puts the file's name and text into the message, so any model reads it, it needs nothing of the hosts, and it counts, costs and is refused as the same text pasted. A capture of a request whose attempts all failed holds that text, as it holds pasted text ([`api/README.md`](../api/README.md), "Request capture").
+- Images are PNG, JPEG, WebP or GIF, 200:1 in sides at most; videos are MP4 or WebM. A file that is cut off or malformed is a 400 ([`modalities/README.md`](../modalities/README.md), "Files").
+- A picture may have at most 784 pixels for each byte of its file, because a host is paid at most for the request's bytes. Photos and screenshots pass; a nearly blank page at a high resolution is a 400 that asks for a smaller one.
+- The whole request must fit about 9.4 MB, so a file is at most about 7 MB.
+- The escrow reserve is priced by the request's bytes, so a large file holds that much of the balance until the request finishes, and the surplus then returns. Size the escrow `amount` for it: the balance an escrow keeps to stay in service covers the model's context as text, about 1 MB for a 262 144-token model, not a 9.4 MB body.
+- The bodies of all requests with media, from admission until their race and its refusal votes are over, fit in `GATEWAY_MAX_MEDIA_REQUEST_BYTES` (256 MiB). A request past it is a 503 with `Retry-After`, reason `media_budget_full`; one caller holds at most half of it, and past that gets a 429, reason `media_share_full`. Every key's requests are one caller, and all keyless ones together are one, so a broker behind a single key needs a budget twice the size it means to use.
+- A gateway release that predates these filters reads a setting that stores any of them as unreadable and runs the model's built-in filters.
+
+#### Video generation
+
+Generating videos is off for every model until an operator turns it on for one, through the same route as images:
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/$VIDEO_MODEL" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_per_host":2,"video_generation_max_tokens":500000}}'
+```
+
+| Filter | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `video_generation`: `allow` or `reject` | `reject` | | an order for a model that is off is a 400 |
+| `video_generation_max_per_host` | 2 | 1 to 64 | how many videos one host makes for this gateway at once; with every host full an order is a 503 with `Retry-After: 30` |
+| `video_generation_max_tokens` | 500 000 | 1 to 235 929 600 | the dearest video a client may order; a dearer one is a 400 that names both numbers |
+| `video_generation_min_seconds`, `video_generation_max_seconds` | 1, 120 | 1 to 120 | how long a video may be |
+| `video_generation_min_fps`, `video_generation_max_fps` | 1, 120 | 1 to 120 | its frame rate |
+| `video_generation_min_width`, `video_generation_max_width` | 16, 4096 | 16 to 4096 | its width in pixels |
+| `video_generation_min_height`, `video_generation_max_height` | 16, 4096 | 16 to 4096 | its height in pixels |
+| `video_generation_aspect_ratios` | `[]`, any shape | `W:H`, each part 1 to 4096 | the shapes a video may have |
+
+An order outside these is a 400 before any host is asked, for example `model "MiniMaxAI/MiniMax-H3" does not make this video: seconds must be between 4 and 15, got 20`. An order that leaves out `size`, `seconds` or `fps` asks for 1280x720, 4 s and 24 fps, and these are checked like given values. A minimum above its maximum is refused. A size has a ratio when its shape is within 5% of it: 1344x768 and 832x480 count as 16:9, 1280x768 does not. The host sends the engine the nearest of `21:9`, `16:9`, `4:3`, `1:1`, `3:4` and `9:16`, so a model allowed another ratio still gets one of these names.
+
+`MiniMaxAI/MiniMax-H3` has a built-in preset with 4 to 15 seconds, 24 fps, sides of at least 32 pixels and those six ratios; generation stays off until an operator turns it on. 1920x1080 for 15 seconds costs 729 000 tokens, above the default `video_generation_max_tokens`. The engine rounds each side of an H3 video down to a multiple of 32, so 1280x720 is made as 1280x704 and 1920x1080 as 1920x1056, while the gateway checks, prices and shows the size that was ordered; a side under 32 would round to 0.
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $DEVSHARD_ADMIN_API_KEY" \
+  "$GATEWAY/v1/admin/filters/MiniMaxAI/MiniMax-H3" \
+  -d '{"filters":{"video_generation":"allow","video_generation_max_tokens":750000}}'
+```
+
+A gateway older than these filters reads a stored setting that carries one as unreadable and runs the model on its built-in preset, which has video generation off; its PATCH of that model answers 409 until a PUT or DELETE replaces or removes the setting.
+
+With generation on, `video` is among the model's `output_modalities` in `GET /v1/models`.
+
+A client orders a video, asks for it until its `status` is `completed` or `failed`, and fetches the file. An order's body may be 64 KiB; a larger one is a 413:
+
+```sh
+curl -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" "$GATEWAY/v1/videos" \
+  -d "{\"model\":\"$VIDEO_MODEL\",\"prompt\":\"a cat on a windowsill\",\"size\":\"1280x720\",\"seconds\":4,\"fps\":24}"
+
+curl -H "Authorization: Bearer $API_KEY" "$GATEWAY/v1/videos/$VIDEO_ID"
+curl -H "Authorization: Bearer $API_KEY" -o cat.mp4 "$GATEWAY/v1/videos/$VIDEO_ID/content"
+curl -X DELETE -H "Authorization: Bearer $API_KEY" "$GATEWAY/v1/videos/$VIDEO_ID"
+```
+
+The first two answer the same object:
+
+```json
+{"id":"video_4f0c...","object":"video","model":"wan","status":"in_progress","progress":0,"created_at":1797982790,"size":"1280x720","seconds":"4","fps":24,"error":null}
+```
+
+`progress` is 0 until the video is done and then 100, because the ML node reports no steps.
+
+**The same order again.** While a video is `queued` or `in_progress`, the same order with the same key answers 200 with that video and its id, and is not charged again; the order is compared by its fields, `seed` included. To get two variants at once, send different seeds. Once the video is `completed`, `failed` or deleted, the same order makes a new one. Orders without a key are never matched, because all such callers share one identity: each makes its own video. The `X-Request-Id` of a repeat is the first video's id, and a repeat writes no log line.
+
+**What it costs.** `width × height × fps × seconds / 1024` tokens at the escrow's price per token: 86 400 tokens for the order above, 500 000 for about 23 seconds of the same. The price is reserved in the escrow while the video is made, so an escrow must hold it several times over to make videos in parallel. A video that was not made costs nothing, except when the gateway restarts before a host has acknowledged the order, or the escrow closes before the order is sent: that nonce is paid in full.
+
+**Before turning it on**, check that:
+
+- the model's hosts run devshard v6.2.0 or later, with an ML node that serves vLLM-Omni's `/v1/videos` and a node manager that keeps a node locked for as long as a video takes. An older devshard refuses the body as a malformed chat;
+- no shadow host applies to the model. A video order cannot be repeated as a probe, so the nonce of a shadow host would wait for a chat that never comes and the escrow would serve nobody. Where the network names shadow hosts, give the model an empty list: `{"models":{"<model>":{"participants":{"shadow":[]}}}}` ("The participants setting").
+
+**Decide who may order.** No limit is per caller: one caller can take every place on the hosts and spend the escrows up to `max_tokens` a video. Keep the model's `access` at `api_key` or `admin_only`, never `open` ("Who may call what").
+
+**A host's file is not verified.** Validators check the tokens a host claims, not what the video shows, so turn generation on for a model whose hosts you know. The file stays on the host, 24 hours by default, and is gone if the host is.
+
+`video generated` (Info) and `video not generated` (Warn) carry the video's id as `request`, its `escrow`, `nonce`, `host`, `model` and `duration_ms`, and the second a `reason`: `request_refused`, `host_busy`, `generation_failed`, `timed_out`, `host_unavailable` or `interrupted`. An `error` on it holds only the status when a host refused the nonce, never the host's text. `video request failed` (Warn) is a client's call that failed on a host or on the store: the client reads a general sentence, the line has the cause. `a video's state was not saved` (Error) carries the `escrow` and `nonce`: the store refused the write, so a restart may follow the video from an older state.
 
 ### Which setting wins
 
@@ -79,7 +239,7 @@ A model's request is shaped by several sources. Each owns its own part, and wher
 
 | Order | Source | Applies when |
 | --- | --- | --- |
-| 1 | the operator's stored setting (`PUT /v1/admin/filters/{model}`) | a row exists and the gateway could read it at boot |
+| 1 | the operator's stored setting (`PUT` or `PATCH /v1/admin/filters/{model}`) | a row exists and the gateway could read it at boot |
 | 2 | the model's built-in preset (`models` in `filters/presets/<name>.json`) | no readable row |
 | 3 | `filters/presets/default.json` | neither |
 
@@ -215,6 +375,7 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_RESERVED_BUFFERED_REQUEST_BYTES` | 32 MiB | the last part of `GATEWAY_MAX_BUFFERED_REQUEST_BYTES` that only a request that is its caller's only body in flight may fill, so one caller's further bodies cannot reach into it, though distinct callers sending one body each can still fill it and then only the admin key passes the full budget; a body that would reach into it otherwise is answered 503; it never leaves less than one caller's share outside it; 0 turns it off ([`request.md`](request.md), "Order of operations") |
 | `GATEWAY_MAX_CONCURRENT_NORMALIZATIONS` | 64 | how many chat bodies may be normalised at once across all callers; one past it is answered 503 with `Retry-After` at once instead of waiting, except for the admin key, which is never turned away; 0 means unlimited ([`request.md`](request.md), "Order of operations") |
 | `GATEWAY_MAX_QUEUED_REQUEST_BYTES` | 4 GiB | the normalised bodies of **every** request waiting in the admission queue, at once, across all models and callers, with no share per caller: a request is charged its body when it starts waiting and gives it back when its wait ends, admitted or not, and a request that does not wait is never charged; a request that would pass it is refused at once with 503, `Retry-After: 1`, the text "the gateway is holding as many queued request bodies as it can" and the rejection label `queue_bytes`, and a full queue (`GATEWAY_ADMISSION_QUEUE_PER_SLOT`) is judged first; the default holds 2,680 waiting bodies of 1,602,104 bytes (400k tokens), 1,073 of 4,002,104 bytes (1M tokens) or 455 of the largest body a host takes (9,435,136 bytes); between 10 MiB, so one largest body can always wait, and 1 TiB; retuned live ([`request.md`](request.md), "Order of operations") |
+| `GATEWAY_MAX_MEDIA_REQUEST_BYTES` | 256 MiB | the normalised bodies of **every** request with an image, a video or audio, at once, from before the limiter until the race has reported and no refusal vote still needs the prompt; text requests never count; a request past it is answered 503 with `Retry-After`, and one caller past half of it, or past one largest body when that is more, is answered 429, the admin key excepted; hosts are sent copies, so the heap this bounds is a multiple of it; at least 10 MiB; retuned live ("Media and text files") |
 | `GATEWAY_MIN_CLIENT_READ_BYTES_PER_SECOND` | 64 KiB/s | the slowest average a client may read one reply at, after a 30-second allowance, before its write fails; between 1 B/s and 1 GiB/s ([`api/README.md`](../api/README.md), "Streaming the reply") |
 | `DEVSHARD_CHAT_CACHE_MAX_BYTES` | 256 MiB | the response cache |
 | `GATEWAY_DEFAULT_MAX_TOKENS` / `GATEWAY_MAX_TOKENS_CAP` | from `filters` | the output budget a request gets and may ask for |
@@ -227,17 +388,17 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_WARM_NEW_ESCROWS` | true | whether a new escrow is taught to its group before serving |
 | `GATEWAY_CHAIN_SNAPSHOT_MAX_AGE_SECONDS` | 60 | how stale the chain snapshot may be before requests are refused 503; `0` disables the gate |
 | `GATEWAY_CHAIN_VERSIONS_POLL_INTERVAL_SECONDS` | 15 | how often each candidate host's `/v1/versions` is polled for PoC-validation capability; 1 to 86 400; a host's last good answer lives three intervals |
-| `GATEWAY_ENGINE_RECEIPT_TIMEOUT_MS` | 5 000 | receipt deadline; doubled above 100 000 input tokens |
+| `GATEWAY_ENGINE_RECEIPT_TIMEOUT_MS` | 5 000 | receipt deadline; doubled when the body's byte estimate is above 100 000 tokens |
 | `GATEWAY_ENGINE_FIRST_TOKEN_FLOOR_MS` | 6 000 | lower bound on the first-token curve |
-| `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for |
+| `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for; the first-token deadline itself for a request with images, video or audio, so a higher value makes such a request wait that long for a silent host |
 | `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | silence after first content before an attempt is stalled |
 | `GATEWAY_ENGINE_LOSER_GRACE_MS` | 600 000 | how long a loser may keep running after the crown |
-| `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; `0` turns it off |
+| `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; never for a request with images, video or audio; `0` turns it off |
 | `GATEWAY_ENGINE_MAX_STARTED_ATTEMPTS_PER_REQUEST` | 3 | attempts one request may start in all, hedges and retries included; past it no hedge or retry starts, and the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
 | `GATEWAY_ENGINE_MAX_ATTEMPTS_PER_REQUEST` | 2 | attempts one request may make at a host group's slots; `0` bounds it only by the group |
 | `GATEWAY_DRAIN_TIMEOUT_SECONDS` | 2 400 | bound on a race after its client leaves; at least 1 200, the streaming hard timeout |
 | `GATEWAY_MODELS_JSON` | unset | per-model overrides of the network settings, `{"<model id>": {"<setting>": value}}`; the admin value wins per model and per field. See "Configuration" |
-| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | chain votes for unfinished nonces being posted at once, not a bound on settling escrows; one past it waits for a poster rather than being dropped |
+| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | chain votes for unfinished nonces being posted at once, and as many again for refusals that carry media, not a bound on settling escrows; one past it waits for a poster rather than being dropped |
 | `DEVSHARD_STATS_ENABLED` | false | the per-nonce ledger and its JSON API on `DEVSHARD_STATS_PORT` (9091), on every interface, with 10 s read, 60 s write and 120 s idle timeouts; the ledger's diff observer is also what removes a cached reply on a negative validation vote |
 | `DEVSHARD_STATS_SNAPSHOT_SECONDS` | 60 | how often the nonce ledger writes its snapshot to disk, and so the most a crash can roll it back; a value below 1 is ignored with a warning |
 | `DEVSHARD_STATS_RETENTION_EPOCHS` | 2 | how many epochs before the current one the nonce ledger keeps retired escrows; `0` keeps every epoch |
@@ -298,7 +459,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)) |
 | `GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE` | unset | forces the hosts' logprobs optimization on or off for every inference; unset leaves each host on its own default (`DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED`, on). The admin override `logprobs_optimization` takes precedence, and removing it falls back to this value |
 | `GATEWAY_REQUESTS_RETENTION_HOURS` / `GATEWAY_REQUESTS_RETENTION_MAX_ROWS` | 168 / 1 000 000 | how long and how many request records are kept; neither may be zero |
-| `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files ([`api/README.md`](../api/README.md), "Request capture") |
+| `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files, each without its body when it carries an image, a video or audio ([`api/README.md`](../api/README.md), "Request capture") |
 | `DEVSHARD_REQUEST_CAPTURE_DIR` | `<storage dir>/captured-requests` | where the capture files go |
 | `GATEWAY_CAPTURE_SAMPLE_RATE` | 0.01 | the share of requests captured, from `0` (none) to `1` (every one), taken as a fixed stride rather than at random |
 | `GATEWAY_CAPTURE_MAX_BYTES` | 1 GiB | what the capture directory may hold; nothing deletes capture files, so at the cap capture stops until the directory is emptied |
@@ -318,41 +479,43 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 2. the warmup prober starts;
 3. the host pings start — observability alone, and they read the live set per wave, so starting before anything is published costs nothing ([`hostping/README.md`](../hostping/README.md));
 4. `seedDevshards` applies `escrows_json` to the store — a seeded escrow that names no key variable is **refused**, not silently accepted. It leaves a row it already holds alone, but settlement deletes the row of an escrow it settled, so on every later boot the seed writes that escrow back as active;
-5. `publishEscrows` opens a session per active escrow and publishes it for routing, bounded by `MaxConcurrentRuntimeBuilds` (16) so a large set does not open 200 sessions at once. An escrow the chain no longer has is marked inactive; one the chain reports settled is refused before its session opens (`bridge.ErrEscrowSettled`) and its row is deleted, as settlement deletes it, so a seed written back by step 4 is never published or routed; one whose key is missing, or whose session would not open for any other reason, stays active and unpublished, is logged as `devshard could not be opened, retrying`, and is retried every lifecycle tick (15 s) until it opens, so one escrow never keeps the others from serving. A group member the chain no longer lists does not stop a session opening: its slot fails every call as a down host's would (`user.ErrHostAbsentFromChain`) until the session is reopened, which step 9 does once the chain lists the participant again;
+5. `publishEscrows` opens a session per active escrow and publishes it for routing, bounded by `MaxConcurrentRuntimeBuilds` (16) so a large set does not open 200 sessions at once. An escrow the chain no longer has is marked inactive; one the chain reports settled is refused before its session opens (`bridge.ErrEscrowSettled`) and its row is deleted, as settlement deletes it, so a seed written back by step 4 is never published or routed; one whose key is missing, or whose session would not open for any other reason, stays active and unpublished, is logged as `devshard could not be opened, retrying`, and is retried every lifecycle tick (15 s) until it opens, so one escrow never keeps the others from serving. A group member the chain no longer lists does not stop a session opening: its slot fails every call as a down host's would (`user.ErrHostAbsentFromChain`) until the session is reopened, which step 10 does once the chain lists the participant again;
 6. the nonce ledger starts, so nothing above it files a fact into a sink that is not yet reading;
 7. the refusal votes a previous process left owed in the store are owed again, each holding its escrow until it posts, so the lifecycle below does not settle an escrow ahead of the vote; a vote whose escrow did not open in step 5 is dropped ([race.md](./race.md), "Owed refusal votes across a restart");
-8. the escrow lifecycle manager starts its 15 s tick;
-9. the store's write notifications start republishing escrows on change, and on a timer while step 5 left an escrow unopened; the same loop probes the chain for participants absent when an escrow's session opened, and reopens that escrow once one is listed again, all of a model's such escrows in the same probe while another escrow of the model with no dead slot serves it ([routing.md](./routing.md), "A slot the chain did not list at open");
-10. the HTTP listener opens — **last**, so the first request meets a gateway that is fully assembled.
+8. the videos a previous process left unfinished are followed again ([`videos/README.md`](../videos/README.md), "Restart");
+9. the escrow lifecycle manager starts its 15 s tick;
+10. the store's write notifications start republishing escrows on change, and on a timer while step 5 left an escrow unopened; the same loop probes the chain for participants absent when an escrow's session opened, and reopens that escrow once one is listed again, all of a model's such escrows in the same probe while another escrow of the model with no dead slot serves it ([routing.md](./routing.md), "A slot the chain did not list at open");
+11. the HTTP listener opens — **last**, so the first request meets a gateway that is fully assembled.
 
-`startAll` stops at the first step that fails and names it, and `serve` shuts down cleanly rather than serving half-built. Steps 4, 5 and 7 are the only ones that can fail: the rest start a goroutine or a listener and return. Step 7 fails only when the store cannot be read. Step 5 fails only when the store cannot be read or a row cannot be retired or marked inactive, not when an escrow's session will not open.
+`startAll` stops at the first step that fails and names it, and `serve` shuts down cleanly rather than serving half-built. Steps 4, 5, 7 and 8 are the only ones that can fail: the rest start a goroutine or a listener and return. Steps 7 and 8 fail only when the store cannot be read. Step 5 fails only when the store cannot be read or a row cannot be retired or marked inactive, not when an escrow's session will not open. A SIGINT or SIGTERM while the gateway is still composing or booting is an ordinary stop: the step it cut short is logged as `gateway stopped before its boot was over`, what was opened is closed, after a boot step by the shutdown below, and the process exits 0 (`bootFailure`). A step that fails for a reason of its own exits 1, before the signal or after it.
 
 ## Shutdown
 
-`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then fourteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
+`app/lifecycle.go`, `serve` and `shutdownOrder`. Before the first step, `serve` cancels the background context the chain observer, warmup prober, host pings, nonce ledger, escrow lifecycle and devshard-write republish were started under (`stopThenShutDown`), after a boot that failed as after a signal. Then fifteen steps, in this order, bounded by the grace period, with up to one more second from the journal step's floor:
 
 | # | Step | Why here |
 | --- | --- | --- |
 | 1 | http server | stop taking new work first; open requests get the grace period less the reserve the steps below keep (`laterStepsReserve`, 5 s) and less the cancelled wait to finish uncancelled (`httpGracefulShare`, 4 s of the 10 s), so a short answer or an operator call still running completes; only if the server is not idle by then is every request still open cancelled, and the step waits at most 1 s more for those handlers (`httpCancelledWait`), so a stream that would never end holds the step for 5 s at most and the steps below keep their reserve; a race whose client is cancelled this way drains in step 2 like any client departure |
 | 2 | races | in-flight requests finish, and the losers post the votes they owe if those fall due inside the grace period (10 s); a refused nonce's vote falls due about 65 s after its refusal, so one refused in the last minute before a restart is left in the store and posted by the next boot (step 7 of "Boot"), unless its prompt was over 1 MiB or the store's queue was full, in which case finalize pays it in full |
-| 3 | dispatchers | nothing new reaches a host |
-| 4 | escrow lifecycle | no rotation starts mid-drain |
-| 5 | chain observer | nothing above still needs a snapshot |
-| 6 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
-| 7 | escrow sessions | **destroys state** the steps above may still use; the nonce ledger takes its last reading of each escrow just before its session closes |
-| 8 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as a line from the warmup, which is only cancelled, or from the republish after a devshard write |
-| 9 | nonce accounting | after every emitter, so the final snapshot holds the counters the run ended with |
-| 10 | runtime params | after the sessions whose schedule it answers for. It cancels the feed and closes the node-manager connection without waiting for an in-flight poll; nothing above it still reads a schedule by then |
-| 11 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |
-| 12 | store | every step above may still write to it |
-| 13 | public API connections | every step above can still reach it; closing earlier just forces a re-dial |
-| 14 | chain connection | every step above can still reach the chain; it is the gRPC connection the gateway dialed for chain reads and transactions, plus the idle HTTP connections of the RPC query fallback |
+| 3 | videos | the nonces committed last get up to 2 s to go out, then the waits for hosts end and nothing is voted; the hosts go on generating and the next boot follows them (step 8 of "Boot") |
+| 4 | dispatchers | nothing new reaches a host |
+| 5 | escrow lifecycle | no rotation starts mid-drain |
+| 6 | chain observer | nothing above still needs a snapshot |
+| 7 | nonce sweep | the nonce ledger's sweep stops and the step waits for the sweep in progress, so no sweep reads a closing session or retires an escrow once the live set is emptied |
+| 8 | escrow sessions | **destroys state** the steps above may still use; the nonce ledger takes its last reading of each escrow just before its session closes |
+| 9 | journal | every producer with a shutdown step above has stopped; it drains its queue into the ledger below, waiting for whatever budget remains, or for one second when the steps above leave less, and counts anything later as a late event, such as a line from the warmup, which is only cancelled, or from the republish after a devshard write |
+| 10 | nonce accounting | after every emitter, so the final snapshot holds the counters the run ended with |
+| 11 | runtime params | after the sessions whose schedule it answers for. It cancels the feed and closes the node-manager connection without waiting for an in-flight poll; nothing above it still reads a schedule by then |
+| 12 | height follower | after the sessions that carried its readings; it holds a block subscription and a dialled client |
+| 13 | store | every step above may still write to it |
+| 14 | public API connections | every step above can still reach it; closing earlier just forces a re-dial |
+| 15 | chain connection | every step above can still reach the chain; it is the gRPC connection the gateway dialed for chain reads and transactions, plus the idle HTTP connections of the RPC query fallback |
 
-`stopAll` runs every step **even after one fails**, except a step marked `needsQuiesced` (step 7): if anything above it failed, work may still be running, so closing the sessions would pull storage out from under it. That step is skipped and the skip is reported. A stream cancelled in step 1 hands its race off to keep running and step 2 waits for it, so a host still generating when the grace period left to step 2 runs out makes that drain overrun and step 7 is skipped (`TestShutdownSkipsEscrowSessionsWhenADrainOverran`).
+`stopAll` runs every step **even after one fails**, except a step marked `needsQuiesced` (step 8): if anything above it failed, work may still be running, so closing the sessions would pull storage out from under it. That step is skipped and the skip is reported. A stream cancelled in step 1 hands its race off to keep running and step 2 waits for it, so a host still generating when the grace period left to step 2 runs out makes that drain overrun and step 8 is skipped (`TestShutdownSkipsEscrowSessionsWhenADrainOverran`).
 
 Each drain is bounded by the grace period but **not cancelled** by it — a step that runs out of time is reported as "abandoned with work still running" rather than killed mid-vote.
 
-The `journal` step (8) is bounded the same way, but with a floor: it waits for its queue for whatever budget remains, or for one second whenever the steps above it leave less than one second of the grace period, so its queue can still reach the ledger, and a close that outlasts that wait is reported as "abandoned with events still queued".
+The `journal` step (9) is bounded the same way, but with a floor: it waits for its queue for whatever budget remains, or for one second whenever the steps above it leave less than one second of the grace period, so its queue can still reach the ledger, and a close that outlasts that wait is reported as "abandoned with events still queued".
 
 **Docker's stop timeout.** Docker sends SIGKILL ten seconds after SIGTERM unless the service sets `stop_grace_period`, and ten seconds is the grace period itself, so a gateway with a stream still open would be killed before the journal drains, the final accounting snapshot is written and the store closes. Both compose files that run the gateway (`deploy/docker-compose.devshard-gateway.yml` and the join stack's `deploy/join/docker-compose.devshard-gateway.yml`) set `stop_grace_period: 30s`, which covers the grace period, the journal's one-second floor and the steps after it. A deployment that raises the grace period raises this with it.
 
@@ -397,7 +560,7 @@ Three mechanisms withhold work from a host, each on its own trigger, and each is
 | --- | --- | --- |
 | `host withheld from routing` (`perf/tracker.go`) | five failures in a row, or a failure rate from 15% over a volume from 20 | **Warn** — which trigger fired, the rung, the run length, the rate and its volume that tripped it, and how long the withholding lasts |
 | `host back in routing` (`perf/tracker.go`) | first sample after the withholding lapsed, or the epoch boundary cleared it | the rung it decayed to |
-| `host cut off after transport faults` (`limits/reaction.go`) | three cut-off faults in a row — a transport fault, an empty answer that left its nonce open, or a `429`/`503` from a host that carried nothing else of ours for this model when it refused — or one failed half-open probe | **Warn** — which of the two, the backoff depth, and how long the cut-off lasts. The line's name and its `consecutive_transport_faults` reason are what dashboards and log queries match on, so both keep the wording they have whatever the run was made of |
+| `host cut off after transport faults` (`limits/reaction.go`) | three cut-off faults in a row — a transport fault, an empty answer to a text request that left its nonce open, or a `429`/`503` from a host that carried nothing else of ours for this model when it refused — or one failed half-open probe | **Warn** — which of the two, the backoff depth, and how long the cut-off lasts. The line's name and its `consecutive_transport_faults` reason are what dashboards and log queries match on, so both keep the wording they have whatever the run was made of |
 | `host back after its cut-off` (`limits/reaction.go`) | the probe answered, or the epoch boundary closed the cut-off | the backoff depth it decayed to |
 | `host stats reset at epoch` (`app/epoch_reset.go`) | the effective epoch rose | the epoch, the pairs the windows held, how many hosts were withheld and how many cut off |
 | `host denied the crown` (`engine/crown_strikes.go`) | three content-free answers in a row | **Warn** — the strike count. The host keeps drawing nonces and starts a second attempt beside itself, so this is a spend, not only a quality signal |
@@ -413,7 +576,7 @@ One more line belongs to the same family, on the money side rather than the rout
 | --- | --- |
 | `api_key_id` | the client API key the request was made with: the first eight hex characters of the key's SHA-256 (`printf %s "$KEY" \| sha256sum \| cut -c1-8`), `admin` for the admin key, `none` when no configured client key matched (no key or an unknown one). The `request refused`, limiter and unread-body lines carry it too, so one key's share of the traffic and of the refusals can be read from the log |
 | `escrow` | the escrow the race ran on; absent when no escrow was picked |
-| `input_tokens` / `input_tokens_source` | the gateway's own prompt count and where it came from (`tokenizer_exact`, `tokenizer_sampled` or `bytes_estimate`), so a log answers whether the tokenizer counted a request |
+| `input_tokens` / `input_tokens_source` | the gateway's own prompt count and where it came from (`tokenizer_exact`, `tokenizer_sampled`, `bytes_estimate` or `media_estimate`), so a log answers whether the tokenizer counted a request |
 | `messages` / `nodes` / `max_members` / `tools` | what the request body held, counted by the filters' single structural pass and never by a second look at the body: `messages` and `tools` are the lengths of those arrays as the client sent them, `nodes` is the number `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest object or array, the number `MaxContainerMembers` bounds. The `request refused` and limiter lines carry them too, with what was counted before the refusal and zero for what was not reached. Read a cap off them at about four times the p99.9 observed over real traffic |
 | `normalize_us` | how long the request's normalization ran, in microseconds; zero when the request was refused before it. The `request refused` and limiter lines carry it too, so a body that is cheap to send and costly to normalize shows up next to its `api_key_id` |
 | `host` / `hosts` | `host` is the crowned attempt's host; with nobody crowned, `hosts` lists every host tried, comma-separated; a race that ran no attempt carries neither |
@@ -427,7 +590,7 @@ The record carries no request or response body — capture files exist for that,
 
 `gateway limiter turned a request away` carries the `reason` and the `input_tokens` and `output_tokens` of the request it turned away, so a refusal for `output_tokens` shows the `max_tokens` that caused it. It sits on the journal's progress lane rather than this line's money lane, so it can be skipped when the progress backlog is full — the exact condition a refusal storm creates. A skipped line is counted in `devshard_gateway_journal_progress_dropped_total`; every refusal, logged or not, is still counted in `devshard_gateway_limit_rejections_total`.
 
-`request refused` is the line for every other refusal `Server.chat` writes before a request races (a request addressed to an unknown devshard id, or with a method the route does not take, writes none): no credentials that reach a model, a body past a budget or the per-caller share, a request a filter rejects, an unsupported or unavailable model, a prompt past the context or a chain that admits no new work. It carries the `request`, the caller's `api_key_id` (the same eight-hex fingerprint of the API key as in the `request finished` record, `admin` for the admin key and `none` for a caller whose key matched nothing), the `model` once the body was normalised, the `status` the gateway answered, the `messages`, `nodes`, `max_members` and `tools` counted before the refusal (zero for what was not reached), the `normalize_us` the normalization took and a `reason`: `access_denied`, `body_share_full`, `body_budget_full`, `normalizations_full`, `body_too_large` (a body past the ingest cap or past what a host can be sent), `filter_rejected`, `context_length`, `unsupported_model`, `model_unavailable`, `chain_blocked`, `chain_stale` (the chain snapshot is too old to serve under) or `other`. It never carries the key, the body or the prompt. A request the limiter turns away writes `gateway limiter turned a request away` instead, which carries the same fields with the limiter's reason (always, whether or not the rejection counter is wired). Both lines sit on the progress lane like the one above, so a refusal storm can skip them; a skipped line is counted and the refusal itself is still answered.
+`request refused` is the line for every other refusal `Server.chat` writes before a request races, and for a video order answered with an error (a request addressed to an unknown devshard id, or with a method the route does not take, writes none; in rare cases the order's nonce is already committed: the store failed, the escrow closed or the gateway was stopping): no credentials that reach a model, a body past a budget or the per-caller share, a request a filter rejects, an unsupported or unavailable model, a prompt past the context or a chain that admits no new work. It carries the `request`, the caller's `api_key_id` (the same eight-hex fingerprint of the API key as in the `request finished` record, `admin` for the admin key and `none` for a caller whose key matched nothing), the `model` once the body was normalised, the `status` the gateway answered, the `messages`, `nodes`, `max_members` and `tools` counted before the refusal (zero for what was not reached), the `normalize_us` the normalization took and a `reason`: `access_denied`, `body_share_full`, `body_budget_full`, `media_share_full`, `media_budget_full`, `normalizations_full`, `body_too_large` (a body past the ingest cap or past what a host can be sent), `filter_rejected`, `context_length`, `unsupported_model`, `model_unavailable`, `chain_blocked`, `chain_stale` (the chain snapshot is too old to serve under), `video_hosts_full` (every host already generates as many videos as it may) or `other`. It never carries the key, the body or the prompt. A request the limiter turns away writes `gateway limiter turned a request away` instead, which carries the same fields with the limiter's reason (always, whether or not the rejection counter is wired). Both lines sit on the progress lane like the one above, so a refusal storm can skip them; a skipped line is counted and the refusal itself is still answered.
 
 `request body not received: connection closed` is the line for a request whose body did not arrive whole: the read deadline fired, the client left or its stream broke. The gateway answers that request 400, closes the connection, and writes the line once with the request, the caller's `api_key_id`, the `status` and the `error` that stopped the read, which carries the client's socket address, cut at `maxLoggedErrorBytes`. It sits on the progress lane like the limiter line above, so a backlog may drop it.
 
@@ -451,6 +614,7 @@ The record carries no request or response body — capture files exist for that,
 | `a host stopped mid-answer: reply served, not cached` (`journal/render_request.go`) | a reply served as an answer never reached a terminal `finish_reason`, so nothing replays it. An answer whose host closed the stream with neither `[DONE]` nor a finished nonce never gets here: it is a failed request, a 502 with an error body when buffered and an error event with no `[DONE]` when streamed (`engine/failure.go`, `ErrAnswerTruncated`). This line names the rest, a reply the host terminated or finished without a terminal reason, and only one the cache would otherwise have stored: with `chat_cache_max_bytes` at 0, for a body past the per-entry bound, when the client had already left, or when the request carried `Cache-Control: no-store`, it still passes unnamed |
 | `escrow stopped burning nonces at its budget` | the escrow now queues callers rather than spending on requests it cannot serve |
 | `escrow warmed` / `escrow warmup voted on its unfinished nonce` | a new escrow's group was taught the escrow, and the probe's own nonce was settled; the vote line is **Warn** when the vote failed, and `catch_up_error` appears only when the catch-up failed |
+| `escrow warmup sent no probe` | the model has `video_generation` on, so its new escrow was opened in the ledger and no chat was sent to it; the line carries no nonce, because none was spent, and `catch_up_error` only when the catch-up failed. Switch `video_generation` on before the model's first escrow is created: it is off by default, and an escrow warmed before that is probed with a chat ([escrows.md](./escrows.md), "Height sync") |
 | `read trimmed diffs from store` (`user/session.go`) | a host behind the diffs the session holds in memory could not be taught its gap, because the escrow's store read failed; nothing was sent, and the next request to that host retries |
 | `heartbeat send failed` (`user/heartbeat.go`) | a heartbeat did not reach the host; `backoff` is how long the host is skipped for, doubling per failure up to eight intervals and cleared by any answer ([escrows.md](./escrows.md), "Height sync") |
 | `host blocked for state divergence` (`journal/render_race.go`) | the block does not lift while the process runs and no metric exposes it — "why is this host never picked" is answerable only here |
@@ -608,7 +772,7 @@ A dashboard or alert outside this repository may query a family this gateway doe
 | `devshard_gateway_participant_quarantine_transitions_total` | `changes(devshard_gateway_participant_breaker_state{state="open"}[...])`, with the journal lines `host cut off after transport faults` and `host back after its cut-off` |
 | `devshard_speculative_decisions_total` | `devshard_gateway_attempts_started_total{role="primary"}` by `reason`: `primary` started alone, `primary_suspicious` and `primary_degraded` were hedged from the start |
 | `devshard_speculative_attempt_starts_total` | `devshard_gateway_attempts_started_total{role="speculative"}` by `reason` |
-| `devshard_gateway_slot_decisions_total` | `decision="real_send"` is `devshard_gateway_attempts_started_total`; `decision="ghost_no_send"` is `devshard_gateway_ghost_nonces_burned_total`; a warmup probe is the journal line `escrow warmed` |
+| `devshard_gateway_slot_decisions_total` | `decision="real_send"` is `devshard_gateway_attempts_started_total`; `decision="ghost_no_send"` is `devshard_gateway_ghost_nonces_burned_total`; a warmup probe is the journal line `escrow warmed`, and a model that makes videos gets none |
 | `devshard_gateway_error_miss_rejects_total` | not emitted, non-goal: devshardctl never incremented it; a rejected error miss is `devshard_gateway_error_miss_verify_rejects_total{cause,completeness}` |
 | `devshard_gateway_chat_cache_total` | `result="hit"` is `devshard_gateway_cache_hits_total` (no `model`); `stored` and each `skipped_<reason>` are `devshard_gateway_cache_results_total{model,result}`, the refusal named without the `skipped_` prefix |
 | `devshard_gateway_startup_skipped_escrow` | not emitted, non-goal: an escrow whose session will not open is retried every lifecycle tick rather than disabled for the process's life; the journal line `devshard could not be opened, retrying` names it |
@@ -671,6 +835,7 @@ How each escrow reaches its hosts is in two series: `devshard_gateway_escrow_ses
 | hosts the gateway distrusts | `GET /v1/admin/suspicious-hosts` |
 | the client API keys, without their values | `GET /v1/admin/api-keys` |
 | which filters each model runs, and where they come from | `GET /v1/admin/filters` |
+| which models take images, video, audio or text files, or generate videos, and how much | `GET /v1/admin/filters`, under `effective` |
 | why one host is or is not taking work | `GET /v1/admin/hosts` |
 | how many more tokens each host, model and the network can take | `GET /v1/admin/capacity` |
 
@@ -686,7 +851,7 @@ An escrow row in `GET /v1/admin/state` and `GET /v1/admin/devshards` carries, be
 | --- | --- |
 | `ejected`, `degraded`, `inflight`, `decode_seconds_per_token` | the performance tracker: whether routing withholds this host, whether it would without the pool-wide cap, and how fast it decodes |
 | `input_window_tokens`, `output_window_tokens`, `inflight_input_tokens`, `inflight_output_tokens`, `cutoff`, `backoff_count`, `available` | the participant limiter: the size of each congestion window, what is in flight against it, the cut-off's state, how deep its backoff has gone, and whether the host would be admitted right now |
-| `context_limit`, `version_refusals`, `tool_refusals`, `context_refusals` | what this host's build refused |
+| `context_limit`, `version_refusals`, `tool_refusals`, `context_refusals`, `media_refusals` | what this host's build refused |
 | `suspicious` | whether an operator pinned it |
 
 `backoff_count` is the answer to "was this host cut off once or eleven times": it is what makes the next cut-off a minute long instead of five seconds. `degraded` beside a false `ejected` means the pool-wide cap is withholding the withholding, because too many of that model's hosts are failing at once.
@@ -740,7 +905,7 @@ A request's `stop_token_ids` are checked against the vocabulary the chain pins f
 
 ## The context check
 
-A chat request whose prompt and `max_tokens` its model's context cannot hold is refused with a 400, `invalid_request_error` / `context_length_exceeded`, before any nonce exists; the route's status series counts it, and it is not captured. The prompt is counted with the `tokenizer.json` of the Hugging Face repo and commit the epoch's model snapshot pins (`app/prompt_tokens.go`), so a gateway with a chain needs egress to `huggingface.co` for the check, as for `stop_token_ids`. Each served model's file, up to 20 MB today, is fetched once per pinned commit, in the background, on the first request for the model; until it loads, and for a model whose commit ships no `tokenizer.json` the gateway reads (Kimi-K2.6 ships a tiktoken model), requests go to a host unchecked. A failed fetch is retried after 10 minutes; when the pin moved and the new file fails to load, the model is unchecked until it loads, rather than counted with the previous file. The log reads `prompt tokenizer loaded` on a load, `model has no tokenizer the gateway reads` for a pin that is not checked, `prompt tokenizer parse panicked` (an error, also not checked until the pin moves) for a file whose parse panicked, `prompt tokenizer could not be loaded` on a failed fetch, and `prompt tokenizer pin could not be read` when the chain query fails, in which case a tokenizer already loaded keeps counting. The context length is the `--max-model-len` governance registers, else `models.<m>.max_model_len`; a model with neither is not checked. See [request.md](./request.md), "Step 6 in detail".
+A chat request whose prompt and `max_tokens` its model's context cannot hold is refused with a 400, `invalid_request_error` / `context_length_exceeded`, before any nonce exists; the route's status series counts it, and it is not captured. The prompt is counted with the `tokenizer.json` of the Hugging Face repo and commit the epoch's model snapshot pins (`app/prompt_tokens.go`), so a gateway with a chain needs egress to `huggingface.co` for the check, as for `stop_token_ids`. Each served model's file, up to 20 MB today, is fetched once per pinned commit, in the background, on the first request for the model; until it loads, and for a model whose commit ships no `tokenizer.json` the gateway reads (Kimi-K2.6 ships a tiktoken model), requests go to a host unchecked, except for their images. A failed fetch is retried after 10 minutes; when the pin moved and the new file fails to load, the model is unchecked until it loads, rather than counted with the previous file. The log reads `prompt tokenizer loaded` on a load, `model has no tokenizer the gateway reads` for a pin that is not checked, `prompt tokenizer parse panicked` (an error, also not checked until the pin moves) for a file whose parse panicked, `prompt tokenizer could not be loaded` on a failed fetch, and `prompt tokenizer pin could not be read` when the chain query fails, in which case a tokenizer already loaded keeps counting. The context length is the `--max-model-len` governance registers, else `models.<m>.max_model_len`; a model with neither is not checked. An image adds its tokens by area alone, without the floor and the markers of its estimate, to the prompt's, with a tokenizer or without one; that count may run high, so a request with images that nearly fills the context may be refused although it would fit ([`modalities/README.md`](../modalities/README.md), "Tokens"). See [request.md](./request.md), "Step 6 in detail".
 
 ## Where to change what
 

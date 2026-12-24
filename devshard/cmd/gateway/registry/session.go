@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/heightsync"
 	"devshard/state"
+	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
 )
@@ -29,6 +31,18 @@ type HostDial struct {
 	ParticipantKey string
 	BaseURL        string
 	RoutePrefix    string
+}
+
+// URL is the address of a path on the host, under the default route prefix when the dial names none.
+func (dial HostDial) URL(path string) string {
+	prefix := strings.TrimSpace(dial.RoutePrefix)
+	if prefix == "" {
+		prefix = transport.DefaultRoutePrefix()
+	}
+	if !strings.HasPrefix(prefix, "/") {
+		prefix = "/" + prefix
+	}
+	return strings.TrimRight(dial.BaseURL, "/") + strings.TrimRight(prefix, "/") + path
 }
 
 // ChatBudget is a host connection that reports how long a chat would wait for the peer budget the host advertised.

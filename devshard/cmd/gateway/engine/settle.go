@@ -213,6 +213,14 @@ func voteDue(step TimeoutStep, poster TimeoutPoster) time.Time {
 	return poster.VoteDeadline(step.Nonce, step.StartedAt)
 }
 
+func nonces(steps []TimeoutStep) []uint64 {
+	listed := make([]uint64, 0, len(steps))
+	for _, step := range steps {
+		listed = append(listed, step.Nonce)
+	}
+	return listed
+}
+
 func afterAll(count int, done func()) func() {
 	var remaining atomic.Int64
 	remaining.Store(int64(count))

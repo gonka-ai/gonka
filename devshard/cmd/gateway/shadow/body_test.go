@@ -55,6 +55,18 @@ func probeParams(t *testing.T, request any) user.InferenceParams {
 }
 
 // Test flow:
+//  1. Build probe params from a client request that brings its prompt's hash.
+//  2. Assert the probe brings none: its body is another one, and a host refuses a prompt that does not match its hash.
+func TestAProbeDoesNotKeepTheClientsPromptHash(t *testing.T) {
+	request := clientRequest(clientBody)
+	request.PromptHash = []byte("the client's own")
+
+	if probe := probeParams(t, request); probe.PromptHash != nil {
+		t.Errorf("probe hash = %q, want none", probe.PromptHash)
+	}
+}
+
+// Test flow:
 //  1. Build probe params from a client request that capped its answer at 50 tokens.
 //  2. Assert every member of the probe body equals the client's except `max_tokens` and `min_tokens`, which are both the one drawn value.
 //  3. Assert the params carry the model, the body's byte length as `InputLength`, the drawn value as `MaxTokens` and the given start time.
@@ -230,7 +242,7 @@ func TestToolsRequestIsRepeatedWithoutMinTokens(t *testing.T) {
 }
 
 // Test flow:
-//  1. Ask for probe params with no request at all, with params of another type, and with a body that is not JSON.
+//  1. Ask for probe params with no request at all, with params of another type, with a body that is not JSON, and with a video request, which is no chat to repeat.
 //  2. Assert each is skipped as having no request to repeat and builds no params.
 func TestNoClientRequestGivesNoProbe(t *testing.T) {
 	t.Parallel()
@@ -238,6 +250,7 @@ func TestNoClientRequestGivesNoProbe(t *testing.T) {
 		"nil":        nil,
 		"wrong type": queuedProfile("payload"),
 		"not json":   queuedProfile(user.InferenceParams{Prompt: []byte("plain text")}),
+		"a video":    queuedProfile(user.InferenceParams{Prompt: []byte(`{"prompt":"a cat","width":1280,"height":720,"seconds":4,"fps":24,"max_tokens":86400}`)}),
 	}
 	for name, request := range requests {
 		t.Run(name, func(t *testing.T) {

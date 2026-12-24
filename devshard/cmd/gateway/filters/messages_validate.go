@@ -124,7 +124,6 @@ func ensureFieldsAbsent(fields map[string]any, disallowed ...string) error {
 	return nil
 }
 
-// validateNonEmptyContent accepts a non-blank string, or a non-empty array of {type:"text",text} parts.
 func validateNonEmptyContent(content any) error {
 	switch value := content.(type) {
 	case string:
@@ -137,11 +136,10 @@ func validateNonEmptyContent(content any) error {
 			return fmt.Errorf("must not be empty")
 		}
 		for index, rawPart := range value {
-			part, ok := rawPart.(map[string]any)
-			if !ok {
-				return fmt.Errorf("[%d] must be an object", index)
+			if isMediaPart(rawPart) {
+				continue
 			}
-			text, err := requiredTextContentPart(part, index)
+			text, err := requiredTextContentPart(rawPart, index)
 			if err != nil {
 				return err
 			}

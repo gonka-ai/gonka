@@ -103,6 +103,10 @@ func refusalReason(err error) string {
 		return refusalBodyShareFull
 	case errors.Is(err, ErrRequestBodiesFull):
 		return refusalBodyBudgetFull
+	case errors.Is(err, ErrCallerMediaShareFull):
+		return refusalMediaShareFull
+	case errors.Is(err, ErrMediaBodiesFull):
+		return refusalMediaBudgetFull
 	case errors.Is(err, ErrNormalizationsFull):
 		return refusalNormalizationsFull
 	case errors.As(err, &oversized):
@@ -121,6 +125,8 @@ func refusalReason(err error) string {
 		return refusalChainBlocked
 	case chainUnreadable(err):
 		return refusalChainStale
+	case videoHostsFull(err):
+		return refusalVideoHostsFull
 	}
 	return refusalOther
 }

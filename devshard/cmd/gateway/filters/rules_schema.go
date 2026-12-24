@@ -18,17 +18,19 @@ var (
 	structuredOutputsKnownFields = buildStructuredOutputsKnownFields()
 
 	forbiddenChatTemplateKwargsKeys = map[string]struct{}{
-		"chat_template":          {}, // CVE-2025-61620: arbitrary Jinja template
-		"tokenize":               {}, // CVE-2025-62426: stalls the request handler
-		"tools":                  {},
-		"documents":              {},
-		"conversation":           {},
-		"continue_final_message": {},
-		"padding":                {},
-		"truncation":             {},
-		"max_length":             {},
-		"return_tensors":         {},
-		"return_dict":            {},
+		"chat_template":                {}, // CVE-2025-61620: arbitrary Jinja template
+		"tokenize":                     {}, // CVE-2025-62426: stalls the request handler
+		"tools":                        {},
+		"documents":                    {},
+		"conversation":                 {},
+		"continue_final_message":       {},
+		"padding":                      {},
+		"truncation":                   {},
+		"max_length":                   {},
+		"return_tensors":               {},
+		"return_dict":                  {},
+		"return_assistant_tokens_mask": {},
+		"tokenizer_kwargs":             {},
 	}
 )
 

@@ -199,6 +199,9 @@ func (c *Config) validateLimits(complain func(format string, args ...any)) {
 	if c.Limits.MaxQueuedRequestBytes < filters.MaxBodyBytes || c.Limits.MaxQueuedRequestBytes > maxQueuedRequestBytes {
 		complain("max_queued_request_bytes: %d must be between %d (the largest body one request may send) and %d", c.Limits.MaxQueuedRequestBytes, filters.MaxBodyBytes, maxQueuedRequestBytes)
 	}
+	if c.Limits.MaxMediaRequestBytes < filters.MaxBodyBytes {
+		complain("max_media_request_bytes: %d must be >= %d, the largest body one request may send", c.Limits.MaxMediaRequestBytes, filters.MaxBodyBytes)
+	}
 	if c.Limits.MinClientReadBytesPerSecond < 1 || c.Limits.MinClientReadBytesPerSecond > maxMinClientReadBytesPerSecond {
 		complain("min_client_read_bytes_per_second: %d must be between 1 and %d", c.Limits.MinClientReadBytesPerSecond, maxMinClientReadBytesPerSecond)
 	}

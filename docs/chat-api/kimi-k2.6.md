@@ -18,7 +18,7 @@ Infrastructure-level constraints that must hold BEFORE this route is served — 
 
 - **Pin vLLM ≥ 0.20.0** — earlier versions crash `EngineCore` with `extract_hidden_states` when penalty fields are forwarded ([[CVE-11]](references.md#security-advisories)). Gateway fallback: if pinned vLLM version is older, also reject `repetition_penalty ≠ 1.0` at the gateway boundary.
 - **Disable `pythonic` tool-call parser** — ReDoS via crafted Python-syntax tool calls ([[CVE-1]](references.md#security-advisories)). The Kimi-K2.6 route MUST use `--tool-call-parser kimi_k2`.
-- **Open TODO: CVE-2026-44222 multimodal sanitizer** — Kimi-K2.6's chat template accepts `image_url` / `video_url` content parts; the gateway currently validates text-only. Multimodal content parts are rejected at the message validator. A special-token literal sanitizer is needed before lifting this restriction. Track via [[CVE-10]](references.md#security-advisories).
+- **Images and video are off by default.** The chat template accepts `image_url` / `video_url` content parts; an operator turns each on for the model through `/v1/admin/filters/{model}` ([operations.md](../../devshard/cmd/gateway/docs/operations.md), "Media and text files"). The hosts must then run vLLM ≥ 0.28.0: earlier versions fail on an image that came with a refused request when it is sent again ([[CVE-16]](references.md#security-advisories)), and versions before 0.20.0 crash on special-token literals, which the gateway does not sanitize ([[CVE-10]](references.md#security-advisories)).
 
 ## Parameter overrides
 

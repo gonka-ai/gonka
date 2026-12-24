@@ -9,6 +9,7 @@ import (
 
 	"devshard/cmd/gateway/api"
 	"devshard/cmd/gateway/filters"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/store"
 )
 
@@ -193,4 +194,38 @@ func TestModelFiltersBootSkipsUnreadableRows(t *testing.T) {
 func storedRecords(registry *modelFilters) map[string]api.ModelFilterRecord {
 	records, _ := registry.Snapshot()
 	return records
+}
+
+// Test flow:
+//  1. Ask for a model with no setting, switch its video generation on, switch it off, switch it on again and delete the setting.
+//  2. Assert each answer follows the setting in force at once, and another model's answer never changes.
+func TestWhetherAModelMakesVideosFollowsItsSetting(t *testing.T) {
+	registry := newTestModelFilters(t, newMemoryModelFilterStore())
+	allow, reject := modalities.Allow, modalities.Reject
+	put := func(policy *modalities.Policy) func() error {
+		return func() error {
+			return registry.Put(context.Background(), filtersTestQwenModel, filters.ModelSetting{Preset: filters.PresetDefault, Filters: filters.FilterKnobs{VideoGeneration: policy}})
+		}
+	}
+	for _, step := range []struct {
+		name   string
+		change func() error
+		want   bool
+	}{
+		{"no setting", func() error { return nil }, false},
+		{"switched on", put(&allow), true},
+		{"switched off", put(&reject), false},
+		{"switched on again", put(&allow), true},
+		{"setting deleted", func() error { return registry.Delete(context.Background(), filtersTestQwenModel) }, false},
+	} {
+		if err := step.change(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := registry.makesVideos(filtersTestQwenModel); got != step.want {
+			t.Errorf("%s: makesVideos() = %t, want %t", step.name, got, step.want)
+		}
+		if registry.makesVideos(filtersTestKimiModel) {
+			t.Errorf("%s: another model makes videos too", step.name)
+		}
+	}
 }

@@ -1058,6 +1058,8 @@ func TestValidChatTemplateKwargsRejects(t *testing.T) {
 		{"forbidden conversation key", `{"chat_template_kwargs":{"conversation":[]}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "conversation"`},
 		{"forbidden continue_final_message", `{"chat_template_kwargs":{"continue_final_message":true}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "continue_final_message"`},
 		{"forbidden max_length", `{"chat_template_kwargs":{"max_length":1024}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "max_length"`},
+		{"forbidden return_assistant_tokens_mask", `{"chat_template_kwargs":{"return_assistant_tokens_mask":true}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "return_assistant_tokens_mask"`},
+		{"forbidden tokenizer_kwargs", `{"chat_template_kwargs":{"tokenizer_kwargs":{"pad_to_multiple_of":32000000}}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "tokenizer_kwargs"`},
 		{"forbidden alongside legit", `{"chat_template_kwargs":{"thinking":true,"chat_template":"bomb"}}`, `chat_template_kwargs: forbidden key (overrides apply_hf_chat_template positional argument): "chat_template"`},
 		{"depth exceeds limit", `{"chat_template_kwargs":` + mustMarshalJSON(t, nestedObjectMap(chatTemplateKwargsMaxDepth+1)) + `}`, "chat_template_kwargs: nesting depth exceeded: limit 16"},
 	}

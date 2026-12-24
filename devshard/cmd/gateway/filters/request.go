@@ -1,5 +1,7 @@
 package filters
 
+import "devshard/cmd/gateway/modalities"
+
 // Options carries NormalizeRequest's per-call configuration. See README.md, "Output token limits".
 type Options struct {
 	Admin               bool
@@ -26,10 +28,38 @@ type Result struct {
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
+	Media                   modalities.Usage
+
+	textBody   []byte
+	promptHash []byte
+}
+
+// EstimatedInputTokens is the input size read from the body's bytes, with an estimate in place of each media file's base64.
+func (result Result) EstimatedInputTokens() uint64 {
+	return result.EstimatedTextTokens() + result.EstimatedMediaTokens()
+}
+
+// EstimatedTextTokens is the part of EstimatedInputTokens read from the bytes of everything but the media.
+func (result Result) EstimatedTextTokens() uint64 {
+	return EstimatedPromptTokens(len(result.Body) - result.Media.EncodedBytes)
+}
+
+// EstimatedMediaTokens is the part of EstimatedInputTokens that stands for media, modalities.NoTokens without any.
+func (result Result) EstimatedMediaTokens() uint64 {
+	return result.Media.EstimatedTokens()
 }
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.
 func NormalizeRequest(body []byte, options Options) (Result, error) {
+	if cut := cutMedia(body); cut != nil {
+		if result, isWhole := cut.normalize(options); isWhole {
+			return result, nil
+		}
+	}
+	return normalizeWhole(body, options)
+}
+
+func normalizeWhole(body []byte, options Options) (Result, error) {
 	document, shape, err := parseDocument(body)
 	if err != nil {
 		return Result{Shape: shape}, err

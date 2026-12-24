@@ -14,7 +14,7 @@ func (n *Recorder) NonceAssigned(escrowID string, nonce uint64, profile schedule
 		return
 	}
 	n.reportFact(n.service.Book.RecordAssigned(escrowID, nonce, profile.RequestID))
-	if profile.InputTokensSource.Tokenized() {
+	if profile.InputTokensSource.OutranksBytes() {
 		n.reportFact(n.service.Book.RecordInputCount(escrowID, nonce, uint64(max(profile.InputTokens, 0)), profile.InputTokensSource))
 	}
 }
@@ -40,6 +40,7 @@ func (n *Recorder) RecordRace(outcome engine.RaceOutcome) {
 			Nonce:             attempt.Nonce,
 			RequestID:         outcome.RequestID,
 			OutputTokens:      attempt.OutputTokens(),
+			Media:             mediaOf(outcome, attempt),
 			FirstContentDelay: attempt.FirstContentDelay(),
 			ResponseDuration:  attempt.ResponseDuration(),
 			Sent:              !attempt.SendTime.IsZero(),
@@ -100,6 +101,27 @@ func terminalFor(outcome engine.RaceOutcome, attempt engine.AttemptOutcome) stri
 		return accounting.TerminalClientGone
 	}
 	return attempt.Terminal.String()
+}
+
+// Two hosts can answer one request, so its media counts for the one whose answer the client got.
+func mediaOf(outcome engine.RaceOutcome, attempt engine.AttemptOutcome) accounting.MediaTotals {
+	if !outcome.IsWinner(attempt) {
+		return accounting.MediaTotals{}
+	}
+	carried := outcome.Media
+	return accounting.MediaTotals{
+		ImageRequests: requestsWith(carried.Images), Images: uint64(carried.Images),
+		ImagePixels: uint64(carried.Pixels), ImageTokens: carried.ImageTokens,
+		VideoRequests: requestsWith(carried.Videos), Videos: uint64(carried.Videos),
+		AudioRequests: requestsWith(carried.AudioClips), AudioClips: uint64(carried.AudioClips),
+	}
+}
+
+func requestsWith(files int) uint64 {
+	if files > 0 {
+		return 1
+	}
+	return 0
 }
 
 func usageOf(outcome engine.RaceOutcome, attempt engine.AttemptOutcome) accounting.Usage {

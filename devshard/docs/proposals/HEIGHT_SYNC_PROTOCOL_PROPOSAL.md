@@ -1494,7 +1494,7 @@ producer (user or host)
   reads F(m) = FloorIndex.AsOf(producing nonce)
   host: stamps Diff with max(own_tip, F(m)), at any distance, or omits
   user: stamps exactly F(m), or omits — never its own tip (§10.3.1)
-  if own_tip > F(m): this is a raise — Diff H MUST equal this hop's envelope H
+  if own_tip > F(m): this is a raise — Diff H MUST equal this hop's envelope H (for a Finish, the envelope of the hop that ran the inference, or the host's own tip if that hop had none)
   if own_tip ≤ F(m): this is a carry  — Diff H = F(m) (or omit); envelope stays t
        │
        ▼
@@ -1511,7 +1511,7 @@ FloorIndex
   sequencer stamp (heartbeat / start):  at most a carry — never raises F
   carry (stamp = F):                    does not move F
   raise (host-signed stamp > F):        first-party envelope H, any distance
-                                        (honest compose: stamp = response-leg envelope H)
+                                        (honest compose: own ack / confirm stamp on a reply = that reply's envelope H; finish stamp ≤ highest envelope H reported by its executor or the responding host)
   never lowers
   retain last 4096 *increases*; older AsOf → known=false
        │
@@ -1604,7 +1604,8 @@ Garbage may be *sent*; it cannot become a successful first-party tip.
 ```text
 stamp = F(m)     carry  — does not raise F (envelope may be t < F; that is lag)
 stamp > F(m)     raise  — host-signed only (ack / confirm / finish)
-                         honest compose: stamp H = that hop's response-leg envelope H
+                         honest compose: own ack / confirm stamp H on a reply = that reply's envelope H (a receipt that arrives on the stream is queued without this check)
+                         honest compose: finish stamp H ≤ highest envelope H reported by its executor or the responding host (it may arrive on a later hop than the one that ran it)
                          F' = max(F, stamp) still ≤ max reported host envelope H
 stamp < F(m)     L0 INVALID (or omit — absence is legal)
 ```
@@ -1616,8 +1617,7 @@ is not `F = max(envelopes this round)`. It is `F ≤ max { first-party
 **Rule 3 — sequencer-composed stamps never raise `F`.** `MsgHeartbeat` and
 `MsgStartInference` are signed only by the user. `Observe` treats them as
 carries at most: they may equal `F` (or omit), they MUST NOT increase `F`.
-A raise requires a **host-signed** stamp (`MsgHeightAck`, `MsgConfirmStart`,
-`MsgFinishInference`) produced on a hop that had a response-leg envelope.
+A raise requires a **host-signed** stamp (`MsgHeightAck`, `MsgConfirmStart`, `MsgFinishInference`); honest compose also checks it against a reported envelope (rule 2).
 `SequencerSigner` does not count toward `Q`. Gossip re-folds the same rule
 from `Diff` alone (the signer is already in the log).
 
@@ -1647,7 +1647,7 @@ from earlier diffs). The envelope is not an input to the fold.
 | ----- | ------ | --------- |
 | L0 / L0b / L1–L3 / L7 | `Diff` | **re-run**; same `INVALID` or not |
 | `Observe` carry vs raise | `Diff` stamp and **signer** | **re-run**; sequencer stamps never raise; carry does not raise; host-signed `stamp > F` is a first-party raise |
-| Rule 2 vs **this hop's** envelope (`stamp > F` ⇒ `stamp = envelope.H`) | `Diff` **and** `HeightSyncSection` | **not re-run** — no envelope. Honest compose already wrote `stamp = response-leg envelope.H`. L4, when the envelope is present, marks a mismatch; it never `INVALID`s the diff (tier table) |
+| Rule 2 vs the **reported** envelopes (`stamp > F` ⇒ ack / confirm `stamp = this hop's envelope.H`, finish `stamp ≤` the highest `envelope.H` its executor or the responding host reported) | `Diff` **and** `HeightSyncSection` | **not re-run** — no envelope. Honest compose already checked it. L4, when the envelope is present, marks a mismatch; it never `INVALID`s the diff (tier table) |
 | Rule 1 (`(H, hash)` is a real block) | `Diff` pair + local oracle | **deferred (L6)**; same as today. Future `H`: oracle never confirms; `DEFERRED_FAIL` once `H` is known to be absent or the hash disagrees |
 
 So replay does **not** re-prove “this stamp equalled that HTTP envelope.”
@@ -1657,8 +1657,7 @@ so a later verifier cannot recompute the binding. Rule 3 **is** replayable:
 `SequencerSigner` vs host slot is in the log, so every replica refuses a
 user-only raise.
 
-**Residual (host, not sequencer).** An honest composer never logs a
-host-signed raise whose `H` is not that hop's response-leg envelope. A
+**Residual (host, not sequencer).** From a reply that carries an envelope, an honest composer never logs the host's own ack raise or a confirm raise whose `H` is not that envelope, nor a finish raise above every envelope its executor and the responding host have reported. A receipt that arrives on the stream is queued without this check. A
 malicious **host** can still put `ack.H > F` with envelope `t < ack.H`;
 if the sequencer logs that ack, `Observe` raises (the signer is a host).
 Honest compose MUST drop or omit that stamp (rule 2 at mempool assemble).
@@ -2259,7 +2258,7 @@ the test scenario that proves it (full catalog in
 | 22 | User drip-feeds late acks to make a degraded turn look complete and reset the arming clock | `late` is a positional test — landing nonce against the turn deadline, both in the log — so it does not depend on comparing two height readings. Late acks never clear a turn's `degraded` mark (§10.6), arming keys on contact toward **this** host rather than on turn state, and since acks no longer confirm heights (§17) an admitted late ack buys nothing | Planned: `TestLateAck_DoesNotClearDegraded` |
 | 23 | **Sequencer rewrites a host's stamp on `MsgConfirmStart`**, attributing a height the executor never signed | `observed_height` / `observed_block_hash` are inside `ExecutorReceiptContent` and copied into the reconstructed content before recovery (§10.5.1), so any edit fails `executor_sig`. A deployment that stamps the tx without mirroring the content MUST NOT treat the height as a host attestation | Planned: `TestConfirmStart_TamperedObservedHeightFailsExecutorSig` |
 | 24 | Stamp regression — a signer writes a height below one already in the log, to widen a band or backdate a duration | L0 against `F(m)`, uniformly across every Diff-resident height, plus L0b within one executor; both pure functions of `Diff`, so every verifier reaches the same verdict | `TestLogPlane_RefStampBelowFloorRejected`, `TestLogPlane_PerInferenceHeightOrder` |
-| 24b | **Floor poisoning** — a party stamps an absurdly high reference height so no honest producer can ever clear the floor | Three invariants, Strong not required: **(1)** a first-party envelope `(H, hash)` cannot be a future height, and a height only enters the system through an envelope that had to clear `\|Δ\| > D` ⇒ Strong at admission. **(2)** `F` never exceeds the max reported **host** envelope `H` — carries do not raise; honest compose writes a host-signed raise as `stamp = response-leg envelope.H`. **(3)** sequencer-composed stamps (`MsgHeartbeat`, `MsgStartInference`) never raise `F`; a user stamp is exactly `F` and `> F` is `MARK(height_unbacked)` (§10.3.1). The diff still applies; L0 asks only `≥ F(m)`. **Distance is not part of the defence:** the raise bound and its `Q` corroboration are removed, because they punished honest repair harder than the attack (§14 *Why no `W_conf` on the floor*). A host-signed lie that does become `F` is **24f** | `TestFloorIndex_HostClaimRaisesAtAnyDistance`, `TestFloorIndex_PoisonedLowFloorRecovers`, `TestFloorIndex_SequencerStampsNeverRaise`, `TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected`, `TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip`; planned: host raise with envelope `t < stamp` is not composed |
+| 24b | **Floor poisoning** — a party stamps an absurdly high reference height so no honest producer can ever clear the floor | Three invariants, Strong not required: **(1)** a first-party envelope `(H, hash)` cannot be a future height, and a height only enters the system through an envelope that had to clear `\|Δ\| > D` ⇒ Strong at admission. **(2)** `F` never exceeds the max reported **host** envelope `H` — carries do not raise; honest compose writes an ack or confirm raise as `stamp = response-leg envelope.H` and a finish raise only up to the highest envelope `H` its executor or the responding host reported. **(3)** sequencer-composed stamps (`MsgHeartbeat`, `MsgStartInference`) never raise `F`; a user stamp is exactly `F` and `> F` is `MARK(height_unbacked)` (§10.3.1). The diff still applies; L0 asks only `≥ F(m)`. **Distance is not part of the defence:** the raise bound and its `Q` corroboration are removed, because they punished honest repair harder than the attack (§14 *Why no `W_conf` on the floor*). A host-signed lie that does become `F` is **24f** | `TestFloorIndex_HostClaimRaisesAtAnyDistance`, `TestFloorIndex_PoisonedLowFloorRecovers`, `TestFloorIndex_SequencerStampsNeverRaise`, `TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected`, `TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip`, `TestFilterHostRaises_MismatchedEnvelopeOmitsRaise`, `TestAFinishAboveWhatItsHostsReportedIsRefused` |
 | 24c | **Divergence as a liveness weapon** — a lagging host is made to author invalid diffs, or to be excluded, purely for being behind | The producer rule is always satisfiable — `F(m)` is already in the log, and absence is legal — so a diverged host can serve honestly, and no log-plane verdict rests on how far behind it is (`sync_state` and the envelope anchors record the gap for monitoring). A verdict a lagging host cannot avoid would be a DoS against the escrow, not a defence | `TestHeightSyncDivergence_InferenceFlowNeverBlocked`, `TestHeightSyncDivergence_DeadOracleStillCarriesTime`, `TestHeightSync_E2E_WideDivergenceNeverBlocksInferences` |
 | 24d | **Reorg wedge** — the chain reorgs below `F`, so no party can produce a first-party height that clears the floor | `F` never falls, and it does not need to: producers carry it while the live branch is below it (diffs keep applying), L6 attributes the stale pair to the floor's author rather than to the carriers, and once the live branch passes `F` stamping is first-party again with no new session. Depth is irrelevant: carrying has no distance escape, so a deep reorg does not stall stamping either | `TestHeightSyncFloor_ReorgReturnsToTheLiveBranch`, `TestLogPlane_L6BlamesTheFloorsAuthorForACarriedPair` |
 | 24e | **Split the floor by refusing at the edge** — a party gets one verifier to refuse a diff at admission (L5a) so the two verifiers' floors, and therefore their L0 verdicts on every later diff, diverge | `F` folds applied diffs and nothing else: admission marks are local evidence and never enter the fold. Both verifiers hold the same floor and return the same verdicts, whichever path the diff arrived by | `TestHeightSyncFloor_AdmissionRefusalCannotSplitTheFloor` |

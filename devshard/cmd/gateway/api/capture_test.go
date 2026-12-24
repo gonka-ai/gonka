@@ -92,6 +92,103 @@ func TestAFilterRejectedRequestIsCaptured(t *testing.T) {
 }
 
 // Test flow:
+//  1. Enable capture and send an image, or audio, to a model that takes none, then turn the kind on and send it to hosts that all fail.
+//  2. Assert each request leaves a capture that names the failure and says its body was left out: a user's picture or voice is never written to disk.
+func TestACaptureNeverHoldsAPictureOrAudio(t *testing.T) {
+	for kind, body := range map[string]string{"images": imageChatBody(t, 0), "audio": audioChatBody("samples!")} {
+		t.Run(kind, func(t *testing.T) { captureLeavesTheBodyOut(t, kind, body) })
+	}
+}
+
+func captureLeavesTheBodyOut(t *testing.T, knob, body string) {
+	t.Helper()
+	live := newHarness(t, capturing())
+	live.inference.reply = ""
+	live.inference.err = engine.ErrStopped
+	send := func() {
+		live.request(t, http.MethodPost, "/v1/chat/completions", body, callerHeaders("caller-a"))
+	}
+
+	send()
+	patchFilters(t, live, mediaChatModel, `{"filters":{"`+knob+`":"allow"}}`)
+	send()
+
+	for _, kind := range []string{captureFilterRejected, captureAttemptsFailed} {
+		files := capturedFiles(t, live.storageDir, kind)
+		if len(files) != 1 {
+			t.Errorf("%s: captured files = %v, want 1", kind, files)
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(live.storageDir, captureDirName, kind, files[0]))
+		if err != nil {
+			t.Fatalf("reading capture: %v", err)
+		}
+		var record capturedRequest
+		if err := json.Unmarshal(raw, &record); err != nil {
+			t.Fatalf("decoding capture: %v", err)
+		}
+		if len(record.Body) != 0 || record.BodyBase64 != "" || bytes.Contains(raw, []byte("base64,")) || bytes.Contains(raw, []byte("input_audio\":")) {
+			t.Errorf("%s: the capture holds the request body: %s", kind, raw)
+		}
+		if record.Error == "" || record.Model != mediaChatModel || record.BodyOmitted != captureOmittedMedia {
+			t.Errorf("%s: capture = %+v, want the failure and the reason the body is missing", kind, record)
+		}
+	}
+}
+
+// Test flow:
+//  1. Enable capture and send bodies the filters refuse: recordings, files in a known part, an unknown part and no part at all, a long text, and a text cut short.
+//  2. Assert each file's capture says its body was left out and holds none of it, and each text's capture holds the text.
+func TestACaptureHoldsARefusedTextAndNoRefusedFile(t *testing.T) {
+	recording := strings.Repeat("UklGRiQA", 100)
+	prose := strings.Repeat("a long question with words in it ", 100)
+	part := func(content string) string {
+		return `{"model":"qwen","messages":[{"role":"user","content":[` + content + `]}]}`
+	}
+	for name, testCase := range map[string]struct {
+		body   string
+		holds  string
+		isFile bool
+	}{
+		"a recording":       {part(`{"type":"input_audio","input_audio":{"data":"` + recording + `","format":"wav"}}`), recording, true},
+		"a short recording": {part(`{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}}`), "UklGRg==", true},
+		"a file part":       {part(`{"type":"file","file":{"file_data":"JVBERi0x","filename":"a.pdf"}}`), "JVBERi0x", true},
+		"an unknown part":   {part(`{"type":"hologram","hologram":{"data":"` + recording + `"}}`), recording, true},
+		"a wrapped file":    {part(`{"type":"document","source":{"data":"` + strings.Repeat(recording[:76]+"\n", 10) + `"}}`), recording[:76], true},
+		"a binary upload":   {"RIFF\x24\x08\xff\xfbWAVE", "RIFF", true},
+		"a text":            {part(`{"type":"unheard of","text":"` + prose + `"}`), prose, false},
+		"a text cut short":  {part(`{"type":"text","text":"` + prose + `"}`)[:len(prose)], "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := newHarness(t, capturing())
+			live.request(t, http.MethodPost, "/v1/chat/completions", testCase.body, callerHeaders("caller-a"))
+
+			files := capturedFiles(t, live.storageDir, captureFilterRejected)
+			if len(files) != 1 {
+				t.Fatalf("captured files = %v, want 1", files)
+			}
+			raw, err := os.ReadFile(filepath.Join(live.storageDir, captureDirName, captureFilterRejected, files[0]))
+			if err != nil {
+				t.Fatalf("reading capture: %v", err)
+			}
+			var record capturedRequest
+			if err := json.Unmarshal(raw, &record); err != nil {
+				t.Fatalf("decoding capture: %v", err)
+			}
+			if isOmitted := record.BodyOmitted == captureOmittedMedia; isOmitted != testCase.isFile {
+				t.Errorf("body omitted = %q, want it left out: %t", record.BodyOmitted, testCase.isFile)
+			}
+			if testCase.isFile == bytes.Contains(raw, []byte(testCase.holds)) {
+				t.Errorf("the capture holds the sent content: %t, want %t", !testCase.isFile, testCase.isFile)
+			}
+			if !testCase.isFile && len(record.Body) == 0 && record.BodyBase64 == "" {
+				t.Error("the capture lost the text")
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Enable capture on a harness and send a chat completion that gets served.
 //  2. Assert no filter-rejected capture file was written.
 func TestAServedRequestIsNotCaptured(t *testing.T) {

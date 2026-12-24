@@ -371,6 +371,25 @@ func (s *Session) noteOverlapLocked(resp *host.HostResponse) {
 	}
 }
 
+// noteEnvelopeLocked keeps the highest envelope height a host has reported. Caller must hold s.mu.
+func (s *Session) noteEnvelopeLocked(hostIdx int, resp *host.HostResponse) {
+	if hostIdx < 0 || hostIdx >= len(s.group) || !resp.HasEnvelope {
+		return
+	}
+	address := s.group[hostIdx].ValidatorAddress
+	s.highestEnvelope[address] = max(s.highestEnvelope[address], resp.EnvelopeHeight)
+}
+
+// raiseBackingLocked is the envelope height that backs a raise by tx: this reply's, or for a Finish the highest its executor or the responding host has reported. Caller must hold s.mu.
+func (s *Session) raiseBackingLocked(hostIdx int, resp *host.HostResponse, tx *types.DevshardTx) uint64 {
+	finish := tx.GetFinishInference()
+	if finish == nil {
+		return resp.EnvelopeHeight
+	}
+	executor := s.sm.SlotAddress(finish.ExecutorSlot)
+	return max(s.highestEnvelope[s.group[hostIdx].ValidatorAddress], s.highestEnvelope[executor])
+}
+
 // SetHeightSyncPeerTips injects the shared courier cache (tests / HTTP session).
 // A non-nil cache marks the session as height-sync wired for operator scrapes.
 func (s *Session) SetHeightSyncPeerTips(tips *transport.HeightSyncPeerTips) {

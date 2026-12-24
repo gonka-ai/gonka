@@ -80,6 +80,7 @@ type Limits struct {
 	ReservedBufferedRequestBytes     int64
 	MaxConcurrentNormalizations      int64
 	MaxQueuedRequestBytes            int64
+	MaxMediaRequestBytes             int64
 	MinClientReadBytesPerSecond      int64
 	MaxTokensCap                     int64
 	FallbackMaxModelLen              int64

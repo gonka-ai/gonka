@@ -60,6 +60,9 @@ func (s *Scheduler) acquireSlot(escrow Escrow) func(participant string, cost lim
 
 // slotCost prices one request against a host's congestion windows: the input it must prefill, the output it may produce.
 func slotCost(profile RequestProfile) limits.TokenCost {
+	if profile.OutsideWindows {
+		return limits.TokenCost{}
+	}
 	return limits.TokenCost{
 		Input:  int64(max(profile.InputTokens, 0)),
 		Output: int64(max(profile.OutputTokens, 0)),

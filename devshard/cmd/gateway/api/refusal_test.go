@@ -207,6 +207,8 @@ func TestRefusalReasonNamesEveryRefusalThePathWrites(t *testing.T) {
 		"access denied":       {&AccessDeniedError{Message: "no"}, refusalAccessDenied},
 		"caller body share":   {ErrCallerBodyShareFull, refusalBodyShareFull},
 		"whole body budget":   {ErrRequestBodiesFull, refusalBodyBudgetFull},
+		"media body budget":   {ErrMediaBodiesFull, refusalMediaBudgetFull},
+		"caller media share":  {ErrCallerMediaShareFull, refusalMediaShareFull},
 		"normalizations full": {ErrNormalizationsFull, refusalNormalizationsFull},
 		"body past the cap":   {&http.MaxBytesError{Limit: 1}, refusalBodyTooLarge},
 		"filter rejection":    {&filters.RejectError{Status: http.StatusBadRequest, Message: "tools"}, refusalFilterRejected},

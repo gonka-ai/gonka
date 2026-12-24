@@ -35,6 +35,7 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
 	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/videos"
 	"devshard/cmd/gateway/warmup"
 	"devshard/logging"
 	"devshard/signing"
@@ -125,7 +126,8 @@ func run(ctx context.Context) error {
 	}
 	gateway, err := compose(ctx, values, storageDir, gatewayStore, chainBackedSessions(gatewayStore, storageDir))
 	if err != nil {
-		return errors.Join(err, gatewayStore.Close())
+		failure := bootFailure(ctx, err)
+		return errors.Join(failure, gatewayStore.Close())
 	}
 	return gateway.serve(ctx)
 }
@@ -139,6 +141,7 @@ type gateway struct {
 	router       *scheduler.Scheduler
 	races        *engine.Engine
 	owedVotes    *api.OwedVotes
+	videos       *videos.Service
 	finishes     *finishNotice
 	replies      cachedReplies
 	limiter      *limits.GatewayLimiter
@@ -232,11 +235,13 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	gatewayLimiter := limits.NewGatewayLimiter(limits.GatewayConfigFromConfig(configuration))
 	buffers := api.NewBufferBudget(configuration.Limits.MaxBufferedResponseBytes)
 	requestBodies := api.NewBufferBudget(configuration.Limits.MaxBufferedRequestBytes)
+	mediaBodies := api.NewBufferBudget(configuration.Limits.MaxMediaRequestBytes)
 	configHolder.Subscribe(func(next *config.Config) {
 		gatewayLimiter.Reconfigure(limits.GatewayConfigFromConfig(next))
 		participants.Reconfigure(limits.ParticipantConfigFromConfig(next))
 		buffers.Retune(next.Limits.MaxBufferedResponseBytes)
 		requestBodies.Retune(next.Limits.MaxBufferedRequestBytes)
+		mediaBodies.Retune(next.Limits.MaxMediaRequestBytes)
 		warnOpenModels(next)
 	})
 	hosts := perf.NewTracker(configHolder, clock)
@@ -326,12 +331,23 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	sessions := api.NewSessions(escrows)
 	probeTimeouts := probeVotes{recorder: raceRecorder, events: events}
 	prober.Settle(sessions.Poster, probeTimeouts, events)
+	prober.SkipProbeFor(modelFilterSettings.makesVideos)
 	prompts := promptTokens(sources.ModelSnapshots, observer)
 	e2e := env.LoadE2E()
+	mediaVotes := engine.NewMediaVotes()
+	voter := warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)}
+	videoVoter := voter
+	videoVoter.OnlyDue = true
+	shadowVoter := voter
+	shadowVoter.MediaVotes = mediaVotes
+	videoMaker := videos.New(videos.Deps{
+		Picker: router, Escrows: escrows, Records: gatewayStore,
+		Hosts: videos.NewHosts(environmentSigner{}, clock), Voter: videoVoter, Events: events, Now: clock,
+	})
 	shadowProbes.Bind(shadow.Binding{
 		Escrows:  escrows,
 		Lifetime: ctx,
-		Voter:    warmup.Voter{Posters: sessions.Poster, Timeouts: probeTimeouts, Pace: warmup.NewVotePacer(clock, warmup.SleepFor)},
+		Voter:    shadowVoter,
 		Probes:   events,
 		Outcomes: shadowOutcomes{recorder: metrics.NewShadowProbeRecorder(telemetry), events: events},
 		HardTimeout: func() time.Duration {
@@ -352,6 +368,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Suspicious: suspicious.Suspicious,
 		Timeouts:   sessions.Poster,
 		OwedVotes:  owedVotes,
+		MediaVotes: mediaVotes,
 		Now:        clock,
 		E2E:        engine.E2EOverrides{HardTimeout: e2e.StreamingHardTimeout},
 	})
@@ -408,6 +425,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		},
 		Suspicious:   suspicious,
 		ModelFilters: modelFilterSettings,
+		Videos:       videoMaker,
 		HostStates:   hosts,
 		HostWindows:  participants,
 		Telemetry:    telemetry,
@@ -424,6 +442,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		PromptTokens:            prompts,
 		StatsTokenizerFallbacks: metrics.NewStatsTokenizerRecorder(telemetry),
 		RequestBodies:           requestBodies,
+		MediaBodies:             mediaBodies,
 	})
 	if err != nil {
 		return nil, err
@@ -445,6 +464,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		router:       router,
 		races:        races,
 		owedVotes:    owedVotes,
+		videos:       videoMaker,
 		finishes:     finishes,
 		replies:      server,
 		limiter:      gatewayLimiter,

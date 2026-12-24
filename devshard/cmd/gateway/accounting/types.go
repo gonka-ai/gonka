@@ -37,6 +37,7 @@ type Attempt struct {
 	Nonce             uint64
 	RequestID         string
 	OutputTokens      int64
+	Media             MediaTotals
 	FirstContentDelay time.Duration
 	ResponseDuration  time.Duration
 	Sent              bool
@@ -128,6 +129,7 @@ type EpochSummary struct {
 	hostActivity
 	FirstContentByModel []ModelFirstContent      `json:"first_content_by_model"`
 	ResponseByModel     []ModelResponse          `json:"response_by_model"`
+	MediaByModel        []ModelMedia             `json:"media_by_model"`
 	LimiterRejections   []ModelLimiterRejections `json:"limiter_rejections"`
 }
 

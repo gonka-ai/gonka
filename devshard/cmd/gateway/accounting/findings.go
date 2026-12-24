@@ -59,7 +59,7 @@ func findingsFor(record ParticipantRecord) []Finding {
 	finished := record.Dispositions[DispositionFinishedUsed] +
 		record.Dispositions[DispositionFinishedUnused] +
 		record.Dispositions[DispositionFinishedUsageUnknown]
-	delivered := without(finished, counted.deliveredProbes)
+	delivered := without(finished, counted.deliveredOffRecord)
 	refused := without(record.Dispositions[DispositionUnfinishedRefused], counted.refusedOffRecord)
 	unfinished := without(record.Dispositions[DispositionUnfinishedExecution], counted.unfinishedOffRecord)
 	reached := delivered + refused + unfinished
@@ -74,7 +74,7 @@ func findingsFor(record ParticipantRecord) []Finding {
 		FindingExecutionTimeouts))
 	add(ratio(refused, reached, refusalWarning, refusalCritical,
 		FindingRefusals))
-	add(ratio(without(record.Dispositions[DispositionFinishedUnused], counted.unusedProbes), delivered,
+	add(ratio(without(record.Dispositions[DispositionFinishedUnused], counted.unusedOffRecord), delivered,
 		unusedAnswerWarning, neverCritical, FindingUnusedAnswers))
 	add(ratio(counted.throttledGhosts, record.Assigned, gatewayThrottleWarning, neverCritical,
 		FindingGatewayThrottled))
@@ -124,8 +124,8 @@ func findingsFor(record ParticipantRecord) []Finding {
 
 // Every sum a rate below is measured from, so a participant's counters are walked once rather than per finding.
 type countedNonces struct {
-	deliveredProbes        uint64
-	unusedProbes           uint64
+	deliveredOffRecord     uint64
+	unusedOffRecord        uint64
 	refusedOffRecord       uint64
 	unfinishedOffRecord    uint64
 	deliveredOutsidePoC    uint64
@@ -144,7 +144,7 @@ func countedOf(record ParticipantRecord) countedNonces {
 	var counted countedNonces
 	for _, counter := range record.Counters {
 		key, count := counter.CounterKey, counter.Count
-		if key.LogprobsDecoded && !servedNoUser(key) {
+		if key.LogprobsDecoded && !leavesChatRates(key) {
 			counted.logprobsDecoded += count
 		}
 		if key.ClockDrifted {
@@ -161,15 +161,15 @@ func countedOf(record ParticipantRecord) countedNonces {
 				counted.slowDecodesOutsidePoC += count
 			}
 		}
-		if failedWithoutAnswer(key) && !servedNoUser(key) {
+		if failedWithoutAnswer(key) && !leavesChatRates(key) {
 			counted.failedWithoutAnswer += count
 		}
 		switch key.Disposition {
 		case DispositionFinishedUsed, DispositionFinishedUnused, DispositionFinishedUsageUnknown:
-			if servedNoUser(key) {
-				counted.deliveredProbes += count
+			if leavesChatRates(key) {
+				counted.deliveredOffRecord += count
 				if key.Disposition == DispositionFinishedUnused {
-					counted.unusedProbes += count
+					counted.unusedOffRecord += count
 				}
 			}
 			if outsidePoC(key) {
@@ -244,12 +244,11 @@ func failedWithoutAnswer(key CounterKey) bool {
 
 func outsidePoC(key CounterKey) bool { return key.Phase != PhasePoC }
 
-func servedNoUser(key CounterKey) bool {
-	return key.Terminal == TerminalWarmupProbe || key.Terminal == TerminalShadowProbe
+func leavesChatRates(key CounterKey) bool {
+	return key.Terminal == TerminalWarmupProbe || key.Terminal == TerminalShadowProbe || key.Terminal == TerminalVideo
 }
 
-// A warmup or shadow probe is the gateway's own request, so it leaves every rate whatever it ended as.
-func offRecord(key CounterKey) bool { return excused(key) || servedNoUser(key) }
+func offRecord(key CounterKey) bool { return excused(key) || leavesChatRates(key) }
 
 // A failure the host did not cause. Slowness that drove the client away is measured by its own findings.
 func excused(key CounterKey) bool {

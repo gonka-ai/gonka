@@ -2,6 +2,7 @@ package filters
 
 import (
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,8 @@ var embeddedPresetFiles embed.FS
 var (
 	ErrInvalidModelSetting = errors.New("invalid model filter setting")
 
+	errNotJSONObject = errors.New("must be a JSON object")
+
 	presetProfiles, builtInBindings = mustLoadPresets(embeddedPresetFiles)
 	defaultProfile                  = presetProfiles[PresetDefault]
 )
@@ -45,6 +48,34 @@ type ModelSetting struct {
 // IsEmpty reports a setting that names neither a preset nor a knob.
 func (setting ModelSetting) IsEmpty() bool {
 	return setting.Preset == presetUnnamed && setting.Filters == FilterKnobs{}
+}
+
+// Merged applies a JSON merge patch to a copy of the setting: a key the patch names is replaced, one it sets to null is removed, and the rest stay.
+func (setting ModelSetting) Merged(patch []byte) (ModelSetting, error) {
+	if err := strictjson.DecodeKnownFields(patch, &ModelSetting{}); err != nil {
+		return ModelSetting{}, err
+	}
+	changes, err := decodeJSONObject(patch)
+	if err != nil {
+		return ModelSetting{}, err
+	}
+	encoded, err := json.Marshal(setting)
+	if err != nil {
+		return ModelSetting{}, fmt.Errorf("encoding the stored setting: %w", err)
+	}
+	stored, err := decodeJSONObject(encoded)
+	if err != nil {
+		return ModelSetting{}, fmt.Errorf("copying the stored setting: %w", err)
+	}
+	if err := mergeJSONObject(stored, changes); err != nil {
+		return ModelSetting{}, err
+	}
+	encoded, err = json.Marshal(stored)
+	if err != nil {
+		return ModelSetting{}, fmt.Errorf("encoding the merged setting: %w", err)
+	}
+	var merged ModelSetting
+	return merged, strictjson.DecodeKnownFields(encoded, &merged)
 }
 
 // PresetFor is the preset the setting composes over for model: the named one, else the model's built-in preset, else default.

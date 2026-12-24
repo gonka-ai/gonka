@@ -903,6 +903,7 @@ func recordedShutdownParts(listener *shutdownRecorder, recorder func(name string
 		listener:        listener,
 		endRequests:     func() {},
 		races:           recorder("races"),
+		videos:          recorder("videos"),
 		dispatchers:     recorder("dispatchers"),
 		escrowLifecycle: recorder("escrow lifecycle"),
 		chainObserver:   recorder("chain observer"),
@@ -934,7 +935,7 @@ func TestShutdownStopsAcceptingFirstAndClosesTheStoreLast(t *testing.T) {
 		t.Fatalf("stopAll(): %v", err)
 	}
 
-	want := []string{"http server", "races", "dispatchers", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections", "chain connection"}
+	want := []string{"http server", "races", "videos", "dispatchers", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections", "chain connection"}
 	assertSame(t, "shutdown sequence", sequence, want)
 }
 

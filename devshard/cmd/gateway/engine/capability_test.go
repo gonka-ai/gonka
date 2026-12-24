@@ -13,6 +13,7 @@ type contextLimitCall struct {
 type stubCapabilityRecorder struct {
 	contextLimits       []contextLimitCall
 	toolsUnsupported    []string
+	mediaUnsupported    []string
 	versionsUnsupported []string
 }
 
@@ -22,6 +23,10 @@ func (r *stubCapabilityRecorder) RecordContextLimit(participant, model string, m
 
 func (r *stubCapabilityRecorder) RecordToolUnsupported(participant, model string) {
 	r.toolsUnsupported = append(r.toolsUnsupported, participant)
+}
+
+func (r *stubCapabilityRecorder) RecordMediaUnsupported(participant, model string) {
+	r.mediaUnsupported = append(r.mediaUnsupported, participant)
 }
 
 func (r *stubCapabilityRecorder) RecordVersionUnsupported(participant string) {
@@ -38,7 +43,7 @@ const (
 )
 
 // Test flow:
-//  1. For each table case's error message (the older vLLM phrasing, the current one with its total, a tool-choice refusal, a rune that shrinks when lowercased, the limit at the end of the message, a case-insensitive phrase, lookalikes without a number, an unrelated error, an empty message, and an overflowing number), call `ParseCapabilityError`.
+//  1. For each table case's error message (the older vLLM phrasing, the current one with its total, a tool-choice refusal, every refusal of media, 400s about the files themselves, a rune that shrinks when lowercased, the limit at the end of the message, a case-insensitive phrase, lookalikes without a number, an unrelated error, an empty message, and an overflowing number), call `ParseCapabilityError`.
 //  2. Assert the parsed `CapabilitySignal` matches the case's expectation.
 func TestParseCapabilityError(t *testing.T) {
 	testCases := []struct {
@@ -60,6 +65,41 @@ func TestParseCapabilityError(t *testing.T) {
 			name:    "tool_choice_unsupported",
 			message: vllmToolChoiceMessage,
 			want:    CapabilitySignal{ToolsUnsupported: true},
+		},
+		{
+			name:    "no_images",
+			message: vllmNoImagesMessage,
+			want:    CapabilitySignal{MediaUnsupported: true},
+		},
+		{
+			name:    "no_videos",
+			message: vllmNoVideosMessage,
+			want:    CapabilitySignal{MediaUnsupported: true},
+		},
+		{
+			name:    "no_vision_chunks",
+			message: vllmNoVisionChunksMessage,
+			want:    CapabilitySignal{MediaUnsupported: true},
+		},
+		{
+			name:    "text_only_model",
+			message: vllmTextOnlyModelMessage,
+			want:    CapabilitySignal{MediaUnsupported: true},
+		},
+		{
+			name:    "too_many_images",
+			message: vllmTooManyImagesMessage,
+			want:    CapabilitySignal{},
+		},
+		{
+			name:    "broken_image",
+			message: vllmBrokenImageMessage,
+			want:    CapabilitySignal{},
+		},
+		{
+			name:    "oversized_image",
+			message: vllmOversizedImageMessage,
+			want:    CapabilitySignal{},
 		},
 		{
 			name:    "a_rune_that_shrinks_when_lowercased_does_not_shift_the_digits",
@@ -115,8 +155,8 @@ func TestParseCapabilityError(t *testing.T) {
 }
 
 // Test flow:
-//  1. For each table case's `CapabilitySignal` (context limit, tools unsupported, version unsupported, nothing parsed), call `Refused()` and `Retriable()`.
-//  2. Assert a context-limit signal is refused but not retriable, tool/version-unsupported signals are both refused and retriable, and an empty signal is neither.
+//  1. For each table case's `CapabilitySignal` (context limit, tools unsupported, media unsupported, version unsupported, nothing parsed), call `Refused()` and `Retriable()`.
+//  2. Assert a context-limit signal is refused but not retriable, tool/media/version-unsupported signals are both refused and retriable, and an empty signal is neither.
 func TestCapabilitySignalTellsARetriableRefusalFromAContextLengthRejection(t *testing.T) {
 	testCases := []struct {
 		name          string
@@ -126,6 +166,7 @@ func TestCapabilitySignalTellsARetriableRefusalFromAContextLengthRejection(t *te
 	}{
 		{name: "context_limit", signal: CapabilitySignal{ContextLimit: 8192}, wantRefused: true},
 		{name: "tools_unsupported", signal: CapabilitySignal{ToolsUnsupported: true}, wantRefused: true, wantRetriable: true},
+		{name: "media_unsupported", signal: CapabilitySignal{MediaUnsupported: true}, wantRefused: true, wantRetriable: true},
 		{name: "version_unsupported", signal: CapabilitySignal{VersionUnsupported: true}, wantRefused: true, wantRetriable: true},
 		{name: "nothing_parsed", signal: CapabilitySignal{}},
 	}

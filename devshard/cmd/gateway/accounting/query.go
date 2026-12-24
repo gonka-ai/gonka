@@ -120,9 +120,9 @@ func (f QueryFilter) admitsEscrow(escrowID string, metadata EscrowMetadata) bool
 }
 
 func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
-	records, firstContentByModel, responseByModel, limiterRejections := b.readEpochs(filter)
+	reading := b.readEpochs(filter)
 	summaries := make(map[uint64]*EpochSummary)
-	for _, record := range records {
+	for _, record := range reading.records {
 		summary, known := summaries[record.EpochIndex]
 		if !known {
 			summary = &EpochSummary{
@@ -130,9 +130,10 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 				UpdatedAt:           record.UpdatedAt,
 				EpochIndex:          record.EpochIndex,
 				nonceTotals:         nonceTotals{Dispositions: make(map[Disposition]uint64), ServiceNonces: make(map[ServicePurpose]uint64)},
-				FirstContentByModel: firstContentByModel[record.EpochIndex],
-				ResponseByModel:     responseByModel[record.EpochIndex],
-				LimiterRejections:   limiterRejections[record.EpochIndex],
+				FirstContentByModel: reading.firstContentByModel[record.EpochIndex],
+				ResponseByModel:     reading.responseByModel[record.EpochIndex],
+				MediaByModel:        reading.mediaByModel[record.EpochIndex],
+				LimiterRejections:   reading.limiterRejections[record.EpochIndex],
 			}
 			if summary.LimiterRejections == nil {
 				summary.LimiterRejections = []ModelLimiterRejections{}
@@ -149,11 +150,26 @@ func (b *Book) Epochs(filter QueryFilter) []EpochSummary {
 	return ordered
 }
 
-func (b *Book) readEpochs(filter QueryFilter) ([]ParticipantRecord, map[uint64][]ModelFirstContent, map[uint64][]ModelResponse, map[uint64][]ModelLimiterRejections) {
+type epochReading struct {
+	records             []ParticipantRecord
+	firstContentByModel map[uint64][]ModelFirstContent
+	responseByModel     map[uint64][]ModelResponse
+	mediaByModel        map[uint64][]ModelMedia
+	limiterRejections   map[uint64][]ModelLimiterRejections
+}
+
+func (b *Book) readEpochs(filter QueryFilter) epochReading {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	admitted := b.admittedEscrows(filter)
-	return b.query(admitted, filter, false), b.firstContentByModel(admitted), b.responseByModel(admitted), b.limiterRejectionsByModel(filter)
+	grouped := b.escrowsByEpochAndModel(admitted)
+	return epochReading{
+		records:             b.query(admitted, filter, false),
+		firstContentByModel: rollUpByModel(grouped, modelFirstContentOf),
+		responseByModel:     rollUpByModel(grouped, modelResponseOf),
+		mediaByModel:        rollUpByModel(grouped, modelMediaOf),
+		limiterRejections:   b.limiterRejectionsByModel(filter),
+	}
 }
 
 func (b *Book) escrowsByEpochAndModel(admitted []string) map[uint64]map[string][]*escrowLedger {
@@ -167,6 +183,17 @@ func (b *Book) escrowsByEpochAndModel(admitted []string) map[uint64]map[string][
 		grouped[epoch][model] = append(grouped[epoch][model], escrow)
 	}
 	return grouped
+}
+
+// Every model the epoch's escrows serve gets an entry, in model order.
+func rollUpByModel[Entry any](grouped map[uint64]map[string][]*escrowLedger, build func(model string, escrows []*escrowLedger) Entry) map[uint64][]Entry {
+	byEpoch := make(map[uint64][]Entry, len(grouped))
+	for epoch, models := range grouped {
+		for _, model := range slices.Sorted(maps.Keys(models)) {
+			byEpoch[epoch] = append(byEpoch[epoch], build(model, models[model]))
+		}
+	}
+	return byEpoch
 }
 
 func (s *EpochSummary) absorb(record ParticipantRecord) {
@@ -312,6 +339,7 @@ func (e *escrowLedger) slots(escrowID string) []SlotRecord {
 				OutputTokens:       e.produced[slotID],
 				ServiceNonces:      serviceBySlot[slotID],
 				ServiceFee:         serviceBySlot[slotID].fee(e.feePerNonce),
+				Media:              e.media[slotID],
 				FirstContentTiming: e.firstContent[slotID],
 				ResponseTiming:     e.response[slotID],
 			},

@@ -26,7 +26,7 @@ func owesRefusal(step TimeoutStep) bool {
 }
 
 func (e *Engine) oweRefusals(outcome RaceOutcome, params any, poster TimeoutPoster, steps []TimeoutStep) {
-	if e.deps.OwedVotes == nil || poster == nil {
+	if e.deps.OwedVotes == nil || poster == nil || !outcome.Media.IsEmpty() {
 		return
 	}
 	for _, step := range steps {
@@ -84,5 +84,5 @@ func (e *Engine) replayOwedVote(vote OwedVote) {
 		},
 	}
 	outcome := RaceOutcome{RequestID: vote.RequestID, EscrowID: vote.EscrowID, Model: vote.Model}
-	e.queueVotes(outcome, poster, []TimeoutStep{step}, func() {}, registration.release, firstVoteRound)
+	e.queueVotes(outcome, raceVoter{poster: poster}, []TimeoutStep{step}, func() {}, registration.release, firstVoteRound)
 }

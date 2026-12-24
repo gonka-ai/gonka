@@ -830,7 +830,7 @@ func TestPickChargesTheHostWindowsWhatTheRequestIsWorth(t *testing.T) {
 
 // Test flow:
 //  1. For each table case of a request profile, call `slotCost`.
-//  2. Assert the result matches the case: both halves priced when both are set, only the input half when nothing capped the output, and negative counts priced as zero.
+//  2. Assert the result matches the case: both halves priced when both are set, only the input half when nothing capped the output, nothing for a request outside the windows, and negative counts priced as zero.
 func TestSlotCostPricesARequestInBothCurrencies(t *testing.T) {
 	t.Parallel()
 
@@ -841,6 +841,7 @@ func TestSlotCostPricesARequestInBothCurrencies(t *testing.T) {
 	}{
 		{"both halves", RequestProfile{InputTokens: 900, OutputTokens: 120}, limits.TokenCost{Input: 900, Output: 120}},
 		{"an answer nobody capped", RequestProfile{InputTokens: 900}, limits.TokenCost{Input: 900}},
+		{"a request outside the windows", RequestProfile{InputTokens: 900, OutputTokens: 120, OutsideWindows: true}, limits.TokenCost{}},
 		{"counts below zero are worth nothing", RequestProfile{InputTokens: -1, OutputTokens: -1}, limits.TokenCost{}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

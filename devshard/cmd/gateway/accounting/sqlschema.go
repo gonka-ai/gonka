@@ -104,6 +104,22 @@ CREATE TABLE IF NOT EXISTS accounting_response_distribution (
 	attempts  INTEGER NOT NULL,
 	PRIMARY KEY (escrow_id, bucket)
 );
+CREATE TABLE IF NOT EXISTS accounting_media (
+	escrow_id               TEXT    NOT NULL,
+	slot_id                 INTEGER NOT NULL,
+	image_requests          INTEGER NOT NULL,
+	images                  INTEGER NOT NULL,
+	image_pixels            INTEGER NOT NULL,
+	image_tokens            INTEGER NOT NULL,
+	video_requests          INTEGER NOT NULL,
+	videos                  INTEGER NOT NULL,
+	audio_requests          INTEGER NOT NULL DEFAULT 0,
+	audio_clips             INTEGER NOT NULL DEFAULT 0,
+	generated_videos        INTEGER NOT NULL,
+	generated_video_seconds INTEGER NOT NULL,
+	failed_videos           INTEGER NOT NULL,
+	PRIMARY KEY (escrow_id, slot_id)
+);
 CREATE TABLE IF NOT EXISTS accounting_counters (
 	escrow_id      TEXT    NOT NULL,
 	slot_id        INTEGER NOT NULL,
@@ -166,6 +182,8 @@ var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
+		{"accounting_media", "audio_requests", "INTEGER NOT NULL DEFAULT 0", "0"},
+		{"accounting_media", "audio_clips", "INTEGER NOT NULL DEFAULT 0", "0"},
 	}
 	escrowTables = []string{
 		"accounting_input_counts",
@@ -180,12 +198,14 @@ var (
 		firstContentDistributionTable,
 		responseTable,
 		responseDistributionTable,
+		mediaTable,
 		"accounting_slots",
 		"accounting_escrows",
 	}
 	clearedTables      = append(slices.Clone(escrowTables), limiterRejectionsTable, "accounting_meta")
 	firstContentTables = []string{firstContentTable, firstContentDistributionTable}
 	responseTables     = []string{responseTable, responseDistributionTable}
+	mediaTables        = []string{mediaTable}
 )
 
 const (
@@ -193,11 +213,13 @@ const (
 	firstContentDistributionTable         = "accounting_first_content_distribution"
 	responseTable                         = "accounting_response"
 	responseDistributionTable             = "accounting_response_distribution"
+	mediaTable                            = "accounting_media"
 	limiterRejectionsTable                = "accounting_limiter_rejections"
 	metaSchemaVersion                     = "schema_version"
 	metaUpdatedAt                         = "updated_at"
 	metaFirstContentDistributionWrittenAt = "first_content_distribution_written_at"
 	metaResponseDistributionWrittenAt     = "response_distribution_written_at"
+	metaMediaWrittenAt                    = "media_written_at"
 	selectMeta                            = `SELECT value FROM accounting_meta WHERE key = ?`
 )
 
@@ -265,6 +287,10 @@ func discardUntrustedFirstContent(db *sql.DB) error {
 
 func discardUntrustedResponse(db *sql.DB) error {
 	return discardUntrusted(db, responseTables, metaResponseDistributionWrittenAt)
+}
+
+func discardUntrustedMedia(db *sql.DB) error {
+	return discardUntrusted(db, mediaTables, metaMediaWrittenAt)
 }
 
 func discardUntrusted(db *sql.DB, tables []string, writtenAtKey string) error {

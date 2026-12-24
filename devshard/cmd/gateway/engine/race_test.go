@@ -16,6 +16,7 @@ import (
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/user"
@@ -364,6 +365,7 @@ type stubPerf struct {
 	ejected      map[string]bool
 	degraded     map[string]bool
 	toolCalls    []string
+	mediaCalls   []string
 	versionCalls []string
 	limits       []contextLimitCall
 	observed     map[string]time.Duration
@@ -442,6 +444,12 @@ func (p *stubPerf) RecordToolUnsupported(participant, model string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.toolCalls = append(p.toolCalls, participant)
+}
+
+func (p *stubPerf) RecordMediaUnsupported(participant, model string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mediaCalls = append(p.mediaCalls, participant)
 }
 
 func (p *stubPerf) counts() (int, int) {
@@ -2418,6 +2426,38 @@ func TestRunRaceKeepsSearchingWhenTheRejectingHostRunsShorterThanTheModel(t *tes
 	fixture.picker.mu.Unlock()
 	if picks != 2 {
 		t.Fatalf("picks = %d, want 2: a host running the whole model context can take the request", picks)
+	}
+}
+
+// Test flow:
+//  1. Start a race for a model of exactly the rejecting host's 40 960 tokens, for a request the gateway estimates at 1 000, with a second host queued.
+//  2. Run it once for a text request, whose estimate comes from its bytes, and once for one with media, whose estimate is a guess.
+//  3. Assert the text request asks the second host, and the media request takes the first host's word.
+func TestOnlyAnEstimateFromBytesDoubtsAContextRefusal(t *testing.T) {
+	for media, wantPicks := range map[modalities.Usage]int{{}: 2, {Images: 1}: 1} {
+		t.Run(fmt.Sprintf("%d images", media.Images), func(t *testing.T) {
+			fixture := newRaceFixture(refusalPolicy(), 3)
+			fixture.deps.ModelContextLength = 40_960
+			fixture.request.Media = media
+			fixture.host(100, 0, "host-0", &hostScript{receipt: true, chunks: []string{"data: too-long\n\n"}})
+			fixture.host(101, 1, "host-1", &hostScript{receipt: true, chunks: []string{contentChunk(101)}, confirmed: true, finished: true})
+
+			outcome, err := fixture.run(context.Background())
+			if err != nil {
+				t.Fatalf("runRace error = %v", err)
+			}
+			<-fixture.reported
+
+			fixture.picker.mu.Lock()
+			picks := len(fixture.picker.profiles)
+			fixture.picker.mu.Unlock()
+			if picks != wantPicks {
+				t.Fatalf("picks = %d, want %d", picks, wantPicks)
+			}
+			if doubted := outcome.refusedByAShorterHost(outcome.Attempts[0]); doubted != (wantPicks == 2) {
+				t.Errorf("refusedByAShorterHost() = %t with %d images", doubted, media.Images)
+			}
+		})
 	}
 }
 

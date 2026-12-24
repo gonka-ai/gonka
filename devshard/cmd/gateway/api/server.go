@@ -226,11 +226,13 @@ type Deps struct {
 	Operations              Operations
 	Suspicious              SuspiciousHosts
 	ModelFilters            ModelFilters
+	Videos                  Videos
 	HostStates              HostStates
 	HostWindows             HostWindows
 	Telemetry               Telemetry
 	Buffers                 *BufferBudget
 	RequestBodies           *BufferBudget
+	MediaBodies             *BufferBudget
 	Rejections              LimitRejections
 	LimiterBook             LimiterRejectionLedger
 	CacheResults            CacheResults
@@ -256,6 +258,7 @@ type Server struct {
 	operations   Operations
 	suspicious   SuspiciousHosts
 	modelFilters ModelFilters
+	videos       Videos
 	hostStates   HostStates
 	hostWindows  HostWindows
 	telemetry    Telemetry
@@ -276,10 +279,12 @@ type Server struct {
 	promptTokens            PromptTokens
 	promptCounts            promptCountGate
 	requestBodies           *BufferBudget
+	mediaBodies             *BufferBudget
 	normalizing             atomic.Int64
 	statsTokenizerFallbacks StatsTokenizerFallbacks
 	statsTokenizerEnabled   bool
 	settingsWrites          sync.Mutex
+	filterWrites            sync.Mutex
 
 	gates   atomic.Pointer[keyGates]
 	verify  func(authorization string) credentials
@@ -310,6 +315,8 @@ func New(deps Deps) (*Server, error) {
 		return nil, errors.New("api: Suspicious is required")
 	case deps.ModelFilters == nil:
 		return nil, errors.New("api: ModelFilters is required")
+	case deps.Videos == nil:
+		return nil, errors.New("api: Videos is required")
 	case deps.Telemetry == nil:
 		return nil, errors.New("api: Telemetry is required")
 	case deps.Journal == nil:
@@ -332,6 +339,7 @@ func New(deps Deps) (*Server, error) {
 		operations:   deps.Operations,
 		suspicious:   deps.Suspicious,
 		modelFilters: deps.ModelFilters,
+		videos:       deps.Videos,
 		hostStates:   deps.HostStates,
 		hostWindows:  deps.HostWindows,
 		telemetry:    deps.Telemetry,
@@ -362,6 +370,7 @@ func New(deps Deps) (*Server, error) {
 	}
 	server.capture = capture
 	server.requestBodies = deps.RequestBodies
+	server.mediaBodies = deps.MediaBodies
 	server.verify = server.compareKeys
 	server.handler = server.buildHandler()
 	return server, nil

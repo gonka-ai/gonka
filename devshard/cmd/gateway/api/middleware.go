@@ -29,6 +29,10 @@ const (
 
 	bodyReadStart = 16 << 10
 
+	declaredPartToArrive = 4
+	roomForEOF           = 1
+	noDeclaredLength     = 0
+
 	apiKeyIDBytes = 4
 )
 
@@ -201,25 +205,34 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, budget *calle
 	deadlines := http.NewResponseController(w)
 	_ = deadlines.SetReadDeadline(time.Now().Add(bodyReadTimeout))
 	r.Body = http.MaxBytesReader(baseWriter(w), r.Body, limit)
-	body, err := readAll(r.Body, budget)
+	body, err := readAll(r.Body, min(r.ContentLength, limit), budget)
 	_ = deadlines.SetReadDeadline(time.Time{})
 	return body, bodyReadFailure(w, err)
 }
 
-// readAll is io.ReadAll starting wide enough for an ordinary body. The start is a constant, never the declared Content-Length: a header the client has not backed with bytes must buy no memory. See README.md, "Reading a body".
-func readAll(reader io.Reader, budget *callerShare) ([]byte, error) {
-	body := make([]byte, 0, bodyReadStart)
+// readAll is io.ReadAll that moves to one buffer of the declared length once a quarter of it has arrived and the budget holds the rest: a header the client has not backed with bytes must buy no memory. See README.md, "Reading a body".
+func readAll(reader io.Reader, declared int64, budget *callerShare) ([]byte, error) {
+	body, reservedAhead := make([]byte, 0, bodyReadStart), int64(0)
 	for {
+		if arrived := int64(len(body)); declared > int64(cap(body)) && arrived >= declared/declaredPartToArrive {
+			if budget.reserve(declared-arrived) == nil {
+				reservedAhead = declared - arrived
+				body = append(make([]byte, 0, declared+roomForEOF), body...)
+			}
+			declared = noDeclaredLength
+		}
 		if len(body) == cap(body) {
 			body = append(body, 0)[:len(body)]
 		}
 		read, err := reader.Read(body[len(body):cap(body)])
-		if refusal := budget.reserve(int64(read)); refusal != nil {
-			budget.release(int64(len(body)))
+		if refusal := budget.reserve(int64(read) - reservedAhead); refusal != nil {
+			budget.release(int64(len(body)) + reservedAhead)
 			return nil, refusal
 		}
+		reservedAhead = max(reservedAhead-int64(read), 0)
 		body = body[:len(body)+read]
 		if err != nil {
+			budget.release(reservedAhead)
 			if errors.Is(err, io.EOF) {
 				return body, nil
 			}

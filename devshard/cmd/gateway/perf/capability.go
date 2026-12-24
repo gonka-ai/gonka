@@ -9,6 +9,7 @@ type capabilityTracker struct {
 	contextLimits   map[hostKey]uint64
 	versionRefusals map[string]uint64
 	toolRefusals    map[hostKey]uint64
+	mediaRefusals   map[hostKey]uint64
 	contextRefusals map[hostKey]uint64
 	outputOverruns  map[hostKey]uint64
 }
@@ -18,12 +19,13 @@ func newCapabilityTracker() *capabilityTracker {
 		contextLimits:   make(map[hostKey]uint64),
 		versionRefusals: make(map[string]uint64),
 		toolRefusals:    make(map[hostKey]uint64),
+		mediaRefusals:   make(map[hostKey]uint64),
 		contextRefusals: make(map[hostKey]uint64),
 		outputOverruns:  make(map[hostKey]uint64),
 	}
 }
 
-// The three recorders report a first observation, so a caller can log it once and outside the lock.
+// The refusal recorders report a first observation, so a caller can log it once and outside the lock.
 func (c *capabilityTracker) recordContextLimit(participant, model string, maxTokens uint64) (previous uint64, changed bool) {
 	if maxTokens == 0 {
 		return 0, false
@@ -47,6 +49,20 @@ func (c *capabilityTracker) recordToolUnsupported(participant, model string) (fi
 	defer c.mu.Unlock()
 	c.toolRefusals[served]++
 	return c.toolRefusals[served] == 1
+}
+
+func (c *capabilityTracker) recordMediaUnsupported(participant, model string) (first bool) {
+	served := hostKey{participant: participant, model: model}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mediaRefusals[served]++
+	return c.mediaRefusals[served] == 1
+}
+
+func (c *capabilityTracker) refusedMedia(participant, model string) uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.mediaRefusals[hostKey{participant: participant, model: model}]
 }
 
 func (c *capabilityTracker) recordVersionUnsupported(participant string) (first bool) {

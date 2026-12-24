@@ -171,14 +171,18 @@ type windowMove struct {
 
 type simWindows struct {
 	*slotLedger
-	mu    sync.Mutex
-	moves []windowMove
+	limiter *limits.ParticipantLimiter
+	mu      sync.Mutex
+	moves   []windowMove
 }
 
 func (w *simWindows) OnResult(result limits.Result) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.moves = append(w.moves, windowMove{participant: result.Participant, verdict: result.Verdict})
+	if w.limiter != nil {
+		w.limiter.OnResult(result)
+	}
 }
 
 func (w *simWindows) recorded() []windowMove {
@@ -310,6 +314,8 @@ func engineSettings(policy EscalationPolicy, modes config.Modes) *config.Config 
 			InterChunkStallMS:     policy.InterChunkStall.Milliseconds(),
 			LoserGraceMS:          policy.LoserGrace.Milliseconds(),
 			MaxAttemptsPerRequest: int64(policy.MaxAttemptsPerRequest),
+
+			MaxStartedAttemptsPerRequest: int64(policy.MaxStartedAttempts),
 		},
 	}
 }

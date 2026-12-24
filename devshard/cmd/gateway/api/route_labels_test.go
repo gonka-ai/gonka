@@ -51,7 +51,7 @@ var (
 	}
 
 	// deliberateDivergences are the only labels allowed to sit outside the devshardctl domain.
-	deliberateDivergences = []string{otherRouteLabel, "/v1/requests/{id}", "/v1/admin/hosts", "/v1/admin/capacity", "/v1/admin/devshards/settle", "/v1/admin/devshards/deactivate", "/v1/admin/filters", "/v1/admin/filters/presets", "/v1/admin/filters/{model}", "/v1/admin/api-keys", "/v1/admin/api-keys/{id}"}
+	deliberateDivergences = []string{otherRouteLabel, "/v1/requests/{id}", "/v1/admin/hosts", "/v1/admin/capacity", "/v1/admin/devshards/settle", "/v1/admin/devshards/deactivate", "/v1/admin/filters", "/v1/admin/filters/presets", "/v1/admin/filters/{model}", "/v1/admin/api-keys", "/v1/admin/api-keys/{id}", "/v1/videos", "/v1/videos/{id}", "/v1/videos/{id}/content"}
 )
 
 // Test flow:
@@ -63,6 +63,9 @@ func TestEveryRouteCarriesItsExactMetricLabel(t *testing.T) {
 	expected := map[string]string{
 		"/v1/models":                                 "/v1/models",
 		"/v1/chat/completions":                       "/v1/chat/completions",
+		"/v1/videos":                                 "/v1/videos",
+		"/v1/videos/{id}":                            "/v1/videos/{id}",
+		"/v1/videos/{id}/content":                    "/v1/videos/{id}/content",
 		"/v1/status":                                 "/v1/status",
 		"/metrics":                                   "",
 		"/healthz":                                   "",
@@ -160,7 +163,7 @@ func TestUnmatchedPathsFoldIntoOneLabel(t *testing.T) {
 			if recorder.Code != http.StatusNotFound {
 				t.Fatalf("status: got %d, want 404", recorder.Code)
 			}
-			if got := live.telemetry.served; got != otherRouteLabel {
+			if got := live.telemetry.lastServed(); got != otherRouteLabel {
 				t.Fatalf("label for %q: got %q, want %q", probe, got, otherRouteLabel)
 			}
 		})
@@ -180,8 +183,8 @@ func TestATraversalProbeReachesNoLabel(t *testing.T) {
 			if recorder.Code != http.StatusMovedPermanently && recorder.Code != http.StatusTemporaryRedirect {
 				t.Fatalf("status: got %d, want a cleaning redirect", recorder.Code)
 			}
-			if live.telemetry.served != "" {
-				t.Fatalf("label: got %q, want none", live.telemetry.served)
+			if live.telemetry.lastServed() != "" {
+				t.Fatalf("label: got %q, want none", live.telemetry.lastServed())
 			}
 		})
 	}
@@ -195,10 +198,10 @@ func TestARequestIDNeverReachesALabel(t *testing.T) {
 	requestID := "9f2c1d4e-0000-4444-8888-aaaabbbbcccc"
 	live := newHarness(t)
 	live.request(t, http.MethodGet, "/v1/requests/"+requestID, "", adminHeaders())
-	if live.telemetry.served != "/v1/requests/{id}" {
-		t.Fatalf("label: got %q, want %q", live.telemetry.served, "/v1/requests/{id}")
+	if live.telemetry.lastServed() != "/v1/requests/{id}" {
+		t.Fatalf("label: got %q, want %q", live.telemetry.lastServed(), "/v1/requests/{id}")
 	}
-	for _, label := range append(live.telemetry.labels, live.telemetry.served) {
+	for _, label := range append(live.telemetry.labels, live.telemetry.lastServed()) {
 		if strings.Contains(label, requestID) {
 			t.Fatalf("label %q leaked the request id", label)
 		}

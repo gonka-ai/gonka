@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"devshard/cmd/gateway/modalities"
 	"devshard/cmd/gateway/scheduler"
 )
 
@@ -157,6 +158,28 @@ func TestARaceFeedsTheFleetWithItsTrustedFirstAttemptOnly(t *testing.T) {
 	}
 	if len(fleet.waiting) != 0 {
 		t.Fatalf("fleet waiting attempts = %d, want none from a distrusted primary", len(fleet.waiting))
+	}
+}
+
+// Test flow:
+//  1. Dispatch the trusted first attempt of a request with media and give it a first token.
+//  2. Assert it became no sample: its curve was read off a guess, and every text request is hedged by the fleet's scale.
+func TestARequestWithMediaFeedsTheFleetNothing(t *testing.T) {
+	fleet := newFleetFirstToken()
+	first := &liveAttempt{nonce: 1}
+	race := &raceCoordinator{
+		deps:     raceDeps{Fleet: fleet},
+		request:  raceRequest{Request: Request{Media: modalities.Usage{Images: 1}}},
+		attempts: []*liveAttempt{first},
+		byNonce:  map[uint64]*liveAttempt{1: first},
+		decision: StartPrimary,
+	}
+
+	race.apply(AttemptEvent{Kind: AttemptDispatched, Nonce: 1, At: raceStart})
+	race.apply(AttemptEvent{Kind: AttemptFirstToken, Nonce: 1, At: raceStart.Add(time.Second)})
+
+	if fleet.filled != 0 || len(fleet.waiting) != 0 {
+		t.Fatalf("fleet samples = %d, waiting %d, want none", fleet.filled, len(fleet.waiting))
 	}
 }
 

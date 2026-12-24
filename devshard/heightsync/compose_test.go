@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/heightsync"
 	"devshard/types"
@@ -53,23 +54,41 @@ func TestFilterHostRaises_SequencerStampsPass(t *testing.T) {
 	require.Len(t, kept, 1)
 }
 
-func TestFilterHostRaises_FinishRaiseMustMatchEnvelope(t *testing.T) {
+// Test flow:
+//  1. Offer a Finish, an own ack and a ConfirmStart stamped around the envelope height.
+//  2. Assert a Finish passes up to the envelope, a ConfirmStart only at it, and an own ack below it is omitted.
+//  3. Assert no tx is rewritten.
+func TestFilterHostRaises_OnlyAFinishMayRaiseBelowTheEnvelope(t *testing.T) {
 	hash := []byte{0xaa}
-	// The stamp is inside proposer_sig, so an unbacked raise is omitted whole.
-	finish := finishTxAt(7, 180, hash)
-	kept, n := heightsync.FilterHostRaises(100, 90, true, nil, []*types.DevshardTx{finish})
-	require.Equal(t, 1, n)
-	require.Empty(t, kept)
-	require.Equal(t, uint64(180), finish.GetFinishInference().ObservedHeight)
-
-	match := finishTxAt(7, 180, hash)
-	kept, n = heightsync.FilterHostRaises(100, 180, true, nil, []*types.DevshardTx{match})
-	require.Zero(t, n)
-	require.Equal(t, uint64(180), kept[0].GetFinishInference().ObservedHeight)
-	require.Equal(t, hash, kept[0].GetFinishInference().ObservedBlockHash)
-
-	carry := finishTxAt(7, 100, hash)
-	kept, n = heightsync.FilterHostRaises(100, 90, true, nil, []*types.DevshardTx{carry})
-	require.Zero(t, n)
-	require.Equal(t, uint64(100), kept[0].GetFinishInference().ObservedHeight)
+	const floor, envelope = 100, 180
+	finishAt := func(height uint64) *types.DevshardTx { return finishTxAt(7, height, hash) }
+	ackAt := func(height uint64) *types.DevshardTx { return ackTxAt(1, 0, height, hash) }
+	confirmAt := func(height uint64) *types.DevshardTx { return confirmTxAt(7, height, hash) }
+	for _, tc := range []struct {
+		name string
+		tx   *types.DevshardTx
+		kept bool
+	}{
+		{"finish carrying the floor", finishAt(floor), true},
+		{"finish between the floor and the envelope", finishAt(envelope - 1), true},
+		{"finish at the envelope", finishAt(envelope), true},
+		{"finish above the envelope", finishAt(envelope + 1), false},
+		{"ack below the envelope", ackAt(envelope - 1), false},
+		{"confirm below the envelope", confirmAt(envelope - 1), false},
+		{"confirm at the envelope", confirmAt(envelope), true},
+		{"confirm above the envelope", confirmAt(envelope + 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := proto.Clone(tc.tx)
+			kept, omitted := heightsync.FilterHostRaises(floor, envelope, true, map[uint32]struct{}{0: {}}, []*types.DevshardTx{tc.tx})
+			require.True(t, proto.Equal(before, tc.tx))
+			if !tc.kept {
+				require.Equal(t, 1, omitted)
+				require.Empty(t, kept)
+				return
+			}
+			require.Zero(t, omitted)
+			require.Equal(t, []*types.DevshardTx{tc.tx}, kept)
+		})
+	}
 }

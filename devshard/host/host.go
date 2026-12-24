@@ -72,7 +72,7 @@ type HostResponse struct {
 	ObservedBlockHash []byte
 	// EnvelopeHeight is the response-leg HeightSyncSection.mainnet_height when
 	// the hop attached a section (HasEnvelope). Honest compose uses it to drop
-	// a host-signed raise that does not match this hop's envelope (spec §14).
+	// a host-signed raise that no reported envelope backs (spec §14).
 	EnvelopeHeight     uint64
 	HasEnvelope        bool
 	Mempool            []*types.DevshardTx

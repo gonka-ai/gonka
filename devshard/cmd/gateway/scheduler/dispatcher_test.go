@@ -689,6 +689,36 @@ func TestAWaiterEveryHostExcludedIsServedRatherThanFailed(t *testing.T) {
 }
 
 // Test flow:
+//  1. Submit a stale request that excludes both hosts whatever happens, and one that excludes `hostA` the same way while `hostB` is full.
+//  2. Assert the first is answered with no available host and the second with busy hosts, and neither spends a nonce or is served by a host it excluded.
+func TestAStrictExclusionIsNeverServedDespiteItself(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		config   harnessConfig
+		excluded []string
+		want     error
+	}{
+		{"every host excluded", harnessConfig{}, []string{hostA, hostB}, ErrNoAvailableHost},
+		{"the other host full", harnessConfig{windowFull: busyExcept(hostA)}, []string{hostA}, ErrHostsBusy},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			test := newHarness(t, testCase.config)
+			profile := RequestProfile{Model: modelA, Exclude: testCase.excluded, StrictExclude: true, Params: "payload"}
+
+			queued := test.submitCosting(t, profile, test.clock.Now().Add(-2*matchWaitWindow))
+
+			if result := awaitReply(t, queued); !errors.Is(result.err, testCase.want) {
+				t.Errorf("reply = %+v, want %v", result, testCase.want)
+			}
+			test.dispatcher.stop()
+			if _, _, commits := test.session.report(); len(commits) != 0 || len(test.observer.excludedServes()) != 0 {
+				t.Errorf("commits = %v, excluded serves = %v; want none", commits, test.observer.excludedServes())
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Build a default harness and submit a stale request excluding both `hostA` and `hostB`.
 //  2. Await the reply and assert it lands on `hostB`, the host nonce 1 binds, at nonce 1.
 //  3. Assert the observer recorded `hostB` as an excluded serve.

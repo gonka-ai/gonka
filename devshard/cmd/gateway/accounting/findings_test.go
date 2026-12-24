@@ -544,6 +544,25 @@ func TestTheShadowProbeIsNotAnAnswerNobodyUsed(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a record of 60 assigned nonces: 20 chats answered and used, 20 videos the host refused at no cost, and 20 videos it never finished.
+//  2. Assert the host is reported clean: a video says nothing of how the host answers chats.
+func TestVideosDoNotCountAgainstAHostsChatRates(t *testing.T) {
+	record := recordWith(60, map[Disposition]uint64{
+		DispositionFinishedUsed:        20,
+		DispositionFinishedUnused:      20,
+		DispositionUnfinishedExecution: 20,
+	})
+	record.Counters = []CounterRecord{
+		{CounterKey: CounterKey{Disposition: DispositionFinishedUnused, Terminal: TerminalVideo}, Count: 20},
+		{CounterKey: CounterKey{Disposition: DispositionUnfinishedExecution, Terminal: TerminalVideo}, Count: 20},
+	}
+
+	if codes := codesOf(findingsFor(record)); len(codes) != 0 {
+		t.Errorf("findings = %v, want none", codes)
+	}
+}
+
+// Test flow:
 //  1. Build a record of 40 assigned nonces, 20 finished and used, 20 finished and unused, with no probe tag.
 //  2. Find the `FindingUnusedAnswers` finding.
 //  3. Assert its part and whole are 20 of 40.

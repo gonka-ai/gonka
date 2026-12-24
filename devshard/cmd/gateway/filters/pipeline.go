@@ -17,6 +17,10 @@ func runPipeline(document *Document, options Options) (Result, error) {
 	if err := validateStopTokenIDs(document, options.StopTokenVocabulary, routedModel); err != nil {
 		return Result{}, err
 	}
+	media, err := acceptMedia(document, profile.ModalitySettings())
+	if err != nil {
+		return Result{}, err
+	}
 	if err := normalizeMessages(document); err != nil {
 		return Result{}, err
 	}
@@ -53,6 +57,7 @@ func runPipeline(document *Document, options Options) (Result, error) {
 		MaxCompletionTokens:     view.MaxCompletionTokens,
 		Logprobs:                logprobs,
 		EmptyAnswerCountsTokens: profile.emptyAnswerCountsTokens(),
+		Media:                   media,
 	}, nil
 }
 

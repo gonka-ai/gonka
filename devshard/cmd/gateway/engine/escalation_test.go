@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/modalities"
 	"devshard/types"
 )
 
@@ -355,6 +356,21 @@ func TestReceiptTimeoutDoublesOnlyAboveTheLargeInputBoundary(t *testing.T) {
 				t.Fatalf("receiptTimeout(%d) = %v, want %v", testCase.inputTokens, got, testCase.want)
 			}
 		})
+	}
+}
+
+// Test flow:
+//  1. Read the deadlines of a race whose request is a megabyte of image, estimated at a thousand tokens.
+//  2. Assert the receipt deadline is a large body's, which the host must read before it confirms, and the first-token deadline is the ceiling, whatever the thousand tokens' would be.
+func TestAMediaRequestOwesItsReceiptByTheBodyAndItsFirstTokenByTheCeiling(t *testing.T) {
+	media := (&raceCoordinator{request: raceRequest{Request: Request{InputTokensFromBytes: 1_024, InputBytes: 1 << 20, Media: modalities.Usage{Images: 1}}}}).escalationRequest()
+	attempt := dispatched(0)
+
+	if got, want := testPolicy.receiptDeadline(&attempt, media), raceStart.Add(2*testPolicy.ReceiptTimeout); !got.Equal(want) {
+		t.Errorf("receiptDeadline() = %v after the start, want %v", got.Sub(raceStart), want.Sub(raceStart))
+	}
+	if got, want := testPolicy.firstTokenDeadline(&attempt, media), raceStart.Add(testPolicy.FirstTokenCeiling); !got.Equal(want) {
+		t.Errorf("firstTokenDeadline() = %v after the start, want %v", got.Sub(raceStart), want.Sub(raceStart))
 	}
 }
 

@@ -29,6 +29,11 @@ func (n *recordingWarmupNarrator) EscrowWarmed(escrowID, model string, nonce uin
 	n.catchUpErrors = append(n.catchUpErrors, catchUpErr)
 }
 
+func (n *recordingWarmupNarrator) WarmupSentNoProbe(escrowID, model string, catchUpErr error) {
+	n.calls = append(n.calls, fmt.Sprintf("sent no probe %s %s", escrowID, model))
+	n.catchUpErrors = append(n.catchUpErrors, catchUpErr)
+}
+
 func (n *recordingWarmupNarrator) WarmupLedgerOpenFailed(escrowID string, err error) {
 	n.calls = append(n.calls, fmt.Sprintf("ledger open failed %s: %v", escrowID, err))
 }

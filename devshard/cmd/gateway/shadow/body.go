@@ -29,7 +29,7 @@ func (r *Runner) Params(request *scheduler.RequestProfile, startedAt int64) (any
 		return nil, skip
 	}
 	repeated := client
-	repeated.Prompt = body
+	repeated.Prompt, repeated.PromptHash = body, nil
 	repeated.InputLength = uint64(len(body))
 	repeated.MaxTokens = tokens
 	repeated.StartedAt = startedAt
@@ -47,7 +47,7 @@ func carriesTools(document *filters.Document) bool {
 
 func repeatedBody(body []byte, tokens uint64) ([]byte, scheduler.ProbeSkip) {
 	document, err := filters.ParseDocument(body)
-	if err != nil {
+	if err != nil || !document.Has(fieldMessages) {
 		return nil, scheduler.ProbeSkipNoRequest
 	}
 	document.Set(fieldMaxTokens, tokens)

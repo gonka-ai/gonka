@@ -34,6 +34,8 @@ type Response interface {
 	ConfirmedAt() int64
 	// ReleaseFinish lets the host's Finish for this nonce into a diff again; the session holds it from the moment the reply lands.
 	ReleaseFinish()
+	// FinishDisproves reports whether the host's Finish for this nonce signs another payload than the one given: every verifier refuses a miss claim over that payload.
+	FinishDisproves(payload []byte) bool
 }
 
 // chunkFacts is what one SSE chunk carried. See README, "Classification and reassembly".
@@ -75,6 +77,8 @@ type AttemptSpec struct {
 	Role        AttemptRole
 	StartReason StartReason
 	Suspicious  bool
+
+	CarriesMedia bool
 
 	Nonce scheduler.Prepared
 
@@ -196,6 +200,9 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 
 	releaseSlot()
 	outcome := state.outcome(spec)
+	if spec.CarriesMedia && (rejectsRequest(*outcome) || claimIsFutile(response, outcome.MissProof)) {
+		outcome.MissProof = nil
+	}
 	holdFinishForClaim(response, outcome)
 	spec.finish(AttemptEvent{
 		Kind:      AttemptDone,
@@ -204,6 +211,10 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		Outcome:   outcome,
 		Lifecycle: state.lifecycle,
 	})
+}
+
+func claimIsFutile(response Response, proof *MissProof) bool {
+	return response != nil && proof != nil && response.FinishDisproves(proof.ResponsePayload)
 }
 
 func holdFinishForClaim(response Response, outcome *AttemptOutcome) {

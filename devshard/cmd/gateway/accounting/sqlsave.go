@@ -34,6 +34,10 @@ const (
 		 VALUES (?, ?, ?, ?, ?)`
 	insertResponseBucket = `INSERT INTO accounting_response_distribution (escrow_id, bucket, attempts)
 		 VALUES (?, ?, ?)`
+	insertMedia = `INSERT INTO accounting_media
+		 (escrow_id, slot_id, image_requests, images, image_pixels, image_tokens, video_requests, videos,
+		  audio_requests, audio_clips, generated_videos, generated_video_seconds, failed_videos)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	insertCounter = `INSERT INTO accounting_counters
 		 (escrow_id, slot_id, disposition, ghost_reason, timeout_kind, timeout_action, timeout_reason,
 		  terminal, phase, slow_receipt, slow_chunk, clock_drifted, slow_decode, logprobs_decoded, count)
@@ -50,7 +54,7 @@ const (
 )
 
 type rowWriters struct {
-	escrow, slot, hostStats, slotActivity, serviceNonces, money, firstContent, firstContentBucket, response, responseBucket, counter, nonce, cost, inputCount *sql.Stmt
+	escrow, slot, hostStats, slotActivity, serviceNonces, money, firstContent, firstContentBucket, response, responseBucket, media, counter, nonce, cost, inputCount *sql.Stmt
 }
 
 // Save writes only the escrows changed since the last save, and removes the ones the book dropped. See README.md, "Storage".
@@ -94,6 +98,7 @@ func (s *Store) Save(ctx context.Context, book *Book) (err error) {
 		{&writers.firstContentBucket, insertFirstContentBucket},
 		{&writers.response, insertResponse},
 		{&writers.responseBucket, insertResponseBucket},
+		{&writers.media, insertMedia},
 		{&writers.counter, insertCounter},
 		{&writers.nonce, insertNonce},
 		{&writers.cost, insertCost},
@@ -108,11 +113,12 @@ func (s *Store) Save(ctx context.Context, book *Book) (err error) {
 	}
 	updatedAt := changes.snapshot.UpdatedAt.Format(time.RFC3339Nano)
 	if _, err = transaction.ExecContext(ctx,
-		`INSERT OR REPLACE INTO accounting_meta (key, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?)`,
+		`INSERT OR REPLACE INTO accounting_meta (key, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?), (?, ?)`,
 		metaSchemaVersion, strconv.Itoa(SchemaVersion),
 		metaUpdatedAt, updatedAt,
 		metaFirstContentDistributionWrittenAt, updatedAt,
 		metaResponseDistributionWrittenAt, updatedAt,
+		metaMediaWrittenAt, updatedAt,
 	); err != nil {
 		return fmt.Errorf("writing accounting meta: %w", err)
 	}
@@ -243,6 +249,15 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 	}
 	if err := writeBuckets(ctx, writers.responseBucket, identity, responseScale, escrow.ResponseBuckets); err != nil {
 		return err
+	}
+	for _, slotID := range slices.Sorted(maps.Keys(escrow.Media)) {
+		media := escrow.Media[slotID]
+		if _, err := writers.media.ExecContext(ctx,
+			identity, slotID, media.ImageRequests, media.Images, media.ImagePixels, media.ImageTokens,
+			media.VideoRequests, media.Videos, media.AudioRequests, media.AudioClips, media.GeneratedVideos, media.GeneratedVideoSeconds, media.FailedVideos,
+		); err != nil {
+			return fmt.Errorf("writing media for slot %d of %s: %w", slotID, identity, err)
+		}
 	}
 	for _, counter := range escrow.Counters {
 		if _, err := writers.counter.ExecContext(ctx,

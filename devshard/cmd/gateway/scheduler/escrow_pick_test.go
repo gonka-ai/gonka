@@ -838,7 +838,7 @@ func TestBalanceFloorIsInertWithoutAReserve(t *testing.T) {
 
 // Test flow:
 //  1. For each table case of a request profile, call `requestReserve`.
-//  2. Assert the result matches the case: input bytes rather than the char/4 window estimate, and the request's own reserved output tokens even far above the global cap.
+//  2. Assert the result matches the case: input bytes rather than the char/4 window estimate, the request's own reserved output tokens even far above the global cap, and the same price for a request outside the windows.
 func TestARequestIsPricedTheWayTheChainChargesIt(t *testing.T) {
 	t.Parallel()
 
@@ -856,6 +856,11 @@ func TestARequestIsPricedTheWayTheChainChargesIt(t *testing.T) {
 			name:    "the answer this request reserved, which a per-model cap or an admin request may raise far above the global one",
 			profile: RequestProfile{InputBytes: 4_000, OutputTokens: 1_000_000},
 			want:    1_004_000,
+		},
+		{
+			name:    "a request outside the windows, which the chain charges all the same",
+			profile: RequestProfile{InputBytes: 300, OutputTokens: 86_400, OutsideWindows: true},
+			want:    86_700,
 		},
 	}
 

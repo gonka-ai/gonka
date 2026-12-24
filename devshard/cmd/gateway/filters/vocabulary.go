@@ -47,6 +47,12 @@ var (
 	}
 )
 
+const (
+	quotedData    = `"data`
+	quotedDataURL = quotedData + `:`
+	quotedDataKey = quotedData + `"`
+)
+
 // InputTokensSource names where the gateway's count of a request's prompt tokens came from.
 type InputTokensSource = tokensource.Source
 
@@ -54,7 +60,17 @@ const (
 	InputTokensTokenizerExact   = tokensource.TokenizerExact
 	InputTokensTokenizerSampled = tokensource.TokenizerSampled
 	InputTokensBytesEstimate    = tokensource.BytesEstimate
+	InputTokensMediaEstimate    = tokensource.MediaEstimate
 )
+
+// vLLM's words for a build that takes no images, no videos or no audio, verbatim; "vision_chunk" is images and videos. See README.md, "Capability errors".
+var mediaUnsupportedPhrases = []string{
+	"At most 0 image(s) may be provided in one prompt",
+	"At most 0 video(s) may be provided in one prompt",
+	"At most 0 audio(s) may be provided in one prompt",
+	"At most 0 vision_chunk(s) may be provided in one prompt",
+	" is not a multimodal model",
+}
 
 // PresetName names a built-in filter preset an operator binds a model to. See README.md, "Model profiles".
 type PresetName string
@@ -100,4 +116,9 @@ const (
 	ParallelToolCallsStrip ParallelToolCallsPolicy = "strip"
 )
 
-var jsonStringStart = []byte(`"`)
+const partTypeText = "text"
+
+var (
+	jsonStringStart = []byte(`"`)
+	jsonArrayStart  = []byte(`[`)
+)

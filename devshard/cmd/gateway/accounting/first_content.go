@@ -1,8 +1,6 @@
 package accounting
 
 import (
-	"slices"
-	"strings"
 	"time"
 
 	"devshard/cmd/gateway/engine"
@@ -42,20 +40,13 @@ func (m *ModelFirstContent) setPercentiles() {
 	m.FirstContentP99Milliseconds = m.FirstContentBuckets.percentile(farTailPercent)
 }
 
-func (b *Book) firstContentByModel(admitted []string) map[uint64][]ModelFirstContent {
-	byEpoch := make(map[uint64][]ModelFirstContent)
-	for epoch, models := range b.escrowsByEpochAndModel(admitted) {
-		for model, escrows := range models {
-			entry := ModelFirstContent{Model: model}
-			for _, escrow := range escrows {
-				entry.absorb(escrow)
-			}
-			entry.setPercentiles()
-			byEpoch[epoch] = append(byEpoch[epoch], entry)
-		}
-		slices.SortFunc(byEpoch[epoch], func(left, right ModelFirstContent) int { return strings.Compare(left.Model, right.Model) })
+func modelFirstContentOf(model string, escrows []*escrowLedger) ModelFirstContent {
+	entry := ModelFirstContent{Model: model}
+	for _, escrow := range escrows {
+		entry.absorb(escrow)
 	}
-	return byEpoch
+	entry.setPercentiles()
+	return entry
 }
 
 func (e *escrowLedger) addFirstContent(nonce uint64, record *nonceRecord, delay time.Duration) {

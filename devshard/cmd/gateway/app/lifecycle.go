@@ -28,7 +28,8 @@ func (g *gateway) serve(ctx context.Context) error {
 	configuration := g.config.Load()
 	var started bootState
 	if err := startAll(g.bootSteps(g, ctx, backgroundCtx, configuration, &started)); err != nil {
-		return errors.Join(err, stopThenShutDown(stopBackground, g.shutdown))
+		failure := bootFailure(ctx, err)
+		return errors.Join(failure, stopThenShutDown(stopBackground, g.shutdown))
 	}
 	engine := configuration.Engine
 	logging.Info("gateway started",
@@ -59,6 +60,14 @@ func (g *gateway) serve(ctx context.Context) error {
 	return shutdownErr
 }
 
+func bootFailure(ctx context.Context, err error) error {
+	if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+		return err
+	}
+	logging.Warn("gateway stopped before its boot was over", logkey.Subsystem, "gateway", logkey.Error, err)
+	return nil
+}
+
 func stopThenShutDown(stopBackground context.CancelFunc, shutdown func(time.Duration) error) error {
 	stopBackground()
 	return shutdown(shutdownGracePeriod)
@@ -77,7 +86,7 @@ type bootStep struct {
 	start func() error
 }
 
-// bootOrder is the ten-step contract every boot follows. See operations.md, "Boot".
+// bootOrder is the eleven-step contract every boot follows. See operations.md, "Boot".
 func (g *gateway) bootOrder(ctx, backgroundCtx context.Context, settings *config.Config, started *bootState) []bootStep {
 	return []bootStep{
 		{name: "chain observer", start: func() error { g.observer.Start(backgroundCtx); return nil }},
@@ -91,6 +100,7 @@ func (g *gateway) bootOrder(ctx, backgroundCtx context.Context, settings *config
 		}},
 		{name: "nonce ledger", start: func() error { g.nonces.Start(backgroundCtx, g.escrows, g.diffJournal()); return nil }},
 		{name: "owed refusal votes", start: func() error { return g.replayOwedVotes(ctx) }},
+		{name: "unfinished videos", start: func() error { return g.videos.Resume(ctx) }},
 		{name: "escrow lifecycle", start: func() error { g.manager.Start(backgroundCtx); return nil }},
 		{name: "devshard write republish", start: func() error {
 			started.republished = g.republishOnDevshardWrites(backgroundCtx, started.unopenedEscrows)
@@ -141,6 +151,7 @@ type shutdownParts struct {
 	listener        httpListener
 	endRequests     context.CancelFunc
 	races           stopper
+	videos          stopper
 	dispatchers     stopper
 	escrowLifecycle stopper
 	chainObserver   stopper
@@ -155,11 +166,12 @@ type shutdownParts struct {
 	publicAPI       idleConnections
 }
 
-// shutdownOrder is the fourteen-step contract every shutdown follows. See operations.md, "Shutdown".
+// shutdownOrder is the fifteen-step contract every shutdown follows. See operations.md, "Shutdown".
 func shutdownOrder(parts shutdownParts) []shutdownStep {
 	return []shutdownStep{
 		{name: "http server", stop: stopListener(parts.listener, parts.endRequests)},
 		{name: "races", stop: waitFor(parts.races)},
+		{name: "videos", stop: waitFor(parts.videos)},
 		{name: "dispatchers", stop: waitFor(parts.dispatchers)},
 		{name: "escrow lifecycle", stop: waitFor(parts.escrowLifecycle)},
 		{name: "chain observer", stop: waitFor(parts.chainObserver)},
@@ -276,6 +288,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		listener:        g.server,
 		endRequests:     g.endRequests,
 		races:           g.races,
+		videos:          g.videos,
 		dispatchers:     g.router,
 		escrowLifecycle: g.manager,
 		chainObserver:   g.observer,

@@ -6,7 +6,7 @@ import (
 	"devshard/cmd/gateway/limits"
 )
 
-// RequestProfile is one request as routing reads it; RequestID only names it on the burns it causes, and Params must be exactly devshard/user.InferenceParams. See README, "The boundary types".
+// RequestProfile is one request as routing reads it. See README, "The boundary types".
 type RequestProfile struct {
 	RequestID         string
 	Model             string
@@ -15,7 +15,10 @@ type RequestProfile struct {
 	InputTokensSource tokensource.Source
 	InputBytes        int
 	OutputTokens      int
+	CarriesMedia      bool
 	Exclude           []string
+	StrictExclude     bool
+	OutsideWindows    bool
 	Params            any
 	Burns             *BurnTally
 	// Escalation marks a speculative attempt of a race that already holds Escrow. See routing.md, "Picking an escrow".

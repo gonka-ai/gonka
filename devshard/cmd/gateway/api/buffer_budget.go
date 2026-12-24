@@ -6,9 +6,11 @@ import (
 )
 
 var (
-	ErrResponseBufferFull  = errors.New("the gateway is holding as many buffered replies as it can")
-	ErrRequestBodiesFull   = errors.New("the gateway is reading as many request bodies as it can")
-	ErrCallerBodyShareFull = errors.New("this caller already has as many request bodies in flight as its share of the gateway's request-body budget holds")
+	ErrResponseBufferFull   = errors.New("the gateway is holding as many buffered replies as it can")
+	ErrRequestBodiesFull    = errors.New("the gateway is reading as many request bodies as it can")
+	ErrMediaBodiesFull      = errors.New("the gateway is holding as many requests with images, videos or audio as it can")
+	ErrCallerBodyShareFull  = errors.New("this caller already has as many request bodies in flight as its share of the gateway's request-body budget holds")
+	ErrCallerMediaShareFull = errors.New("this caller already has as many requests with images, videos or audio in flight as its share of the gateway's media budget holds")
 )
 
 type BufferBudget struct {

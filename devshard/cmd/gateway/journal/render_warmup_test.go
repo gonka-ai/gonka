@@ -50,6 +50,18 @@ func TestWarmupTransitionsRenderWithoutNilErrorsAndWithAFailedVoteAtWarn(t *test
 			}},
 		},
 		{
+			name:    "no probe names no nonce",
+			produce: func(events *Journal) { events.WarmupSentNoProbe("escrow-1", "model-a", nil) },
+			want:    logcapture.Entry{Level: "info", Msg: "escrow warmup sent no probe", Fields: []any{"escrow", "escrow-1", "model", "model-a"}},
+		},
+		{
+			name:    "no probe and a failed catch-up",
+			produce: func(events *Journal) { events.WarmupSentNoProbe("escrow-1", "model-a", catchUpFailure) },
+			want: logcapture.Entry{Level: "info", Msg: "escrow warmup sent no probe", Fields: []any{
+				"escrow", "escrow-1", "model", "model-a", "catch_up_error", catchUpFailure,
+			}},
+		},
+		{
 			name:    "the ledger refuses to open the escrow",
 			produce: func(events *Journal) { events.WarmupLedgerOpenFailed("escrow-1", ledgerRefusal) },
 			want: logcapture.Entry{Level: "warn", Msg: "escrow warmup could not open the escrow in the ledger", Fields: []any{

@@ -202,3 +202,38 @@ func TestAWarmupProbeWithNoPosterIsRecordedAsSkipped(t *testing.T) {
 		t.Errorf("reason = %q, want %q", got, engine.TimeoutReasonNoPoster)
 	}
 }
+
+type sheddingPoster struct {
+	stubPoster
+	bare *stubPoster
+}
+
+func (p *sheddingPoster) WithoutPrompt([]uint64) (engine.TimeoutPoster, bool) { return p.bare, true }
+
+// Test flow:
+//  1. Settle a nonce whose deadline is still ahead through a voter that votes only on what is due.
+//  2. Assert the poster is asked once and the vote is reported deferred, so the caller can go on following the nonce.
+func TestAVoterForDueNoncesDoesNotWait(t *testing.T) {
+	poster, timeouts := &stubPoster{deferrals: 1}, &spyTimeouts{}
+	voter := Voter{Posters: func(string, any) (engine.TimeoutPoster, bool) { return poster, true }, Timeouts: timeouts, OnlyDue: true}
+
+	posted, voted := voter.Settle(context.Background(), "escrow-1", "model-a", user.InferenceParams{}, 7, false)
+
+	if !voted || poster.calls != 1 || posted.Action != engine.TimeoutActionDeferred || timeouts.events[len(timeouts.events)-1].Action != posted.Action {
+		t.Errorf("posted = %+v after %d calls, events = %+v; want one deferred vote", posted, poster.calls, timeouts.events)
+	}
+}
+
+// Test flow:
+//  1. Settle a probe whose vote is deferred once, through a poster that can vote without the prompt.
+//  2. Assert the vote after the wait is posted by the poster without it: a probe's body is a whole request, and an execution vote waits half an hour.
+func TestADeferredProbeVoteWaitsWithoutThePrompt(t *testing.T) {
+	poster := &sheddingPoster{stubPoster: stubPoster{deferrals: 1}, bare: &stubPoster{vote: engine.TimeoutKindExecution}}
+	voter := Voter{Posters: func(string, any) (engine.TimeoutPoster, bool) { return poster, true }}
+
+	voter.Settle(context.Background(), "escrow-1", "model-a", user.InferenceParams{}, 7, true)
+
+	if poster.calls != 1 || poster.bare.calls != 1 {
+		t.Errorf("posts with the prompt = %d, without = %d, want 1 and 1", poster.calls, poster.bare.calls)
+	}
+}

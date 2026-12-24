@@ -1,10 +1,15 @@
 package filters
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/cmd/gateway/modalities"
 )
 
 const presetsTestQwenModel = "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"
@@ -13,13 +18,21 @@ func expectedProfile(adjust func(*Profile)) Profile {
 	profile := Profile{
 		ThinkingTemplateKey: enableThinkingKwargKey, ReasoningEffort: ReasoningEffortPolicy{Mode: ReasoningEffortForward},
 		Tools: ToolsAllow, ParallelToolCalls: ParallelToolCallsKeep,
+		Modalities: modalities.Settings{
+			Images: modalities.ImageSettings{Policy: modalities.Reject, MaxCount: 600, MaxPixels: 178_956_970, TokensCap: 4096},
+			Videos: modalities.VideoSettings{Policy: modalities.Reject, MaxCount: 10, TokensEstimate: 8192},
+			Audio:  modalities.AudioSettings{Policy: modalities.Reject, MaxCount: 10, TokensEstimate: 8192},
+			Files:  modalities.FileSettings{Policy: modalities.Reject, MaxCount: 10},
+
+			VideoGeneration: modalities.VideoGenerationSettings{Policy: modalities.Reject, MaxPerHost: 2, MaxTokens: 500000, Limits: modalities.GeneralVideoLimits(), AspectRatios: []string{}},
+		},
 		ToolsMaxCount: defaultToolsMaxCount, PatternBudgetBytes: defaultPatternBudgetBytes,
 	}
 	adjust(&profile)
 	return profile
 }
 
-func composeForTest(t *testing.T, model string, setting ModelSetting) *Profile {
+func composeForTest(t testing.TB, model string, setting ModelSetting) *Profile {
 	t.Helper()
 	profile, err := ComposeProfile(model, setting)
 	if err != nil {
@@ -48,6 +61,13 @@ func TestPresetsDeclareTheirModelDeltas(t *testing.T) {
 		})},
 		{presetGLMFlashForTest, glm53FlashModelID, expectedProfile(func(profile *Profile) { profile.Thinking = ThinkingForceOn })},
 		{PresetDefault, presetsTestQwenModel, expectedProfile(func(*Profile) {})},
+		{presetMinimaxH3ForTest, minimaxH3ModelID, expectedProfile(func(profile *Profile) {
+			profile.Modalities.VideoGeneration.Limits.Seconds = modalities.VideoRange{Lowest: 4, Highest: 15}
+			profile.Modalities.VideoGeneration.Limits.FPS = modalities.VideoRange{Lowest: 24, Highest: 24}
+			profile.Modalities.VideoGeneration.Limits.Width.Lowest = 32
+			profile.Modalities.VideoGeneration.Limits.Height.Lowest = 32
+			profile.Modalities.VideoGeneration.AspectRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
+		})},
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.preset), func(t *testing.T) {
@@ -88,10 +108,11 @@ func TestKnobsWithoutPresetStartFromDefault(t *testing.T) {
 }
 
 // Test flow:
-//  1. Compose settings the gateway must refuse: an unknown preset, a floor above the ceiling, budgets with impossible numbers, and a forbidden template key.
+//  1. Compose settings the gateway must refuse: an unknown preset, a floor above the ceiling, an image limit of nothing, an unknown image switch, budgets with impossible numbers, and a forbidden template key.
 //  2. Assert each is refused as an invalid model setting.
 func TestComposeRefusesInvalidSettings(t *testing.T) {
 	tooHigh := MaxOutputTokensFloor + 1
+	noFiles, unknownPolicy := 0, modalities.Policy("maybe")
 	cases := []struct {
 		name    string
 		model   string
@@ -99,6 +120,8 @@ func TestComposeRefusesInvalidSettings(t *testing.T) {
 	}{
 		{"unknown_preset", presetsTestQwenModel, ModelSetting{Preset: "retired"}},
 		{"floor_above_ceiling", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{OutputTokensFloor: &tooHigh}}},
+		{"images_max_count_zero", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{ImagesMaxCount: &noFiles}}},
+		{"images_neither_allow_nor_reject", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{Images: &unknownPolicy}}},
 		{"budget_divisor_zero", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{ThinkingTokenBudget: &ThinkingBudget{AbsoluteMax: 100}}}},
 		{"budget_above_output_ceiling", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{ThinkingTokenBudget: &ThinkingBudget{DefaultDivisor: 2, AbsoluteMax: MaxOutputTokens + 1}}}},
 		{"budget_headroom_above_floor_ceiling", presetsTestQwenModel, ModelSetting{Filters: FilterKnobs{ThinkingTokenBudget: &ThinkingBudget{DefaultDivisor: 2, ContentHeadroom: MaxOutputTokensFloor + 1}}}},
@@ -152,9 +175,9 @@ func TestThinkingDispositionTextRoundTrip(t *testing.T) {
 
 // Test flow:
 //  1. List the preset names.
-//  2. Assert all four are present in sorted order and each resolves in the catalog.
+//  2. Assert all five are present in sorted order and each resolves in the catalog.
 func TestPresetCatalog(t *testing.T) {
-	want := []PresetName{PresetDefault, presetGLMFlashForTest, presetKimiForTest, presetMinimaxForTest}
+	want := []PresetName{PresetDefault, presetGLMFlashForTest, presetKimiForTest, presetMinimaxForTest, presetMinimaxH3ForTest}
 	got := PresetNames()
 	if len(got) != len(want) {
 		t.Fatalf("PresetNames() = %v, want %v", got, want)
@@ -187,16 +210,16 @@ func TestModelSettingIsEmpty(t *testing.T) {
 
 // Test flow:
 //  1. Load the embedded preset files.
-//  2. Assert the four presets load, and every built-in model is bound by exactly one of them.
+//  2. Assert the five presets load, and every built-in model is bound by exactly one of them.
 func TestEveryEmbeddedPresetComposes(t *testing.T) {
 	profiles, bindings, err := loadPresets(embeddedPresetFiles)
 	if err != nil {
 		t.Fatalf("loadPresets(embedded) error = %v", err)
 	}
-	if len(profiles) != 4 {
-		t.Errorf("presets = %d, want 4", len(profiles))
+	if len(profiles) != 5 {
+		t.Errorf("presets = %d, want 5", len(profiles))
 	}
-	want := map[string]PresetName{kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest, glm53FlashModelID: presetGLMFlashForTest}
+	want := map[string]PresetName{kimiModelID: presetKimiForTest, minimaxModelID: presetMinimaxForTest, glm53FlashModelID: presetGLMFlashForTest, minimaxH3ModelID: presetMinimaxH3ForTest}
 	if !reflect.DeepEqual(bindings, want) {
 		t.Errorf("bindings = %v, want %v", bindings, want)
 	}
@@ -206,7 +229,7 @@ func TestEveryEmbeddedPresetComposes(t *testing.T) {
 //  1. Load preset folders with no default, a default that leaves a choice unset, a misspelt knob, an out-of-range floor, and one model bound by two presets.
 //  2. Assert each folder is refused rather than loaded half way, and a folder with only a valid default loads.
 func TestBrokenPresetFilesAreRefused(t *testing.T) {
-	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","tools_max_count":128,"pattern_budget_bytes":4096}}`)}
+	validDefault := &fstest.MapFile{Data: []byte(`{"models":[],"filters":{"thinking_template_key":"enable_thinking","reasoning_effort":{"mode":"forward"},"tools":"allow","parallel_tool_calls":"keep","images":"reject","images_max_count":100,"images_max_pixels":178956970,"image_tokens_cap":4096,"videos":"reject","videos_max_count":10,"video_tokens_estimate":8192,"audio":"reject","audio_max_count":10,"audio_tokens_estimate":8192,"files":"reject","files_max_count":10,"video_generation":"reject","video_generation_max_per_host":2,"video_generation_max_tokens":500000,"video_generation_min_seconds":1,"video_generation_max_seconds":120,"video_generation_min_fps":1,"video_generation_max_fps":120,"video_generation_min_width":16,"video_generation_max_width":4096,"video_generation_min_height":16,"video_generation_max_height":4096,"tools_max_count":128,"pattern_budget_bytes":4096}}`)}
 	cases := map[string]fstest.MapFS{
 		"default_missing":               {"presets/a.json": {Data: []byte(`{"models":[],"filters":{}}`)}},
 		"default_leaves_a_choice_unset": {"presets/default.json": {Data: []byte(`{"models":[],"filters":{}}`)}},
@@ -398,4 +421,70 @@ func TestComposeRefusesKwargsThatUndoForceOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test flow:
+//  1. Merge patches into a setting that names a preset, a floor, two sampling bounds, a reasoning mode and a forced template key.
+//  2. Assert each patch changes only what it names, and null removes a key at any depth, the object it leaves empty included.
+//  3. Assert the stored setting itself never changes.
+func TestMergedChangesOnlyWhatThePatchNames(t *testing.T) {
+	const storedJSON = `{"preset":"kimi","filters":{"output_tokens_floor":32,"sampling":{"temperature_max":1.2,"top_p_max":0.9},` +
+		`"reasoning_effort":{"mode":"strip"},"template_kwargs":{"forced":{"enable_thinking":true,"depth":2}}}}`
+	var stored ModelSetting
+	if err := strictjson.DecodeKnownFields([]byte(storedJSON), &stored); err != nil {
+		t.Fatalf("decoding the stored setting: %v", err)
+	}
+	before := settingJSON(t, stored)
+	testCases := map[string]struct{ patch, replaced, by string }{
+		"nothing named":        {`{}`, ``, ``},
+		"a switch added":       {`{"filters":{"images":"allow"}}`, `"filters":{`, `"filters":{"images":"allow",`},
+		"a knob removed":       {`{"filters":{"output_tokens_floor":null}}`, `"output_tokens_floor":32,`, ``},
+		"a knob in capitals":   {`{"Filters":{"Output_Tokens_Floor":64}}`, `"output_tokens_floor":32`, `"output_tokens_floor":64`},
+		"the preset removed":   {`{"preset":null}`, `"preset":"kimi",`, ``},
+		"all filters removed":  {`{"filters":null}`, storedJSON, `{"preset":"kimi"}`},
+		"a bound replaced":     {`{"filters":{"sampling":{"top_p_max":0.5}}}`, `"top_p_max":0.9`, `"top_p_max":0.5`},
+		"a bound removed":      {`{"filters":{"sampling":{"top_p_max":null}}}`, `,"top_p_max":0.9`, ``},
+		"every bound removed":  {`{"filters":{"sampling":{"top_p_max":null,"temperature_max":null}}}`, `"sampling":{"temperature_max":1.2,"top_p_max":0.9},`, ``},
+		"the mode removed":     {`{"filters":{"reasoning_effort":{"mode":null}}}`, `"reasoning_effort":{"mode":"strip"},`, ``},
+		"a forced key removed": {`{"filters":{"template_kwargs":{"forced":{"depth":null}}}}`, `,"depth":2`, ``},
+	}
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			var want ModelSetting
+			if err := strictjson.DecodeKnownFields([]byte(strings.Replace(storedJSON, testCase.replaced, testCase.by, 1)), &want); err != nil {
+				t.Fatalf("decoding the wanted setting: %v", err)
+			}
+			merged, err := stored.Merged([]byte(testCase.patch))
+			if err != nil {
+				t.Fatalf("Merged() error = %v", err)
+			}
+			if got, expected := settingJSON(t, merged), settingJSON(t, want); got != expected {
+				t.Errorf("Merged() = %s\nwant       %s", got, expected)
+			}
+		})
+	}
+	if got := settingJSON(t, stored); got != before {
+		t.Errorf("the stored setting changed: %s", got)
+	}
+}
+
+// Test flow:
+//  1. Merge patches that name an unknown knob, even to remove it, name one knob in two spellings, or are not an object.
+//  2. Assert each is refused.
+func TestMergedRefusesAPatchItCannotRead(t *testing.T) {
+	for _, patch := range []string{`{"filters":{"image":"allow"}}`, `{"filters":{"image":null}}`, `null`, `["images"]`, `{"filters":`,
+		`{"filters":{"images":"allow","Images":"reject"}}`, `{"filters":{"images":"allow"},"Filters":{}}`} {
+		if _, err := (ModelSetting{Preset: PresetDefault}).Merged([]byte(patch)); err == nil {
+			t.Errorf("Merged(%s) error = nil, want a refusal", patch)
+		}
+	}
+}
+
+func settingJSON(t *testing.T, setting ModelSetting) string {
+	t.Helper()
+	encoded, err := json.Marshal(setting)
+	if err != nil {
+		t.Fatalf("encoding the setting: %v", err)
+	}
+	return string(encoded)
 }

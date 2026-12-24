@@ -1,13 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"devshard/cmd/gateway/engine"
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/host"
@@ -44,6 +49,7 @@ type dispatchSession interface {
 	BindReceivedStream(nonce uint64, received [][32]byte)
 	PinPendingFinish(inferenceID uint64)
 	UnpinPendingFinish(inferenceID uint64)
+	FinishTxFor(inferenceID uint64) []byte
 	ArmQuietSettle()
 	IsNonceFinished(nonce uint64) bool
 	HostParticipantKeyList() []string
@@ -105,7 +111,8 @@ func (t escrowTarget) Send(ctx context.Context, nonce scheduler.Prepared, stream
 		return nil, err
 	}
 	inferenceID := prepared.Nonce()
-	return hostReply{reply: reply, releaseFinish: sync.OnceFunc(func() {
+	pendingFinish := func() []byte { return t.session.FinishTxFor(inferenceID) }
+	return hostReply{reply: reply, pendingFinish: pendingFinish, releaseFinish: sync.OnceFunc(func() {
 		t.session.UnpinPendingFinish(inferenceID)
 		t.session.ArmQuietSettle()
 	})}, err
@@ -118,6 +125,7 @@ func divergedState(err error) bool {
 
 type hostReply struct {
 	reply         *host.HostResponse
+	pendingFinish func() []byte
 	releaseFinish func()
 }
 
@@ -128,3 +136,20 @@ func (r hostReply) Confirmed() bool { return r.reply.ConfirmedAt > 0 }
 func (r hostReply) ConfirmedAt() int64 { return r.reply.ConfirmedAt }
 
 func (r hostReply) ReleaseFinish() { r.releaseFinish() }
+
+func (r hostReply) FinishDisproves(payload []byte) bool {
+	var tx types.DevshardTx
+	if err := proto.Unmarshal(r.pendingFinish(), &tx); err != nil || tx.GetFinishInference() == nil {
+		return false
+	}
+	finish, sum := tx.GetFinishInference(), sha256.Sum256(payload)
+	return !bytes.Equal(sum[:], finish.ResponseHash) && !bytes.Equal(sum[:], finish.ServedHash)
+}
+
+func promptHashOf(normalized filters.Result) []byte {
+	hash, err := normalized.PromptHash()
+	if err != nil {
+		return nil
+	}
+	return hash
+}

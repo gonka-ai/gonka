@@ -55,6 +55,13 @@ func TestHostTransitionsRenderTheLinesTheirProducersNarrate(t *testing.T) {
 			}},
 		},
 		{
+			name:    "a host build refuses media",
+			produce: func(events *Journal) { events.HostMediaUnsupported(hostAlpha, "qwen") },
+			want: logcapture.Entry{Level: "info", Msg: "host build takes no images, no videos or no audio", Fields: []any{
+				"host", "aaaaaaaa", "model", "qwen",
+			}},
+		},
+		{
 			name:    "a host build refuses the protocol version",
 			produce: func(events *Journal) { events.HostVersionUnsupported(hostAlpha) },
 			want: logcapture.Entry{Level: "info", Msg: "host build cannot serve the escrow's protocol version", Fields: []any{
