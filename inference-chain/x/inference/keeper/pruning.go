@@ -2,6 +2,8 @@ package keeper
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"cosmossdk.io/collections"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -12,64 +14,158 @@ const (
 	LookbackMultiplier               = int64(5)
 	ClaimRecipientPruningThreshold   = uint64(5)
 	ClaimRecipientPruningMaxPerBlock = int64(1000)
+	// PruneWorkPerBlock caps removals of all pruners in one EndBlock. Reads are not
+	// charged; the epoch-0 pass bounds its reads separately.
+	PruneWorkPerBlock = int64(5000)
+	// Epoch-0 inference pass: removals and keys read per block.
+	EpochZeroInferencePruningMaxPerBlock = 1000
+	EpochZeroInferenceScanMaxPerBlock    = 4000
 )
 
+// Prune runs every pruner within one shared PruneWorkPerBlock budget. The first pruner
+// rotates with the height, so each pruner runs first at least once per len(pruners) blocks
+// and then removes up to its PruningMax; in other blocks a backlog ahead of it may take the rest.
+// A failing pruner stops only itself; the errors are joined.
 func (k Keeper) Prune(ctx context.Context, currentEpochIndex int64) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
 	}
-	return k.PruneWithParams(ctx, params, currentEpochIndex)
+	pruners := []budgetedPruner{
+		k.GetInferencePruner(params),
+		k.GetPoCBatchesPruner(params),
+		k.GetPoCValidationsPruner(params),
+		k.GetPoCValidationsV2Pruner(params),
+		k.GetPoCV2StoreCommitPruner(params),
+		k.GetMLNodeWeightDistributionPruner(params),
+		k.GetPoCValidationSnapshotPruner(params),
+		k.GetEpochGroupValidationPruner(params),
+		k.GetDevshardPruner(params),
+		k.GetClaimRecipientPruner(params),
+		k.GetEpochZeroInferencePruner(params),
+		confirmationPoCPruner{params: params},
+	}
+	budget := PruneWorkPerBlock
+	first := int(uint64(sdk.UnwrapSDKContext(ctx).BlockHeight()) % uint64(len(pruners)))
+	var errs []error
+	for i := range pruners {
+		p := pruners[(first+i)%len(pruners)]
+		if err := p.prune(ctx, k, currentEpochIndex, &budget); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
-// PruneWithParams reads the pruning state once; each pruner only writes its own field.
-func (k Keeper) PruneWithParams(ctx context.Context, params types.Params, currentEpochIndex int64) error {
-	pruningState, err := k.PruningState.Get(ctx)
-	if err != nil {
-		k.LogError("Failed to get pruning state", types.Pruning, "error", err)
-		return err
+// epochZeroInferencePruner removes finished or expired inferences left with EpochId 0
+// (started or finished without the other half), which the indexed pruner never reaches.
+// It runs once epoch 0 is past the inference threshold, a bounded slice per block.
+type epochZeroInferencePruner struct {
+	params types.Params
+	remove func(ctx context.Context, id string) error // nil: k.Inferences.Remove
+}
+
+func (k Keeper) GetEpochZeroInferencePruner(params types.Params) epochZeroInferencePruner {
+	return epochZeroInferencePruner{params: params}
+}
+
+func (p epochZeroInferencePruner) prune(ctx context.Context, k Keeper, currentEpochIndex int64, budget *int64) error {
+	if currentEpochIndex < 0 || uint64(currentEpochIndex) < p.params.EpochParams.InferencePruningEpochThreshold {
+		return nil
 	}
-	err = k.GetInferencePruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
+	limit := int64(EpochZeroInferencePruningMaxPerBlock)
+	if budget != nil {
+		limit = min(limit, *budget)
+		if limit <= 0 {
+			return nil
+		}
 	}
-	err = k.GetPoCBatchesPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
-	}
-	err = k.GetPoCValidationsPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
-	}
-	err = k.GetPoCValidationsV2Pruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
-	}
-	err = k.GetPoCV2StoreCommitPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
-	}
-	err = k.GetMLNodeWeightDistributionPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
+	state, err := k.PruningState.Get(ctx)
 	if err != nil {
 		return err
 	}
-	err = k.GetPoCValidationSnapshotPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
+	if state.EpochZeroInferencesPruned {
+		return nil
+	}
+	// Early records were indexed under epoch 0, which the indexed pruner never visits.
+	dropped, err := k.pruneEpochZeroIndex(ctx, limit)
+	if budget != nil {
+		*budget -= dropped
+	}
+	if err != nil || dropped >= limit {
+		return err
+	}
+	limit -= dropped
+	rng := new(collections.Range[string])
+	if state.EpochZeroInferencesCursor != "" {
+		rng = rng.StartExclusive(state.EpochZeroInferencesCursor)
+	}
+	iter, err := k.Inferences.Iterate(ctx, rng)
 	if err != nil {
 		return err
 	}
-	err = k.GetEpochGroupValidationPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
+	var toRemove []string
+	cursor, scanned := state.EpochZeroInferencesCursor, 0
+	for ; iter.Valid() && scanned < EpochZeroInferenceScanMaxPerBlock && int64(len(toRemove)) < limit; iter.Next() {
+		kv, err := iter.KeyValue()
+		if err != nil {
+			iter.Close()
+			return err
+		}
+		scanned++
+		cursor = kv.Key
+		status := kv.Value.Status
+		if kv.Value.EpochId == 0 && status != types.InferenceStatus_STARTED && status != types.InferenceStatus_VOTING {
+			toRemove = append(toRemove, kv.Key)
+		}
 	}
-	err = k.GetDevshardPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
+	done := !iter.Valid()
+	iter.Close()
+	if budget != nil {
+		*budget -= int64(len(toRemove))
 	}
-	err = k.GetClaimRecipientPruner(params).pruneFrom(ctx, k, currentEpochIndex, pruningState)
-	if err != nil {
-		return err
+	remove := p.remove
+	if remove == nil {
+		remove = k.Inferences.Remove
 	}
-	return k.pruneConfirmationPoCWithParams(ctx, params, currentEpochIndex)
+	// The cursor is saved only after every removal succeeded; on error it stays put
+	// and the next block scans the same range again.
+	for _, id := range toRemove {
+		if err := remove(ctx, id); err != nil {
+			return err
+		}
+	}
+	state.EpochZeroInferencesCursor = cursor
+	state.EpochZeroInferencesPruned = done
+	if done {
+		state.EpochZeroInferencesCursor = ""
+		k.LogInfo("Epoch-0 inference pruning complete", types.Pruning)
+	}
+	return k.PruningState.Set(ctx, state)
+}
+
+// pruneEpochZeroIndex removes up to max InferencesToPrune keys of epoch 0.
+func (k Keeper) pruneEpochZeroIndex(ctx context.Context, max int64) (int64, error) {
+	iter, err := k.InferencesToPrune.Iterate(ctx, collections.NewPrefixedPairRange[int64, string](0))
+	if err != nil {
+		return 0, err
+	}
+	var keys []collections.Pair[int64, string]
+	for ; iter.Valid() && int64(len(keys)) < max; iter.Next() {
+		key, err := iter.Key()
+		if err != nil {
+			iter.Close()
+			return 0, err
+		}
+		keys = append(keys, key)
+	}
+	iter.Close()
+	for i, key := range keys {
+		if err := k.InferencesToPrune.Remove(ctx, key); err != nil {
+			return int64(i), err
+		}
+	}
+	return int64(len(keys)), nil
 }
 
 func (k Keeper) GetPoCValidationsV2Pruner(params types.Params) Pruner[collections.Triple[int64, sdk.AccAddress, collections.Pair[string, sdk.AccAddress]], types.PoCValidationV2] {
@@ -212,9 +308,39 @@ func (k Keeper) GetInferencePruner(params types.Params) Pruner[collections.Pair[
 			state.InferencePrunedEpoch = epoch
 		},
 		Remover: func(ctx context.Context, key collections.Pair[int64, string]) error {
-			err := k.Inferences.Remove(ctx, key.K2())
+			inference, err := k.Inferences.Get(ctx, key.K2())
+			if errors.Is(err, collections.ErrNotFound) {
+				return k.InferencesToPrune.Remove(ctx, key)
+			}
 			if err != nil {
+				return fmt.Errorf("read inference %q before pruning: %w", key.K2(), err)
+			}
+			if inference.Status == types.InferenceStatus_VOTING || inference.Status == types.InferenceStatus_STARTED {
+				retryEpoch, retryFound := k.GetEffectiveEpochIndex(ctx)
+				if !retryFound {
+					return fmt.Errorf("cannot defer pruning inference %q: effective epoch not found", key.K2())
+				}
+				if int64(retryEpoch) <= key.K1() {
+					return fmt.Errorf("cannot defer pruning inference %q from epoch %d to epoch %d", key.K2(), key.K1(), retryEpoch)
+				}
+
+				// Move active inferences forward so the completed epoch can advance
+				// while the inference remains discoverable by a later pruning pass.
+				if err := k.InferencesToPrune.Set(ctx, collections.Join(int64(retryEpoch), key.K2()), collections.NoValue{}); err != nil {
+					return err
+				}
+				return k.InferencesToPrune.Remove(ctx, key)
+			}
+
+			if err := k.Inferences.Remove(ctx, key.K2()); err != nil {
 				return err
+			}
+			// A status update can re-add the inference under its original epoch
+			// after an active record was deferred. Remove that stale index too.
+			if int64(inference.EpochId) != key.K1() {
+				if err := k.InferencesToPrune.Remove(ctx, collections.Join(int64(inference.EpochId), key.K2())); err != nil {
+					return err
+				}
 			}
 			return k.InferencesToPrune.Remove(ctx, key)
 		},
@@ -270,16 +396,11 @@ func (k Keeper) GetDevshardPruner(params types.Params) Pruner[collections.Pair[u
 			epochIndex := uint64(epoch)
 			// Clear DevshardHostEpochStats for this epoch
 			statsRng := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](epochIndex)
-			err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng)
-			if err != nil {
-				k.LogError("failed to clear devshard host epoch stats", types.Pruning, "epoch", epochIndex, "error", err)
+			if err := k.DevshardHostEpochStatsMap.Clear(ctx, statsRng); err != nil {
+				return fmt.Errorf("clear devshard host epoch stats: %w", err)
 			}
 			// Delete epoch count
-			err = k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
-			if err != nil {
-				k.LogError("failed to remove devshard escrow epoch count", types.Pruning, "epoch", epochIndex, "error", err)
-			}
-			return nil
+			return k.DevshardEscrowEpochCount.Remove(ctx, epochIndex)
 		},
 		Logger: k,
 	}
@@ -290,6 +411,11 @@ func (k Keeper) GetClaimRecipientPruner(params types.Params) Pruner[collections.
 		Threshold:  ClaimRecipientPruningThreshold,
 		PruningMax: ClaimRecipientPruningMaxPerBlock,
 		List:       collections.Map[collections.Pair[uint64, sdk.AccAddress], collections.NoValue](k.ClaimRecipientsByEpoch),
+		// An unsettled escrow still needs its epoch's recipient. Retention alone
+		// cannot account for a backlog or for this pruner running first.
+		PruneThrough: func(state types.PruningState) int64 {
+			return state.DevshardPrunedEpoch
+		},
 		Ranger: func(ctx context.Context, epoch int64) collections.Ranger[collections.Pair[uint64, sdk.AccAddress]] {
 			return collections.NewPrefixedPairRange[uint64, sdk.AccAddress](uint64(epoch))
 		},
@@ -333,6 +459,10 @@ func (k Keeper) GetPoCValidationsPruner(params types.Params) Pruner[collections.
 	}
 }
 
+type budgetedPruner interface {
+	prune(ctx context.Context, k Keeper, currentEpochIndex int64, budget *int64) error
+}
+
 type Pruner[K any, V any] struct {
 	Threshold      uint64
 	PruningMax     int64
@@ -343,13 +473,19 @@ type Pruner[K any, V any] struct {
 	SetLastPruned  func(pruningState *types.PruningState, epoch int64)
 	Remover        func(ctx context.Context, key K) error
 	PostPruneEpoch func(ctx context.Context, epoch int64) error
+	PruneThrough   func(types.PruningState) int64 // optional inclusive bound from another pruner
 }
 
 func (p Pruner[K, V]) PruneEpoch(ctx context.Context, currentEpochIndex int64, prunesLeft int64) (int64, error) {
+	if prunesLeft <= 0 {
+		return 0, nil
+	}
+	p.Logger.LogDebug("PruneEpoch called", types.Pruning, "epoch", currentEpochIndex, "prunesLeft", prunesLeft, "list", p.List.GetName())
 	prunedCount := int64(0)
 	iter, err := p.List.Iterate(ctx, p.Ranger(ctx, currentEpochIndex))
 	if err != nil {
 		p.Logger.LogError("Failed to iterate over list to prune", types.Pruning, "error", err, "list", p.List.GetName())
+		return 0, err
 	}
 	defer iter.Close()
 	for ; iter.Valid(); iter.Next() {
@@ -371,7 +507,22 @@ func (p Pruner[K, V]) PruneEpoch(ctx context.Context, currentEpochIndex int64, p
 	return prunedCount, nil
 }
 
+// Prune runs this pruner alone, bounded by its own PruningMax.
 func (p Pruner[K, V]) Prune(ctx context.Context, k Keeper, currentEpochIndex int64) error {
+	return p.prune(ctx, k, currentEpochIndex, nil)
+}
+
+// prune removes at most PruningMax entries; a non-nil budget is shared with other
+// pruners and is charged one unit per removal.
+func (p Pruner[K, V]) prune(ctx context.Context, k Keeper, currentEpochIndex int64, budget *int64) error {
+	if p.PruningMax <= 0 {
+		p.Logger.LogError("Skipping pruning with non-positive limit", types.Pruning,
+			"max", p.PruningMax,
+			"list", p.List.GetName(),
+		)
+		return nil
+	}
+
 	pruningState, err := k.PruningState.Get(ctx)
 	if err != nil {
 		p.Logger.LogError("Failed to get pruning state", types.Pruning,
@@ -380,32 +531,52 @@ func (p Pruner[K, V]) Prune(ctx context.Context, k Keeper, currentEpochIndex int
 		)
 		return err
 	}
-	return p.pruneFrom(ctx, k, currentEpochIndex, pruningState)
-}
-
-func (p Pruner[K, V]) pruneFrom(ctx context.Context, k Keeper, currentEpochIndex int64, pruningState types.PruningState) error {
 	startEpoch, endEpoch := getEpochsToPrune(p.Threshold, currentEpochIndex, p.GetLastPruned(pruningState))
+	if p.PruneThrough != nil {
+		endEpoch = min(endEpoch, p.PruneThrough(pruningState))
+	}
 	if startEpoch > endEpoch {
 		p.Logger.LogDebug("No epochs to prune", types.Pruning)
 		return nil
+	}
+	limit := p.PruningMax
+	if budget != nil {
+		limit = min(limit, *budget)
+		if limit <= 0 {
+			return nil
+		}
+	}
+	prunedCount := int64(0)
+	if budget != nil {
+		defer func() { *budget -= prunedCount }()
 	}
 	p.Logger.LogInfo("Starting pruning", types.Pruning,
 		"start_epoch", startEpoch,
 		"end_epoch", endEpoch,
 		"threshold", p.Threshold,
 		"list", p.List.GetName())
-	prunedCount := int64(0)
 	for epoch := startEpoch; epoch <= endEpoch; epoch++ {
-		prunesLeft := p.PruningMax - prunedCount
+		prunesLeft := limit - prunedCount
 		prunedForEpoch, err := p.PruneEpoch(ctx, epoch, prunesLeft)
+		prunedCount += prunedForEpoch
 		if err != nil {
 			p.Logger.LogError("Failed to prune epoch", types.Pruning,
 				"epoch", epoch,
 				"error", err,
 			)
-			continue
+			return err
 		}
-		if prunedForEpoch == 0 {
+		if prunedCount >= limit {
+			p.Logger.LogInfo("Reached per-block pruning limit", types.Pruning,
+				"pruned", prunedCount,
+				"max", limit,
+				"list", p.List.GetName(),
+			)
+			return nil
+		}
+		// With budget left, PruneEpoch reached the end of the range. Run any
+		// cleanup hook now, before a later empty epoch can advance the marker.
+		if prunedForEpoch == 0 || p.PostPruneEpoch != nil {
 			p.Logger.LogInfo("Pruning epoch complete", types.Pruning, "epoch", epoch, "list", p.List.GetName())
 
 			if p.PostPruneEpoch != nil {
@@ -414,6 +585,7 @@ func (p Pruner[K, V]) pruneFrom(ctx context.Context, k Keeper, currentEpochIndex
 						"epoch", epoch,
 						"error", err,
 					)
+					return err
 				}
 			}
 
@@ -435,6 +607,7 @@ func (p Pruner[K, V]) pruneFrom(ctx context.Context, k Keeper, currentEpochIndex
 						"error", err,
 						"list", p.List.GetName(),
 					)
+					return err
 				}
 			}
 		} else {
@@ -446,12 +619,10 @@ func (p Pruner[K, V]) pruneFrom(ctx context.Context, k Keeper, currentEpochIndex
 
 func getEpochsToPrune(pruningThreshold uint64, currentEpochIndex int64, lastPrunedEpoch int64) (int64, int64) {
 	startEpoch := lastPrunedEpoch + 1
-	//if lastPrunedEpoch+1 > startEpoch {
-	//	startEpoch = lastPrunedEpoch + 1
-	//}
-	endEpoch := currentEpochIndex - int64(pruningThreshold)
-	if endEpoch < 0 {
-		endEpoch = 0
+	// Compare before converting: a uint64 threshold above MaxInt64 would
+	// otherwise become negative and make the current epoch eligible.
+	if currentEpochIndex <= 0 || pruningThreshold >= uint64(currentEpochIndex) {
+		return startEpoch, 0
 	}
-	return startEpoch, endEpoch
+	return startEpoch, currentEpochIndex - int64(pruningThreshold)
 }
