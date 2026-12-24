@@ -63,7 +63,7 @@ The confirmation weight follows a clear lifecycle from initialization through se
 
 **Void events**
 - An event is not applied when nodes had to be measured but no member gets accepted weight (`no_accepted_weight`), or when every member is below the threshold (`no_passing_member`). Confirmation weights, ratios and membership stay as they were
-- Both cases point at the validators rather than at every host at once. If such an event were applied, the group would be empty and the next epoch could not be formed, or the few members whose nodes were preserved would hold all the voting power
+- Both cases are decided from the counted members' readings. They do not prove that the validators failed. Hosts that were offline or below alpha are also left unchanged by a void event and are measured again in the next event. If such an event were applied, the group would be empty and the next epoch could not be formed, or the few members whose nodes were preserved would hold all the voting power
 - Only members still in the group are counted. Members in maintenance or under a PoC challenge are left out. Every other event is applied in full, however many members it removes
 - The regular PoC has a similar protection: when nobody has accepted nonces, the current validators that are still eligible are carried into the next epoch
 - The chain emits `confirmation_poc_voided` with `epoch`, `event_sequence`, `trigger_height` and `reason`
