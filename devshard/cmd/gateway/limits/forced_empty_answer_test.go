@@ -28,7 +28,7 @@ func TestTwoForcedEmptyAnswersCollapseAWeightedHostToItsEarnedWindow(t *testing.
 	settings.Pricing.InputTokensPer10000Weight = forcedEmptyInputPer10000
 	settings.Pricing.OutputTokensPer10000Weight = forcedEmptyOutputPer10000
 	limiter := newTestLimiter(settings, fixedNow(testEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{forcedEmptyModel: {forcedEmptyHost: forcedEmptyHostWeight}})
+	limiter.ObserveWeights(map[string]map[string]float64{forcedEmptyModel: {forcedEmptyHost: forcedEmptyHostWeight}}, PoCPhaseOff)
 	limiter.ObserveModels(map[string]int64{forcedEmptyModel: forcedEmptyContextTokens})
 	request := TokenCost{Input: forcedEmptyContextTokens, Output: 1}
 	limiter.acquiredAndReleased(t, forcedEmptyHost, forcedEmptyModel)

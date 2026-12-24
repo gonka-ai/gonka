@@ -150,3 +150,105 @@ func TestPhaseObserver_CompletedConfirmationPoCServesEveryMiner(t *testing.T) {
 		})
 	}
 }
+
+// Test flow:
+//  1. Run a table of chain states: no PoC, epoch PoC with a current snapshot, with a stale one and with none, and confirmation PoC in grace, in generation with a current snapshot and in generation with a stale one.
+//  2. For each, configure the stub, refresh an observer and read the snapshot.
+//  3. Assert `Preservation` names the rule that chose the preserved nodes: all, snapshot or legacy.
+func TestTheSnapshotReportsItsPreservationSource(t *testing.T) {
+	cases := []struct {
+		name          string
+		epoch         string
+		snapshot      *PreservedNodes
+		snapshotFound bool
+		want          PreservationSource
+	}{
+		{name: "no PoC", epoch: observerEpochBeforePoCJSON(800, 950), want: PreservationAll},
+		{name: "epoch PoC with the current snapshot", epoch: observerEpochPoCJSON(EpochPhasePoCGenerate, 950), snapshot: observerPreservedSnapshot(950), snapshotFound: true, want: PreservationSnapshot},
+		{name: "epoch PoC with a stale snapshot", epoch: observerEpochPoCJSON(EpochPhasePoCGenerate, 950), snapshot: observerPreservedSnapshot(940), snapshotFound: true, want: PreservationLegacy},
+		{name: "confirmation PoC grace period", epoch: observerEpochConfirmationJSON(ConfirmationPoCGracePeriod, 555), want: PreservationAll},
+		{name: "confirmation PoC generation with the current snapshot", epoch: observerEpochConfirmationJSON(ConfirmationPoCGeneration, 555), snapshot: observerPreservedSnapshot(555), snapshotFound: true, want: PreservationSnapshot},
+		{name: "confirmation PoC generation with a stale snapshot", epoch: observerEpochConfirmationJSON(ConfirmationPoCGeneration, 555), snapshot: observerPreservedSnapshot(400), snapshotFound: true, want: PreservationLegacy},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stub := newPhaseObserverStub()
+			server := httptest.NewServer(stub.handler())
+			defer server.Close()
+			stub.setEpoch(http.StatusOK, testCase.epoch)
+			stub.setParticipants(http.StatusOK, observerTwoMinerParticipantsJSON(server.URL))
+			stub.setPreservedNodes(testCase.snapshot, testCase.snapshotFound, nil)
+
+			observer := newPoCPhaseObserver(t, server, stub)
+			observer.refresh(context.Background())
+
+			if got := observer.Snapshot().Preservation; got != testCase.want {
+				t.Fatalf("Preservation = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Run a table of the two phases a poll can enter: epoch PoC generation and confirmation-PoC generation of the next epoch, whose participants no cache holds.
+//  2. For each, refresh an observer in a phase where every node counts as preserved and assert the rule is "all", then move the epoch body to the entered phase while the participants endpoint fails and refresh again.
+//  3. Assert requests are blocked and the snapshot reports the carried-over rule, so the ceiling does not read the previous all-node weights as preserved.
+func TestAParticipantsFailureEnteringAPoCPhaseReportsCarriedOverWeights(t *testing.T) {
+	cases := []struct {
+		name    string
+		before  string
+		entered string
+	}{
+		{name: "epoch PoC", before: observerEpochBeforePoCJSON(800, 950), entered: observerEpochPoCJSON(EpochPhasePoCGenerate, 950)},
+		{name: "confirmation PoC", before: observerEpochConfirmationJSON(ConfirmationPoCGracePeriod, 555), entered: observerEpochConfirmationJSON(ConfirmationPoCGeneration, 555)},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			stub := newPhaseObserverStub()
+			server := httptest.NewServer(stub.handler())
+			defer server.Close()
+			stub.setEpoch(http.StatusOK, testCase.before)
+			stub.setParticipants(http.StatusOK, observerTwoMinerParticipantsJSON(server.URL))
+			stub.setPreservedNodes(nil, false, nil)
+			observer := newPoCPhaseObserver(t, server, stub)
+			observer.refresh(context.Background())
+			if got := observer.Snapshot().Preservation; got != PreservationAll {
+				t.Fatalf("Preservation before the phase = %q, want %q", got, PreservationAll)
+			}
+
+			stub.setEpoch(http.StatusOK, strings.Replace(testCase.entered, `"index": 7`, `"index": 8`, 1))
+			stub.setParticipants(http.StatusInternalServerError, "")
+			observer.refresh(context.Background())
+
+			snapshot := observer.Snapshot()
+			if !snapshot.RequestsBlocked || snapshot.Preservation != PreservationCarried {
+				t.Fatalf("snapshot blocked = %v, Preservation = %q, want blocked and %q", snapshot.RequestsBlocked, snapshot.Preservation, PreservationCarried)
+			}
+		})
+	}
+}
+
+// Test flow:
+//  1. Refresh an observer during the confirmation-PoC grace period, where every node counts as preserved and requests are blocked.
+//  2. Move to the next epoch's index without leaving the grace period, whose participants no cache holds, while the participants endpoint fails, and refresh again.
+//  3. Assert the phase has not moved, so the snapshot keeps the "all" rule and does not price a ceiling from the carried-over weights.
+func TestAParticipantsFailureInsideARunningPhaseKeepsThePreviousRule(t *testing.T) {
+	stub := newPhaseObserverStub()
+	server := httptest.NewServer(stub.handler())
+	defer server.Close()
+	grace := observerEpochConfirmationJSON(ConfirmationPoCGracePeriod, 555)
+	stub.setEpoch(http.StatusOK, grace)
+	stub.setParticipants(http.StatusOK, observerTwoMinerParticipantsJSON(server.URL))
+	stub.setPreservedNodes(nil, false, nil)
+	observer := newPoCPhaseObserver(t, server, stub)
+	observer.refresh(context.Background())
+	stub.setEpoch(http.StatusOK, strings.Replace(grace, `"index": 7`, `"index": 8`, 1))
+	stub.setParticipants(http.StatusInternalServerError, "")
+
+	observer.refresh(context.Background())
+
+	snapshot := observer.Snapshot()
+	if !snapshot.RequestsBlocked || snapshot.Preservation != PreservationAll {
+		t.Fatalf("snapshot blocked = %v, Preservation = %q, want blocked and %q", snapshot.RequestsBlocked, snapshot.Preservation, PreservationAll)
+	}
+}

@@ -119,3 +119,32 @@ func (j *Journal) ForcedSend(escrowID, participant string, burnsInARow int64) {
 			logkey.Host, logkey.ShortHost(participant), logkey.BurnsInARow, burnsInARow)
 	})
 }
+
+// PoCCeilingArmed renders the per-host PoC ceiling taking hold for a phase.
+func (j *Journal) PoCCeilingArmed(reason, source string, hosts int) {
+	j.emitLine(KindHostTransition, func(lines logSink) {
+		lines.Info("per-host PoC ceiling armed", logkey.Reason, reason, logkey.Source, source, logkey.Hosts, hosts)
+	})
+}
+
+// PoCCeilingSourceChanged renders the ceiling's pricing moving between preserved weight and one request per host, with the snapshot error that caused it.
+func (j *Journal) PoCCeilingSourceChanged(from, to, lastError string) {
+	j.emitLine(KindHostTransition, func(lines logSink) {
+		lines.Warn("per-host PoC ceiling source changed", logkey.From, from, logkey.To, to, logkey.LastError, lastError)
+	})
+}
+
+// PoCCeilingLifted renders the per-host PoC ceiling ending with its phase.
+func (j *Journal) PoCCeilingLifted(reason string) {
+	j.emitLine(KindHostTransition, func(lines logSink) {
+		lines.Info("per-host PoC ceiling lifted", logkey.Reason, reason)
+	})
+}
+
+// ForcedSendRefusedAtCeiling renders a forced send a host's PoC ceiling refused, so the binding burned instead.
+func (j *Journal) ForcedSendRefusedAtCeiling(escrowID, participant, model string, burnsInARow int64) {
+	j.emitLine(KindForcedSend, func(lines logSink) {
+		lines.Info("forced send refused at the PoC ceiling", logkey.Escrow, escrowID,
+			logkey.Host, logkey.ShortHost(participant), logkey.Model, model, logkey.BurnsInARow, burnsInARow)
+	})
+}

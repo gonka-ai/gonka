@@ -55,6 +55,32 @@ func participantWeightsOf(snapshot chain.PhaseSnapshot) map[string]map[string]fl
 	return weights
 }
 
+func pocPhaseOf(snapshot chain.PhaseSnapshot) limits.PoCPhase {
+	if !snapshot.RequestsBlocked || (snapshot.BlockReason != chain.BlockReasonPoC && snapshot.BlockReason != chain.BlockReasonConfirmationPoC) {
+		return limits.PoCPhaseOff
+	}
+	switch {
+	case snapshot.Preservation == chain.PreservationSnapshot,
+		snapshot.Preservation == chain.PreservationLegacy && snapshot.BlockReason == chain.BlockReasonPoC:
+		return limits.PoCPhase{Source: limits.PoCCeilingPreserved}
+	case snapshot.Preservation == chain.PreservationLegacy, snapshot.Preservation == chain.PreservationCarried:
+		return limits.PoCPhase{Source: limits.PoCCeilingFloorOnly}
+	}
+	return limits.PoCPhaseOff
+}
+
+func hostsWeighed(weights map[string]map[string]float64) int {
+	hosts := make(map[string]struct{})
+	for _, byHost := range weights {
+		for participant, weight := range byHost {
+			if weight > 0 {
+				hosts[participant] = struct{}{}
+			}
+		}
+	}
+	return len(hosts)
+}
+
 // contextWindowsOf is the context length governance reports per model. See capacity.md, "The participant limiter: IOCW".
 func contextWindowsOf(snapshot chain.PhaseSnapshot) map[string]int64 {
 	windows := make(map[string]int64, len(snapshot.Models))

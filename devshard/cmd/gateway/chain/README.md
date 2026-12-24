@@ -24,12 +24,13 @@ Every read from the network and every transaction the gateway signs passes throu
 
 A failed poll **republishes the previous snapshot with `LastError` set** rather than an empty one: a network hiccup must not read as "the epoch has no participants". `LastUpdatedAt` is how a reader tells fresh data from a held-over view.
 
-Six fields have absent values that are load-bearing, and each fails in a chosen direction:
+These fields have absent values that are load-bearing, and each fails in a chosen direction:
 
 | Field | Absent means | Read as |
 | --- | --- | --- |
 | `RequestsBlocked` | derived, never absent — `false` outside every PoC phase (`rawPoCBlockingState`) | requests admitted |
 | `EffectiveEpochIndex` | the reply lacks the latest epoch's PoC start or its `set_new_validators` height, so `deriveEffectiveEpochIndex` cannot tell whether the chain switched; otherwise it is the latest epoch less one from the latest epoch's PoC start until its `set_new_validators`, and the latest epoch after | the latest epoch, the upper bound: every escrow deadline is then read early, never late (`escrow`, `effectiveEpoch`) |
+| `Preservation` | the observer has not read participants yet | no phase prices a ceiling: the rule that chose the preserved nodes is `all`, `snapshot`, `legacy` or `carried_over`, and a participants failure on entering a PoC phase marks the previous all-node weights `carried_over` rather than keeping the `all` that priced no ceiling (`app`, `pocPhaseOf`) |
 | `Preserved` / `PreservedByModel` | the chain holds no snapshot for this episode | **everyone** is preserved (`scheduler`, `pocPreserved`) — fail open, so a missing snapshot never empties routing |
 | `MaxNonce` | never observed: the chain has not enabled devshard escrow params, or no read has succeeded since start | the nonce gate falls back to `fallbackNonceCeiling` rather than to "no ceiling", and routing reports no escrow exhausted against it (`scheduler`, `reportExhausted`) |
 | `TokenPrice` / `FeePerNonce` / `CreateDevshardFee` | never observed, for the same reasons as `MaxNonce`; all four come from one read of the chain's devshard escrow params (`grpc.go`, `EscrowParams`) | the escrow manager creates an escrow without checking its amount against the model's floor (`escrow`, `createFor`) — fail open, so a missing price never stops rotation |

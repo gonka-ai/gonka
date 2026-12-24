@@ -52,6 +52,26 @@ const (
 	BlockReasonSnapshotStale   BlockReason = "chain_snapshot_stale"
 )
 
+// PreservationSource is the rule that chose which nodes count as preserved in a snapshot. See README.md, "Which nodes count as preserved".
+type PreservationSource string
+
+const (
+	PreservationAll      PreservationSource = "all"
+	PreservationSnapshot PreservationSource = "snapshot"
+	PreservationLegacy   PreservationSource = "legacy"
+	PreservationCarried  PreservationSource = "carried_over"
+)
+
+func (mode preservationMode) source() PreservationSource {
+	switch mode {
+	case preservationModeSnapshot:
+		return PreservationSnapshot
+	case preservationModeAll:
+		return PreservationAll
+	}
+	return PreservationLegacy
+}
+
 // AllBlockReasons lists every block reason, for the same reason AllEpochPhases exists.
 func AllBlockReasons() []BlockReason {
 	return []BlockReason{BlockReasonNone, BlockReasonPoC, BlockReasonConfirmationPoC}
@@ -76,6 +96,7 @@ type PhaseSnapshot struct {
 	ConfirmationPoCPhase   ConfirmationPoCPhase
 	RequestsBlocked        bool
 	BlockReason            BlockReason
+	Preservation           PreservationSource
 
 	CurrentWeights        map[string]float64
 	FullWeights           map[string]float64

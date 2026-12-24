@@ -11,6 +11,29 @@ const (
 	AdmissionOpen       Admission = "open"
 	AdmissionWindowFull Admission = "window_full"
 	AdmissionCutOff     Admission = "cut_off"
+	AdmissionPoCCeiling Admission = "poc_ceiling"
+)
+
+// PoCCeilingSource is what prices a host's PoC ceiling. See capacity.md, "The PoC ceiling".
+type PoCCeilingSource string
+
+const (
+	PoCCeilingOff       PoCCeilingSource = "off"
+	PoCCeilingPreserved PoCCeilingSource = "preserved"
+	PoCCeilingFloorOnly PoCCeilingSource = "floor_only"
+)
+
+// AllPoCCeilingSources lets metrics enumerate without restating them. See rules.md, "11. Labels, ordering and determinism".
+func AllPoCCeilingSources() []PoCCeilingSource {
+	return []PoCCeilingSource{PoCCeilingOff, PoCCeilingPreserved, PoCCeilingFloorOnly}
+}
+
+// PoCPath is the admission path that was refused at a PoC ceiling: the plain acquire, or the forced send that crosses a full window.
+type PoCPath string
+
+const (
+	PoCPathAcquire   PoCPath = "acquire"
+	PoCPathOverdraft PoCPath = "overdraft"
 )
 
 // CutoffState is how far a host's cut-off is open. See README.md, "When a host stops taking work".

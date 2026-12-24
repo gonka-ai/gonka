@@ -5,11 +5,12 @@ import (
 	"time"
 )
 
-// WindowBounds is one congestion window's floor, starting size and additive step, in tokens.
+// WindowBounds is one congestion window's floor, starting size and additive step, in tokens, and its PoC ceiling, where noCeiling means none.
 type WindowBounds struct {
 	Min     int64
 	Initial int64
 	Step    int64
+	Max     int64
 }
 
 // ModelWindows is one model's two congestion windows.
@@ -20,12 +21,14 @@ type ModelWindows struct {
 
 // WindowPricing turns a model into the two windows a host gets for it. See capacity.md, "The participant limiter: IOCW".
 type WindowPricing struct {
-	InputTokensPer10000Weight  float64
-	OutputTokensPer10000Weight float64
-	FallbackContextTokens      int64
-	FallbackOutputTokens       int64
-	ContextTokensByModel       map[string]int64
-	OutputTokensByModel        map[string]int64
+	InputTokensPer10000Weight     float64
+	OutputTokensPer10000Weight    float64
+	PoCInputTokensPer10000Weight  float64
+	PoCOutputTokensPer10000Weight float64
+	FallbackContextTokens         int64
+	FallbackOutputTokens          int64
+	ContextTokensByModel          map[string]int64
+	OutputTokensByModel           map[string]int64
 }
 
 // ParticipantConfig's IdleEviction of zero keeps every pair for the life of the process; ByModel holds each named model's full configuration.
@@ -60,9 +63,10 @@ func (l *ParticipantLimiter) windowsForLocked(participant, model string) ModelWi
 	contextTokens := namedOr(l.reportedContext, model, namedOr(pricing.ContextTokensByModel, model, namedOr(l.observedContext, model, pricing.FallbackContextTokens)))
 	outputTokens := namedOr(pricing.OutputTokensByModel, model, pricing.FallbackOutputTokens)
 	weight := l.observedWeights[model][participant]
+	source := l.pocPhase.Source
 	return ModelWindows{
-		Input:  flooredWindow(tokensForWeight(weight, pricing.InputTokensPer10000Weight), contextTokens, inputStep(pricing, contextTokens, outputTokens)),
-		Output: flooredWindow(tokensForWeight(weight, pricing.OutputTokensPer10000Weight), outputTokens, outputTokens),
+		Input:  flooredWindow(tokensForWeight(weight, pricing.InputTokensPer10000Weight), contextTokens, inputStep(pricing, contextTokens, outputTokens)).cappedAt(ceilingFor(source, weight, pricing.PoCInputTokensPer10000Weight, contextTokens)),
+		Output: flooredWindow(tokensForWeight(weight, pricing.OutputTokensPer10000Weight), outputTokens, outputTokens).cappedAt(ceilingFor(source, weight, pricing.PoCOutputTokensPer10000Weight, outputTokens)),
 	}
 }
 

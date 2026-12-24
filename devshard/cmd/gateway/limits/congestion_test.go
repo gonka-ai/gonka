@@ -117,12 +117,12 @@ func TestAnAnsweredRequestWidensTheWindowByOneWholeRequest(t *testing.T) {
 
 	const step = 100.0
 
-	window := grownBy(1000, 10, step)
+	window := grownBy(1000, 10, step, noCeiling)
 
 	if window != 1000+step {
 		t.Fatalf("window = %v after one answer, want %v: a success is worth a whole request of room", window, 1000+step)
 	}
-	if again := grownBy(window, 4_000, step); again != window+step {
+	if again := grownBy(window, 4_000, step, noCeiling); again != window+step {
 		t.Fatalf("window = %v after a much larger answer, want %v: the step is the model's price, not the answer's", again, window+step)
 	}
 }
@@ -133,7 +133,7 @@ func TestAnAnsweredRequestWidensTheWindowByOneWholeRequest(t *testing.T) {
 func TestAWindowOfZeroGrowsByOneStepPerAnswer(t *testing.T) {
 	t.Parallel()
 
-	if got := grownBy(0, 10, 100); got != 100 {
+	if got := grownBy(0, 10, 100, noCeiling); got != 100 {
 		t.Fatalf("window = %v, want 100: a window of nothing earns room by answering", got)
 	}
 }
@@ -144,7 +144,7 @@ func TestAWindowOfZeroGrowsByOneStepPerAnswer(t *testing.T) {
 func TestAnIdleOrCostlessAnswerDoesNotGrowTheWindow(t *testing.T) {
 	t.Parallel()
 
-	if got := grownBy(1000, 0, 100); got != 1000 {
+	if got := grownBy(1000, 0, 100, noCeiling); got != 1000 {
 		t.Fatalf("window = %v, want it unchanged at 1000: an answer that carried nothing proves no throughput", got)
 	}
 }
@@ -206,7 +206,7 @@ func TestNarrowingNeverGoesBelowOneToken(t *testing.T) {
 func TestAWindowWithNoStepCannotGrow(t *testing.T) {
 	t.Parallel()
 
-	if got := grownBy(1000, 250, 0); got != 1000 {
+	if got := grownBy(1000, 250, 0, noCeiling); got != 1000 {
 		t.Fatalf("window = %v, want it unchanged: a model with no price per request has no rung to climb", got)
 	}
 }
@@ -222,7 +222,7 @@ func TestAPeakFromBeforeANarrowingEarnsNoGrowth(t *testing.T) {
 	narrowed.give(60)
 	narrowed.narrow(0.5, 1)
 
-	narrowed.growIfEarned(10, 10)
+	narrowed.growIfEarned(10, 10, noCeiling)
 
 	if narrowed.tokens != 50 {
 		t.Fatalf("window = %v, want 50: growth was earned by the peak from before the narrowing", narrowed.tokens)

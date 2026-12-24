@@ -50,7 +50,7 @@ func TestResetAllReopensWindowsAndClosesCutoffsKeepingTheTokensInFlight(t *testi
 //  3. Assert the cut-off host counted for nothing before and its 8 requests' tokens count again after, next to the 16 of host b.
 func TestResetAllCountsAFormerlyCutOffPairInModelRoom(t *testing.T) {
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 20_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 20_000}}, PoCPhaseOff)
 	limiter.admitOne("a", earnedModel)
 	limiter.admitOne("b", earnedModel)
 	for range int(limiter.cfg.AfterFailures) {

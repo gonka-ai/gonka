@@ -36,6 +36,10 @@ const (
 	Pairs               = "pairs"
 	Withheld            = "withheld"
 	CutOff              = "cut_off"
+	Source              = "source"
+	From                = "from"
+	To                  = "to"
+	LastError           = "last_error"
 
 	SweptDue     = "swept_due"
 	SweptApplied = "swept_applied"
