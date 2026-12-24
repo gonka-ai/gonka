@@ -228,7 +228,9 @@ Two strings, same governance slot:
 
 Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
 
-`v7` rejects a start whose model differs from the escrow `model_id`. This check ships in the first v7 release. Bind freeze and snapshot restore of `SessionConfig.Model` are session rules in [params-dataflow.md](./params-dataflow.md).
+Before v7, a session did not store the escrow's model. An escrow could be opened for one model, and an inference could then be started for a different one. The hosts in that session might not serve the requested model, so the inference timed out and the host was recorded as having missed it.
+
+From v7, a session stores the escrow's model when it is created, and a start for a different model is rejected. This is part of v7 from its first release: every released v7 build saves the model with the session and in its snapshots. Sessions created by earlier versions have no model, and v7 does not recover them. The bind and restore rules are in [params-dataflow.md](./params-dataflow.md).
 
 Protocol name is what binds sessions and settlements. Binary build id is what
 distinguishes two artifacts that share the same protocol name (same-name SHA
