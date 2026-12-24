@@ -55,6 +55,7 @@ func (api fakePublicAPI) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func (api fakePublicAPI) epochInfo() map[string]any {
+	const activeConfirmationPhase = 2
 	epoch := api.chain.snapshotEpoch()
 	pocStart := epoch.pocStart
 	if api.chain.effectiveHidden() {
@@ -68,12 +69,14 @@ func (api fakePublicAPI) epochInfo() map[string]any {
 		"next_epoch_stages":          map[string]any{"set_new_validators": epoch.setNewValidators + epochLength},
 		"is_confirmation_poc_active": false,
 	}
-	if api.chain.confirmationPoCActive() {
+	if trigger, active := api.chain.readConfirmationTrigger(); active {
 		info["is_confirmation_poc_active"] = true
-		info["active_confirmation_poc_event"] = map[string]any{"phase": 2, "trigger_height": epoch.blockHeight}
+		info["active_confirmation_poc_event"] = map[string]any{"phase": activeConfirmationPhase, "trigger_height": trigger}
 	}
 	return info
 }
+
+func makeFakeNodeID(address string) string { return "node-" + address }
 
 func (api fakePublicAPI) participants() map[string]any {
 	listed := make([]map[string]any, 0, len(api.chain.shape.participants))
@@ -81,7 +84,7 @@ func (api fakePublicAPI) participants() map[string]any {
 		nodes := make([]map[string]any, 0, len(api.models))
 		for range api.models {
 			nodes = append(nodes, map[string]any{"ml_nodes": []map[string]any{{
-				"node_id":             "node-" + address,
+				"node_id":             makeFakeNodeID(address),
 				"poc_weight":          participantWeight,
 				"timeslot_allocation": []bool{true, true},
 			}}})
