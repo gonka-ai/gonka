@@ -97,7 +97,7 @@ func (b *slotBody) finish(closeBody bool, outcome mlnodegen.ReleaseOutcome) {
 		}
 		b.stopMu.Unlock()
 		if closeBody {
-			b.closeBody()
+			_ = b.closeBody()
 		}
 		go func() {
 			defer close(b.released)
