@@ -6,17 +6,21 @@ import (
 	"devshard/cmd/gateway/engine"
 )
 
-// ResponseTiming is the hosts' time from send to last chunk and the output tokens of the finished attempts it timed. See docs/accounting.md, "Response time and output rate".
+// ResponseTiming is the time from send to last chunk, the output tokens and the time to first content of the finished attempts it timed. See docs/accounting.md, "Response time and output rate".
 type ResponseTiming struct {
-	ResponseMillisecondsTotal uint64 `json:"response_ms_total"`
-	ResponseAttempts          uint64 `json:"response_attempts"`
-	ResponseOutputTokens      uint64 `json:"response_output_tokens"`
+	ResponseMillisecondsTotal             uint64 `json:"response_ms_total"`
+	ResponseAttempts                      uint64 `json:"response_attempts"`
+	ResponseOutputTokens                  uint64 `json:"response_output_tokens"`
+	ResponseFirstContentMillisecondsTotal uint64 `json:"response_first_content_ms_total"`
+	ResponseFirstContentAttempts          uint64 `json:"response_first_content_attempts"`
 }
 
 func (t *ResponseTiming) add(other ResponseTiming) {
 	t.ResponseMillisecondsTotal += other.ResponseMillisecondsTotal
 	t.ResponseAttempts += other.ResponseAttempts
 	t.ResponseOutputTokens += other.ResponseOutputTokens
+	t.ResponseFirstContentMillisecondsTotal += other.ResponseFirstContentMillisecondsTotal
+	t.ResponseFirstContentAttempts += other.ResponseFirstContentAttempts
 }
 
 // ModelResponse is one model's response time and output tokens over an epoch's escrows, with the distribution of the time.
@@ -51,18 +55,23 @@ func modelResponseOf(model string, escrows []*escrowLedger) ModelResponse {
 	return entry
 }
 
-func (e *escrowLedger) addResponse(nonce uint64, record *nonceRecord, duration time.Duration, tokens int64) {
+func (e *escrowLedger) addResponse(nonce uint64, record *nonceRecord, duration, firstContentDelay time.Duration, tokens int64) {
 	if record.responseTimed || duration <= engine.NoResponseDuration || tokens <= 0 {
 		return
 	}
 	record.responseTimed = true
 	slotID := e.slotOf(nonce)
-	timing := e.response[slotID]
-	timing.add(ResponseTiming{
+	answer := ResponseTiming{
 		ResponseMillisecondsTotal: uint64(duration.Round(time.Millisecond).Milliseconds()),
 		ResponseAttempts:          1,
 		ResponseOutputTokens:      uint64(tokens),
-	})
+	}
+	if firstContentDelay > engine.NoFirstContent {
+		answer.ResponseFirstContentMillisecondsTotal = uint64(firstContentDelay.Milliseconds())
+		answer.ResponseFirstContentAttempts = 1
+	}
+	timing := e.response[slotID]
+	timing.add(answer)
 	e.response[slotID] = timing
 	e.responseBuckets[responseBucketOf(duration)]++
 }

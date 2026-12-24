@@ -241,12 +241,13 @@ func (s *Store) readFirstContentBuckets(ctx context.Context, escrows map[string]
 
 func (s *Store) readResponse(ctx context.Context, escrows map[string]*EscrowSnapshot) error {
 	return s.eachRow(ctx,
-		`SELECT escrow_id, slot_id, total_milliseconds, attempts, output_tokens FROM accounting_response`, "response timing",
+		`SELECT escrow_id, slot_id, total_milliseconds, attempts, output_tokens, first_content_total_milliseconds, first_content_attempts FROM accounting_response`, "response timing",
 		func(rows *sql.Rows) error {
 			var escrowID string
 			var slotID uint32
 			var timing ResponseTiming
-			if err := rows.Scan(&escrowID, &slotID, &timing.ResponseMillisecondsTotal, &timing.ResponseAttempts, &timing.ResponseOutputTokens); err != nil {
+			if err := rows.Scan(&escrowID, &slotID, &timing.ResponseMillisecondsTotal, &timing.ResponseAttempts, &timing.ResponseOutputTokens,
+				&timing.ResponseFirstContentMillisecondsTotal, &timing.ResponseFirstContentAttempts); err != nil {
 				return err
 			}
 			if escrow, known := escrows[escrowID]; known {

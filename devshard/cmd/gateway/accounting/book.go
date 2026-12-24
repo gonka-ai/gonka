@@ -296,7 +296,7 @@ func (b *Book) RecordRace(escrowID string, attempts []Attempt) error {
 			escrow.recordInputCount(attempt.Nonce, attempt.InputTokens, attempt.InputTokensSource)
 			escrow.addProduced(attempt.Nonce, record, attempt.OutputTokens)
 			escrow.addFirstContent(attempt.Nonce, record, attempt.FirstContentDelay)
-			escrow.addResponse(attempt.Nonce, record, attempt.ResponseDuration, attempt.OutputTokens)
+			escrow.addResponse(attempt.Nonce, record, attempt.ResponseDuration, attempt.FirstContentDelay, attempt.OutputTokens)
 			escrow.addMedia(attempt.Nonce, record, attempt.Media)
 			escrow.reclassify(attempt.Nonce, record)
 			if record.sealed {
