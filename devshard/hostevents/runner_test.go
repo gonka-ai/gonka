@@ -438,3 +438,42 @@ func TestRun_RoutesWarmKeyEvents(t *testing.T) {
 	require.Equal(t, bridge.WarmKeyEntry{Granter: "cold", ID: 3, Grantee: "warm", GrantedAtHeight: 100, ExpiresAtUnix: 5000}, entries[0])
 	require.Equal(t, bridge.WarmKeyEntry{Granter: "cold", ID: 3, Grantee: "warm", RevokedAtHeight: 120, End: "WARM_KEY_LOG_END_REVOKED"}, entries[1])
 }
+
+func TestRun_SkipOnlyFailedEventInPage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	events := []*gen.HostEvent{
+		{Seq: 11, Kind: gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED, Escrow: &gen.EscrowPayload{EscrowId: 42}},
+		{Seq: 12, Kind: gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED, Escrow: &gen.EscrowPayload{EscrowId: 99}},
+		{Seq: 13, Kind: gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED, WarmKey: &gen.WarmKeyPayload{Granter: "cold", Grantee: "warm", GrantId: 3, Height: 120}},
+	}
+	srv := &fakeHostEventsServer{}
+	srv.SetSticky(func(_ context.Context, req *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
+		// The global cursor also covers events outside the subscription.
+		resp := &gen.GetHostEventsResponse{Generation: 1, NextCursor: 14}
+		for _, ev := range events {
+			if ev.Seq > req.Cursor {
+				resp.Events = append(resp.Events, ev)
+			}
+		}
+		if req.Cursor >= resp.NextCursor {
+			cancel()
+		}
+		return resp, nil
+	})
+
+	// The first settlement fails on the initial attempt and its only retry.
+	sink := &flakySettleSink{failures: 2}
+	hostevents.Run(ctx, hostevents.Config{
+		Client:              dialFake(t, srv),
+		ErrorBackoffMin:     time.Millisecond,
+		MaxDispatchAttempts: 1,
+	}, sink)
+
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	_, settled, _ := sink.snapshot()
+	require.Equal(t, []string{"99"}, settled)
+	entries := sink.warmKeyEntries()
+	require.Len(t, entries, 1)
+	require.Equal(t, uint64(3), entries[0].ID)
+}

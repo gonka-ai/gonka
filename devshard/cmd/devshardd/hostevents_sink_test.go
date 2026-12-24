@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +56,16 @@ func TestEscrowWarmSink_WarmEscrowPopulatesCache(t *testing.T) {
 	require.Equal(t, uint64(3), got.EpochID)
 	require.Equal(t, uint32(2), got.VoteThresholdFactor)
 	require.Empty(t, got.SlotURLs, "URLs are only stored when this host is in Slots")
+}
+
+func TestEscrowWarmSink_MissingEscrowDoesNotBlockReplay(t *testing.T) {
+	store := devshardstorage.NewMemory()
+	br := &sinkFakeBridge{err: fmt.Errorf("lookup: %w", bridge.ErrEscrowNotFound)}
+	sink := newEscrowWarmSink(br, store, nil, nil, "")
+
+	require.NoError(t, sink.WarmEscrow("1"))
+	_, err := store.GetEscrowCache("1")
+	require.ErrorIs(t, err, devshardstorage.ErrEscrowCacheNotFound)
 }
 
 func TestEscrowWarmSink_WarmEscrowChainErrorDoesNotCache(t *testing.T) {
