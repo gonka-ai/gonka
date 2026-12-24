@@ -1,0 +1,5 @@
+{
+  "status": "rejected",
+  "http_status": 400,
+  "message": "bad_words: banning tokens is not supported by the Gonka network because bans can make an honest output token count look inflated after re-tokenizing the answer text (see: https://github.com/gonka-ai/gonka/blob/main/docs/chat-api/troubleshooting.md#reject-token-bans)"
+}

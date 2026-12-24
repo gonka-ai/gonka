@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // Test flow:
@@ -23,7 +22,7 @@ func TestAVoteWhoseFinishAppliesEarlyIsPostedAtTheNextRecheck(t *testing.T) {
 
 	races.settle(race(executionLoser(7)), nil, registration)
 	require.Zero(t, poster.runs.Load())
-	schedule.Cancel("escrow-1", 7, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+	schedule.Cancel("escrow-1", 7, timeouts.Execution)
 	schedule.FloorMoved("escrow-1", 5_000)
 
 	require.Never(t, func() bool { return poster.runs.Load() > 0 }, 50*time.Millisecond, 5*time.Millisecond, "a finish cancels the vote, so Run is not called")

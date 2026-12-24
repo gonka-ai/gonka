@@ -12,18 +12,19 @@ import (
 
 // DEVSHARD_RPC_ENDPOINTS names (e.g. "gossip,diffs").
 const (
-	EndpointChat             = "chat"
-	EndpointGossip           = "gossip"
-	EndpointDiffs            = "diffs"
-	EndpointSignatures       = "signatures"
-	EndpointMempool          = "mempool"
-	EndpointState            = "state"
-	EndpointSeed             = "height-sync"
-	EndpointRepair           = "repair"
-	EndpointVerifyTimeout    = "verify-timeout"
-	EndpointVerifyErrorMiss  = "verify-error-miss"
-	EndpointChallengeReceipt = "challenge-receipt"
-	EndpointPayload          = "payload"
+	EndpointChat                 = "chat"
+	EndpointGossip               = "gossip"
+	EndpointDiffs                = "diffs"
+	EndpointSignatures           = "signatures"
+	EndpointMempool              = "mempool"
+	EndpointState                = "state"
+	EndpointSeed                 = "height-sync"
+	EndpointRepair               = "repair"
+	EndpointVerifyTimeout        = "verify-timeout"
+	EndpointVerifyErrorMiss      = "verify-error-miss"
+	EndpointVerifyUsageChallenge = "verify-usage-challenge"
+	EndpointChallengeReceipt     = "challenge-receipt"
+	EndpointPayload              = "payload"
 )
 
 // DefaultRPCMaxConnsPerPeer is MaxConnsPerHost on a PeerConn. Matches
@@ -81,23 +82,25 @@ var attachRPCEndpoints = []string{
 	EndpointSeed,
 	EndpointVerifyTimeout,
 	EndpointVerifyErrorMiss,
+	EndpointVerifyUsageChallenge,
 	EndpointChallengeReceipt,
 	EndpointPayload,
 }
 
 var knownRPCEndpoints = map[string]struct{}{
-	EndpointChat:             {},
-	EndpointGossip:           {},
-	EndpointDiffs:            {},
-	EndpointSignatures:       {},
-	EndpointMempool:          {},
-	EndpointState:            {},
-	EndpointSeed:             {},
-	EndpointRepair:           {},
-	EndpointVerifyTimeout:    {},
-	EndpointVerifyErrorMiss:  {},
-	EndpointChallengeReceipt: {},
-	EndpointPayload:          {},
+	EndpointChat:                 {},
+	EndpointGossip:               {},
+	EndpointDiffs:                {},
+	EndpointSignatures:           {},
+	EndpointMempool:              {},
+	EndpointState:                {},
+	EndpointSeed:                 {},
+	EndpointRepair:               {},
+	EndpointVerifyTimeout:        {},
+	EndpointVerifyErrorMiss:      {},
+	EndpointVerifyUsageChallenge: {},
+	EndpointChallengeReceipt:     {},
+	EndpointPayload:              {},
 }
 
 var unwiredRPCWarnOnce sync.Once
@@ -234,10 +237,6 @@ func warnUnwiredRPCEndpoints(s EndpointSet) {
 			"wired", strings.Join(attachRPCEndpoints, ","),
 		)
 	})
-}
-
-func resetUnwiredRPCWarnForTest() {
-	unwiredRPCWarnOnce = sync.Once{}
 }
 
 // RPCMaxConnsPerPeerFromEnv reads DEVSHARD_RPC_MAX_CONNS_PER_PEER.

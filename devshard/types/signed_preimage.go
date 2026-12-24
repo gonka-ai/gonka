@@ -18,16 +18,26 @@ const (
 	DomainMsgValidationVote = "devshard.validationvote.v1"
 	DomainTimeoutVote       = "devshard.timeoutvote.v1"
 	DomainErrorMissVote     = "devshard.errormissvote.v1"
+	DomainChatFrame         = "devshard.chatframe.v1"
+	// Domain tags for chat-frame attestation digests. Distinct from
+	// DomainChatFrame so Seed, Combine, and EventHash preimages cannot collide.
+	DomainChatFrameCombine = "devshard.chatframe.combine.v1"
+	DomainChatFrameEvent   = "devshard.chatframe.event.v1"
+
+	DomainUsageChallengeVote = "devshard.usagechallengevote.v1"
 )
 
 // signedPreimageDomain is the prefix CanonicalSignedBytes adds. Empty means the
 // preimage is the deterministic proto encoding alone (the message's field
 // layout must then be unique among other empty-domain signed types).
 var signedPreimageDomain = map[protoreflect.FullName]string{
-	"devshard.v1.MsgValidation":        DomainMsgValidation,
-	"devshard.v1.MsgValidationVote":    DomainMsgValidationVote,
-	"devshard.v1.TimeoutVoteContent":   DomainTimeoutVote,
-	"devshard.v1.ErrorMissVoteContent": DomainErrorMissVote,
+	"devshard.v1.MsgValidation":             DomainMsgValidation,
+	"devshard.v1.MsgValidationVote":         DomainMsgValidationVote,
+	"devshard.v1.TimeoutVoteContent":        DomainTimeoutVote,
+	"devshard.v1.ErrorMissVoteContent":      DomainErrorMissVote,
+	"devshard.v1.ChatFrameSignatureContent": DomainChatFrame,
+
+	"devshard.v1.UsageChallengeVoteContent": DomainUsageChallengeVote,
 }
 
 // SignedPreimageDomain is the domain tag CanonicalSignedBytes prefixes, or "".
@@ -57,4 +67,19 @@ func CanonicalSignedBytes(msg proto.Message) ([]byte, error) {
 	out = append(out, domain...)
 	out = append(out, body...)
 	return out, nil
+}
+
+// UsageChallengeVotePreimage returns the bytes a verifier signs and the state machine verifies.
+func UsageChallengeVotePreimage(escrowID string, inferenceID uint64, responseHash []byte, vote *UsageChallengeVote) ([]byte, error) {
+	return CanonicalSignedBytes(&UsageChallengeVoteContent{
+		EscrowId:     escrowID,
+		InferenceId:  inferenceID,
+		VoterSlot:    vote.VoterSlot,
+		Method:       vote.Method,
+		Outcome:      vote.Outcome,
+		Fault:        vote.Fault,
+		Deviation:    vote.Deviation,
+		Reason:       vote.Reason,
+		ResponseHash: responseHash,
+	})
 }

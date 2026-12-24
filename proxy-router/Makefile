@@ -280,6 +280,10 @@ test-render: test-route-status test-rpc-h2-cert
 		|| fail "peer RPC listen does not bound a stalled handshake"; \
 	grep -q 'track-sc1 var(txn.rpc_src) table st_rpc_watch' "$$tmpdir/proxy.cfg" \
 		|| fail "path zones are not keyed per address or IPv6 /64"; \
+	for cfg in "$$tmpdir/proxy.cfg" ../devshard/testenv/proxy/haproxy-rpc.cfg; do \
+		grep -Eq '^ *acl is_heavy path_end .*/devshard\.transport\.v1\.SessionService/VerifyUsageChallenge([[:space:]]|$$)' "$$cfg" \
+			|| fail "usage challenge is missing from the heavy RPC path zone in $$cfg"; \
+	done; \
 	grep -q 'stick-table type ipv6 size 1m expire 10s store http_req_rate' "$$tmpdir/proxy.cfg" \
 		|| fail "path-zone tables do not store native IPv6"; \
 	awk ' \
@@ -731,4 +735,4 @@ release:
 
 .PHONY: test-rpc-upgrade
 test-rpc-upgrade:
-	cd ../devshard && go test -tags=ingressintegration ./testenv/ingress -count=1 -timeout=10m
+	cd ../devshard && go test -tags=ingressintegration,devshard_test ./testenv/ingress -count=1 -timeout=10m

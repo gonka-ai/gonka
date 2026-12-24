@@ -20,7 +20,6 @@ import (
 	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // virtualTime is a fake clock and timer in one, so a deadline fires only when a test advances it.
@@ -87,16 +86,36 @@ func (v *virtualTime) advance(step time.Duration) {
 // waitArmed blocks until a deadline no further out than limit is armed.
 func (v *virtualTime) waitArmed(t *testing.T, limit time.Duration) {
 	t.Helper()
+	giveUp := time.After(30 * time.Second)
 	for {
 		select {
 		case delay := <-v.arms:
 			if delay > 0 && delay <= limit {
 				return
 			}
-		case <-time.After(10 * time.Second):
+		case <-giveUp:
 			t.Fatal("no deadline was armed within the expected range")
 			return
 		}
+	}
+}
+
+func (v *virtualTime) fireNear(t *testing.T, want time.Duration) {
+	t.Helper()
+	min := max(want-want/10, want/2)
+	for {
+		v.mu.Lock()
+		if v.armed {
+			delay := v.deadline.Sub(v.now)
+			if delay >= min && delay <= want {
+				v.now = v.deadline
+				v.ring()
+				v.mu.Unlock()
+				return
+			}
+		}
+		v.mu.Unlock()
+		<-v.arms
 	}
 }
 
@@ -283,9 +302,9 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 		return false
 	}
 	refusal := kind == ScheduleRefusal
-	reason := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	reason := timeouts.Execution
 	if refusal {
-		reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		reason = timeouts.Refused
 	}
 	return p.schedule.Register(timeouts.Action{
 		EscrowID:    step.Event.EscrowID,

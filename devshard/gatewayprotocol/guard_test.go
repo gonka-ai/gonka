@@ -16,11 +16,13 @@ const treeImportPath = "devshard/gatewayprotocol"
 
 func layerImports() map[string][]string {
 	return map[string][]string{
+		"chatframe":      {"devshard/host", "devshard/types"},
 		"probe":          {"devshard/state", "devshard/user"},
 		"settlement":     {"devshard/state", "devshard/types"},
 		"settlementwire": {"devshard/gatewayprotocol/settlement", "github.com/productscience/inference/x/inference/types"},
 		"streamevidence": {"common/completionapi"},
 		"timeoutclaim":   {"devshard/host", "devshard/types"},
+		"usagechallenge": {"devshard/types"},
 	}
 }
 

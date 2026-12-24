@@ -177,6 +177,33 @@ func (o shadowOutcomes) ShadowProbed(result shadow.Result) {
 	o.events.ShadowProbed(result)
 }
 
+type usageChallengeObservations struct {
+	recorder *metrics.UsageChallengeRecorder
+	bindings *metrics.ServedBindingRecorder
+	events   *journal.Journal
+}
+
+func (o usageChallengeObservations) report(event user.UsageChallengeEvent) {
+	line := journal.UsageChallengeLine{
+		Event:  event,
+		Reason: journal.UsageTriggerLabel(metrics.UsageChallengeReasonLabel(event.Reason)),
+	}
+	switch event.Stage {
+	case user.UsageChallengeTriggered, user.UsageChallengeApplied, user.UsageChallengeSkipped:
+		if event.Stage == user.UsageChallengeTriggered {
+			o.bindings.Observed(event.Model, string(line.Reason))
+		}
+		o.recorder.Observed(event)
+		o.events.UsageChallengeOpening(line)
+	case user.UsageChallengeAnswered, user.UsageChallengeBatch, user.UsageChallengeHistory,
+		user.UsageChallengeFinished, user.UsageChallengeInconclusive, user.UsageChallengeRefused:
+		line.Outcome = journal.UsageOutcomeLabel(metrics.UsageChallengeOutcomeLabel(event.Outcome))
+		line.VoteReason = journal.UsageVoteReasonLabel(metrics.UsageChallengeVoteReasonLabel(event.VoteReason))
+		o.recorder.PollObserved(event)
+		o.events.UsageChallengePoll(line)
+	}
+}
+
 // scheduledVoteEvent is the timeout event a scheduled vote's stage stands for, so the ledger and the journal read it as an engine vote's. See README.md, "Two readers of one fact".
 func scheduledVoteEvent(progress registry.VoteProgress) engine.TimeoutEvent {
 	event := engine.TimeoutEvent{

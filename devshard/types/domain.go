@@ -62,6 +62,19 @@ func StampRequiresTime(version string) bool {
 	return ok && fok && n >= floor
 }
 
+// UsageChallengeProtocolVersion is the first state-root tag on which
+// MsgUsageChallenge applies. Hosts of an earlier tag do not know the
+// transaction, so opening one there would split the session.
+const UsageChallengeProtocolVersion = "v7"
+
+// SupportsUsageChallenge reports whether a session at version accepts
+// MsgUsageChallenge. v7 and later do. v6 and non-numeric tags do not.
+func SupportsUsageChallenge(version string) bool {
+	n, ok := stateRootVersionOrdinal(version)
+	floor, fok := stateRootVersionOrdinal(UsageChallengeProtocolVersion)
+	return ok && fok && n >= floor
+}
+
 func stateRootVersionOrdinal(version string) (int, bool) {
 	version = strings.TrimSpace(version)
 	if len(version) < 2 || (version[0] != 'v' && version[0] != 'V') {
@@ -128,6 +141,23 @@ type InferenceRecord struct {
 	VotesValid        uint32    `json:"votes_valid,omitempty"`
 	VotesInvalid      uint32    `json:"votes_invalid,omitempty"`
 	ValidatedBy       Bitmap128 `json:"validated_by,omitempty"`
+
+	UsageChallenged                 bool                  `json:"usage_challenged,omitempty"`
+	UsageChallengeReason            UsageChallengeReason  `json:"usage_challenge_reason,omitempty"`
+	UsageChallengeOpenedAtNonce     uint64                `json:"usage_challenge_opened_at_nonce,omitempty"`
+	UsageChallengeOpenedAtMs        int64                 `json:"usage_challenge_opened_at_ms,omitempty"`
+	UsageChallengeQueue             []string              `json:"usage_challenge_queue,omitempty"`
+	UsageChallengeYields            []UsageChallengeYield `json:"usage_challenge_yields,omitempty"`
+	UsageChallengeGroupAdmittedAtMs int64                 `json:"usage_challenge_group_admitted_at_ms,omitempty"`
+	UsageChallengeClosure           UsageChallengeClosure `json:"usage_challenge_closure,omitempty"`
+}
+
+// UsageChallengeYield records the turn time and a signed reason, an RPC failure or both.
+type UsageChallengeYield struct {
+	Address     string                           `json:"address"`
+	RPCCode     UsageChallengeRPCCode            `json:"rpc_code,omitempty"`
+	Reason      UsageChallengeInconclusiveReason `json:"reason,omitempty"`
+	FloorTimeMs int64                            `json:"floor_time_ms"`
 }
 
 // HostStats tracks per-host performance metrics within a session.
@@ -180,6 +210,14 @@ type SessionConfig struct {
 	// False (default / missing on-chain field) = legacy wall started_at /
 	// confirmed_at. True = stamp / header-time. Frozen from the escrow at bind.
 	HeightsyncTimeoutClock bool
+	// ChatFrameJoin is how many content tokens share one gzip chunk after the
+	// first chunk. Frozen from the escrow at bind.
+	ChatFrameJoin uint32
+	// ChatFrameSignEvery is how many content tokens share one signature.
+	// Frozen from the escrow at bind. The integer is a token count, not a
+	// chunk count. A stored value below MinChatFrameSignEvery is raised to
+	// it when the schedule is applied.
+	ChatFrameSignEvery uint32
 }
 
 // EscrowState is the full state of a devshard session.
@@ -199,6 +237,7 @@ type EscrowState struct {
 	HostStats                   map[uint32]*HostStats
 	WarmKeys                    map[uint32]string // slot ID -> warm key address, lazily populated
 	LatestNonce                 uint64
+	LastDiffRoot                []byte `json:"last_diff_root,omitempty"`
 
 	// Height-sync forced turn + cadence swallow (hashed into state root).
 	HeightSyncForcedStart         uint64

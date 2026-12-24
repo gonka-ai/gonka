@@ -23,7 +23,9 @@ func (s *attemptState) classify(ctx context.Context, spec AttemptSpec, err error
 		s.capability = capabilityOfDispatchError(err)
 		return
 	}
-	s.record(spec.Classifier.Flush())
+	flushed := spec.Classifier.Flush()
+	s.record(flushed)
+	s.noteFlushedTokens(spec, flushed.ContentEvents)
 
 	switch {
 	case s.receiptTime.IsZero():
@@ -119,6 +121,17 @@ func classifyDispatchError(ctx context.Context, err error) Terminal {
 }
 
 func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
+	if !s.output.origin.IsZero() {
+		at := s.completed
+		if at.IsZero() && spec.Now != nil {
+			at = spec.Now()
+		}
+		if !at.IsZero() {
+			hostAt := s.hostClock(at)
+			s.output.finalize(hostAt)
+			s.output.evaluate(hostAt)
+		}
+	}
 	firstHead, lastHead := s.emptyChunkHeads()
 	return &AttemptOutcome{
 		Participant: spec.Participant,
@@ -141,6 +154,7 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 		UsageCompletionTokens: s.usageCompletionTokens,
 		UsagePromptTokens:     s.usagePromptTokens,
 		LogprobTokens:         s.logprobTokens,
+		UnreadablePayloads:    s.unreadablePayloads,
 		OutputBytes:           s.outputBytes,
 		LogprobsDecoded:       s.logprobsDecoded,
 		HostTerminated:        s.hostTerminated,
@@ -152,6 +166,8 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 		Terminal:    s.terminal,
 		Confirmed:   s.confirmed,
 		ConfirmedAt: s.confirmedAt,
+		ChatFrames:  s.chatFrames,
+		SlowOutput:  s.output.slow(),
 
 		UpstreamStatus: s.upstreamStatus,
 		UpstreamBody:   s.upstreamBody,
@@ -180,7 +196,10 @@ func (s *attemptState) missProof(spec AttemptSpec) *MissProof {
 	if !holds {
 		return nil
 	}
-	if s.terminal != TerminalErrorStream {
+	if s.terminal != TerminalErrorStream && (s.terminal != TerminalStreamTruncated || !s.servedError || s.receiptTime.IsZero()) {
+		if s.servedError {
+			_, s.provesExecutorError = prover.missProof()
+		}
 		prover.releaseMissProof()
 		return nil
 	}
@@ -188,5 +207,6 @@ func (s *attemptState) missProof(spec AttemptSpec) *MissProof {
 	if !held {
 		return nil
 	}
+	s.provesExecutorError = true
 	return &proof
 }

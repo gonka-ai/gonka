@@ -63,6 +63,35 @@ type HostRequest struct {
 	LogprobsOptimizationOverride *bool
 	// HeightSyncEscrow carries MsgForceHeightSyncTurn-derived state (not serialized on HTTP JSON).
 	HeightSyncEscrow *heightsync.EscrowHeightSyncHints
+	// ChatFrames is how the executor cuts and signs the Chat stream. Nil
+	// means the gateway disabled join/sign for this request. A non-nil value
+	// (including zero Join/SignEvery) asks the executor to sign; zero fields
+	// use the executor defaults.
+	ChatFrames *ChatFrameSchedule
+	// PromptHash, FrameSignerAllowed, and FrameSignerAllowedAny let the gateway
+	// check the executor's Chat frame signatures. None is serialized.
+	// FrameSignerAllowedAny, when set, receives all recovered candidate
+	// addresses together so local cold/bound-warm keys can be checked before
+	// any remote CheckWarmKey lookup.
+	PromptHash            []byte
+	FrameSignerAllowed    func(address string) bool
+	FrameSignerAllowedAny func(ctx context.Context, addrs []string) bool
+}
+
+// ChatFrameSchedule is the gateway's request for how Chat frames are cut and
+// signed. A nil *ChatFrameSchedule on HostRequest means signing is off. The
+// zero value of the struct (non-nil pointer) is the executor's default:
+// join 5, one signature per 61 content tokens.
+type ChatFrameSchedule struct {
+	// Join is how many content tokens share one gzip chunk after the first
+	// chunk. Zero is the default.
+	Join uint32 `json:"join,omitempty"`
+	// SignEvery is how many content tokens share one signature. Zero is the
+	// default. A value below types.MinChatFrameSignEvery is raised to it so a
+	// window of the shortest content events still clears the verifier's
+	// 512-byte cadence. The tail is signed even when this many tokens have
+	// not been counted.
+	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 
 // HostResponse carries the host's reply back to the user.
@@ -85,11 +114,49 @@ type HostResponse struct {
 	CachedResponseBody []byte                   // non-nil when reconnecting to a response already stored
 	StreamBytesRead    int64                    // total bytes read from the host HTTP response body (SSE streams only)
 	InferenceID        uint64
-	ReceiptExpected    bool
-	ReceiptReason      observability.Reason
-	ExecutionExpected  bool
+	// PromptHash is the started record's prompt hash for InferenceID. The
+	// executor's Chat frame signatures start from it.
+	PromptHash        []byte
+	ReceiptExpected   bool
+	ReceiptReason     observability.Reason
+	ExecutionExpected bool
 
 	ReceivedResponseHashes [][32]byte
+	// ReceivedStreamTail contains the bytes of a stream line interrupted by a read error.
+	ReceivedStreamTail []byte
+	// ChatFrames is what the gateway saw of the executor's frame signatures.
+	ChatFrames ChatFrameCheck
+}
+
+// ChatFrameCheck is the gateway's view of one Chat stream's frame signatures.
+type ChatFrameCheck struct {
+	Frames uint64 // frames read
+	Signed uint64 // frames whose signature verified
+	// Invalid is the first failure: a signature that does not verify, a key
+	// that is not the executor's, or incomplete coverage (signatures verified,
+	// then finished events left unsigned). Empty when every signature
+	// held and the signed prefix covers the finished stream. The gateway
+	// still delivers the reply; Invalid is local classify/log, not a slash.
+	Invalid string
+	// TokenCounts is the content-token count on each signature that verified,
+	// in order. TokenCount and ContentTokens are the newest pair, or the first
+	// pair that disagreed. TokenCountMismatch is set when a verified count is
+	// not the number of content tokens in the bytes it covers. When a specific
+	// event in the verified window disagreed, TokenCountEvent holds its 1-based
+	// index in that window (0 when none / cumulative-only mismatch) alongside
+	// TokenCountEventClaimed and TokenCountEventActual. The gateway logs that
+	// and still delivers the stream.
+	TokenCounts            []uint64
+	TokenCount             uint64
+	ContentTokens          uint64
+	TokenCountMismatch     bool
+	TokenCountEvent        int
+	TokenCountEventClaimed uint64
+	TokenCountEventActual  uint64
+	// DoneWithoutFinish is set when the stream carried [DONE] and no event
+	// carried a finish_reason. An error object is a close of its own and does
+	// not set this. The gateway logs it and still delivers the stream.
+	DoneWithoutFinish bool
 }
 
 type receiptOutcome struct {
@@ -99,6 +166,7 @@ type receiptOutcome struct {
 	executionExpected bool
 	observedHeight    uint64
 	observedHash      []byte
+	promptHash        []byte
 	observedTimeMs    int64
 	// lookupStored means the inference already ran here and the caller loads
 	// its stored body outside the host lock. No execution claim is held.
@@ -203,6 +271,7 @@ type Host struct {
 	answerNow   func() time.Time
 	answerAfter func(time.Duration) <-chan time.Time
 	answerHolds answerHolds
+	usageChecks usageChallengeChecks
 
 	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
 	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
@@ -358,12 +427,10 @@ func (h *Host) Start() {
 	})
 }
 
-// Close cancels in-flight Validate and waits for workers to unwind. Cancel
-// aborts ML immediately; the wait is only so Release can DELETE the pending
-// lease while storage is still open. It is safe to call multiple times and
-// safe to call on hosts that were never started.
+// Close cancels validation and usage checks and waits for workers to release pending leases while storage is open, including on repeated calls or before startup.
 func (h *Host) Close() {
 	h.validationCloseOnce.Do(func() {
+		h.usageChecks.stop()
 		h.validationLifecycleMu.Lock()
 		h.validationClosed = true
 		if h.validationCancel != nil {
@@ -376,6 +443,7 @@ func (h *Host) Close() {
 		}
 		h.validationLifecycleMu.Unlock()
 		h.validationWorkers.Wait()
+		h.usageChecks.workers.Wait()
 	})
 }
 
@@ -826,6 +894,7 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		ExecutionJob:       job,
 		CachedResponseBody: cachedBody,
 		InferenceID:        receiptOutcome.inferenceID,
+		PromptHash:         receiptOutcome.promptHash,
 		ReceiptExpected:    receiptOutcome.receiptExpected,
 		ReceiptReason:      receiptOutcome.reason,
 		ExecutionExpected:  receiptOutcome.executionExpected,
@@ -837,14 +906,8 @@ func requestBlockedWhenUnavailable(req HostRequest) bool {
 		return true
 	}
 	for _, diff := range req.Diffs {
-		for _, tx := range diff.Txs {
-			if tx.GetStartInference() != nil ||
-				tx.GetTimeoutInference() != nil ||
-				tx.GetErrorMiss() != nil ||
-				tx.GetValidation() != nil ||
-				tx.GetValidationVote() != nil {
-				return true
-			}
+		if types.DiffHasActiveCompletionWork(diff) {
+			return true
 		}
 	}
 	return false
@@ -867,7 +930,7 @@ func (h *Host) currentAvailability() devshard.AvailabilityStatus {
 
 // checkDiffNonceLimitLocked enforces chain max_nonce before applying a new diff.
 // Caller must hold h.mu.
-func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
+func (h *Host) checkDiffNonceLimitLocked(diff types.Diff, checkPhase bool) error {
 	currentNonce := h.sm.LatestNonce()
 	if diff.Nonce <= currentNonce {
 		return nil
@@ -880,7 +943,7 @@ func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
 	if diff.Nonce > max {
 		return fmt.Errorf("%w: nonce %d exceeds chain maximum %d", types.ErrNonceLimitExceeded, diff.Nonce, maxNonce)
 	}
-	if h.sm.Phase() != types.PhaseActive {
+	if !checkPhase || h.sm.Phase() != types.PhaseActive {
 		return nil
 	}
 	if !types.DiffHasActiveCompletionWork(diff) {
@@ -1177,6 +1240,7 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	if err := VerifyPayloadForSession(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, h.sm.ProtocolVersion()); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
+	outcome.promptHash = append([]byte(nil), rec.PromptHash...)
 
 	_, alreadyExecuting := h.executing[inferenceID]
 	// ConfirmStart applies only while the inference is pending. Returning a
@@ -2263,7 +2327,7 @@ func VerifyPayloadForSession(p *InferencePayload, promptHash []byte, model strin
 	if err := verifyPayloadWorkload(p, prompt); err != nil {
 		return err
 	}
-	return nil
+	return types.VerifyUsageControls(p.Prompt)
 }
 
 // verifyPayloadWorkload binds signed accounting fields to the prompt body the

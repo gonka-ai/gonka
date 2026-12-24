@@ -50,6 +50,9 @@ func (s *Session) openTimeoutLaneLocked() {
 	s.reportTimeoutFloorLocked()
 	for id, rec := range s.sm.SnapshotState().Inferences {
 		if rec == nil || rec.Status != types.StatusStarted {
+			if s.usageSink() != nil {
+				s.registerUsagePollLocked(id, rec, nil)
+			}
 			continue
 		}
 		s.handoffExecutionLocked(id, rec)
@@ -59,6 +62,12 @@ func (s *Session) openTimeoutLaneLocked() {
 func (s *Session) closeTimeoutLaneLocked() {
 	if s.timeoutSink == nil || !s.timeoutLaneOpen {
 		return
+	}
+	for nonce, opening := range s.usageChallengeOpenings {
+		s.discardUsageChallengeLocked(nonce, opening, UsageChallengeDetailSessionClosed)
+	}
+	for nonce, poll := range s.usageChallengePolls {
+		s.finishUsageChallengePollLocked(nonce, poll, UsageChallengeDetailSessionClosed, true)
 	}
 	s.timeoutSink.Close(s.escrowID)
 	s.timeoutLaneOpen = false
@@ -85,6 +94,8 @@ func (s *Session) noteTimeoutDiffLocked(applied []*types.DevshardTx) {
 			s.cancelTimeoutLocked(tx.GetTimeoutInference().InferenceId)
 		case tx.GetErrorMiss() != nil:
 			s.cancelTimeoutLocked(tx.GetErrorMiss().InferenceId)
+		case tx.GetUsageChallenge() != nil:
+			s.noteUsageChallengeAppliedLocked(tx.GetUsageChallenge())
 		}
 	}
 }

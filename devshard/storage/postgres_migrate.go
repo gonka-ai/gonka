@@ -302,6 +302,25 @@ ALTER TABLE devshard_validation_credits
 ALTER TABLE devshard_diffs
     ADD COLUMN IF NOT EXISTS header_times_json TEXT`},
 	},
+	{
+		ID:   22,
+		Name: "devshard_usage_challenge_votes",
+		Statements: []string{`
+CREATE TABLE IF NOT EXISTS devshard_usage_challenge_votes (
+    epoch_id     BIGINT NOT NULL,
+    escrow_id    TEXT   NOT NULL,
+    inference_id BIGINT NOT NULL,
+    data         BYTEA  NOT NULL,
+    PRIMARY KEY (epoch_id, escrow_id, inference_id)
+) PARTITION BY RANGE (epoch_id)`},
+	},
+	{
+		ID:   23,
+		Name: "devshard_usage_challenge_participant",
+		Statements: []string{`
+ALTER TABLE devshard_storage_identity
+    ADD COLUMN IF NOT EXISTS usage_challenge_participant TEXT`},
+	},
 }
 
 // MigratePostgres applies all pending devshard Postgres parent-table migrations.

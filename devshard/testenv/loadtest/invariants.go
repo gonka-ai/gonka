@@ -158,6 +158,14 @@ type InvariantInputs struct {
 	PayloadFiles map[string]PayloadFileStats
 	// Burns are the nonces the gateway committed and never sent, from compose-pre-drain.log.
 	Burns []gatewayBurn
+
+	Money            *moneyEnd
+	MoneyLog         moneyLog
+	MoneyLogError    string
+	MLExecutions     moneyJournals
+	MLExecutionError string
+	MoneyUnmatched   float64
+	MoneyClientLeave bool
 }
 
 // timeSpan is a closed interval of wall-clock time.
@@ -194,6 +202,7 @@ type invariantContext struct {
 	honest       map[string]bool
 	windows      []faultWindow
 	runEnd       time.Time
+	money        *moneyIndex
 	// stalls are harness heartbeat gaps; invalid are their graced windows.
 	stalls  []harnessStall
 	invalid []timeSpan
@@ -231,6 +240,10 @@ func newInvariantContext(in InvariantInputs) *invariantContext {
 		}
 	}
 	for _, record := range records {
+		patch, _ := record.Params["patch"].(map[string]any)
+		if _, grouped := patch["tokens_per_chunk"]; record.Action == "ml_fault" && grouped && len(patch) == 1 {
+			continue
+		}
 		host, participant := c.eventTarget(record)
 		if participant != "" {
 			faulty[participant] = true
@@ -360,6 +373,29 @@ var invariantEvaluators = []struct {
 	{"payload-files-are-zstd", evalPayloadFilesAreZstd},
 	{"no-http-5xx-on-honest-hosts", evalNoHTTP5xxOnHonestHosts},
 	{"no-escrow-falsely-marked-missing", evalNoEscrowFalselyMarkedMissing},
+	{paidOutputCheck, evalPaidOutputWithinProduced},
+	{guiltyDisputesCheck, evalDisputesChargeOnlyTheGuilty},
+	{refundsOnceCheck, evalDisputeRefundsOnce},
+	{servedFinishCheck, evalServedRequestHasFinish},
+	{returnedLeasesCheck, evalMLNodeLeasesReturned},
+	{closedDisputesCheck, evalDisputesClosedInTime},
+}
+
+// These checks also apply to resident escrows that do not settle during the run.
+const (
+	residentSettleCountCheck = "escrow-accounting-reconciles.settle_count"
+	residentMaxNonceCheck    = "escrow-accounting-reconciles.final_nonce_le_max"
+	residentRootCheck        = "honest-hosts-agree-on-state.state_roots_agree"
+	residentForkCheck        = "honest-hosts-agree-on-state.no_fork_detected"
+)
+
+func isResidentSubcheck(name string) bool {
+	switch name {
+	case residentSettleCountCheck, residentMaxNonceCheck, residentRootCheck, residentForkCheck:
+		return true
+	default:
+		return false
+	}
 }
 
 // evaluateInvariants runs the invariants and returns the checks and the report.
@@ -372,12 +408,41 @@ func evaluateInvariants(in InvariantInputs) ([]AssertionResult, InvariantReport)
 	var checks []AssertionResult
 	var omitted []string
 	for _, eval := range invariantEvaluators {
-		if len(in.Settings.Checks) > 0 && !slices.Contains(in.Settings.Checks, eval.name) {
+		if isMoneyCheck(eval.name) && !slices.Contains(in.Settings.Checks, eval.name) {
+			omitted = append(omitted, eval.name)
+			continue
+		}
+		wholeGroup := len(in.Settings.Checks) == 0 || slices.Contains(in.Settings.Checks, eval.name)
+		var selectedSubchecks []string
+		for _, name := range in.Settings.Checks {
+			if isResidentSubcheck(name) && strings.HasPrefix(name, eval.name+".") {
+				selectedSubchecks = append(selectedSubchecks, name)
+			}
+		}
+		if !wholeGroup && len(selectedSubchecks) == 0 {
 			omitted = append(omitted, eval.name)
 			continue
 		}
 		results, table := eval.fn(c)
-		checks = append(checks, results...)
+		if wholeGroup {
+			checks = append(checks, results...)
+		} else {
+			for _, result := range results {
+				name := strings.TrimPrefix(result.Name, "invariants.")
+				if slices.Contains(selectedSubchecks, name) {
+					checks = append(checks, result)
+				} else {
+					omitted = append(omitted, name)
+				}
+			}
+			for _, name := range selectedSubchecks {
+				if !slices.ContainsFunc(results, func(result AssertionResult) bool { return result.Name == "invariants."+name }) {
+					result := invariantCheck(name, c.runCase(eval.name), false, "selected comparison has evidence", "unavailable", "evaluator returned no result for the selected check")
+					result.Status = statusNotJudged
+					checks = append(checks, result)
+				}
+			}
+		}
 		if table != nil {
 			report.Tables[eval.name] = table
 		}
@@ -629,6 +694,7 @@ func evalEscrowAccountingReconciles(c *invariantContext) ([]AssertionResult, any
 	}
 	var rows []escrowReconciliation
 	var countBad, balanceBad, nonceBad, costBad, overMax []string
+	balanceCompared, nonceCompared, costCompared := 0, 0, 0
 	for _, d := range c.in.Devshards {
 		txs := settles[d.ID]
 		row := escrowReconciliation{EscrowID: d.ID, Model: d.Model, Active: d.Active, Settlement: !c.in.SettlementDisabled[d.Model], SettleTxs: len(txs)}
@@ -666,6 +732,7 @@ func evalEscrowAccountingReconciles(c *invariantContext) ([]AssertionResult, any
 			}
 			row.Fees, row.SettledNonce = last.Fees, last.Nonce
 			if e, ok := escrows[d.ID]; ok {
+				balanceCompared++
 				row.Amount = e.Amount
 				row.Refund = int64(e.Amount) - int64(row.Cost) - int64(row.Fees)
 				if row.Refund < 0 {
@@ -675,15 +742,20 @@ func evalEscrowAccountingReconciles(c *invariantContext) ([]AssertionResult, any
 				balanceBad = append(balanceBad, d.ID+" missing from the mock-chain escrow table")
 			}
 			if d.Resident {
+				nonceCompared++
 				row.GatewayNonce = d.Nonce
 				if last.Nonce != d.Nonce {
 					nonceBad = append(nonceBad, fmt.Sprintf("%s settled nonce %d != gateway nonce %d", d.ID, last.Nonce, d.Nonce))
 				}
-			} else if observed := observedNonce[d.ID]; observed > last.Nonce {
-				row.GatewayNonce = observed
-				nonceBad = append(nonceBad, fmt.Sprintf("%s settled nonce %d < observed gateway nonce %d", d.ID, last.Nonce, observed))
+			} else if observed := observedNonce[d.ID]; observed > 0 {
+				nonceCompared++
+				if observed > last.Nonce {
+					row.GatewayNonce = observed
+					nonceBad = append(nonceBad, fmt.Sprintf("%s settled nonce %d < observed gateway nonce %d", d.ID, last.Nonce, observed))
+				}
 			}
 			if inferences, ok := c.in.Inferences[d.ID]; ok {
+				costCompared++
 				var sum int64
 				row.ByStatus = map[string]*statusCost{}
 				for _, inference := range inferences {
@@ -721,9 +793,28 @@ func evalEscrowAccountingReconciles(c *invariantContext) ([]AssertionResult, any
 		invariantCheck("escrow-accounting-reconciles.settled_nonce", caseID, len(nonceBad) == 0, "settled nonce == gateway final nonce", fmt.Sprintf("violations=%d", len(nonceBad)), strings.Join(nonceBad, "; ")),
 		invariantCheck("escrow-accounting-reconciles.cost_matches_inferences", caseID, len(costBad) == 0, "sum(host_stats.cost) == sum(actual_cost of finished/validated/challenged inferences)", fmt.Sprintf("violations=%d", len(costBad)), strings.Join(costBad, "; ")),
 	}
+	if slices.Contains(c.in.Settings.Checks, residentSettleCountCheck) && len(rows) == 0 && checks[0].Passed {
+		checks[0].Passed = false
+		checks[0].Status = statusNotJudged
+		checks[0].Details = "no escrow observations"
+	}
+	for index, compared := range []int{balanceCompared, nonceCompared, costCompared} {
+		check := &checks[index+1]
+		if compared == 0 && check.Passed {
+			check.Passed = false
+			check.Status = statusNotJudged
+			check.Details = "no applicable settlement comparison"
+		}
+	}
 	if c.in.ChainMaxNonce > 0 {
 		checks = append(checks, invariantCheck("escrow-accounting-reconciles.final_nonce_le_max", c.checkCase("escrow-accounting-reconciles", "final_nonce_le_max"), len(overMax) == 0,
 			fmt.Sprintf("every escrow's final gateway session nonce <= chain max_nonce %d", c.in.ChainMaxNonce), fmt.Sprintf("violations=%d escrows=%d", len(overMax), len(rows)), strings.Join(overMax, "; ")))
+		if slices.Contains(c.in.Settings.Checks, residentMaxNonceCheck) && len(rows) == 0 {
+			last := &checks[len(checks)-1]
+			last.Passed = false
+			last.Status = statusNotJudged
+			last.Details = "no escrow observations"
+		}
 	}
 	return checks, rows
 }
@@ -806,10 +897,39 @@ func evalHonestHostsAgreeOnState(c *invariantContext) ([]AssertionResult, any) {
 	if compared == 0 && len(conflicts) == 0 {
 		rootCheck.Details = "no escrow nonce was observed on two hosts"
 	}
+	settleCheck := invariantCheck("honest-hosts-agree-on-state.settle_root_matches", caseID, len(settleBad) == 0, "settle state_root_and_protocol_version == honest host root at that nonce", fmt.Sprintf("mismatches=%d compared=%d", len(settleBad), settleCompared), strings.Join(settleBad, "; "))
+	if settleCompared == 0 {
+		settleCheck.Passed = false
+		settleCheck.Status = statusNotJudged
+		settleCheck.Details = "no settlement root comparison"
+	}
+	forkCheck := invariantCheck(residentForkCheck, caseID, len(forkHits) == 0, "devshard_diff_fork_detected_total delta == 0", fmt.Sprintf("hosts_with_forks=%d", len(forkHits)), strings.Join(forkHits, "; "))
+	if slices.Contains(c.in.Settings.Checks, residentForkCheck) && forkCheck.Passed {
+		// The fork CounterVec has no series until a fork occurs. A successful host metrics scrape can therefore establish zero.
+		observations := map[string]int{}
+		for _, sample := range c.in.Metrics {
+			if strings.HasSuffix(sample.Target, "/devshardd") && (len(sample.Values) != 0 || len(sample.Domain) != 0) {
+				observations[sample.Target]++
+				if value, _ := domainSum(sample, "devshard_diff_fork_detected_total"); value > 0 {
+					forkCheck.Passed = false
+					forkCheck.Details = "fork counter is positive on " + sample.Target
+					break
+				}
+			}
+		}
+		for _, host := range c.in.Hosts {
+			if forkCheck.Passed && observations[host.ID+"/devshardd"] < 2 {
+				forkCheck.Passed = false
+				forkCheck.Status = statusNotJudged
+				forkCheck.Details = "no fork counter comparison for " + host.ID
+				break
+			}
+		}
+	}
 	return []AssertionResult{
 		rootCheck,
-		invariantCheck("honest-hosts-agree-on-state.settle_root_matches", caseID, len(settleBad) == 0, "settle state_root_and_protocol_version == honest host root at that nonce", fmt.Sprintf("mismatches=%d compared=%d", len(settleBad), settleCompared), strings.Join(settleBad, "; ")),
-		invariantCheck("honest-hosts-agree-on-state.no_fork_detected", caseID, len(forkHits) == 0, "devshard_diff_fork_detected_total delta == 0", fmt.Sprintf("hosts_with_forks=%d", len(forkHits)), strings.Join(forkHits, "; ")),
+		settleCheck,
+		forkCheck,
 	}, map[string]any{"conflicts": conflicts, "compared_groups": compared, "fork_deltas": forks}
 }
 

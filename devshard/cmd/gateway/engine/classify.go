@@ -3,15 +3,24 @@ package engine
 import (
 	"bytes"
 	"strconv"
+	"strings"
 
 	json "github.com/goccy/go-json"
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/internal/strictjson"
+	"devshard/internal/sseclass"
 )
 
-// finishReasonStop is the upstream token that lets generated tokens stand in for content.
-const finishReasonStop = "stop"
+// finishReasonStop stands in for content on an empty-answer route; LoggedFinishReason keeps at most maxLoggedFinishReason bytes. See README.md, "Classification and reassembly".
+const (
+	finishReasonStop      = "stop"
+	maxLoggedFinishReason = 64
+	primaryChoiceIndex    = 0
+	jsonNullMarker        = "null"
+	noErrorSource         = ""
+	noContentSource       = ""
+)
 
 var (
 	deltaLabels   = sourceLabels{sourceDeltaContent, sourceDeltaReasoning, sourceDeltaReasoningContent, sourceDeltaToolCalls}
@@ -30,21 +39,14 @@ func (e sseError) present() bool { return e.Source != "" }
 
 type chunkSignal struct {
 	chunkScan
-	Error sseError
 }
 
-// crownsWinner admits content and nothing else. See race.md, "An SSE error event counts as a chunk but never crowns".
 func (s chunkSignal) crownsWinner() bool { return s.ContentSource != "" }
 
 func classifyChunk(events []byte, emptyAnswerCountsTokens bool) chunkSignal {
-	signal := chunkSignal{chunkScan: scanChunk(events, emptyAnswerCountsTokens)}
-	if failure, ok := errorPayload(events); ok {
-		signal.Error = failure
-	}
-	return signal
+	return chunkSignal{chunkScan: scanChunk(events, emptyAnswerCountsTokens)}
 }
 
-// chunkScan is what one pass over a chunk answers.
 type chunkScan struct {
 	ContentSource         string
 	UsageCompletionTokens int64
@@ -52,18 +54,26 @@ type chunkScan struct {
 	LogprobTokens         int64
 	LogprobsDecoded       bool
 	FinishReason          string
+	ContentEvents         int
+	UnreadablePayloads    int
+	Error                 sseError
+	ChoiceZeroContent     bool
+	Unmeasured            bool
+	servedBytes           uint64
+	toolFragments         []toolCallFragment
 }
 
-// streamedEvent is every field one pass over an event reads, in the one shape the decoder is asked for.
 type streamedEvent struct {
-	Choices []streamedChoice `json:"choices"`
-	Usage   *streamedUsage   `json:"usage"`
+	Choices   []streamedChoice `json:"choices"`
+	Usage     *streamedUsage   `json:"usage"`
+	usageLost bool
 }
 
 type streamedChoice struct {
-	FinishReason string           `json:"finish_reason"`
+	Index        json.RawMessage  `json:"index"`
+	FinishReason json.RawMessage  `json:"finish_reason"`
 	Delta        renderedParts    `json:"delta"`
-	Message      renderedParts    `json:"message"`
+	Message      *renderedParts   `json:"message"`
 	Logprobs     streamedLogprobs `json:"logprobs"`
 }
 
@@ -81,26 +91,26 @@ type streamedUsage struct {
 	PromptTokens     int64 `json:"prompt_tokens"`
 }
 
-// looseEvent is the same event with the parts a host can type against the schema left raw, so a wrong type in one of them costs that answer alone rather than every answer the event carries.
 type looseEvent struct {
 	Choices []struct {
-		FinishReason string          `json:"finish_reason"`
+		Index        json.RawMessage `json:"index"`
+		FinishReason json.RawMessage `json:"finish_reason"`
 		Delta        renderedParts   `json:"delta"`
-		Message      renderedParts   `json:"message"`
+		Message      *renderedParts  `json:"message"`
 		Logprobs     json.RawMessage `json:"logprobs"`
 	} `json:"choices"`
 	Usage json.RawMessage `json:"usage"`
 }
 
-// tighten decodes each raw part on its own and drops the ones that do not fit their shape.
 func (loose looseEvent) tighten() streamedEvent {
 	event := streamedEvent{Choices: make([]streamedChoice, 0, len(loose.Choices))}
 	var usage streamedUsage
 	if len(loose.Usage) > 0 && strictjson.Unmarshal(loose.Usage, &usage) == nil {
 		event.Usage = &usage
 	}
+	event.usageLost = len(loose.Usage) > 0 && event.Usage == nil
 	for _, choice := range loose.Choices {
-		tightened := streamedChoice{FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
+		tightened := streamedChoice{Index: choice.Index, FinishReason: choice.FinishReason, Delta: choice.Delta, Message: choice.Message}
 		if len(choice.Logprobs) > 0 {
 			_ = strictjson.Unmarshal(choice.Logprobs, &tightened.Logprobs)
 		}
@@ -109,14 +119,12 @@ func (loose looseEvent) tighten() streamedEvent {
 	return event
 }
 
-// decodeEvent reads an event, falling back to the shapes that tolerate what a host got wrong: barewords for a non-finite number, then raw parts for a field typed against the schema.
 func decodeEvent(payload []byte) (streamedEvent, bool) {
 	var event streamedEvent
 	if strictjson.Unmarshal(payload, &event) == nil {
 		return event, true
 	}
-	// A host writes NaN/Infinity as barewords; without this its content and usage read as absent.
-	if normalized, replaced := filters.ReplaceNonFiniteNumbers(payload); replaced {
+	if normalized, replaced := sseclass.ReplaceNonFiniteNumbers(payload); replaced {
 		payload = normalized
 		event = streamedEvent{}
 		if strictjson.Unmarshal(payload, &event) == nil {
@@ -130,42 +138,95 @@ func decodeEvent(payload []byte) (streamedEvent, bool) {
 	return loose.tighten(), true
 }
 
-// scanChunk decodes each event once and answers every question the classifier asks of it.
 func scanChunk(events []byte, emptyAnswerCountsTokens bool) chunkScan {
 	var scan chunkScan
-	filters.EachSSEDataPayload(events, func(payload []byte) bool {
-		event, decoded := decodeEvent(payload)
-		if !decoded {
+	filters.ForEachSSEEvent(events, func(event []byte) bool {
+		class := sseclass.Classify(event)
+		if class.Kind == sseclass.Content {
+			scan.ContentEvents++
+		}
+		filters.EachSSEDataPayload(event, func(payload []byte) bool {
+			if failure, isErr := sseErrorFromPayload(payload); isErr {
+				if !scan.Error.present() {
+					scan.Error = failure
+				}
+				return false
+			}
+			if !sseclass.OpensAsJSONObject(payload) {
+				scan.UnreadablePayloads++
+				scan.Unmeasured = true
+				return false
+			}
+			decodedEvent, decoded := decodeEvent(payload)
+			if !decoded {
+				scan.UnreadablePayloads++
+				scan.Unmeasured = true
+				return false
+			}
+			scan.Unmeasured = scan.Unmeasured || emptyAnswerCountsTokens && decodedEvent.usageLost
+			tokens, prompt := int64(0), int64(0)
+			if decodedEvent.Usage != nil {
+				tokens, prompt = decodedEvent.Usage.CompletionTokens, decodedEvent.Usage.PromptTokens
+			}
+			if tokens > 0 {
+				scan.UsageCompletionTokens = tokens
+			}
+			if prompt > 0 {
+				scan.UsagePromptTokens = prompt
+			}
+			counts := class.Kind == sseclass.Content || class.Kind == sseclass.Finish
+			converted := false
+			for _, choice := range decodedEvent.Choices {
+				if choice.Message != nil {
+					converted = filters.ConvertsCompletion(payload)
+					break
+				}
+			}
+			for _, choice := range decodedEvent.Choices {
+				finishReason := finishReasonString(choice.FinishReason)
+				if finishReason != "" {
+					scan.FinishReason = finishReason
+				}
+				index, err := choice.index()
+				scan.Unmeasured = scan.Unmeasured || err != nil || index < primaryChoiceIndex
+				primary := err == nil && index == primaryChoiceIndex
+				var message renderedParts
+				if choice.Message != nil {
+					message = *choice.Message
+				}
+				if primary {
+					served := choice.Delta
+					if converted {
+						served = message
+					}
+					scan.recordServedParts(served)
+				}
+				if counts {
+					source := choiceSource(choice.Delta, message, finishReason, emptyAnswerCountsTokens && tokens > 0)
+					scan.ChoiceZeroContent = scan.ChoiceZeroContent || primary && source != noContentSource && source != sourceStopWithTokens
+					if scan.ContentSource == noContentSource {
+						scan.ContentSource = source
+					}
+				}
+				if !scan.LogprobsDecoded {
+					scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
+				}
+				scan.LogprobTokens += int64(len(choice.Logprobs.Content))
+			}
 			return false
-		}
-		tokens, prompt := int64(0), int64(0)
-		if event.Usage != nil {
-			tokens, prompt = event.Usage.CompletionTokens, event.Usage.PromptTokens
-		}
-		if tokens > 0 {
-			scan.UsageCompletionTokens = tokens
-		}
-		if prompt > 0 {
-			scan.UsagePromptTokens = prompt
-		}
-		for _, choice := range event.Choices {
-			if choice.FinishReason != "" {
-				scan.FinishReason = choice.FinishReason
-			}
-			if scan.ContentSource == "" {
-				scan.ContentSource = choiceSource(choice.Delta, choice.Message, choice.FinishReason, emptyAnswerCountsTokens && tokens > 0)
-			}
-			if !scan.LogprobsDecoded {
-				scan.LogprobsDecoded = choice.Logprobs.namesDecodedTokens()
-			}
-			scan.LogprobTokens += int64(len(choice.Logprobs.Content))
-		}
+		})
 		return false
 	})
 	return scan
 }
 
-// choiceSource names the field that carried something renderable, empty when the choice rendered nothing.
+func (c streamedChoice) index() (int, error) {
+	if len(c.Index) == 0 {
+		return primaryChoiceIndex, nil
+	}
+	return strconv.Atoi(string(c.Index))
+}
+
 func choiceSource(delta, message renderedParts, finishReason string, stopStandsInForContent bool) string {
 	if source, ok := delta.source(deltaLabels); ok {
 		return source
@@ -179,7 +240,25 @@ func choiceSource(delta, message renderedParts, finishReason string, stopStandsI
 	return ""
 }
 
-// namesDecodedTokens reports whether one choice's logprobs name any token by its decoded text instead of its id.
+func finishReasonString(raw json.RawMessage) string {
+	var s string
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return LoggedFinishReason(s)
+}
+
+// LoggedFinishReason bounds a peer finish reason for a log line.
+func LoggedFinishReason(reason string) string {
+	if len(reason) > maxLoggedFinishReason {
+		reason = reason[:maxLoggedFinishReason]
+	}
+	return strings.ToValidUTF8(reason, "")
+}
+
 func (l streamedLogprobs) namesDecodedTokens() bool {
 	for _, entry := range l.Content {
 		if !isTokenID(entry.Token) {
@@ -206,7 +285,6 @@ type renderedParts struct {
 	ToolCalls        json.RawMessage `json:"tool_calls"`
 }
 
-// sourceLabels are one shape's four labels, resolved at compile time rather than built per chunk.
 type sourceLabels struct {
 	content          string
 	reasoning        string
@@ -228,34 +306,29 @@ func (p renderedParts) source(labels sourceLabels) (string, bool) {
 	return "", false
 }
 
-// errorPayload extracts the first OpenAI-compatible error, deliberately without a byte-wise pre-filter. See README, "Classification and reassembly".
-func errorPayload(events []byte) (sseError, bool) {
-	var found sseError
-	filters.EachSSEDataPayload(events, func(payload []byte) bool {
-		upstream, ok := filters.DecodeUpstreamError(payload)
-		if !ok {
-			return false
-		}
-		source := "error"
-		if upstream.Type != "" {
-			source = "error." + upstream.Type
-		}
-		found = sseError{
-			Source:  source,
-			Code:    upstream.Code,
-			Type:    upstream.Type,
-			Message: upstream.Message,
-			Payload: string(payload),
-		}
-		return true
-	})
-	return found, found.present()
+func sseErrorFromPayload(payload []byte) (sseError, bool) {
+	upstream, ok := filters.DecodeUpstreamError(payload)
+	if !ok {
+		return sseError{}, false
+	}
+	source := "error"
+	if upstream.Type != "" {
+		source = "error." + upstream.Type
+	}
+	return sseError{
+		Source:  source,
+		Code:    upstream.Code,
+		Type:    upstream.Type,
+		Message: upstream.Message,
+		Payload: string(payload),
+	}, true
 }
 
 func jsonArrayHasElements(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
-		return false
-	}
-	return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0
+	return sseclass.JSONArrayHasElements(raw)
+}
+
+func toolCallsReadable(raw json.RawMessage) bool {
+	value := bytes.TrimSpace(raw)
+	return len(value) == 0 || value[0] == '[' || bytes.Equal(value, []byte(jsonNullMarker))
 }

@@ -48,6 +48,27 @@ Build devshardd with **both** flags so versiond’s protocol check and log prefi
 - Go 1.24+ (for tests and `gencompose`)
 - Repo root: build **devshardd** with protocol **`v2`** (what mock-dapi `/versions` advertises)
 
+## CPU usage challenge profile
+
+From `devshard/testenv`, run `make citest-usage-challenge` with Docker Compose v2, Go 1.25.9 or later and GNU `timeout`. The target builds the `devshard_testenv` child for `v7` with binary version `0.2.18-v7-usage-citest`. Four hosts represent three participants. Each participant uses its own PostgreSQL instance and replicas share only their participant's data. The public HTTP/2 proxy routes `state` and `verify-usage-challenge` with peer RPC enabled. The proxy stream idle timeout is 1200 seconds for these tests and defaults to 60 seconds in `make citest-peerrpc-overlay`.
+
+Each scenario runs in a separate `testenvci` invocation with a 25-minute timeout and a shared 60-minute deadline. Set `USAGE_CHALLENGE_TESTS` to a space-separated subset of these names to select cases.
+
+- `TestUsageChallenge` checks a refund, an honest paid control and forced payment during a check. `TestUsageChallengeSilentVerifiers` checks Attach without a child.
+- `TestUsageChallengeCutStream` checks a cut transfer against an intact stored answer.
+- `TestUsageChallengeSilentVerifiers` follows assigned windows and group retries through a paid settlement. The test removes a verifier after Start picks the executor because a routing filter before Start could consume an extra inference nonce. Each of the three group rounds can take a full RPC window. Retries target 15 and 30 seconds from the preceding round's start. If that target has passed, the schedule waits one drive interval.
+- `TestUsageChallengeMLCloses` uses fixed test sampling keys to select one ML verifier and one CPU verifier. The sampled host earns validation credit by serving on a second escrow while the other verifier is waiting to retry. The second escrow rarely samples a validation, leaving the credit available for the disputed inference.
+- `TestUsageChallengeEpochBodyRetained` reads retained evidence after an epoch change and checks the refund.
+- `TestUsageChallengeEpochPayloadNotFound` checks a signed expiration result after two epoch changes. The test keeps `Attach` working because only a `GetPayload` response of `NotFound` can produce `PAYLOAD_EXPIRED`.
+
+These integration cases wait for live child readiness, applied diffs, counters and settlement results under bounded deadlines. The services run outside the Go test clock. The settlement checks compare per-slot charges and invalidations against live records and the frozen prices, then reconcile the last observed balance with active nonce fees and the signed settlement. The mock chain records the transaction without executing production payouts.
+
+### Mock controls and settlement evidence
+
+- Mock-chain admin `POST /testenv/poc-challenge` takes `{"target":"<participant address>","generating":true}`. A successful update returns 204. Invalid input, a missing address or an unconfigured participant returns 400. A new store starts empty. Setting `generating` to false or omitting it leaves a decided record for that address. The gRPC `OpenPoCChallenges` response lists `challenges` sorted by target, each with `challenge.target`, the current `challenge.epoch_index` and `generating`. Replacing the seed clears these records.
+- Mock OpenAI `POST /testenv/fault` accepts `{"empty_stream":true,"empty_stream_usage":true,"wide_empty_usage":true}` and returns `{"status":"ok"}` with HTTP 200. On an empty stream the first usage switch adds estimated prompt tokens and zero completion tokens to the stop chunk. The wide switch independently adds a final usage event with an unsigned prompt count above the signed 64-bit range. The executor can parse it as `uint64`, but it overflows the gateway's `int64` decoder. All three default to false. Omitted fields keep their values. Send false for each switch to reset it.
+- Mock-chain admin `GET /testenv/txs?type=settle` returns `txs` in ledger order. Each decoded `settle` includes `settler`, `escrow_id`, `nonce`, `state_root`, `state_root_and_protocol_version`, `rest_hash`, `fees`, `host_stats`, `signature_slots` and `signatures`. Roots, hashes and signatures use hex. Each signature pairs `slot_id` with `signature`. Each stats row carries `slot_id`, `assigned`, `finished`, `validated`, `missed`, `invalid`, `cost`, `required_validations` and `completed_validations`. Start a fresh stack for a new ledger.
+
 ## Config
 
 Skeleton: [`config/config.yaml`](config/config.yaml).

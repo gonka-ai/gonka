@@ -1,5 +1,7 @@
 package engine
 
+import "time"
+
 // answer settles one claim; a suspicious host's is held rather than refused, because a refusal is permanent. See race.md, "Crowning".
 func (c *raceCoordinator) answer(claim crownRequest) {
 	switch attempt := c.byNonce[claim.Nonce]; {
@@ -84,17 +86,53 @@ func (c *raceCoordinator) rivalPossible() bool {
 type attemptSink struct {
 	winner     *winnerWriter
 	hasContent bool
+	now        func() time.Time
+	onHold     func(time.Duration)
+}
+
+func (s *attemptSink) bindClientHold(now func() time.Time, onHold func(time.Duration)) {
+	s.now, s.onHold = now, onHold
 }
 
 func (s *attemptSink) Write(chunk []byte) (int, error) {
+	s.winner.bindClientHold(s.now, s.onHold)
 	if err := s.winner.Write(chunk, s.hasContent); err != nil {
 		return 0, err
 	}
 	return len(chunk), nil
 }
-func (s *attemptSink) Flush() { s.winner.Flush() }
+func (s *attemptSink) Flush() {
+	s.winner.bindClientHold(s.now, s.onHold)
+	s.winner.Flush()
+}
 
 func (s *attemptSink) releasePrefix() { s.winner.releasePrefix() }
+
+func (s *attemptSink) bindFoldedReply(escrowID string, bind func([]byte)) bool {
+	client, ok := s.winner.client.(clientStream)
+	if !ok {
+		return false
+	}
+	folder, ok := client.client.(interface {
+		BindFoldedReply(string, func([]byte)) bool
+	})
+	if !ok {
+		return false
+	}
+	select {
+	case <-client.gone:
+		return false
+	default:
+	}
+	return folder.BindFoldedReply(escrowID, func(body []byte) {
+		select {
+		case <-client.gone:
+			body = nil
+		default:
+		}
+		bind(body)
+	})
+}
 
 // contentGate hands the sink the one fact an io.Writer signature cannot carry, for the Write that follows.
 type contentGate struct {
@@ -107,6 +145,8 @@ func (g contentGate) Classify(chunk []byte) chunkFacts {
 	g.sink.hasContent = facts.Content
 	return facts
 }
+
+func (g contentGate) measureServedText() ServedText { return readServedText(g.streamClassifier) }
 
 func (g contentGate) missProof() (MissProof, bool) {
 	prover, holds := g.asMissProver()

@@ -298,6 +298,48 @@ Checks whose `case` has `known_bug` set are reported as `XFAIL` when they fail a
 The runner refuses to start while another `loadtest-*` Compose project is
 running.
 
+### Usage dispute faults and checks
+
+Use `ml_fault` patches to configure usage faults on the named ML node. The three rates are numbers from 0 to 1 inclusive, default to zero, and must sum to at most one. Fault selection uses disjoint fractions of the client marker hash (or the body hash when no marker is present). Validation replays, including empty-sentinel replays, are exempt from these usage faults and grouping.
+
+| Patch field | Default | Meaning |
+| --- | --- | --- |
+| `overclaim_output_rate` | `0` | Fraction of executions claiming an inflated output token count. |
+| `overclaim_input_rate` | `0` | Fraction of executions claiming an inflated input token count. |
+| `empty_stream_rate` | `0` | Fraction assigned to the empty-stream fault, which affects streaming executions only and produces an empty answer with usage. |
+| `overclaim_output_short_tokens` | `0` | Integer from 0 to 64. A positive value caps the produced text of selected output-overclaim executions at that many token positions while retaining the inflated usage formula. Zero leaves their output length unchanged. |
+| `tokens_per_chunk` | `0` | Integer from 0 to 64. Zero sends one token per SSE event. A positive value groups the same content and logprobs into events of up to that many tokens, changing stream pacing because the existing chunk delay applies per emitted event. |
+
+The mock supports `POST /v1/chat/completions/render`. Its approximate token estimate includes prompt metadata such as tools and counts the same assistant turn independently of SSE grouping.
+
+The generator records the gateway's response `X-Request-Id` for these checks. `workload.request.client_leave_ratio` is a number from 0 to 1 inclusive (default `0`) selecting a deterministic fraction of HTTP 200 streams to close after response headers. These requests carry the `client_left` error category and count against the request error bound.
+
+List the desired groups under `assertions.invariants.checks`. The six money groups are opt-in even when invariants are otherwise enabled. For resident-escrow runs without settlement, select `honest-hosts-agree-on-state.state_roots_agree`, `honest-hosts-agree-on-state.no_fork_detected`, `escrow-accounting-reconciles.settle_count` and `escrow-accounting-reconciles.final_nonce_le_max` instead of the two complete groups, and use `dispute-refunds-once` for resident escrow money accounting. Settlement comparisons require observed settlements.
+
+| Group | Evidence |
+| --- | --- |
+| `paid-output-within-produced` | Output usage from verified signed Finishes whose charge is retained, compared with the serving mock's produced tokens using the same three-token tolerance as ML validation. Refunded charges appear separately. |
+| `disputes-charge-only-the-guilty` | Applied openings and invalidations against injected faults on their configured node and window, including evidence of grouped honest executions. ML-first invalidations require applied ML vote evidence. |
+| `dispute-refunds-once` | Finish charges and applied refund transitions, net slot cost and invalidation counts, resident escrow balance and fees, including the honest control and ML-first invalidations. A later batch that records ML-closed history carries no second refund. |
+| `served-request-has-finish` | Host-served HTTP 200 responses join through the gateway request ID and committed attempt to a signed Finish held by an eligible escrow host. The signature must recover the assigned participant address in this test topology. Cache and stream adoption have no new Finish. A lagging executor can be behind a matching eligible peer at its latest stored diff. |
+| `ml-node-leases-returned` | Mock DAPI allocation counters and acquire/release pairs by lock ID, including leases used for render. |
+| `disputes-closed-in-time` | Applied opening and closure evidence for disputes as of the saved end-state snapshot. Unresolved disputes remain `NOT_JUDGED` when the available evidence cannot establish a terminal failure or a protocol deadline verdict. |
+
+`ml-executions.json` holds the bounded `GET /testenv/executions` snapshots for the run, including drops and in-flight requests. These checks also use `requests.jsonl`, `events.json`, the end-of-drain `compose.log` and the escrow and host diff evidence in `run-inputs.json`. The checks join the evidence by request, escrow, nonce, model and host identity and compare observed faults with their target and applied window. The gateway compacts closed inferences during the run, so applied host history also supplies evidence about them. Markerless requests, including the gateway's own `.` probes, need an unambiguous observation in their own escrow and execution context. Attempts without a Finish and without a charge require distinct treatment from refunded Finishes.
+
+Set `assertions.invariants.money_unmatched_fraction` to control the ambiguity threshold (a number from 0 inclusive to 1 exclusive, default `0`). Confirmed contradictions fail independently of the threshold. Ambiguity above the threshold fails the check; ambiguity within a positive threshold remains `NOT_JUDGED`. Unavailable evidence and missing required observations also prevent a passing verdict. The dispute scenarios use zero tolerance.
+
+Dispute scenarios use a standalone protocol-v7 gateway and Postgres host storage. Build the v7 hosts, router and gateway from this checkout, then pass the manifest the build writes:
+
+```bash
+make -C devshard/testenv build-v7
+make -C devshard/testenv loadtest SCENARIO=dispute-wave-smoke BUILD=../../build/v7.yaml
+```
+
+The manifest points to the separate `devshardd-v7` host artifact. For money checks the runner reads the host's recorded linker stamps and requires the protocol, state-root version and binary version to agree with the manifest.
+
+A run reads internal escrow accounting; the refund check uses the applied history and end balances because there is no separate per-request coin transfer event for an internal refund. When refund or dispute-closure checks are selected, the runner allows up to an additional `drain_timeout` after the ordinary request drain to observe dispute closure. This is a bounded observation period, and a still-open dispute at its end requires a `NOT_JUDGED` result unless available applied evidence establishes a failure. Saved runs use the same checks through `-recheck`; keep the end-of-drain log and ML journal with the run.
+
 ## Production-like 15-minute scenario
 
 `prod-like-15m` runs five participants for 15 minutes and injects one
@@ -1413,9 +1455,7 @@ gateway:
 ```
 
 The runner configures the standalone binary, single-escrow seed, native admin
-settings and scoped diagnostic routes. `assertions.invariants.checks` optionally
-selects evaluator groups by name; omitted means all groups. Unknown groups are
-rejected, and a PoC scenario cannot select a subset without `poc-load`.
+settings and scoped diagnostic routes. `assertions.invariants.checks` optionally selects evaluator groups by name (or the resident-escrow subchecks listed in [Usage dispute faults and checks](#usage-dispute-faults-and-checks)); omitted means all legacy/default groups. The six money groups require explicit selection. Unknown names are rejected, and a PoC scenario cannot select a subset without `poc-load`.
 Standalone scenarios reject legacy redundancy/throttle settings and currently
 require rotation disabled. A supplied `-build` must name the same protocol as the scenario.
 The gateway image selection order is `-gateway-image` > `-build` > scenario YAML.
@@ -1469,10 +1509,7 @@ prebuilt artifact manifest (which already skips this prerequisite).
 
 Preparation and workload have no overall timeout by default. Pass `-timeout` to bound preparation and workload together. Traffic duration is controlled by `workload.duration`; individual requests use the scenario's request timeout. Ctrl+C cancels preparation or workload.
 
-Final diagnostics use a separate internal budget of the scenario drain timeout
-plus 2 minutes, at least 5 minutes, so partial results can still be collected
-after cancellation. Stack removal has a separate two-minute limit. These
-internal limits are not configurable through Make or CLI flags.
+Final diagnostics use a separate internal budget of the scenario drain timeout plus 2 minutes, at least 5 minutes, so partial results can still be collected after cancellation. Selecting refund or dispute-closure checks adds one more drain timeout to this budget. Stack removal has a separate two-minute limit. These internal limits are not configurable through Make or CLI flags.
 
 The Make prerequisite that builds `devshardd` happens before the runner starts;
 `SKIP_DEVSHARDD_BUILD=1` reuses that binary.

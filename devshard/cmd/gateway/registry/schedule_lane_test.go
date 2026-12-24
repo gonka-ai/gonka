@@ -3,7 +3,9 @@ package registry
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -86,6 +88,56 @@ func inferenceStatus(t *testing.T, escrow longResponseEscrow, nonce uint64) type
 	return record.Status
 }
 
+type gatedVoter struct {
+	acceptingVoter
+	recordRequest func(nonce uint64)
+	gate          <-chan struct{}
+}
+
+func (v gatedVoter) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
+	v.recordRequest(inferenceID)
+	select {
+	case <-v.gate:
+	case <-ctx.Done():
+		return false, nil, v.slot, nil, ctx.Err().Error(), ctx.Err()
+	}
+	return v.acceptingVoter.VerifyTimeout(ctx, inferenceID, reason, payload, diffs, artifacts)
+}
+
+// Test flow:
+//  1. On a schedule whose clock stands still and whose limit of four gives one escrow two votes, confirm two nonces of one escrow past their marks, with hosts that do not answer yet.
+//  2. Assert the hosts are asked about both, though neither vote has ended.
+//  3. Let the hosts answer and assert both are posted.
+func TestVotesOfOneEscrowRunSideBySide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const concurrentVotes = 2
+		var askedNonces sync.Map
+		gate := newVoteGate()
+		defer gate.open()
+		escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+			return gatedVoter{acceptingVoter: voter, gate: gate.released, recordRequest: func(nonce uint64) {
+				askedNonces.Store(nonce, true)
+			}}
+		})
+		nonces := make([]uint64, 0, concurrentVotes)
+		for range concurrentVotes {
+			nonces = append(nonces, startedTwoHoursAgo(t, escrow))
+		}
+
+		synctest.Wait()
+		for _, nonce := range nonces {
+			_, asked := askedNonces.Load(nonce)
+			require.True(t, asked, "the vote on nonce %d waits for another vote to end", nonce)
+			require.Equal(t, types.StatusStarted, inferenceStatus(t, escrow, nonce))
+		}
+		gate.open()
+		synctest.Wait()
+		for _, nonce := range nonces {
+			require.Equal(t, types.StatusTimedOut, inferenceStatus(t, escrow, nonce), "the vote on nonce %d is not posted", nonce)
+		}
+	})
+}
+
 // Test flow:
 //  1. On the wall clock, confirm a nonce now and raise the floor past its execution mark.
 //  2. Assert the schedule posts nothing while the wall deadline is ahead.
@@ -115,14 +167,14 @@ func TestAVotePastItsWallDeadlineIsPostedWithoutWaitingForTheFloor(t *testing.T)
 }
 
 // Test flow:
-//  1. Confirm a nonce past its mark on hosts that refuse every timeout.
+//  1. Claim a nonce, then confirm it past its mark on hosts that refuse every timeout, so the schedule does not post the vote.
 //  2. Run the execution vote twice.
 //  3. Assert the first retry waits one tick and the second waits two, and the record stays started.
 func TestARefusedVerifierRetriesWithTheBackoff(t *testing.T) {
-	escrow, _ := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
+	escrow, schedule := scheduledVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
 		return rejectingVoter{HostClient: voter.HostClient, slot: voter.slot}
 	})
-	nonce := startedTwoHoursAgo(t, escrow)
+	nonce := startedTwoHoursAgoClaimed(t, escrow, schedule)
 	run := escrow.registry.ExecutionRun(longResponseEscrowID, nonce, nil)
 	now := fixedClock()()
 
@@ -273,7 +325,7 @@ func TestAnUntriedVoteHoldsTheEscrowUntilItIsTried(t *testing.T) {
 	require.True(t, schedule.Register(timeouts.Action{
 		EscrowID: "1",
 		Nonce:    7,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		MarkMs:   1_000_000,
 		Run: func(context.Context) timeouts.Result {
 			return timeouts.Result{Outcome: timeouts.Done, Applied: true}
@@ -434,7 +486,7 @@ func TestARefusalChainsAProofCloseSuccessorWhenRoundsCollectNoVotes(t *testing.T
 	require.Equal(t, timeouts.Done, last.Outcome, "the ladder stops after voteRoundLimit failures")
 	require.NotNil(t, last.Next, "the run chains a successor at the proof-close mark")
 	require.Equal(t, proofMark, last.Next.MarkMs)
-	require.Equal(t, types.TimeoutReason_TIMEOUT_REASON_REFUSED, last.Next.Kind)
+	require.Equal(t, timeouts.Refused, last.Next.Kind)
 	require.True(t, last.Next.HoldRetries, "the successor keeps the hold")
 }
 

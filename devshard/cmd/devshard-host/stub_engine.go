@@ -113,7 +113,7 @@ func processedStreamEvents(terminalErrorMessage string) []string {
 			`"prompt_token_ids":[11,22],"choices":[{"index":0,"delta":{"content":"hello"},"token_ids":[123],` +
 			`"logprobs":{"content":[{"token":"hello","logprob":-0.5,"bytes":[104,101,108,108,111],` +
 			`"top_logprobs":[{"token":"hello","logprob":-0.5,"bytes":[104,101,108,108,111]}]}]}}],` +
-			`"usage":{"prompt_tokens":80,"completion_tokens":40}}`,
+			`"usage":{"prompt_tokens":80,"completion_tokens":1}}`,
 		"data: [DONE]",
 	}
 }

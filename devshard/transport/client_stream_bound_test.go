@@ -73,6 +73,27 @@ func TestParseSSE_UnexpectedEOFIsATruncatedStream(t *testing.T) {
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 }
 
+// Test flow:
+//  1. Interrupt the stream before the line ends.
+//  2. Verify the partial line remains available for measurement.
+func TestParseSSE_PreservesTheInterruptedLineForStreamMeasurement(t *testing.T) {
+	const prefix = "data: {\"choices\":[]}\n\n"
+	for _, tail := range []string{
+		`data: {"choices":[{"index":0,"delta":{"content":"last"}}]}`,
+		`data: {"choices":[{"index":0,"delta":`,
+	} {
+		client := streamBoundClient(DefaultMaxSSEStreamBytes)
+		var forwarded bytes.Buffer
+
+		result, err := client.parseSSEResponse(t.Context(), 0, &truncatedReader{data: []byte(prefix + tail)}, &forwarded, nil)
+
+		require.ErrorIs(t, err, ErrSSEStreamTruncated)
+		require.Equal(t, []byte(tail), result.ReceivedStreamTail)
+		require.Equal(t, prefix, forwarded.String())
+		require.Empty(t, result.ReceivedResponseHashes)
+	}
+}
+
 // resetReader ends with a transport error that is not an EOF.
 type resetReader struct{ remaining string }
 

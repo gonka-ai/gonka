@@ -33,6 +33,8 @@ type clientStream struct {
 	logprobs          filters.LogprobIntent
 	rewriter          *filters.StreamRewriter
 	folder            *filters.BodyFolder
+	escrows           EscrowRegistry
+	bindReply         func([]byte)
 	budget            *BufferBudget
 	charged           int64
 	overBudget        bool
@@ -63,6 +65,13 @@ func newClientStream(w http.ResponseWriter, requestID string, streaming, usage b
 		stream.folder = filters.NewBodyFolder(logprobs, promptTokens)
 	}
 	return stream
+}
+
+func (s *Server) newRaceStream(w http.ResponseWriter, requestID string, normalized filters.Result, prompt promptCount, log *streamLog) *clientStream {
+	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
+	client.escrows = s.escrows
+	client.recordTo(log)
+	return client
 }
 
 func (c *clientStream) Header() http.Header { return c.writer.Header() }
@@ -144,9 +153,37 @@ func (c *clientStream) flushLocked() {
 	}
 }
 
-func (c *clientStream) Close() error {
+// BindFoldedReply holds the winner's session until the handler delivers or discards the reply.
+func (c *clientStream) BindFoldedReply(escrowID string, bind func([]byte)) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.folder == nil || c.closed || c.overBudget {
+		return false
+	}
+	_, release, held := c.escrows.HoldSettlement(escrowID)
+	if !held {
+		return false
+	}
+	c.bindReply = func(body []byte) {
+		defer release()
+		bind(body)
+	}
+	return true
+}
+
+func (c *clientStream) unlockAndBind(body []byte) {
+	bind := c.bindReply
+	c.bindReply = nil
+	c.mu.Unlock()
+	if bind != nil {
+		bind(body)
+	}
+}
+
+func (c *clientStream) Close() error {
+	var delivered []byte
+	c.mu.Lock()
+	defer func() { c.unlockAndBind(delivered) }()
 	if c.closed {
 		return nil
 	}
@@ -170,6 +207,9 @@ func (c *clientStream) Close() error {
 	c.beginStatusLocked("application/json", status)
 	written, err := c.writer.Write(reply)
 	c.written += int64(written)
+	if status == http.StatusOK && err == nil && written == len(reply) {
+		delivered = folded
+	}
 	return err
 }
 
@@ -188,7 +228,7 @@ func (c *clientStream) closeStreamLocked() error {
 
 func (c *clientStream) discard() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAndBind(nil)
 	c.closed = true
 	c.budget.release(c.charged)
 	c.charged = 0

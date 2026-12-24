@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	json "github.com/goccy/go-json"
+
+	"devshard/internal/sseclass"
 )
 
 // sseCompletion carries every host-controlled field raw: a typed field lets a host fail the conversion with a wrong type.
@@ -74,10 +76,35 @@ func carriesChoiceMessage(decoded any) bool {
 	return false
 }
 
-// completionAsChunks converts a complete chat.completion into the chunk events a streaming client renders. See README.md, "A complete reply on a streaming request is rewritten into chunks".
-func completionAsChunks(payload []byte) ([]byte, bool) {
+// ConvertsCompletion reports whether the stream rewriter replaces all choices with message chunks.
+func ConvertsCompletion(payload []byte) bool {
+	if normalized, replaced := sseclass.ReplaceNonFiniteNumbers(payload); replaced {
+		payload = normalized
+	}
+	if _, failed := DecodeUpstreamError(payload); failed {
+		return false
+	}
+	_, converted := decodeConvertibleCompletion(payload)
+	return converted
+}
+
+func decodeConvertibleCompletion(payload []byte) (sseCompletion, bool) {
 	var completion sseCompletion
 	if stdjson.Unmarshal(payload, &completion) != nil {
+		return sseCompletion{}, false
+	}
+	for _, choice := range completion.Choices {
+		if choice.Message != nil && (len(choice.Message) != 0 || presentValue(choice.FinishReason) != nil || presentValue(choice.StopReason) != nil) {
+			return completion, true
+		}
+	}
+	return sseCompletion{}, false
+}
+
+// completionAsChunks converts a complete chat.completion into the chunk events a streaming client renders. See README.md, "A complete reply on a streaming request is rewritten into chunks".
+func completionAsChunks(payload []byte) ([]byte, bool) {
+	completion, converted := decodeConvertibleCompletion(payload)
+	if !converted {
 		return nil, false
 	}
 	var events bytes.Buffer
@@ -146,7 +173,7 @@ func emitChunk(events *bytes.Buffer, completion sseCompletion, choices []sseChun
 	if err != nil {
 		return
 	}
-	events.Write(sseDataPrefix)
+	events.Write(sseclass.DataPrefix)
 	events.Write(encoded)
 	events.Write(sseEventSeparator)
 }

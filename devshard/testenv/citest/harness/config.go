@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"devshard/testenv/config"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,10 +18,15 @@ import (
 type MultiConfigOpts struct {
 	Hosts          int
 	EscrowSlots    int
+	Escrows        int    // 0 = one seeded escrow
 	MaxNonce       uint32 // 0 = default; else params.max_nonce
 	EscrowAmount   uint64 // 0 = default; else the seed escrow's balance (gencompose default: 1_000_000)
 	ValidationRate uint32 // 0 = default; else params + seed escrow snapshot
 	MLNodes        int    // 0 = default (1); >1 boots a multi mock-openai pool
+	VersionName    string // empty keeps the standard v2 profile
+	BinaryVersion  string // empty keeps the standard testenv build
+	// PostgresPerParticipant gives every on-chain identity its own Postgres, as separate operators have; false keeps one instance for the whole stack.
+	PostgresPerParticipant bool
 	// RefusalTimeout and ExecutionTimeout are seconds; 0 = default. Both reach
 	// params and the seed escrow, so the escrow live at boot already has them.
 	RefusalTimeout   int64
@@ -71,8 +78,17 @@ func WriteMultiConfig(t *testing.T, dir string, opts MultiConfigOpts) {
 	if opts.EscrowSlots <= 0 {
 		opts.EscrowSlots = opts.Hosts
 	}
+	if opts.Escrows <= 0 {
+		opts.Escrows = 1
+	}
 	if opts.MLNodes <= 0 {
 		opts.MLNodes = 1
+	}
+	if opts.VersionName == "" {
+		opts.VersionName = config.DefaultVersionName
+	}
+	if opts.BinaryVersion == "" {
+		opts.BinaryVersion = config.DefaultBinaryVersion
 	}
 
 	chainGRPC := pickFreePort(t)
@@ -109,6 +125,10 @@ func WriteMultiConfig(t *testing.T, dir string, opts MultiConfigOpts) {
 		paramsExtra += fmt.Sprintf("\n  heightsync_timeout_clock: %t", *opts.HeightsyncTimeoutClock)
 		escrowExtra += fmt.Sprintf("\n    heightsync_timeout_clock: %t", *opts.HeightsyncTimeoutClock)
 	}
+	var escrows strings.Builder
+	for id := 1; id <= opts.Escrows; id++ {
+		fmt.Fprintf(&escrows, "  - id: %d\n    model_id: test-model%s%s\n", id, escrowAmount, escrowExtra)
+	}
 
 	var hosts strings.Builder
 	for i := 0; i < opts.Hosts; i++ {
@@ -135,14 +155,15 @@ mock_openai:
 ml_nodes: %d
 versiond:
   mode: multi
-  version_name: v2
-  binary_version: 0.2.13-v2-r2
+  version_name: %s
+  binary_version: %s
 versiond_router:
   port: %d
 gateway:
   port: %d
 postgres:
   enabled: true
+  per_participant: %t
 network:
   subnet: 172.31.0.0/24
   base_ip: 172.31.0
@@ -154,13 +175,11 @@ hosts:
 warm_grantee:
   private_key_hex: TODO
 escrows:
-  - id: 1
-    model_id: test-model%s%s
-grantees:
+%sgrantees:
   - granter_address: ""
     message_type_url: /inference.inference.MsgStartInference
     grantees: [""]
-`, paramsExtra, chainGRPC, chainRPC, chainTestenv, dapiGRPC, dapiHTTP, openAIHTTP, opts.MLNodes, routerPort, gatewayPort, opts.EscrowSlots, hosts.String(), escrowAmount, escrowExtra)
+`, paramsExtra, chainGRPC, chainRPC, chainTestenv, dapiGRPC, dapiHTTP, openAIHTTP, opts.MLNodes, opts.VersionName, opts.BinaryVersion, routerPort, gatewayPort, opts.PostgresPerParticipant, opts.EscrowSlots, hosts.String(), escrows.String())
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(skeleton), 0o644))
 }
 

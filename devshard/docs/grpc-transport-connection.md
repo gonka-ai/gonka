@@ -37,6 +37,9 @@ phases. First Attach uses a live door id; Watch and TTL refresh use `_`
 The session exists so later RPCs can skip ECDSA for admission and so GETs can be authorized.
 It never replaces `sha256(escrowID ‖ payload ‖ timestamp_be8)`.
 
+See [Verifier admission and messages](inference-lifecycle.md#verifier-admission-and-messages) for the signed peer `VerifyUsageChallenge` call.
+
+
 ---
 
 ## Existing port, existing HTTP/1.1 hops
@@ -87,6 +90,8 @@ translator:
 4. Hand that path to `http.ServeMux` (`transport/rpcserver.NewMux`)
 
 The rewrite is a path splice, not a second protocol. Proxies never see the stripped form.
+
+Connect accepts up to 10 MiB (`DefaultRPCLargeReadMaxBytes`) for `VerifyTimeout`, `VerifyErrorMiss`, `VerifyUsageChallenge`, `ChallengeReceipt` and gossip `Txs`. These requests can carry prompts, response payloads or transaction batches. The mux applies the same cap during gzip decompression. On the client, `sessionLarge` reads replies to the three verification calls and decoded `ChallengeReceipt` requests. Catch-up pages use `challengeLarge` with the same read cap and gzip settings.
 
 Connect is always mounted at `/sessions/:id/rpc/`. There is no
 `DEVSHARD_RPC_SERVER_ENABLED`. Retired Echo session routes answer
@@ -141,6 +146,8 @@ Two objects share that token:
   whose `protocol_version` matches this child — so a host that never saw
   owner chat can still be challenged without letting a peer pick the version.
   Gossip, repair, and observability GETs stay Existing-only.
+
+`SessionServerExisting` and `SessionForParticipant` never create a session. Like `ChallengeReceipt`, the three verification RPCs can open one through `SessionForStartProof` with a creator-signed `MsgStartInference` for this child's protocol version. Only the escrow owner can request verification, so a group member cannot consume the host's single answer.
 
 A live handshake on escrow A is not a session for escrow B. Challenge on B
 with the host-wide token CreateSession for B only with that start proof;
@@ -426,6 +433,8 @@ The validator keeps its lease and fetches once more after 30s, or after
 The wait is capped at 1 min. A `429` on the retry votes `Valid:false` with
 reason `rate_limited`. The short payload retry (two attempts, 500ms) does
 not run for a `429`. A `/rpc/release` during the wait publishes nothing.
+
+See [Payload check](inference-lifecycle.md#payload-check) for the CPU verdict on a rate-limited fetch.
 
 The child **must not** key this on origin IP. Mixed fleets and hop-stamped
 `X-Real-IP` would collapse every client onto one 2/min slot.

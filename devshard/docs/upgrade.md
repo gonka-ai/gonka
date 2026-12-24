@@ -214,7 +214,7 @@ Two strings, same governance slot:
 | Protocol name (`approved_versions.name`) | `v4` | Routing `/devshard/v4/`, session bind, state-root / settlement tag |
 | Binary build id | `0.2.14-v4-r2` | Link-time build stamp: logs, `--print-binary-version`, versiond `/healthz`, and `GET …/stats/shards` `binary_version` |
 
-Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
+Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`), and it is the first tag that accepts `MsgUsageChallenge` (`SupportsUsageChallenge`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
 
 Protocol name is what binds sessions and settlements. Binary build id is what
 distinguishes two artifacts that share the same protocol name (same-name SHA
@@ -303,6 +303,79 @@ pairs can be registered in advance. Versiond picks up changes on its next poll
 Legacy/local development: `VERSIOND_OVERRIDE_<name>=/path/to/binary` takes
 precedence over API mappings; remove it to use this flow. `VERSIOND_FORCE=<name>`
 with a local override can still run a version absent from `approved_versions`.
+
+### MLNode render for CPU usage checks
+
+A verifier counts tokens through the MLNode's `POST /v1/chat/completions/render` route. The route uses the CPU and generates nothing.
+
+MLNode 3.0.16 and 3.1.0 serve the route without a setting. MLNode 4.0.0 runs vLLM 0.30, which needs `--enable-scale-out`. Deploy the updated `MLNODE_IMAGE` and start vLLM again through `POST /api/v1/inference/up`. The [MLNode runner](../../mlnode/packages/api/README.md#render-endpoint-for-usage-checks) sets the flag for compatible versions. If detection fails, confirm that the configured interpreter has vLLM 0.30 or later before adding the flag manually. Older releases reject it.
+
+To check a node, send it a chat request from its private network. The join deployment publishes the inference port as `INFERENCE_PORT`, 5050 by default.
+
+```sh
+curl -sS -i 'http://127.0.0.1:5050/v1/chat/completions/render' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"deepseek-ai/DeepSeek-V4-Flash-0731","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+HTTP 200 with a JSON array of token IDs in `token_ids` means the route works. If HTTP 404 names the model, check that the model is loaded and available and that the request matches its served name. A missing route gives `NO_RENDER`. See [Verifier counts and answers](inference-lifecycle.md#verifier-counts-and-answers) for how a verifier treats other replies.
+
+### Token allowances for a new model
+
+The gateway and CPU verifiers read `Model.usage_allowance` from the escrow epoch's model snapshot, which also supplies `validation_threshold`. A snapshot allowance with positive `service_tokens` takes precedence over the built-in table. A missing field or zero `service_tokens` uses the table. If the table has no entry either, the model has no allowance. A failed snapshot query follows the [lookup failure rules](inference-lifecycle.md#token-count-verification). Existing escrows keep their epoch snapshot.
+
+Registering an allowance requires a chain release that accepts `MsgRegisterModel.usage_allowance` and stores it in the model record. This devshard release can read the field, but the chain registration code in this tree cannot write it. Until the chain supports registration, the snapshot and built-in fallback above apply.
+
+1. Pick one ML node of every MLNode version that will serve the model. Two versions can turn the same request into different prompts, and one node cannot show that.
+2. Check that each node answers the [render request](#mlnode-render-for-cpu-usage-checks).
+3. From a machine that reaches the nodes, run the following Python 3 command at the repository root.
+
+   ```sh
+   scripts/measure-usage-allowance.py <model ID> http://<node A>:5050 http://<node B>:5050
+   ```
+
+4. On a chain that supports allowance registration, copy the `usage_allowance` object from the script's JSON output into the governance proposal's `MsgRegisterModel` message.
+
+The values apply from the first epoch whose snapshot has the new record. Register the model again without the field to return to the built-in table.
+
+The script requests short answers on each node. It renders every answer on every node, subtracting the empty assistant turn from the full turn with a floor of zero. It takes the largest difference between the generating node's completion count and any node's rendered turn, with a minimum of one, then adds six for `service_tokens`. For each generated prompt it subtracts the smallest verifier count from the largest count reported by the generator or any verifier, just as it does for the fixed histories. The reported byte size uses the compact UTF-8 request for the default gateway profile with upstream streaming, usage reporting and automatic tool selection when tools are present. Other profiles can change the request. The script limits each generation reply to 50 MiB and each render reply to 32 MiB. These samples estimate the allowances. The script does not check the resulting values against the gateway or verifier bounds.
+
+**Without a GPU.** A CPU render server needs no weights. Use the vLLM version of the ML node and the parser arguments the model is served with.
+
+```sh
+docker run --rm -p 5050:8000 --entrypoint vllm vllm/vllm-openai-cpu:v0.30.0-x86_64 \
+  launch render <model ID> --enable-auto-tool-choice \
+  --tool-call-parser <parser> --reasoning-parser <parser>
+
+scripts/measure-usage-allowance.py <model ID> http://127.0.0.1:5050 --render-only
+```
+
+`--render-only` skips generation and the comparisons involving generated requests. It estimates `input_spread` from the fixed histories alone and uses a guess for `service_tokens`. For Qwen3-0.6B the guess was 8 and the measured value was 11. Run the full measurement on the serving versions with weights before submitting the proposal.
+
+| Field | What it covers |
+|---|---|
+| `service_tokens` | Tokens of an answer that the client never sees, such as the stop token. It must be positive. |
+| `tool_call_header` | Markup around one tool call. The client gets the name and the arguments without it. |
+| `argument_header` | Markup around one top-level argument, beyond what the visible bytes already cover. |
+| `prompt_template` | Tokens the chat template adds to a short request, such as role markers and a default system prompt. |
+| `input_spread` | The largest observed prompt count difference across nodes, plus eight tokens. For the fixed histories the script stops if the spread for ten tool calls exceeds the spread for one call by more than three tokens. This comparison covers only those two histories. |
+| `thinking_kwarg` | The template option that turns reasoning on. Set it when some versions reason by default and others do not. Most models leave it empty. |
+
+The built-in table has the models the network serves now:
+
+| Model ID | `service_tokens` | `tool_call_header` | `argument_header` | `prompt_template` | `input_spread` | `thinking_kwarg` |
+|---|---:|---:|---:|---:|---:|---|
+| `deepseek-ai/DeepSeek-V4-Flash-0731` | 8 | 14 | 3 | 128 | 96 | `thinking` |
+| `MiniMaxAI/MiniMax-M2.7` | 8 | 9 | 0 | 64 | 38 | empty |
+| `zai-org/GLM-5.3-Flash` | 8 | 0 | 0 | 32 | 8 | empty |
+
+DeepSeek needs `thinking_kwarg` because MLNode 3.1.0 and 4.0.0 reason by default and 3.0.16 does not. With `thinking` set, the measured prompt counts differed by up to 79 tokens depending on the request. The built-in `input_spread` of 96 covers those samples.
+
+DeepSeek-V4 wraps each argument in a DSML parameter block of about 16 tokens. A short argument such as `"a":0,` occupies six visible bytes, which cover only 12 tokens under the [gateway byte bound](inference-lifecycle.md#gateway-byte-bounds). `argument_header` covers the gap.
+
+In a reconstruction of MLNode 3.0.14, MiniMax-M2.7 counted a tool loop 30 tokens longer than later builds, with each additional call adding two to four tokens to the difference. The [built-in `InputSpread`](../types/usage_allowance.go) of 38 covers that gap plus [eight tokens for safety](../../scripts/measure-usage-allowance.py). Sampled ML replay allows only three extra input tokens ([`TokenCountInflated`](../../common/validation/validation.go)) and has no exception for MiniMax.
+
+See [Token-count verification](inference-lifecycle.md#token-count-verification) for what the gateway and verifiers can check without a model allowance.
 
 ## What versiond manages
 

@@ -98,9 +98,9 @@ func (p *clockedPoster) ScheduleVote(step TimeoutStep, escrowMissing bool, tried
 		return false
 	}
 	refusal := kind == ScheduleRefusal
-	reason := types.TimeoutReason_TIMEOUT_REASON_EXECUTION
+	reason := timeouts.Execution
 	if refusal {
-		reason = types.TimeoutReason_TIMEOUT_REASON_REFUSED
+		reason = timeouts.Refused
 	}
 	return p.schedule.Register(timeouts.Action{
 		EscrowID:    step.Event.EscrowID,

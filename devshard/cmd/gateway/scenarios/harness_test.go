@@ -71,6 +71,7 @@ type testSpec struct {
 	slotOwners     []int
 	violationSink  *string
 	armedFloor     bool
+	usageChallenge *usageScenario
 
 	firstLongPromptContext uint64
 }
@@ -352,6 +353,7 @@ func newGatewayHarness(t *testing.T, spec testSpec, creator *signing.Secp256k1Si
 	})
 	fleet := newHostFleet(t, blockchain, creator, participants, spec.validationRate)
 	fleet.armedFloor = spec.armedFloor
+	fleet.usageChallenge = spec.usageChallenge
 	fleet.firstLongPromptContext = spec.firstLongPromptContext
 	for index, behaviour := range spec.behaviours {
 		fleet.changeBehaviour([]int{index}, func(current *participantBehaviour) { *current = behaviour })

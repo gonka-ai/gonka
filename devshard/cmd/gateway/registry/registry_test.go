@@ -187,6 +187,8 @@ func (f *fakeSession) Close() error {
 
 func (f *fakeSession) UserSession() *user.Session { return nil }
 
+func (f *fakeSession) UsageAllowance() types.UsageAllowance { return types.UsageAllowance{} }
+
 func (f *fakeSession) HostDials() []HostDial { return f.dials }
 
 func (f *fakeSession) ChatBudgets() map[string]ChatBudget { return f.budgets }

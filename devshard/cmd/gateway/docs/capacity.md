@@ -132,7 +132,7 @@ What each answer blames, and what it does to the cut-off (`limits/congestion.go`
 | an empty answer that left its nonce open | severe | severe | counts |
 | a missed receipt deadline | severe | severe | untouched |
 | a missed first-token deadline | severe | cross | untouched |
-| a stream that went silent between chunks | cross | severe | untouched |
+| a stream whose content-token minute sat under the floor | cross | severe | untouched |
 | a transport fault — a dial failure, a `403`, a clock drift | untouched | untouched | counts |
 | a model outcome — a burn-empty inside the refusal timeout, an error stream, a capability refusal | untouched | untouched | untouched |
 
@@ -218,7 +218,7 @@ That one label covers three very different hosts, so the finished-attempt line c
 
 `stream_chunks` counts every write, not the content-bearing ones, which is what separates the first row from the second. On an empty-answer route (a profile with `empty_answer_counts_tokens`) the third row is classified as `burn_empty` instead, because there the host's own token count is the one signal that separates a model producing nothing from a host carrying nothing.
 
-The distinction matters for what it costs. A host that answers empty after a receipt cannot have its nonce closed early: the timeout vote is only accepted once the chain's execution deadline has passed, around thirty minutes from the receipt, and the escrow's in-flight count carries it the whole time.
+The distinction matters for what it costs. Even after an empty answer, a signed Finish can cancel the execution timeout and may itself be disputed. Without a Finish, the execution vote must wait for the deadline.
 
 ## What in-flight actually counts
 

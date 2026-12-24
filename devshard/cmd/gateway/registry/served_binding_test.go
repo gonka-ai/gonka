@@ -35,7 +35,8 @@ func TestTheRegistryHandsAServedStreamVerdictToItsObserver(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, escrow.session.ProcessResponse(prepared.HostIdx(), reply, prepared.Nonce()))
 
-	escrow.session.BindReceivedStream(prepared.Nonce(), [][32]byte{sha256.Sum256([]byte("tampered"))})
+	escrow.session.BindServedStream(prepared.Nonce(),
+		user.ServedStreamFacts{Hashes: [][32]byte{sha256.Sum256([]byte("tampered"))}}, user.UsageChallengeEligible)
 	require.NoError(t, escrow.session.SendPendingDiff(context.Background()))
 
 	require.Equal(t, []servedVerdict{{escrowID: longResponseEscrowID, model: "llama", nonce: prepared.Nonce(), verdict: user.ServedBindingMismatch}}, heard,

@@ -48,11 +48,13 @@ Everything a client sends is normalised here before it reaches a host, and every
 
 Step 8 has to sit where it does: `StagePostLimits` caps `top_logprobs`, so after it the document says the width that goes on the wire, not the one the client asked for.
 
+The stop-token vocabulary check runs between steps 4 and 5. The [collection rules](#parameter-rules) describe when the gateway drops or rejects token controls.
+
 ### Registration order is semantics
 
 Rules run in `parameterTable` order, so where a row sits is behaviour rather than style:
 
-- `logit_bias`'s key check runs before its value and size rules.
+- `logit_bias` runs its collection rules in `StagePostLimits`. `bad_words` runs its collection rules in `StagePreValidation`.
 - `min_tokens` runs before `tools`, so a malformed value is rejected before `validTools` drops it for a `"required"` choice.
 - `tools` runs before `tool_choice`, because `validTools` coerces a `"required"` choice and can delete both fields outright.
 - `parallel_tool_calls` runs after `tools`, because its own rule drops the field whenever `tools` did not survive that row — a plain `Has("tools")` check on whatever `validTools` left behind.
@@ -78,7 +80,7 @@ Four bounds run before anything is decoded: `MaxBodyBytes` (10 MiB) on the raw b
 
 The same pass is where the request record's `nodes` and `max_members` come from (`docs/observability.md`, "The request record"): `nodes` is the count `MaxStructuralNodes` bounds, and `max_members` is the member count of the fullest container, so an empty container has none and a bracket-less stray outside any container is not counted. `messages` and `tools` are the lengths of those two arrays as the client sent them, read after `extra_body` is unwrapped and before any message is normalised or any tool validated, so a request a later rule rejects still reports them. `NormalizeRequest` returns the four as `Result.Shape` when it rejects too: a structural bound reports the counts at the moment it fired, and a count not reached is zero.
 
-`MaxContainerMembers` is twice the 32,768-message limit and 64 times the `logit_bias` limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
+`MaxContainerMembers` is twice the 32,768-message limit, so no container a rule bounds comes near it. It also caps the arrays no other rule counts: `stop_token_ids`, a message's content parts and its `tool_calls` carry at most 65,536 entries each. A body past it is refused with a 400 before the decode, which would otherwise build and sort one map of that size; it does not bound the total, which `MaxStructuralNodes` still does.
 
 ## Which JSON decoder, and why
 
@@ -110,8 +112,8 @@ Collection rules:
 
 - `validListLength` bounds an array's length and, optionally, the length of its string elements. `messages` is capped at 32768 entries, `stop` at 16 entries of 256 bytes, `bad_words` at 64 entries of 128 bytes.
 - `requireStringElements` rejects the first non-string element, reported as `<param>[<index>]`.
-- `dropBlankStringListElements` removes whitespace-only strings from `bad_words` and drops the field when nothing survives.
-- `validFloatMap` rejects `logit_bias` outright past 1024 raw entries, then drops individual entries outside `[-100, 100]` or non-finite, and drops the field once none survive.
+- For `bad_words`, the gateway checks element types, runs `dropBlankStringListElements`, checks the remaining length bounds, then calls `rejectTokenBan`. The drop rule removes whitespace-only strings and drops the field if none remain. The rejection rule returns HTTP 400 for a remaining non-null value and links to [token bans](../../../../docs/chat-api/troubleshooting.md#reject-token-bans).
+- For `logit_bias`, the gateway calls `requireTokenIDKeys` first. Then `rejectNonEmptyLogitBias` drops an empty object or returns HTTP 400 for any other non-null value. The policy refusal links to [token bias](../../../../docs/chat-api/troubleshooting.md#reject-logit-bias).
 - `requireTokenIDKeys` rejects a `logit_bias` key that is not a non-negative 32-bit integer. The lexicographically first offender is reported, so the message is stable across map iteration order.
 - `validMetadata` enforces the OpenAI-compatible contract: an object, at most 16 keys, keys up to 64 bytes, string values up to 512 bytes.
 - `validStreamOptions` strips the field entirely unless `stream` is exactly `true`, then keeps only `include_usage` and drops the field when nothing survives.
@@ -333,7 +335,7 @@ A host reports how much of the prompt its prefix cache served in `usage.prompt_t
 
 A backend writes `NaN`, `Infinity` and `-Infinity` as barewords for a probability of zero or an overflow. None is valid JSON, so a body carrying one parses nowhere: the buffered path would forward it with every internal field intact, and the streaming path would drop the event and the client's answer with it.
 
-`ReplaceNonFiniteNumbers` rewrites them to `null` outside string literals. It returns `ok = false` when the body carries none, so the ordinary path allocates nothing, and it matches the longest literal first so `-Infinity` is not read as a minus sign followed by `Infinity`.
+[`sseclass.ReplaceNonFiniteNumbers`](../../../internal/sseclass) rewrites them to `null` outside string literals. It returns `ok = false` when nothing outside a string was rewritten, so the ordinary path allocates nothing, and it matches the longest literal first so `-Infinity` is not read as a minus sign followed by `Infinity`.
 
 When that rescue fires, the caller must receive the re-encoded bytes even if no field was deleted. Handed the original, everything downstream meets the barewords again: the completion-to-chunks conversion fails on them and forwards a response a streaming client renders nothing from, while the attempt is crowned on its content and the nonce is paid for.
 
@@ -361,7 +363,7 @@ The polarity is a blacklist: an error naming nothing recognisable is stored. Ref
 
 The engine reads these rules through `IsCacheableUpstreamError` to stop escalating on a trusted host's 400, so changing what they accept, their polarity included, moves the race's escalation with the cache (see [`docs/race.md`](../docs/race.md), "Escalation").
 
-`UpstreamFailure` reads the error from plain JSON or from inside an SSE data event, and `DecodeUpstreamError` accepts both the nested `{"error":{...}}` shape and the flat `{"object":"error",...}` one vLLM still emits. The scan visits every event rather than stopping at the first decodable one: an empty `{"error":{}}` decodes while carrying nothing, so stopping there would leave a real error in a later event unseen — and a choice's terminal reason usually arrives after the events that carried its content. The first failure found is the one kept. A null `code` renders as absent rather than the literal text `<nil>`.
+`UpstreamFailure` reads the error from plain JSON or from inside an SSE data event, and `DecodeUpstreamError` accepts both the nested `{"error":{...}}` shape and the flat `{"object":"error",...}` one vLLM still emits. A payload `sseclass` counts as an error is an error here too, even when its type and message cannot be read. The scan visits every event rather than stopping at the first decodable one: an empty `{"error":{}}` decodes while carrying nothing, so stopping there would leave a real error in a later event unseen — and a choice's terminal reason usually arrives after the events that carried its content. The first failure found is the one kept. A null `code` renders as absent rather than the literal text `<nil>`. An event or a body nobody can read says nothing about what the reply carried, so nothing replays it.
 
 ### Finishing an answer
 
@@ -396,15 +398,15 @@ A lower bound is enough for the race: it only asks whether the request could fit
 
 ## SSE framing
 
-### Two `data:` prefixes that must not be unified
+### `data:` prefix
 
-`sseDataPrefix` (`"data: "`, with the space) is what the gateway *emits*. `sseDataParsePrefix` (`"data:"`, without) is what it *parses*, because a host may send either. They look like a duplicate and are not.
+Parse uses `sseclass.CutDataPayload`: a line that starts with `data:`, with one optional space after the colon stripped. The cut and the SSE field names live in `common/ssedata`; `sseclass` and `completionapi` wrap them. Emit still writes `sseclass.DataPrefix` (`"data: "`). Live `handleSSELine` uses `completionapi.CutDataPayload`, the same rule.
 
 ### Reading events
 
 `indexEventEnd` returns the offset just past the first `\n\n` or `\r\n\r\n` terminator. It walks line by line rather than searching for both separators: searching for a CRLF terminator that an LF-framed stream never carries would scan to the end of the buffer for every event.
 
-`eventPayload` joins an event's `data:` lines with a newline, the way a client does per the SSE spec, and reports where those lines were. One object split across two data lines reaches the client as one object, so it must reach the strip as one too.
+`eventPayload` joins an event's `data:` lines with a newline, the way a client does per the SSE spec, and reports where those lines were. The cut keeps every space after the one optional space. Fold, assemble, the cache scan and the error drop then trim JSON whitespace (`SP` / `HT` / `LF` / `CR`) with `sseclass.TrimJSONSpace` and skip an empty payload and an exact `[DONE]`. One object split across two data lines reaches the client as one object, so it must reach the strip as one too.
 
 `rebuildEvent` writes the rewritten payload back, keeping every non-data line where it was — a client reads `event`, `id` and `retry` from the lines around the data. The payload goes out as one `data:` line per segment, the inverse of the join: written after a single prefix, its embedded newlines would start lines carrying no `data:` prefix, and a client drops those and rejoins a truncated object.
 
@@ -434,7 +436,7 @@ The rewriter uses it for an event on one data line unless the event carries `usa
 
 `TestStrippingWithoutDecodingMatchesDecoding` and `FuzzStrippingWithoutDecodingMatchesDecoding` hold it, for every logprob intent, to decoding to exactly what decoding and `stripDecodedFields` produce and to reporting a change exactly when they change the value. `BenchmarkStreamRewriterStandStream` measures it on a stand-shaped stream for every intent: one decode and one encode per chunk become one validation and one copy.
 
-A payload that opens as an object and does not parse is dropped rather than forwarded — a host sending something no client can read would otherwise carry along whatever it hides. A payload that is not object-shaped passes through untouched.
+A payload that does not parse is dropped rather than forwarded, whether or not it opens with `{`. A host sending something no client can read would otherwise carry along whatever it hides. Exact `data:[DONE]` and `data: [DONE]` are kept. A payload that parses and is not an object — a JSON array, for example — is still rewritten. Top-level `NaN` / `Infinity` rewrite to null and are dropped: that null is not a chat event. The drop asks `sseclass.OpensAsJSONObject`, the same JSON-whitespace check `Classify` uses.
 
 When the client did not ask for usage, `dropUsage` removes it. An event left with nothing but housekeeping (`id`, `object`, `created`, `model`, `system_fingerprint`, `service_tier`, and an empty `choices`) is dropped entirely. The test is for housekeeping rather than for empty choices, because a host's error event carries no choices either and must survive.
 
@@ -444,7 +446,7 @@ Some hosts answer a forced stream with a whole `chat.completion`. That hands the
 
 Every host-controlled field is carried as a raw message. Decoding one into a typed field would let a host fail the conversion with a value of the wrong type — a numeric `id`, a `created` past the float range — and the client would be back to reading a message where it renders a delta. `rawOr` supplies a fallback for an absent field, since an empty raw message is not JSON and would fail the very encode this conversion exists to produce; the fallbacks are the zero values a typed field encodes, so an ordinary response converts byte for byte. `presentValue` counts JSON `null` as absent, so a field the host spelled out as null is not re-sent as one the client must interpret.
 
-`SSEDoneEvent` is the terminator an SSE client reads until; without it the client waits out its own timeout instead of finishing. `HasSSEDone` checks whether the stream already carries one, line-anchored so a `[DONE]` inside a content delta is not mistaken for the terminator.
+`SSEDoneEvent` is the terminator an SSE client reads until; without it the client waits out its own timeout instead of finishing. `HasSSEDone` walks the same data lines as `eachSSELine` and reports an exact `[DONE]` payload after `data:` and one optional space, line-anchored so a `[DONE]` inside a content delta is not mistaken for the terminator. `TrimSSEDone` drops only a terminator-only event, so content packed with `[DONE]` stays. Fold, assemble, and the cache scan join the event once, skip that same exact payload, trim JSON whitespace, and treat a padded marker as unreadable.
 
 ## Folding a stream into one body
 

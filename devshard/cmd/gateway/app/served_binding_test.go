@@ -44,7 +44,7 @@ func TestAMismatchedServedStreamStrikesItsHost(t *testing.T) {
 		t.Fatalf("RecordServedMismatch = %v, HostServedUnsigned = %v, want host-a/llama struck and nonce 8 narrated once", mismatches.struck, mismatches.narrated)
 	}
 	expected := `
-# HELP devshard_gateway_served_bindings_total Total served streams checked against the Finish their host signed, by verdict.
+# HELP devshard_gateway_served_bindings_total Served binding events by verdict or challenge trigger. Filter by bound and mismatch to count comparisons.
 # TYPE devshard_gateway_served_bindings_total counter
 devshard_gateway_served_bindings_total{model="llama",verdict="bound"} 1
 devshard_gateway_served_bindings_total{model="llama",verdict="mismatch"} 1
@@ -82,7 +82,7 @@ func TestAServedBindingBeforeTheEngineExistsOnlyCountsItsVerdict(t *testing.T) {
 	servedBindingStrikes(mismatches, mismatches, recorder, &finishNotice{})("escrow-1", "llama", "host-a", 8, user.ServedBindingBound)
 
 	expected := `
-# HELP devshard_gateway_served_bindings_total Total served streams checked against the Finish their host signed, by verdict.
+# HELP devshard_gateway_served_bindings_total Served binding events by verdict or challenge trigger. Filter by bound and mismatch to count comparisons.
 # TYPE devshard_gateway_served_bindings_total counter
 devshard_gateway_served_bindings_total{model="llama",verdict="bound"} 2
 `

@@ -21,11 +21,13 @@ const (
 )
 
 var (
-	diffContentDesc      protoreflect.MessageDescriptor
-	devshardTxDesc       protoreflect.MessageDescriptor
-	timeoutInferenceDesc protoreflect.MessageDescriptor
-	errorMissDesc        protoreflect.MessageDescriptor
-	heartbeatDesc        protoreflect.MessageDescriptor
+	diffContentDesc         protoreflect.MessageDescriptor
+	devshardTxDesc          protoreflect.MessageDescriptor
+	timeoutInferenceDesc    protoreflect.MessageDescriptor
+	errorMissDesc           protoreflect.MessageDescriptor
+	heartbeatDesc           protoreflect.MessageDescriptor
+	usageChallengeVoteDesc  protoreflect.MessageDescriptor
+	usageChallengeVotesDesc protoreflect.MessageDescriptor
 
 	errDiffContentUTF8  = errors.New("diff content string field")
 	errDiffContentDepth = errors.New("diff content nesting")
@@ -37,6 +39,8 @@ func init() {
 	timeoutInferenceDesc = new(MsgTimeoutInference).ProtoReflect().Descriptor()
 	errorMissDesc = new(MsgErrorMiss).ProtoReflect().Descriptor()
 	heartbeatDesc = new(MsgHeartbeat).ProtoReflect().Descriptor()
+	usageChallengeVoteDesc = new(MsgUsageChallengeVote).ProtoReflect().Descriptor()
+	usageChallengeVotesDesc = new(MsgUsageChallengeVotes).ProtoReflect().Descriptor()
 }
 
 // CheckDiffContentFraming reports whether b is a well-framed DiffContent.
@@ -100,6 +104,8 @@ func (b *DiffTxBudget) TryAdd(tx *DevshardTx) (bool, error) {
 type txDecodeBudget struct {
 	votes       int
 	syncEntries int
+	usageVotes  int
+	rpcFailures int
 }
 
 func (budget *diffDecodeBudget) walk(md protoreflect.MessageDescriptor, b []byte, depth int, tx *txDecodeBudget) error {
@@ -178,6 +184,16 @@ func (budget *diffDecodeBudget) countEntry(md protoreflect.MessageDescriptor, fd
 		tx.syncEntries++
 		if tx.syncEntries > MaxGroupSize {
 			return fmt.Errorf("%w: more than %d sync entries in a transaction", ErrDecodeLimit, MaxGroupSize)
+		}
+	case md == usageChallengeVotesDesc && fd.Name() == "votes":
+		tx.usageVotes++
+		if tx.usageVotes > MaxGroupSize {
+			return fmt.Errorf("%w: more than %d usage challenge votes in a transaction", ErrDecodeLimit, MaxGroupSize)
+		}
+	case (md == usageChallengeVoteDesc || md == usageChallengeVotesDesc) && fd.Name() == "rpc_failures":
+		tx.rpcFailures++
+		if tx.rpcFailures > MaxGroupSize {
+			return fmt.Errorf("%w: more than %d RPC failures in a transaction", ErrDecodeLimit, MaxGroupSize)
 		}
 	default:
 		return nil

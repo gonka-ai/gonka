@@ -133,6 +133,9 @@ func (r *invariantRun) settlePending(ctx context.Context) time.Time {
 // collectEndState runs after drain: it stops the pollers and reads what the invariants need once,
 // from the stack and from compose-pre-drain.log at logPath.
 func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []string, logPath string) invariantEndState {
+	if observesDisputeClosure(r.scenario) {
+		r.observeDisputeDrain(ctx)
+	}
 	settleFrom := r.settlePending(ctx)
 	r.stop(ctx)
 	end := invariantEndState{PendingSettleFrom: settleFrom, SettlementDisabled: settlementDisabledModels(r.scenario, rotationModels), DidNotCompress: -1}
@@ -147,6 +150,7 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 	}
 	if devshards, err := fetchGatewayDevshards(ctx, r.gatewayURL, r.apiKey); err != nil {
 		log.Printf("loadtest: invariants gateway devshards: %v", err)
+		end.MoneyEnumerationError = err.Error()
 	} else {
 		end.Devshards = devshards
 		end.Inferences = map[string]map[string]DebugInference{}
@@ -187,6 +191,9 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 		}
 		dest := filepath.Join(r.opts.OutputDir, "payload-sample", host)
 		end.PayloadFiles[host] = samplePayloadFiles(ctx, r.opts.TestenvDir, r.project, r.compose, host, r.cfg.Versiond.VersionName, dest)
+	}
+	if usesMoneyChecks(r.scenario) {
+		end.Money = r.collectMoneyEnd(ctx, end)
 	}
 	return end
 }

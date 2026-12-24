@@ -282,6 +282,12 @@ type InferenceParams struct {
 	Stream                       bool
 	ForceHeightSyncAnchor        bool
 	LogprobsOptimizationOverride *bool
+	// ChatFramesEnabled is the process default after the request header.
+	// Advance turns it into ChatFrames once the escrow's session is known.
+	ChatFramesEnabled bool
+	// ChatFrames is the frame schedule the executor is asked for. Nil
+	// disables join/sign for this request. The API leaves it nil; Advance fills it.
+	ChatFrames *host.ChatFrameSchedule
 }
 
 type warmCheckKey struct {
@@ -305,12 +311,16 @@ type Session struct {
 	mu          sync.Mutex
 	warmCheckMu sync.Mutex
 	warmChecks  map[warmCheckKey]*warmCheckResult
-	sm          *state.StateMachine
-	signer      signing.Signer
-	verifier    signing.Verifier
-	escrowID    string
-	group       []types.SlotAssignment
-	addrToSlots map[string][]uint32 // validator address -> slot IDs
+	// onWarmCheckWait, when set, runs after this caller has committed to
+	// waiting on an in-flight warm-key check and before that wait. Tests
+	// cancel from it so the cancel cannot win the race ahead of the wait.
+	onWarmCheckWait func()
+	sm              *state.StateMachine
+	signer          signing.Signer
+	verifier        signing.Verifier
+	escrowID        string
+	group           []types.SlotAssignment
+	addrToSlots     map[string][]uint32 // validator address -> slot IDs
 	// participantKeys[i] is the canonical participant identifier for
 	// slot i: always the slot's gonka validator address (bech32). This
 	// matches the keying used by chain-side state and by the transport
@@ -341,6 +351,7 @@ type Session struct {
 	appliedFinishHashes    map[uint64]waitingAppliedFinish
 	servedBindingsPrunedAt time.Time
 	servedBindingHandler   ServedBindingHandler
+	usageChallengeSession
 
 	// pinnedFinishIDs holds inference IDs whose pending Finish and ErrorMiss
 	// must not be drained by a concurrent composeDiffLocked (heartbeat,
@@ -750,20 +761,35 @@ func WithTimeoutSink(sink TimeoutSink) SessionOption {
 	return func(s *Session) { s.timeoutSink = sink }
 }
 
+const (
+	historyPriority = iota - 1
+	confirmationPriority
+	finishPriority
+	challengePriority
+	validationPriority
+	validationVotePriority
+	defaultPriority
+)
+
 // txPriority returns a sort key for pending tx ordering.
 // The state machine requires ConfirmStart before FinishInference before Validation.
 func txPriority(tx *types.DevshardTx) int {
+	if tx.GetUsageChallengeVotes().GetClosedByMl() {
+		return historyPriority
+	}
 	switch tx.GetTx().(type) {
 	case *types.DevshardTx_ConfirmStart:
-		return 0
+		return confirmationPriority
 	case *types.DevshardTx_FinishInference:
-		return 1
+		return finishPriority
+	case *types.DevshardTx_UsageChallenge:
+		return challengePriority
 	case *types.DevshardTx_Validation:
-		return 2
+		return validationPriority
 	case *types.DevshardTx_ValidationVote:
-		return 3
+		return validationVotePriority
 	default:
-		return 4
+		return defaultPriority
 	}
 }
 
@@ -1421,9 +1447,10 @@ func (s *Session) ProcessResponse(hostIdx int, resp *host.HostResponse, inferenc
 
 // PreparedInference holds the data prepared under lock for an inference send.
 type PreparedInference struct {
-	diff    types.Diff
-	hostIdx int
-	catchUp []types.Diff
+	diff       types.Diff
+	hostIdx    int
+	promptHash []byte
+	catchUp    []types.Diff
 	// farBehind marks a host more than one catch-up chunk behind. SendOnly
 	// builds its catch-up with catchUpForSend instead of using catchUp.
 	farBehind bool
@@ -1500,6 +1527,8 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	nonce := s.nonce + 1
 	hostIdx := int(nonce % uint64(len(s.group)))
 
+	s.pruneUsageChallengesLocked()
+	s.pruneUsageChallengePollsLocked()
 	pending, held := s.splitPendingForComposeLocked(includePinned)
 	if s.pastActiveCapLocked(nonce) {
 		if types.DiffHasActiveCompletionWork(types.Diff{Txs: extraTxs}) {
@@ -1512,7 +1541,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 		return types.Diff{}, 0, fmt.Errorf("escrow %s nonce %d: %w", s.escrowID, nonce, types.ErrNonceLimitExceeded)
 	}
 	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
+	pending, held = s.deferMLUntilFinishLocked(pending, held)
 	sort.SliceStable(pending, func(i, j int) bool {
+		if pending[i].GetUsageChallengeVotes().GetClosedByMl() && pending[j].GetUsageChallengeVotes().GetClosedByMl() {
+			return pending[i].GetUsageChallengeVotes().InferenceId < pending[j].GetUsageChallengeVotes().InferenceId
+		}
 		return txPriority(pending[i]) < txPriority(pending[j])
 	})
 
@@ -1570,6 +1603,7 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	if pendingOnly {
 		if len(vd.Applied) == 0 {
 			s.retainPendingLocked(append(held, vd.Deferred...), nil)
+			s.pruneUsageChallengePollsLocked()
 			return types.Diff{}, 0, nil
 		}
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
@@ -1602,6 +1636,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	}
 	s.diffs = append(s.diffs, diff)
 	s.setNonceLocked(nonce)
+	if report := s.usageChallengeInvalidated; report != nil {
+		for _, id := range vd.UsageChallengeInvalidations() {
+			report(s.escrowID, id)
+		}
+	}
 	s.dropDiffPrefixLocked()
 	s.retainPendingLocked(append(held, vd.Deferred...), vd.Applied)
 	s.maybeSaveSnapshotLocked()
@@ -1611,6 +1650,11 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	s.noteFirstInferenceLocked(diff.Txs)
 	s.publishFloorGateLocked()
 	s.noteTimeoutDiffLocked(vd.Applied)
+	s.noteUsageChallengeDiffLocked(diff, vd.UsageChallengeInvalidations())
+	s.pruneUsageChallengesLocked()
+	if len(s.usageChallengeOpenings) != 0 || s.usageChallengeHistoryPendingLocked() {
+		s.armQuietSettleLocked()
+	}
 	return diff, hostIdx, nil
 }
 
@@ -1788,7 +1832,21 @@ func (s *Session) splitPendingForComposeLocked(includePinned []uint64) (candidat
 	for _, id := range includePinned {
 		include[id] = struct{}{}
 	}
+	var floorChecked, floorKnown bool
 	for _, tx := range s.pendingTxs {
+		if challenge := tx.GetUsageChallenge(); challenge != nil && !s.usageChallengeOpeningPendingLocked(challenge.InferenceId, tx) {
+			continue
+		}
+		if tx.GetUsageChallenge() != nil || tx.GetUsageChallengeVotes().GetClosedByMl() {
+			if !floorChecked {
+				floorKnown = s.sm.UsageChallengeFloorKnown()
+				floorChecked = true
+			}
+			if !floorKnown {
+				held = append(held, tx)
+				continue
+			}
+		}
 		if id, ok := errorMissPendingID(tx); ok && s.pinnedFinishIDs[id] > 0 {
 			if _, ok := include[id]; !ok {
 				held = append(held, tx)
@@ -1820,7 +1878,6 @@ func (s *Session) retainPendingLocked(held, applied []*types.DevshardTx) {
 			s.appliedTxKeys[key] = struct{}{}
 		}
 		if finish := tx.GetFinishInference(); finish != nil {
-			s.bindAppliedFinishLocked(finish)
 			if s.sm != nil {
 				if rec, ok := s.sm.Inference(finish.InferenceId); ok && finishAppliedStatus(rec.Status) {
 					if outcome := s.nonceStates[finish.InferenceId]; outcome != nil {
@@ -1833,11 +1890,19 @@ func (s *Session) retainPendingLocked(held, applied []*types.DevshardTx) {
 	if len(s.appliedTxKeys) > maxAppliedTxKeys {
 		clear(s.appliedTxKeys)
 	}
+	s.dropUnretainedUsageChallengesLocked(s.pendingTxs, held, applied)
+	s.dropUnretainedUsageHistoriesLocked(s.pendingTxs, held, applied)
 	s.pendingTxs = held
 	clear(s.pendingTxKeys)
 	for _, tx := range held {
 		if key := devshardTxKey(tx); key != "" {
 			s.pendingTxKeys[key] = struct{}{}
+		}
+	}
+	// A matched Finish can enqueue work. The queue must already reflect this diff.
+	for _, tx := range applied {
+		if finish := tx.GetFinishInference(); finish != nil {
+			s.bindAppliedFinishLocked(finish)
 		}
 	}
 	if s.sm != nil {
@@ -2199,12 +2264,13 @@ func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference,
 		s.validateCatchUp(catchUp, nonce, hostIdx)
 	}
 	return &PreparedInference{
-		diff:      diff,
-		hostIdx:   hostIdx,
-		catchUp:   catchUp,
-		farBehind: !inline,
-		params:    params,
-		isProbe:   probe,
+		diff:       diff,
+		hostIdx:    hostIdx,
+		promptHash: prompt.Hash,
+		catchUp:    catchUp,
+		farBehind:  !inline,
+		params:     params,
+		isProbe:    probe,
 	}, nil
 }
 
@@ -2284,6 +2350,10 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 		HeightSyncEscrow:             s.heightSyncEscrowHints(),
 		Payload:                      p.Payload(),
 		LogprobsOptimizationOverride: p.params.LogprobsOptimizationOverride,
+		ChatFrames:                   p.params.ChatFrames,
+		PromptHash:                   p.promptHash,
+		FrameSignerAllowed:           s.frameSignerAllowed(p.hostIdx),
+		FrameSignerAllowedAny:        s.frameSignerAllowedAny(p.hostIdx),
 	}, stream, func(partial *host.HostResponse) {
 		s.advanceCursorOnReceipt(p.hostIdx, partial)
 		if s.confirmStartOnReceipt(p.diff.Nonce, partial) && receiptHandler != nil {
@@ -2369,7 +2439,7 @@ func (s *Session) acceptConfirmStartLocked(hostIdx int, resp *host.HostResponse,
 	if rec.Status != types.StatusPending {
 		logging.Debug("dropped confirm for an inference already started", "subsystem", "session",
 			"escrow", s.escrowID, "nonce", msg.InferenceId, "source", source, "status", rec.Status)
-		return rec.Status == types.StatusStarted && s.sm.VerifyExecutorReceipt(msg) == nil
+		return (rec.Status == types.StatusStarted || rec.Status == types.StatusFinished) && s.sm.VerifyExecutorReceipt(msg) == nil
 	}
 	// The receipt callback queues a confirm; the final response and the host's
 	// mempool carry the same one again. An identical copy is dropped by the
@@ -3005,6 +3075,16 @@ func devshardTxKey(tx *types.DevshardTx) string {
 			return ""
 		}
 		return fmt.Sprintf("finish:%d", inner.FinishInference.InferenceId)
+	case *types.DevshardTx_UsageChallenge:
+		if inner.UsageChallenge == nil {
+			return ""
+		}
+		return fmt.Sprintf("usage_challenge:%d", inner.UsageChallenge.InferenceId)
+	case *types.DevshardTx_UsageChallengeVotes:
+		if !inner.UsageChallengeVotes.GetClosedByMl() {
+			return ""
+		}
+		return fmt.Sprintf("usage_challenge_history:%d", inner.UsageChallengeVotes.InferenceId)
 	case *types.DevshardTx_ConfirmStart:
 		if inner.ConfirmStart == nil {
 			return ""
@@ -3689,42 +3769,223 @@ func (s *Session) verifiedStateSignatureAddress(nonce uint64, postRoot, signatur
 	return recovered, nil
 }
 
+const (
+	warmCheckNegativeTTL  = 30 * time.Second
+	maxWarmCheckNegatives = 256
+)
+
+// frameSignerAllowed reports whether an address may sign the Chat frames
+// that hostIdx sends: its cold key or a warm key bound to it, the same rule
+// the gateway applies to that host's state signatures.
+func (s *Session) frameSignerAllowed(hostIdx int) func(string) bool {
+	if hostIdx < 0 || hostIdx >= len(s.group) {
+		return nil
+	}
+	expected := s.group[hostIdx].ValidatorAddress
+	return func(recovered string) bool {
+		return recovered == expected || s.warmKeyAuthorized(recovered, expected)
+	}
+}
+
+// frameSignerAllowedAny reports whether any candidate address may sign the Chat
+// frames that hostIdx sends. Checking every candidate locally first avoids
+// spurious CheckWarmKey RPCs for the non-signing recovery-id candidate on
+// single-signature streams, and Pass 2 skips remote lookups on a cancelled ctx.
+func (s *Session) frameSignerAllowedAny(hostIdx int) func(context.Context, []string) bool {
+	if hostIdx < 0 || hostIdx >= len(s.group) {
+		return nil
+	}
+	expected := s.group[hostIdx].ValidatorAddress
+	return func(ctx context.Context, addrs []string) bool {
+		if len(addrs) == 0 {
+			return false
+		}
+		// Pass 1 (local-only, zero network/allocation): cold key, bound warm
+		// key in SM state, or an already-cached positive warmCheck.
+		for _, addr := range addrs {
+			if addr == expected || (s.sm != nil && s.sm.HostSignerBoundAddr(expected, addr)) {
+				return true
+			}
+		}
+		if s.warmCheckCachedValidAny(addrs, expected) {
+			return true
+		}
+		// Pass 2 (remote fallback): never start a blocking CheckWarmKey on an
+		// already-cancelled attempt; skip negatively cached candidates.
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		for _, addr := range addrs {
+			if ctx != nil && ctx.Err() != nil {
+				return false
+			}
+			if s.warmKeyAuthorizedContext(ctx, addr, expected) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (s *Session) warmCheckCachedValidAny(addrs []string, cold string) bool {
+	s.warmCheckMu.Lock()
+	defer s.warmCheckMu.Unlock()
+	if len(s.warmChecks) == 0 {
+		return false
+	}
+	for _, addr := range addrs {
+		if check := s.warmChecks[warmCheckKey{warm: addr, cold: cold}]; check != nil && check.done == nil && check.valid {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Session) warmKeyAuthorized(warm, cold string) bool {
+	return s.warmKeyAuthorizedContext(context.Background(), warm, cold)
+}
+
+func (s *Session) warmKeyAuthorizedContext(ctx context.Context, warm, cold string) bool {
+	if s.sm == nil {
+		return false
+	}
 	if s.sm.HostSignerBoundAddr(cold, warm) {
 		return true
 	}
 	key := warmCheckKey{warm: warm, cold: cold}
 	for {
+		now := time.Now()
 		s.warmCheckMu.Lock()
 		check := s.warmChecks[key]
 		if check != nil {
 			if check.done != nil {
 				done := check.done
 				s.warmCheckMu.Unlock()
-				<-done
+				if s.onWarmCheckWait != nil {
+					s.onWarmCheckWait()
+				}
+				if ctx != nil {
+					select {
+					case <-done:
+					case <-ctx.Done():
+						return false
+					}
+				} else {
+					<-done
+				}
 				continue
 			}
-			if check.valid || time.Now().Before(check.retryAt) {
+			if check.valid || now.Before(check.retryAt) {
 				valid := check.valid
 				s.warmCheckMu.Unlock()
 				return valid
 			}
 		}
+		if ctx != nil && ctx.Err() != nil {
+			s.warmCheckMu.Unlock()
+			return false
+		}
+		if s.warmChecks == nil {
+			s.warmChecks = make(map[warmCheckKey]*warmCheckResult)
+		}
 		check = &warmCheckResult{done: make(chan struct{})}
 		s.warmChecks[key] = check
+		done := check.done
 		s.warmCheckMu.Unlock()
 
-		valid := s.sm.CheckWarmKey(warm, cold)
-		s.warmCheckMu.Lock()
-		check.valid = valid
-		if !check.valid {
-			check.retryAt = time.Now().Add(30 * time.Second)
+		// A caller that cannot be cancelled runs the lookup itself; otherwise
+		// the lookup outlives the caller so its answer is still cached.
+		if ctx == nil || ctx.Done() == nil {
+			s.finishWarmCheck(key, check)
+		} else {
+			go s.finishWarmCheck(key, check)
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return false
+			}
 		}
-		close(check.done)
-		check.done = nil
+		s.warmCheckMu.Lock()
 		accepted := check.valid
 		s.warmCheckMu.Unlock()
 		return accepted
+	}
+}
+
+// finishWarmCheck runs the chain lookup for an in-flight warmCheck and
+// publishes its answer. A lookup error is not a denial, so it is not cached.
+func (s *Session) finishWarmCheck(key warmCheckKey, check *warmCheckResult) {
+	valid, err := s.sm.CheckWarmKeyResult(key.warm, key.cold)
+	doneAt := time.Now()
+	s.warmCheckMu.Lock()
+	defer s.warmCheckMu.Unlock()
+	close(check.done)
+	check.done = nil
+	if err != nil {
+		if s.warmChecks[key] == check {
+			delete(s.warmChecks, key)
+		}
+		return
+	}
+	check.valid = valid
+	if !check.valid {
+		check.retryAt = doneAt.Add(warmCheckNegativeTTL)
+		s.pruneWarmCheckNegativesLocked(doneAt, key)
+	}
+}
+
+// pruneWarmCheckNegativesLocked bounds completed negative entries in
+// s.warmChecks to maxWarmCheckNegatives. Expired entries are swept first; if
+// still over cap, the oldest negative entries (excluding keep) are evicted.
+// Positive (valid == true) and in-flight (done != nil) entries are never evicted.
+// Caller must hold s.warmCheckMu.
+func (s *Session) pruneWarmCheckNegativesLocked(now time.Time, keep warmCheckKey) {
+	if len(s.warmChecks) <= maxWarmCheckNegatives {
+		return
+	}
+	negCount := 0
+	var oldestKey warmCheckKey
+	var oldestAt time.Time
+	hasOldest := false
+	for k, c := range s.warmChecks {
+		if c == nil || c.done != nil || c.valid {
+			continue
+		}
+		if k != keep && !now.Before(c.retryAt) {
+			delete(s.warmChecks, k)
+			continue
+		}
+		negCount++
+		if k != keep && (!hasOldest || c.retryAt.Before(oldestAt)) {
+			oldestKey = k
+			oldestAt = c.retryAt
+			hasOldest = true
+		}
+	}
+	if negCount <= maxWarmCheckNegatives {
+		return
+	}
+	if negCount-maxWarmCheckNegatives == 1 && hasOldest {
+		delete(s.warmChecks, oldestKey)
+		return
+	}
+	type negEntry struct {
+		key     warmCheckKey
+		retryAt time.Time
+	}
+	negatives := make([]negEntry, 0, negCount)
+	for k, c := range s.warmChecks {
+		if c == nil || c.done != nil || c.valid || k == keep {
+			continue
+		}
+		negatives = append(negatives, negEntry{key: k, retryAt: c.retryAt})
+	}
+	slices.SortFunc(negatives, func(a, b negEntry) int {
+		return a.retryAt.Compare(b.retryAt)
+	})
+	excess := negCount - maxWarmCheckNegatives
+	for i := 0; i < excess && i < len(negatives); i++ {
+		delete(s.warmChecks, negatives[i].key)
 	}
 }
 
@@ -4128,7 +4389,10 @@ func (s *Session) sendPendingDiff(ctx context.Context, extraTxs []*types.Devshar
 	if err != nil || diff.Nonce == 0 {
 		return diff, err
 	}
+	return s.dispatchPendingDiff(ctx, diff, hostIdx)
+}
 
+func (s *Session) dispatchPendingDiff(ctx context.Context, diff types.Diff, hostIdx int) (types.Diff, error) {
 	finalizeClients, release := s.getFinalizeClients()
 	defer release()
 	var lastErr error
@@ -5641,6 +5905,10 @@ func shortAddress(addr string) string {
 // (PeerConn Attach/Watch), and closes the underlying storage, if any.
 // Safe to call multiple times.
 func (s *Session) Close() error {
+	s.mu.Lock()
+	s.closeTimeoutLaneLocked()
+	s.mu.Unlock()
+	s.usageChallengeRuns.Wait()
 	s.floorGateMu.Lock()
 	cancel := s.headerWatchCancel
 	s.headerWatchCancel = nil
@@ -5656,7 +5924,6 @@ func (s *Session) Close() error {
 	s.stopSendCatchUps()
 	closeHostClients(s.clients)
 	s.mu.Lock()
-	s.closeTimeoutLaneLocked()
 	writer := s.signatureWriter
 	s.mu.Unlock()
 	if writer != nil {

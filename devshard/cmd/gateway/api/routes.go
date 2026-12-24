@@ -19,7 +19,6 @@ import (
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/transport"
-	"devshard/user"
 )
 
 // otherRouteLabel is the single label every unmatched path folds into. See observability.md, "Cardinality rules".
@@ -424,8 +423,7 @@ func authorizeModel(configured *config.Config, model string, identity credential
 // race returns the outcome and the failure the reply's status could not carry. See README.md, "Streaming the reply".
 func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyID string, normalized filters.Result, normalizeTime time.Duration, prompt promptCount, outputTokens uint64, escrowPin string, logprobsOptimization *bool, slot *limiterSlot, log *streamLog) (outcome engine.RaceOutcome, hidden error) {
 	startedAt := s.now()
-	client := newClientStream(w, requestID, normalized.ClientStream, normalized.ClientUsage, normalized.Logprobs, prompt.tokens, s.buffers)
-	client.recordTo(log)
+	client := s.newRaceStream(w, requestID, normalized, prompt, log)
 	relay := s.newOutcomeRelay(r.Context(), client, log, requestID, normalized.Model)
 	handedOff := false
 	defer func() {
@@ -452,14 +450,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, requestID, apiKeyI
 		OnOutcome:               relay.report,
 		OnFinished:              slot.share(),
 
-		Params: user.InferenceParams{
-			Model:                        normalized.Model,
-			Prompt:                       normalized.Body,
-			InputLength:                  uint64(len(normalized.Body)),
-			MaxTokens:                    outputTokens,
-			StartedAt:                    s.now().Unix(),
-			LogprobsOptimizationOverride: logprobsOptimization,
-		},
+		Params: s.chatInferenceParams(r, normalized, prompt, outputTokens, logprobsOptimization),
 	}, client)
 	if err != nil {
 		s.capture.attemptsFailed(r, requestID, normalized, err)

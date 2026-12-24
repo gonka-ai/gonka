@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -66,6 +67,7 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 	scanner := bufio.NewScanner(completionapi.NewCappedResponseReader(resp.Body))
 	scanner.Buffer(make([]byte, 0, defaultScannerBufferSize), completionapi.MaxSSELineBytes)
 	clientGone := false
+	eventOpen := false
 	flusher, canFlush := w.(http.Flusher)
 	isDebugLogged := slog.Default().Enabled(context.Background(), slog.LevelDebug)
 	for scanner.Scan() {
@@ -83,7 +85,19 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 				logging.Error("Failed to process streamed response line", types.Inferences,
 					"inferenceId", inferenceId, "error", err, "line", line,
 				)
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				// Headers are already on the wire. A raw error string would land
+				// inside the signed SSE body; write one sanitized event instead.
+				// A non-blank line already written is still an open event, so
+				// close it before the error or the two lines become one event.
+				if !clientGone {
+					if eventOpen {
+						_, _ = io.WriteString(w, "\n")
+					}
+					_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"stream processing failed\"}}\n\n")
+					if canFlush {
+						flusher.Flush()
+					}
+				}
 				return err
 			}
 		}
@@ -102,6 +116,7 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 			clientGone = true
 			continue
 		}
+		eventOpen = lineToProxy != ""
 		// An event ends at its blank line, so flushing there sends it whole in one write.
 		if canFlush && line == "" {
 			flusher.Flush()

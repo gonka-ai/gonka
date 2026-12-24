@@ -21,6 +21,8 @@ var signedProtoFullNames = map[string]struct{}{
 	"devshard.v1.ExecutorReceiptContent":     {},
 	"devshard.v1.TimeoutVoteContent":         {},
 	"devshard.v1.ErrorMissVoteContent":       {},
+	"devshard.v1.ChatFrameSignatureContent":  {},
+	"devshard.v1.UsageChallengeVoteContent":  {},
 	"devshard.v1.StateSignatureContent":      {},
 	"devshard.v1.MsgFinishInference":         {},
 	"devshard.v1.MsgValidation":              {},
@@ -56,6 +58,13 @@ var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.StateSnapshotProto":        {},
 	"devshard.v1.InferenceRequestEnvelope":  {},
 	"devshard.v1.InferenceResponseEnvelope": {},
+
+	"devshard.v1.MsgUsageChallenge":        {},
+	"devshard.v1.MsgUsageChallengeVote":    {},
+	"devshard.v1.MsgUsageChallengeVotes":   {},
+	"devshard.v1.UsageChallengeVote":       {},
+	"devshard.v1.UsageChallengeRPCFailure": {},
+	"devshard.v1.UsageChallengeYieldProto": {},
 }
 
 // protoSigFields are zeroed before signing and are not part of the preimage.

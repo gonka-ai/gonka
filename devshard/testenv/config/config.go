@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 
+	"devshard/types"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,6 +63,8 @@ type Params struct {
 	ExecutionTimeout        int64  `yaml:"execution_timeout"`
 	ValidationRate          uint32 `yaml:"validation_rate"`
 	VoteThresholdFactor     uint32 `yaml:"vote_threshold_factor"`
+	ChatFrameJoin           uint32 `yaml:"chat_frame_join"`
+	ChatFrameSignEvery      uint32 `yaml:"chat_frame_sign_every"`
 	// HeightsyncTimeoutClock nil means false (legacy wall). A set value is
 	// frozen onto escrows created from these params.
 	HeightsyncTimeoutClock *bool `yaml:"heightsync_timeout_clock,omitempty"`
@@ -87,6 +91,8 @@ type Escrow struct {
 	AutoSealEveryNNonces      uint32   `yaml:"auto_seal_every_n_nonces"`
 	ValidationRate            uint32   `yaml:"validation_rate"`
 	VoteThresholdFactor       uint32   `yaml:"vote_threshold_factor"`
+	ChatFrameJoin             uint32   `yaml:"chat_frame_join"`
+	ChatFrameSignEvery        uint32   `yaml:"chat_frame_sign_every"`
 	// Optional. Omitted values inherit the mock-chain params timeout values.
 	RefusalTimeout   int64 `yaml:"refusal_timeout"`
 	ExecutionTimeout int64 `yaml:"execution_timeout"`
@@ -107,6 +113,18 @@ type EpochGroupBinding struct {
 	ValidationExponent  int32  `yaml:"validation_threshold_exponent"`
 	HfRepo              string `yaml:"hf_repo"`
 	HfCommit            string `yaml:"hf_commit"`
+
+	UsageAllowance *UsageAllowance `yaml:"usage_allowance,omitempty"`
+}
+
+// UsageAllowance maps the epoch model's token allowances to their YAML names.
+type UsageAllowance struct {
+	ServiceTokens  uint32 `yaml:"service_tokens"`
+	ToolCallHeader uint32 `yaml:"tool_call_header"`
+	ArgumentHeader uint32 `yaml:"argument_header"`
+	PromptTemplate uint32 `yaml:"prompt_template"`
+	InputSpread    uint32 `yaml:"input_spread"`
+	ThinkingKwarg  string `yaml:"thinking_kwarg"`
 }
 
 // MockChainCfg is the listen addresses of cmd/mockchain.
@@ -350,6 +368,12 @@ func (c *File) ApplyDefaults() {
 	}
 	if c.Params.VoteThresholdFactor == 0 {
 		c.Params.VoteThresholdFactor = 50
+	}
+	if c.Params.ChatFrameJoin == types.ChatFrameUnset {
+		c.Params.ChatFrameJoin = types.DefaultChatFrameJoin
+	}
+	if c.Params.ChatFrameSignEvery == types.ChatFrameUnset {
+		c.Params.ChatFrameSignEvery = types.DefaultChatFrameSignEvery
 	}
 	if !c.Params.DevshardRequestsEnabled {
 		c.Params.DevshardRequestsEnabled = true

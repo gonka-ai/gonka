@@ -10,6 +10,7 @@ import (
 	devshardpkg "devshard"
 	"devshard/bridge"
 	"devshard/cmd/devshardd/events"
+	"devshard/types"
 
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
@@ -157,6 +158,16 @@ func (b *ChainBridge) GetHostInfo(address string) (*bridge.HostInfo, error) {
 	}, nil
 }
 
+// GetUsageAllowance reads the allowance pinned to the escrow's epoch and model.
+func (b *ChainBridge) GetUsageAllowance(ctx context.Context, epochID uint64, modelID string) (types.UsageAllowance, error) {
+	if b == nil || b.client == nil {
+		return types.UsageAllowance{}, fmt.Errorf("chain bridge: chain client is nil")
+	}
+	ctx, cancel := context.WithTimeout(ctx, hostInfoQueryTimeout)
+	defer cancel()
+	return bridge.QueryUsageAllowance(ctx, b.client.InferenceQueryClient(), epochID, modelID)
+}
+
 func (b *ChainBridge) GetValidationThreshold(epochID uint64, modelID string) (*bridge.Decimal, error) {
 	snapshot, err := b.modelSnapshot(context.Background(), epochID, modelID)
 	if err != nil {
@@ -181,18 +192,7 @@ func (b *ChainBridge) GetModelSource(ctx context.Context, epochID uint64, modelI
 }
 
 func (b *ChainBridge) modelSnapshot(ctx context.Context, epochID uint64, modelID string) (*inferencetypes.Model, error) {
-	resp, err := b.client.InferenceQueryClient().EpochGroupData(ctx,
-		&inferencetypes.QueryGetEpochGroupDataRequest{
-			EpochIndex: epochID,
-			ModelId:    modelID,
-		})
-	if err != nil {
-		return nil, fmt.Errorf("EpochGroupData epoch=%d model=%s: %w", epochID, modelID, err)
-	}
-	if resp == nil || resp.EpochGroupData.ModelSnapshot == nil {
-		return nil, fmt.Errorf("model snapshot not found for epoch %d model %s", epochID, modelID)
-	}
-	return resp.EpochGroupData.ModelSnapshot, nil
+	return bridge.QueryModelSnapshot(ctx, b.client.InferenceQueryClient(), epochID, modelID)
 }
 
 // VerifyWarmKey reports whether warmAddress holds a live warm-key grant from

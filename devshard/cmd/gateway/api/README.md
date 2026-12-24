@@ -21,6 +21,7 @@ The only package that speaks HTTP to a client, and the one that decides what a f
 | `admin*.go` | the operator surface: escrows, overrides, quarantine, accounting resets |
 | `capture.go`, `inspect.go` | sampled request capture for diagnosis |
 | `dispatch.go`, `timeouts.go` | the adapters that join a registry session to the race and to the vote path |
+| `usage_bounds.go` | the upstream request terms and the comparison of signed Finish counts with the measured reply and request |
 
 ## Boundaries
 
@@ -81,10 +82,15 @@ Each `route` is one registered pattern. An empty label means the route is not in
 `Sessions` adapts the live escrows to the engine's two outbound boundaries: the target a race dispatches through, and the poster that settles the nonces the race left unfinished. The `escrows` interface it reads has two lookups that differ on a retired escrow — see `rules.md`, "4. Routing and settlement read the escrow set asymmetrically".
 
 - `Target` resolves one escrow per race, because an escrow can rotate out between the pick and the send. Its release keeps the escrow draining rather than closed until the race's vote is posted.
+- The target carries the session's allowance into served-stream binding. The adapter captures `engine.ServedText` in `JudgeUsage` so the session can compare the signed counts with the [byte bounds](../../../docs/inference-lifecycle.md#gateway-byte-bounds) without a chain lookup. The comparison uses the signed input count even when the Finish is already in the session record.
 - `Send` hands the stream on unwrapped: the transport flushes each SSE line through an `http.Flusher` assertion on it, and a wrapper would leave a crowned winner's bytes in the server's buffer. `ProcessResponse` is applied for a reply that arrived beside an error too.
 - `divergedState` reads a post state root the escrow cannot accept from either side of the wire: the host reports it as a diff it could not apply, the session as a hash that differs from the local root.
 - `Poster` resolves the vote poster for one escrow and the params its race committed. A retired escrow still resolves: its committed nonces have no other settlement path.
 - `escrowVotes.payload` rebuilds what the host was asked for with `Payload` in [`devshard/gatewayprotocol/timeoutclaim`](../../../gatewayprotocol/timeoutclaim/README.md). The record is read on its own with `Inference`, never through `SnapshotState`: a vote comes when an escrow is already struggling, and a full state copy per vote is what it can least afford. The status views read the balance and the version the same way.
+
+The gateway can [tokenize the prompt](#the-request-row-carries-two-kinds-of-token-count) but lacks the executor's authoritative token sequence. A completed text character costs at most one token per byte even when the sampler spells it byte by byte. The bounds double the byte counts and allowances to leave room for different token splits. Output includes tokens the client never sees, such as a generated stop string, so the comparison uses the longest stop string in the upstream request. A positive `MaxTokens` caps the result and stands alone when the model has no allowance.
+
+The output comparison requires upstream streaming regardless of the client's mode. The input comparison allows for the chat template and applies only to text because an image can cost more tokens than its request bytes. A request body that fails to parse qualifies for neither comparison.
 
 ## Streaming the reply
 
@@ -132,6 +138,7 @@ Both halves of `usage` latch together over an attempt, so a row can never pair o
 
 - **A snapshot too old to trust is its own refusal class.** `ChainStaleError` answers 503 with `Retry-After` of one poll interval, not the one-second default: the chain has by then been unreadable for at least `chain_snapshot_max_age_seconds`. `/v1/status` reports it as `chain_snapshot_stale`, so blocked is never returned without a reason. An unset timestamp is stale — the listener opens after the observer starts, so there is no phase to serve under before the first poll lands.
 - **A finalize waiting on the completion journal is not a server error.** The admin finalize route answers a `user.ErrInferenceCompletionPending` with 503 and `Retry-After` of `escrow.TickInterval`, one escrow tick, the cadence at which the execution timeout that resolves the nonce is swept; every other finalize failure stays 500 through `writeControlFailure`. The admin settle route answers the same 503, because its error carries `user.ErrInferenceCompletionPending` beside `ErrDevshardBusy` and `statusForError` checks the pending refusal first; a forced admin settle finalizes past the journal and never answers it.
+- **An admin busy refusal is 409.** See the [runbook](../docs/runbook.md#settling-an-escrow-that-is-still-busy) for settlement and the effect of vote holds.
 - **A fleet with no balance left retries on the escrow tick, not in a second.** A refusal carrying `types.ErrInsufficientBalance` answers 503 with `Retry-After` of `escrow.TickInterval`, the same cadence `ModelUnavailableError` takes: only a replacement escrow or a settling inference restores a balance, so the one-second default every other full shard takes would be a retry that cannot succeed. A shard that is merely busy keeps the short retry, because it passes on its own.
 - **A model the operator offers with nothing routable is the gateway not being ready, not a bad request.** `ModelUnavailableError` answers 503 with `Retry-After` of `escrow.TickInterval`, the cadence at which a drained model is parked, replaced and republished — the same precedent as `ChainStaleError` taking the chain observer's poll interval. A model nobody offers answers 400 with `UnsupportedModelError` instead, listing the supported models, and carries no `Retry-After`.
 - **A prompt past its model's context is the client's to shorten.** `ContextLengthError` answers 400 with OpenAI's `type: invalid_request_error` and `code: context_length_exceeded` (`detailForError`), the shape OpenAI-compatible clients branch on to trim a conversation; the message names the context length, `max_tokens`, the prompt's tokens and their total, and how much to cut from the messages or `max_tokens`. See [`docs/request.md`](../docs/request.md), "Step 6 in detail: the context check".
@@ -236,7 +243,7 @@ Every reply offered to the cache is counted in `devshard_gateway_cache_results_t
 
 An entry records the nonce that won its race, the escrow that nonce belongs to and the participant that served it. `byNonce` indexes entries by (escrow, nonce); `put` and `dropLocked` are the only code that writes or deletes it, so expiry, eviction and replacement keep it exact. A reply with no winning nonce is stored and cannot be removed by nonce.
 
-The first negative validation vote seen in a composed diff removes the entry by (escrow, nonce), through `Server.InvalidateCachedReply`. The cache takes only its own lock in that call, because the diff observer runs under the session's lock. The signal comes through the nonce ledger's diff observer, so it exists only while `nonce_accounting` is enabled.
+The first negative validation vote seen in a composed diff removes the entry by (escrow, nonce), through `Server.InvalidateCachedReply`. The cache takes only its own lock in that call, because the diff observer runs under the session's lock. The signal comes through the nonce ledger's diff observer, so it exists only while `nonce_accounting` is enabled. A serving-session callback also removes the entry on committed CPU invalidation, including during settlement of a rehydrated escrow, with or without `nonce_accounting`.
 
 A verdict can arrive before the reply reaches `put`. A verdict that finds no entry therefore records its (escrow, nonce) in `revoked`, and `put` refuses a reply whose nonce is there as `invalidated`. `revoked` holds at most `revokedLimit` rows and forgets the oldest when full; a reply that finishes after its verdict was forgotten is stored. A row has no expiry of its own: a nonce is never reused within an escrow.
 

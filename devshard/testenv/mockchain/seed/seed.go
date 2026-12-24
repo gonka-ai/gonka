@@ -252,6 +252,7 @@ func FromFile(f *config.File) (*store.Store, error) {
 					Value:    val,
 					Exponent: exponent,
 				},
+				UsageAllowance: (*inferencetypes.UsageAllowance)(eg.UsageAllowance),
 			},
 		}
 	}

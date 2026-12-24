@@ -41,7 +41,6 @@ import (
 	"devshard/cmd/gateway/warmup"
 	"devshard/heightsync"
 	"devshard/logging"
-	"devshard/signing"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -254,14 +253,17 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	devshardWork := make(chan struct{}, 1)
 	depletion := &depletionNotice{}
 	finishes := &finishNotice{}
+	replyInvalidations := &replyInvalidationNotice{}
 	shadowProbes := shadow.New(clock, probeBounds{configuration: configHolder, snapshots: observer})
 	voteSchedule := timeouts.New(timeouts.Config{
 		Limit:      func() int { return int(configHolder.Load().Engine.MaxConcurrentTimeoutVotes) },
 		DriveEvery: heightsync.DefaultBlockTime,
 		DriveSlack: user.TimeoutBuffer,
 	})
+	servedBindings := metrics.NewServedBindingRecorder(telemetry)
+	challengeObserver := usageChallengeObservations{recorder: metrics.NewUsageChallengeRecorder(telemetry), bindings: servedBindings, events: events}
 	escrows, router, prober, err := newRouting(routingDeps{
-		Sessions:     journaledSessions(sources.Serving, gatewayStore),
+		Sessions:     watchUsageChallengeReplies(journaledSessions(sources.Serving, gatewayStore), replyInvalidations),
 		Completions:  gatewayStore,
 		ReadOnly:     sources.ReadOnly,
 		Capacity:     capacity,
@@ -272,7 +274,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Depletion:    depletion,
 		Dispatches:   metrics.NewDispatchRecorder(telemetry),
 		Steps:        steps,
-		Served:       metrics.NewServedBindingRecorder(telemetry),
+		Served:       servedBindings,
 		Finishes:     finishes,
 		PeerRPC:      adoption,
 		Ledger:       recorder,
@@ -281,6 +283,9 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		Schedule:     voteSchedule,
 		DriveEvery:   heightsync.DefaultBlockTime,
 		Now:          clock,
+
+		UsageChallengePoC: registry.NewEmptyStreamPoC(observer),
+		UsageChallenges:   challengeObserver.report,
 	})
 	if err != nil {
 		return nil, err
@@ -445,6 +450,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 	if err != nil {
 		return nil, err
 	}
+	replyInvalidations.server.Store(server)
 	// Registered after the server, which owns both sinks. See README.md, "Wiring order, and the knots in it".
 	telemetry.Register(metrics.NewCaptureCollector(server))
 	telemetry.Register(metrics.NewCacheCollector(server))
@@ -485,14 +491,4 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 		devshardWork: devshardWork,
 		bootSteps:    (*gateway).bootOrder,
 	}, nil
-}
-
-type environmentSigner struct{}
-
-func (environmentSigner) SignerFor(privateKeyEnv string) (*signing.Secp256k1Signer, error) {
-	keyHex, err := env.PrivateKey(privateKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	return signing.SignerFromHex(keyHex)
 }

@@ -112,11 +112,24 @@ Good:
 
 Run: `make build-devshardd && go run ./cmd/loadtest -scenario loadtest/scenarios/epoch-change.yaml -output loadtest/results/epoch-change`
 
+## Usage dispute and honest control
+
+| Scenario | Duration | Workload |
+| --- | --- | --- |
+| [dispute-wave](dispute-wave.yaml) | 15m | One bound ML node selectively overclaims output, overclaims input or returns an empty stream. The second half uses short output overclaims. Other nodes remain honest. |
+| [dispute-honest](dispute-honest.yaml) | 15m | The same request load, with SSE grouping of up to 32 tokens from one node and 2% selected early client departures. |
+| [dispute-wave-smoke](dispute-wave-smoke.yaml) | 2m30s | The same fault mix at 8 requests per second. |
+| [dispute-honest-smoke](dispute-honest-smoke.yaml) | 2m30s | The honest control at 8 requests per second. |
+
+Use the [usage dispute build and check workflow](../README.md#usage-dispute-faults-and-checks) with a matching standalone v7 gateway and v7 host build. Run the two smoke scenarios first. The longer pair uses the staged 8–32 RPS profile. Both pairs check paid output, fault attribution, independent resident escrow accounting, host-served Finish coverage and returned ML leases. The wave additionally checks dispute closure, which needs applied dispute observations. Settlement-only comparisons are outside these non-rotating scenarios; state-root agreement, settlement count and maximum nonce still apply.
+
+The wave's first half exercises full 96-position output overclaims and its second half caps selected inflated outputs at four positions while keeping `max_tokens: 96`. The second half can expose a broken served-byte bound because the mock claims 80 output tokens for four ASCII bytes, below the configured maximum and above the model's measured-byte bound of 24. The honest control emits 96 positions with 24 claimed output tokens, three content events and an erroneous event-based bound of 22, exercising usage accounting independently of SSE grouping.
+
 ## vote-fanout
 
 Purpose: a heavy event, judged on its own; the gateway's machine-wide stall began right after it in an earlier prod-like-15m run. Peer RPC budget at 32 rps with a timeout-vote fan-out (`timeout-vote-fanout`). Traffic rises to 32 requests a second for 4m00s–8m00s. P3's ML node hangs from 4m30s to 6m15s, so its nonces time out and every host votes on them. A hung nonce times out 90–95 s after it starts (the 90 s execution timeout, plus up to the 5 s refusal timeout), so the first timeouts fire 10–15 s before the hang lifts, as the 30 s timeout's did inside the earlier 45 s hang, and the last fire by 7m50s, still inside the 32 rps stage.
 
-The hosts keep the real default peer budget: 6000 weight a minute with a Chat weighing 1 since #1988, which is about 100 Chats a second per sender, so 32 requests a second no longer reaches it with Chats alone; the fan-out is now the timeout votes, which #1988 caps at 64 concurrent. The run continues 5m45s after the hang, to 12m, covering the 4m10s in which the sweep votes on the hung nonces.
+The hosts keep the real default peer budget: 6000 weight a minute with a Chat weighing 1 since #1988, which is about 100 Chats a second per sender, so 32 requests a second no longer reaches it with Chats alone; the fan-out is now the timeout votes, which #1988 caps at 64 concurrent. The gateway schedule allows each escrow at most half that limit, or 32 concurrent votes. The run continues 5m45s after the hang, to 12m, covering the 4m10s in which the sweep votes on the hung nonces.
 
 Before mock-openai read the body of a hung request, it never saw P3's host give up on one: Go's HTTP/1.1 server notices a caller that hung up only after the body is read. So the 600 calls the hang held, its whole 100-worker, 500-queue capacity, stayed held after the hang lifted, every later call got 503 "capacity exhausted", and P3 finished almost nothing for the rest of the run. Runs made before that fix show P3 quarantined after the hang and ml-stats `requests_received` above the sum of successes, failures and timeouts on mock-openai-4.
 

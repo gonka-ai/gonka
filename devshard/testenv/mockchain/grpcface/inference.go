@@ -43,6 +43,10 @@ func (s *InferenceServer) GetCurrentEpoch(_ context.Context, _ *inferencetypes.Q
 	return &inferencetypes.QueryGetCurrentEpochResponse{Epoch: s.store.GetEpoch().Index}, nil
 }
 
+func (s *InferenceServer) OpenPoCChallenges(_ context.Context, _ *inferencetypes.QueryOpenPoCChallengesRequest) (*inferencetypes.QueryOpenPoCChallengesResponse, error) {
+	return &inferencetypes.QueryOpenPoCChallengesResponse{Challenges: s.store.GetOpenPoCChallenges()}, nil
+}
+
 func (s *InferenceServer) DevshardEscrow(_ context.Context, req *inferencetypes.QueryGetDevshardEscrowRequest) (*inferencetypes.QueryGetDevshardEscrowResponse, error) {
 	if s.store.EscrowQueryFaulted() {
 		return nil, status.Error(codes.Unavailable, "devshard escrow query faulted (testenv)")

@@ -97,6 +97,11 @@ type PhaseSnapshot struct {
 	LastError     string
 }
 
+// PoCGenerating reports the phase that can interrupt an inference already running.
+func (s PhaseSnapshot) PoCGenerating() bool {
+	return s.EpochPhase == EpochPhasePoCGenerate || s.ConfirmationPoCPhase == ConfirmationPoCGeneration
+}
+
 // rawPoCBlockingState reports whether the raw chain phase blocks new requests and why; epoch-phase PoC wins over confirmation-PoC.
 func rawPoCBlockingState(epochPhase EpochPhase, confirmationPhase ConfirmationPoCPhase) (bool, BlockReason) {
 	switch epochPhase {

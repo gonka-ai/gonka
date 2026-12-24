@@ -6,13 +6,15 @@
 
 Execution-timeout verify is a FinishInference mempool probe (`host.VerifyExecutionTimeout`). The queue still serializes those POSTs per verifier address (`MaxConcurrentVerifierRPCs`, default 10). When acquire fails, today's expire line includes who is in flight. Occupying RPCs live under **other** `request=` IDs; `inflight_snapshot` copies them onto the blocked request.
 
+The occupancy snapshot identifies an in-flight `VerifyUsageChallenge` call with `reason=usage_challenge`. See [Gateway observability](../cmd/gateway/docs/observability.md#usage-challenges) for its journal events.
+
 ---
 
 ## Goal
 
 From gateway logs of the **blocked** request alone:
 
-1. See every `VerifyTimeout` / `VerifyErrorMiss` **currently in flight** to that verifier, including **when each was sent**.
+1. See every `VerifyTimeout` / `VerifyErrorMiss` / `VerifyUsageChallenge` **currently in flight** to that verifier, including **when each was sent**.
 2. See when **this** round actually sent (distinct from “requested”, which is pre-queue).
 3. Log every RPC that **timed out without a vote**, and every RPC that **returned in more than 15s** (accept, reject, or error).
 
@@ -40,14 +42,14 @@ No Prometheus in this pass. Stage lines are enough to grep a production dump.
 
 ## Occupancy record
 
-On successful acquire, **before** `VerifyTimeout` / `VerifyErrorMiss`:
+On successful acquire, **before** `VerifyTimeout`, `VerifyErrorMiss` or `VerifyUsageChallenge`, the queue records the call. For `usage_challenge`, follow the [CPU poll events](../cmd/gateway/docs/observability.md#usage-challenges) separately from the timeout vote stages.
 
 ```go
 type inflightVerify struct {
     RequestID string    // logging.RequestID(ctx); empty if unset
     Escrow    string
     Nonce     uint64
-    Reason    string    // execution | refused | error
+    Reason    string    // execution | refused | error | usage_challenge
     SentAt    time.Time // when the HTTP call starts, not enqueue time
 }
 ```

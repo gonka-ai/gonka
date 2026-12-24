@@ -1,0 +1,84 @@
+schema_version: v1
+scenario: dispute-honest-smoke
+seed: 1515
+
+topology:
+  versiond_mode: multi
+  storage: per_participant
+  participants: 5
+  chain:
+    escrow_amount: 2000000000000000
+    max_nonce: 200000
+  mock_ml:
+    allocator: round_robin
+    nodes:
+      - {name: mock-openai-0, profile: prod-like, host: versiond-0}
+      - {name: mock-openai-1, profile: prod-like, host: versiond-1}
+      - {name: mock-openai-2, profile: prod-like, host: versiond-2}
+      - {name: mock-openai-3, profile: prod-like, host: versiond-3}
+      - {name: mock-openai-4, profile: prod-like, host: versiond-4}
+      - {name: mock-openai-5, profile: prod-like, host: versiond-5}
+
+protocol:
+  refusal_timeout: 5s
+  execution_timeout: 90s
+
+workload:
+  duration: 2m30s
+  report_interval: 30s
+  max_in_flight: 1024
+  traffic:
+    type: constant
+    rps: 8
+  request:
+    model: deepseek-ai/DeepSeek-V4-Flash-0731
+    stream: true
+    logprobs: true
+    top_logprobs: 5
+    max_tokens: 96
+    timeout: 2m
+    client_leave_ratio: 0.02
+    messages:
+      - {role: user, content: "Explain how a group of hosts can verify a completed inference and agree on the balance of an escrow."}
+  events:
+    - id: grouped-stream
+      action: ml_fault
+      target: mock-openai-4
+      at: 0s
+      until: 2m30s
+      params:
+        patch: {tokens_per_chunk: 32}
+
+gateway:
+  implementation: gateway
+  image: local/gateway:v7
+  protocol: v7
+  engine_loser_grace: 30s
+
+assertions:
+  requests:
+    http_status: 200
+    terminal_outcome: completed
+    error_rate: 0.06
+  devshard:
+    no_orphaned_work: true
+    max_ghost_rate: 0.05
+  invariants:
+    enabled: true
+    money_unmatched_fraction: 0
+    checks:
+      - honest-hosts-agree-on-state.state_roots_agree
+      - honest-hosts-agree-on-state.no_fork_detected
+      - escrow-accounting-reconciles.settle_count
+      - escrow-accounting-reconciles.final_nonce_le_max
+      - no-nonce-left-pending
+      - paid-output-within-produced
+      - disputes-charge-only-the-guilty
+      - dispute-refunds-once
+      - served-request-has-finish
+      - ml-node-leases-returned
+
+drain_timeout: 3m
+
+diagnostics:
+  logs: {tail: all}

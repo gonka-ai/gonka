@@ -4,6 +4,7 @@ from fastapi import FastAPI, Depends
 from contextlib import asynccontextmanager
 
 from api.inference.manager import InferenceManager
+from api.inference.vllm.runner import VLLMRunner
 from api.inference.routes import router as inference_router
 from api.inference.pow_v2_routes import router as pow_v2_router
 
@@ -53,6 +54,7 @@ async def lifespan(app: FastAPI):
 
     app.state.service_state = ServiceState.STOPPED
     app.state.pow_manager = PowManager()
+    await asyncio.to_thread(VLLMRunner.probe_version)
     app.state.inference_manager = InferenceManager()
     app.state.train_manager = TrainManager()
     app.state.model_manager = ModelManager()

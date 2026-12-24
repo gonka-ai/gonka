@@ -25,7 +25,7 @@ A finding is never raised below **20** nonces in its denominator: a rate off fou
 
 **`slow_receipts`** — the receipt is the host's first sign of life, before a single token is generated, so a slow one points at admission rather than at generation: the request waited to be picked up. The threshold sits just past the observed p99, so it stays silent unless a host is genuinely out of family.
 
-**`slow_chunks`** — the host began answering and then went quiet between chunks. A client reads this as a hang rather than as slowness, and a long enough gap ends the attempt outright.
+**`slow_chunks`** — the host began answering and then left a gap longer than 5 s between delivered chunks. That is a timing finding on the ledger; after content has started, naming the attempt `stalled` for routing uses content-token throughput, not that gap.
 
 **`clock_drift`** — the chain measures the execution deadline from the timestamp the host signs into its own receipt, so a drifted clock moves that deadline. Running ahead makes the network wait past a deadline that has already passed; running behind gets a nonce voted timed out while the answer is still being written. Check NTP on the host.
 
@@ -41,12 +41,12 @@ The offset is measured against the midpoint of the send-to-receipt round trip, n
 |---|---|---|---|
 | `chain_recorded_misses` | assigned nonces recorded as missed on chain | 1% | 5% |
 | `chain_recorded_invalid` | assigned nonces invalidated on chain | 1% | 5% |
-| `challenges_unresolved` | assigned nonces whose challenge has no verdict | 1% | 5% |
+| `challenges_unresolved` | assigned nonces whose ML challenge has no verdict | 1% | 5% |
 | `timeouts_undecided` | timeout rounds that reached no verdict | 10% | 50% |
 
 **`chain_recorded_misses`** — the chain's own verdict, taken from settled host statistics. This is the number that costs the host its reward. It tracks `execution_timeouts` above, and also `throttled_by_gateway` and `blocked_by_state_divergence` below: a nonce the gateway declined to send now raises a refusal timeout of its own, so a host that refuses everything is charged for it instead of disappearing from the count. Which nonce and which client request each miss came from is at `GET /api/v1/epochs/{epoch}/events`.
 
-**`chain_recorded_invalid`** — a validator replayed the work and got a different answer. Not about speed: check the model and the runtime version the host serves, and check `logprobs_not_token_ids` first.
+**`chain_recorded_invalid`** — a validator replayed the work and got a different answer. Not about speed: check the model and the runtime version the host serves, and check `logprobs_not_token_ids` first. CPU invalidations also count here. The [gateway journal](../cmd/gateway/docs/observability.md#usage-challenges) identifies their nonces.
 
 **`challenges_unresolved`** — a dispute with no verdict yet. Until it resolves the nonce counts as neither valid nor invalid, which is why it is flagged on the same scale as `chain_recorded_invalid`: it is an invalid that has not landed. A challenge closes only when validators vote, and a validator collects its jobs while serving a request, so a host that receives no traffic never judges anything and the disputes routed to it stay open.
 
@@ -111,6 +111,6 @@ Three reasons in the counters name situations no rate captures, because each is 
 
 **`reasons_unknown`** — a terminal state the ledger cannot name. A round that ended without concluding — votes that never gathered, or a threshold never met — has no reason of its own, so it reads as unknown rather than repeating its own outcome. Why the votes were lost is a separate field: see the `verifier_*` reasons below. What remains here after those is a genuine gap in this gateway's instrumentation, not a host fault.
 
-**`ledger_disagrees_with_chain`** — expected drift while an escrow is live, and it converges on its own. A gap that survives settlement means one of the two is wrong. The four numbers behind it are in `cross_checks`: applied timeouts against chain misses, recorded invalid against chain invalid.
+**`ledger_disagrees_with_chain`** — a gap between applied timeouts and chain misses. It can close as the ledger catches up or persist after an error miss. `cross_checks` shows two pairs: applied timeouts against chain misses, recorded invalid against chain invalid. CPU invalidation raises `host_invalid` without raising `recorded_invalid_transitions`, which counts negative ML vote events. The gap can survive settlement because the finding's error count compares misses, not invalidations.
 
 **`ledger_overcounted`** — more nonces than the chain ever assigned to the slot. No host behaviour produces this, so it is a broken invariant and is flagged at any volume. Report it.

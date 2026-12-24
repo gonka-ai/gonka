@@ -2,6 +2,8 @@ syntax = "proto3";
 package devshard.v1;
 option go_package = "devshard/types";
 
+import "devshard/v1/tx.proto";
+
 // Deterministic serialization for state hash computation.
 // Not the runtime state representation (that's domain types in Go).
 // FROZEN: field numbers and types must not change. Must produce identical
@@ -55,6 +57,28 @@ message InferenceRecordProto {
   // confirmed_at_block_hash is the confirm stamp's observed_block_hash
   // (MsgConfirmStart). Empty on pre-field records and unstamped confirms.
   bytes  confirmed_at_block_hash = 24;
+  bool usage_challenged = 25;
+  UsageChallengeReason usage_challenge_reason = 26;
+  // Floor time of the applied prefix before the opening transaction's diff.
+  int64 usage_challenge_opened_at_ms = 27;
+  repeated string usage_challenge_queue = 28;
+  repeated UsageChallengeYieldProto usage_challenge_yields = 29;
+  int64 usage_challenge_group_admitted_at_ms = 30;
+  UsageChallengeClosure usage_challenge_closure = 31;
+}
+
+message UsageChallengeYieldProto {
+  string address = 1;
+  UsageChallengeRPCCode rpc_code = 2;
+  UsageChallengeInconclusiveReason reason = 3;
+  int64 floor_time_ms = 4;
+}
+
+enum UsageChallengeClosure {
+  USAGE_CHALLENGE_CLOSURE_UNSPECIFIED = 0;
+  USAGE_CHALLENGE_CLOSURE_CPU = 1;
+  USAGE_CHALLENGE_CLOSURE_ML = 2;
+  USAGE_CHALLENGE_CLOSURE_ML_HISTORY_RECORDED = 3;
 }
 
 message InferencesMapProto {

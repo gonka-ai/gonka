@@ -59,10 +59,13 @@ type sessionData struct {
 	inferenceValidationObs map[uint64]map[uint32]SlotValidationObs
 	sealedValidationObs    map[uint64]map[uint32]SlotValidationObs
 	obsRebuildPending      bool
+	usageChallengeVotes    map[uint64][]byte
 }
 
 // Memory is an in-memory storage implementation for testing.
 type Memory struct {
+	usageChallengeParticipant string
+
 	mu               sync.RWMutex
 	sessions         map[string]*sessionData
 	validationLeases map[string]map[memoryLeaseKey]memoryLease

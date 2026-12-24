@@ -27,6 +27,7 @@ import (
 	"devshard/observability"
 	"devshard/transport"
 	"devshard/transport/rpcpb"
+	"devshard/types"
 )
 
 // errExecutorPayloadFault tags failures that are the executor's responsibility
@@ -44,6 +45,13 @@ func tagExecutorPayloadFault(err error) error {
 	}
 	return fmt.Errorf("%w: %w", errExecutorPayloadFault, err)
 }
+
+type payloadVerificationError struct {
+	error
+	fault types.UsageChallengeFault
+}
+
+func (e payloadVerificationError) Unwrap() error { return e.error }
 
 func signPayloadRequest(
 	recorder PayloadAuthClient,
@@ -165,7 +173,10 @@ func fetchPayloadsFromExecutor(
 		req.ExecutorAddress,
 		encodedPubKeys,
 	); err != nil {
-		return nil, nil, tagExecutorPayloadFault(fmt.Errorf("verify executor signature: %w", err))
+		return nil, nil, tagExecutorPayloadFault(payloadVerificationError{
+			error: fmt.Errorf("verify executor signature: %w", err),
+			fault: types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_HASH_MISMATCH,
+		})
 	}
 
 	if err := verifyFetchedPayloadHashes(req, payloadResp.PromptPayload, payloadResp.ResponsePayload); err != nil {
@@ -187,7 +198,10 @@ func verifyFetchedPayloadHashes(req devshardpkg.ValidateRequest, promptPayload, 
 
 	served, err := completionapi.StripForGateway(responsePayload)
 	if err != nil {
-		return tagExecutorPayloadFault(fmt.Errorf("%w: served view: %w", commonvalidation.ErrHashMismatch, err))
+		return tagExecutorPayloadFault(payloadVerificationError{
+			error: fmt.Errorf("%w: served view: %w", commonvalidation.ErrHashMismatch, err),
+			fault: types.UsageChallengeFault_USAGE_CHALLENGE_FAULT_MALFORMED_PAYLOAD,
+		})
 	}
 	servedHash := sha256.Sum256(served)
 	if !bytes.Equal(servedHash[:], req.ServedHash) {
@@ -296,6 +310,22 @@ var ErrPayloadRateLimited = errors.New("payload fetch rate limited")
 // errPayloadRateLimitRetried marks a 429 on the retry after the wait.
 // classifyPayloadFetchError tags only this one as an executor fault.
 var errPayloadRateLimitRetried = errors.New("still rate limited after retry")
+
+type payloadFetchInterruptedError struct {
+	error
+	priorRefusal error
+}
+
+// Keep the prior refusal out of the error chain used by ML validation.
+func (e payloadFetchInterruptedError) Unwrap() error { return e.error }
+
+func withPriorPayloadRefusal(ctx context.Context, err, refusal error) error {
+	if err != nil && ctx.Err() != nil && !transport.OutboundPeersReleased() &&
+		(refusal != nil || errors.Is(classifyPayloadFetchError(context.WithoutCancel(ctx), err), errExecutorPayloadFault)) {
+		return payloadFetchInterruptedError{error: err, priorRefusal: refusal}
+	}
+	return err
+}
 
 // classifyPayloadFetchError leaves a failure of this process's closed peer
 // untagged, so the lease is released and another generation can fetch. A
@@ -411,6 +441,9 @@ func fetchSignedPayloads(
 		if payloadAttachTimedOut(ctx, waitCtx) {
 			return nil, tagExecutorPayloadFault(err)
 		}
+		if payloadAttachInterrupted(ctx, waitCtx, rpc) {
+			return nil, payloadFetchInterruptedError{error: err}
+		}
 		return nil, err
 	}
 	req := &rpcpb.GetPayloadRequest{
@@ -435,10 +468,14 @@ func fetchSignedPayloads(
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
 		timedOut := werr != nil && payloadAttachTimedOut(ctx, readyCtx) && !rpc.DoorRefused()
+		interrupted := werr != nil && payloadAttachInterrupted(ctx, readyCtx, rpc)
 		cancelReady()
 		if werr != nil {
 			if timedOut {
 				return nil, tagExecutorPayloadFault(err)
+			}
+			if interrupted {
+				return nil, payloadFetchInterruptedError{error: err}
 			}
 			return nil, err
 		}
@@ -450,6 +487,12 @@ func fetchSignedPayloads(
 // generation is this process stopping, not an executor that stayed silent.
 func payloadAttachTimedOut(ctx, waitCtx context.Context) bool {
 	return waitCtx.Err() != nil && ctx.Err() == nil && !transport.OutboundPeersReleased()
+}
+
+// payloadAttachInterrupted reports a readiness wait cut by the caller's deadline without a known door refusal or local peer release.
+func payloadAttachInterrupted(ctx, waitCtx context.Context, rpc *transport.RPCClient) bool {
+	return ctx.Err() == context.DeadlineExceeded && waitCtx.Err() == context.DeadlineExceeded &&
+		!transport.OutboundPeersReleased() && !rpc.DoorRefused()
 }
 
 func payloadResponseFromRPC(resp *rpcpb.GetPayloadResponse, err error) (*commonvalidation.PayloadResponse, error) {
@@ -526,9 +569,10 @@ func fetchPayloadsRPCWithRetry(
 	maxBytes int64,
 ) (*commonvalidation.PayloadResponse, error) {
 	var lastErr error
+	var priorRefusal error
 	for attempt := 1; attempt <= payloadFetchAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, withPriorPayloadRefusal(ctx, err, priorRefusal)
 		}
 		resp, err := rpc.GetPayload(ctx, req, maxBytes)
 		payloadResp, err := payloadResponseFromRPC(resp, err)
@@ -536,17 +580,20 @@ func fetchPayloadsRPCWithRetry(
 			return payloadResp, nil
 		}
 		if payloadRPCFetchDone(err) {
-			return nil, err
+			return nil, withPriorPayloadRefusal(ctx, err, priorRefusal)
 		}
 		lastErr = err
 		if attempt == payloadFetchAttempts {
 			break
 		}
+		if ctx.Err() == nil && errors.Is(classifyPayloadFetchError(ctx, err), errExecutorPayloadFault) {
+			priorRefusal = err
+		}
 		if err := sleepPayloadFetchRetry(ctx); err != nil {
-			return nil, err
+			return nil, withPriorPayloadRefusal(ctx, err, priorRefusal)
 		}
 	}
-	return nil, lastErr
+	return nil, withPriorPayloadRefusal(ctx, lastErr, priorRefusal)
 }
 
 // payloadRPCFetchDone reports an error that must not be tried again at this
@@ -573,6 +620,7 @@ func fetchPayloadsWithRateLimitRetry(ctx context.Context, req devshardpkg.Valida
 	if !errors.Is(err, ErrPayloadRateLimited) {
 		return resp, err
 	}
+	priorRefusal := err
 	wait := payloadRateLimitWait(err)
 	observability.Log(ctx, observability.LevelWarn, "payload fetch rate limited; retrying once",
 		observability.StageValidationStarted, observability.WhereRuntimeValidate, req.EscrowID, observability.ReasonRateLimited, err,
@@ -583,13 +631,13 @@ func fetchPayloadsWithRateLimitRetry(ctx context.Context, req devshardpkg.Valida
 	waitErr := sleepPayloadFetch(waitCtx, wait)
 	stop()
 	if waitErr != nil {
-		return nil, fmt.Errorf("rate limit retry wait: %w", waitErr)
+		return nil, withPriorPayloadRefusal(ctx, fmt.Errorf("rate limit retry wait: %w", waitErr), priorRefusal)
 	}
 	resp, err = fetch(ctx)
 	if errors.Is(err, ErrPayloadRateLimited) {
-		return nil, fmt.Errorf("%w: %w", errPayloadRateLimitRetried, err)
+		return nil, withPriorPayloadRefusal(ctx, fmt.Errorf("%w: %w", errPayloadRateLimitRetried, err), priorRefusal)
 	}
-	return resp, err
+	return resp, withPriorPayloadRefusal(ctx, err, priorRefusal)
 }
 
 // payloadRateLimitWait is payloadRateLimitRetryDelay, or the lookup window

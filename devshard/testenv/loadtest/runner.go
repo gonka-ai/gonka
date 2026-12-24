@@ -246,6 +246,11 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	devshardd := filepath.Join(opts.TestenvDir, "..", "..", "build", "devshardd")
 	if opts.Build != nil {
 		devshardd = opts.Build.Devshardd
+		if usesMoneyChecks(scenario) {
+			if err := requireMoneyBuildProtocol(opts.Build); err != nil {
+				return result, err
+			}
+		}
 		if err := recordBuild(ctx, opts.Build, opts.OutputDir); err != nil {
 			return result, err
 		}
@@ -462,7 +467,9 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 		assertionErr = errors.Join(assertionErr, &assertionFailures{Checks: failures})
 	}
 	log.Printf("loadtest: stage=artifacts_collection")
-	if err := writeComposeLogs(ctx, opts.OutputDir, opts.TestenvDir, project, composePath, scenario.Diagnostics.LogTail()); err != nil {
+	if usesMoneyChecks(scenario) {
+		log.Printf("loadtest: compose.log was collected with the end state")
+	} else if err := writeComposeLogs(ctx, opts.OutputDir, opts.TestenvDir, project, composePath, scenario.Diagnostics.LogTail()); err != nil {
 		if assertionErr == nil {
 			return result, err
 		}

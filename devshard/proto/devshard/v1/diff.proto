@@ -38,6 +38,9 @@ message DevshardTx {
     MsgHeartbeat heartbeat = 10;
     MsgHeightAck height_ack = 11;
     MsgErrorMiss error_miss = 14;
+    MsgUsageChallenge usage_challenge = 15;
+    MsgUsageChallengeVote usage_challenge_vote = 16;
+    MsgUsageChallengeVotes usage_challenge_votes = 17;
   }
   // cPoC MsgSkipProbe / CarrySkip claim 12 / 13; reserved so they cannot be reused.
   reserved 12, 13;
@@ -134,6 +137,38 @@ message ErrorMissVoteContent {
   uint64 inference_id = 2;
   bool   accept = 3;
   bytes  response_hash = 4;
+}
+
+// ChatFrameSignatureContent is what the executor signs on a peer RPC
+// ChatFrame. content_hash is ChatFrameCombine of the previous content hash
+// (or the stream seed) and the hash of each finished SSE event since that
+// signature. Gzip frames are transport only; attestation is per finished
+// event. The newest valid signature still covers the whole prefix. A proof
+// opens one event and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. event_token_counts is
+// 1 for each content-token event and 0 for every other finished SSE event
+// in the window; their sum must equal the window (token_count minus the
+// previous signed count). Each event hash is SHA-256 of the event bytes.
+// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+message ChatFrameSignatureContent {
+  string escrow_id    = 1;
+  uint64 inference_id = 2;
+  bytes  content_hash = 3; // chain of per-event hashes since the previous signature
+  uint64 token_count  = 4; // content tokens in that prefix
+  repeated uint64 event_token_counts = 5; // per-event 0/1 counts since previous signature
+}
+
+// UsageChallengeVoteContent binds the vote to the session, slot, and Finish.
+message UsageChallengeVoteContent {
+  string escrow_id = 1;
+  uint64 inference_id = 2;
+  uint32 voter_slot = 3;
+  UsageChallengeMethod method = 4;
+  UsageChallengeOutcome outcome = 5;
+  UsageChallengeFault fault = 6;
+  int64 deviation = 7;
+  UsageChallengeInconclusiveReason reason = 8;
+  bytes response_hash = 9;
 }
 
 // StateSignatureContent is what a host signs for state attestation.

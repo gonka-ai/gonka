@@ -28,13 +28,7 @@ type SessionCore interface {
 	AllowsSender(address string) bool
 }
 
-// SessionLookup resolves a per-escrow session.
-// SessionServerExisting must not CreateSession (observability GETs).
-// SessionForParticipant never CreateSession (gossip / repair on a live row).
-// SessionForOwner CreateSession only when addr is the escrow creator (Chat, seed).
-// SessionForStartProof CreateSession when diffs carry a creator-signed
-// MsgStartInference whose protocol_version matches this child
-// (ChallengeReceipt, VerifyTimeout, VerifyErrorMiss).
+// SessionLookup permits creation only for the owner or a creator-signed start matching this child's version. See devshard/docs/grpc-transport-connection.md.
 type SessionLookup interface {
 	SessionServerExisting(escrowID string) (SessionCore, error)
 	// SessionForParticipant returns a live session when addr is allowed.
@@ -134,9 +128,19 @@ func (h *SessionHandler) Chat(ctx context.Context, req *connect.Request[rpcpb.Si
 	observability.Request.SetSender(op, peer)
 	observability.Request.SetInferenceBodyBytes(op, len(payload))
 
-	sink := transport.NewChatFrameSink(func(chunk []byte) error {
+	sink := transport.NewSignedChatFrameSink(func(chunk, sig []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error {
 		return sendChatFrame(ctx, func() error {
-			return stream.Send(&rpcpb.ChatFrame{Chunk: chunk})
+			frame := &rpcpb.ChatFrame{
+				Chunk:           chunk,
+				StreamBytes:     streamBytes,
+				TimestampUnixMs: timestampUnixMs,
+			}
+			if len(sig) > 0 {
+				frame.Sig = sig
+				frame.TokenCount = tokenCount
+				frame.EventTokenCounts = chunkTokenCounts
+			}
+			return stream.Send(frame)
 		})
 	})
 	err = mapInferenceError(core.ServeInference(ctx, transport.InferenceCall{
@@ -481,7 +485,7 @@ func (h *SessionHandler) bindStartProof(ctx context.Context, route string, decod
 }
 
 // bindOwnerStartProof is bindStartProof restricted to the escrow owner
-// (gateway). VerifyTimeout / VerifyErrorMiss use this so a group member
+// (gateway). VerifyTimeout / VerifyErrorMiss / VerifyUsageChallenge use this so a group member
 // cannot spend the host's single answer.
 func (h *SessionHandler) bindOwnerStartProof(ctx context.Context, route, peer string, decode func() ([]types.Diff, error), claimedVersion string) (SessionCore, error) {
 	_, escrow, err := requirePeer(ctx)
@@ -646,10 +650,10 @@ func mapAllowError(err error) error {
 		)
 	}
 	if errors.Is(err, storage.ErrSessionVersionConflict) {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("session version conflict"))
+		return connect.NewError(connect.CodeFailedPrecondition, storage.ErrSessionVersionConflict)
 	}
 	if errors.Is(err, types.ErrProtocolVersionMismatch) {
-		return connect.NewError(connect.CodeFailedPrecondition, errors.New("protocol version mismatch"))
+		return connect.NewError(connect.CodeFailedPrecondition, types.ErrProtocolVersionMismatch)
 	}
 	if errors.Is(err, types.ErrStartProofMissing) {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("gateway start proof required to open session"))

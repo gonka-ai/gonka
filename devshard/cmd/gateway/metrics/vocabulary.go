@@ -4,9 +4,11 @@ import (
 	"maps"
 	"slices"
 
+	"devshard/cmd/gateway/timeouts"
 	"devshard/heightsync"
 	"devshard/host"
 	"devshard/types"
+	"devshard/user"
 )
 
 // What a height-sync exchange carried, and how many bits a peer-seen bitmap byte holds.
@@ -59,6 +61,115 @@ func missRejectCauseLabel(cause string) string {
 		return label
 	}
 	return missRejectOther
+}
+
+const (
+	challengeStreamUnbound         challengeLabel = "stream_unbound"
+	challengeEmptyStream           challengeLabel = "empty_stream"
+	challengeValid                 challengeLabel = "valid"
+	challengeViolation             challengeLabel = "violation"
+	challengeInconclusiveVerifier  challengeLabel = "inconclusive_verifier"
+	challengeInconclusiveRecord    challengeLabel = "inconclusive_record"
+	challengeVerifierFetch         challengeLabel = "verifier_fetch"
+	challengeFetchBlameDisabled    challengeLabel = "fetch_blame_disabled"
+	challengePayloadExpired        challengeLabel = "payload_expired"
+	challengeTerminalError         challengeLabel = "terminal_error"
+	challengeOutputAboveBytes      challengeLabel = "output_above_bytes"
+	challengeInputAboveBytes       challengeLabel = "input_above_bytes"
+	challengeUnmeasured            challengeLabel = "unmeasured"
+	challengeNoRender              challengeLabel = "no_render"
+	challengeRenderBusy            challengeLabel = "render_busy"
+	challengeRenderUnavailable     challengeLabel = "render_unavailable"
+	challengeRenderAmbiguous       challengeLabel = "render_ambiguous"
+	challengeRenderFailed          challengeLabel = "render_failed"
+	challengeTruncatedToolArgument challengeLabel = "truncated_tool_argument"
+	challengeAllowanceUnavailable  challengeLabel = "allowance_unavailable"
+	challengeAbsent                challengeLabel = ""
+	challengeOther                 challengeLabel = "other"
+)
+
+type challengeLabel string
+
+// UsageChallengeReasonLabel returns a bounded label for the trigger.
+func UsageChallengeReasonLabel(reason types.UsageChallengeReason) challengeLabel {
+	switch reason {
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_STREAM_UNBOUND:
+		return challengeStreamUnbound
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_EMPTY_STREAM:
+		return challengeEmptyStream
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_OUTPUT_ABOVE_BYTES:
+		return challengeOutputAboveBytes
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_INPUT_ABOVE_BYTES:
+		return challengeInputAboveBytes
+	case types.UsageChallengeReason_USAGE_CHALLENGE_REASON_UNMEASURED:
+		return challengeUnmeasured
+	default:
+		return labelUnknown
+	}
+}
+
+// UsageChallengeOutcomeLabel returns a bounded label for the CPU verdict.
+func UsageChallengeOutcomeLabel(outcome types.UsageChallengeOutcome) challengeLabel {
+	switch outcome {
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VALID:
+		return challengeValid
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_VIOLATION:
+		return challengeViolation
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_VERIFIER:
+		return challengeInconclusiveVerifier
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_INCONCLUSIVE_RECORD:
+		return challengeInconclusiveRecord
+	case types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED:
+		return challengeAbsent
+	default:
+		return labelUnknown
+	}
+}
+
+// UsageChallengeVoteReasonLabel returns a bounded label for the reason for an inconclusive vote.
+func UsageChallengeVoteReasonLabel(reason types.UsageChallengeInconclusiveReason) challengeLabel {
+	switch reason {
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_VERIFIER_FETCH:
+		return challengeVerifierFetch
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_FETCH_BLAME_DISABLED:
+		return challengeFetchBlameDisabled
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_PAYLOAD_EXPIRED:
+		return challengePayloadExpired
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TERMINAL_ERROR:
+		return challengeTerminalError
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_NO_RENDER:
+		return challengeNoRender
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_BUSY:
+		return challengeRenderBusy
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_UNAVAILABLE:
+		return challengeRenderUnavailable
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_AMBIGUOUS:
+		return challengeRenderAmbiguous
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_RENDER_FAILED:
+		return challengeRenderFailed
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_TRUNCATED_TOOL_ARGUMENT:
+		return challengeTruncatedToolArgument
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_ALLOWANCE_UNAVAILABLE:
+		return challengeAllowanceUnavailable
+	case types.UsageChallengeInconclusiveReason_USAGE_CHALLENGE_INCONCLUSIVE_REASON_UNSPECIFIED:
+		return challengeAbsent
+	default:
+		return labelUnknown
+	}
+}
+
+func usageChallengePollOutcomeLabel(stage user.UsageChallengeStage, outcome types.UsageChallengeOutcome, detail user.UsageChallengeDetail) string {
+	if outcome != types.UsageChallengeOutcome_USAGE_CHALLENGE_OUTCOME_UNSPECIFIED && (stage != user.UsageChallengeRefused || detail == user.UsageChallengeDetail(challengeAbsent)) {
+		return string(UsageChallengeOutcomeLabel(outcome))
+	}
+	return usageChallengeDetailLabel(detail)
+}
+
+func usageChallengeDetailLabel(detail user.UsageChallengeDetail) string {
+	if detail == user.UsageChallengeDetail(challengeAbsent) || detail == labelUnknown || user.IsUsageChallengeDetail(detail) || timeouts.IsScheduleDetail(string(detail)) {
+		return string(detail)
+	}
+	return string(challengeOther)
 }
 
 // What a probe wave did.

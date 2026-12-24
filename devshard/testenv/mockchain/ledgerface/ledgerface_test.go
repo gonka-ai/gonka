@@ -18,6 +18,9 @@ import (
 	"devshard/testenv/mockchain/seed"
 	"devshard/testenv/mockchain/txledger"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -98,6 +101,7 @@ func TestLedgerface_SettleTxRoundTrip(t *testing.T) {
 			{SlotID: 1, Missed: 2, Invalid: 1, Cost: 300},
 		},
 		SignatureSlots: []uint32{0, 1},
+		Signatures:     []ledgerface.SettleSignatureView{{SlotID: 0, Signature: "01"}, {SlotID: 1, Signature: "02"}},
 	}, first.Settle)
 	require.Equal(t, uint64(56), settles.Txs[1].Settle.Fees)
 
@@ -124,6 +128,37 @@ func TestLedgerface_SettleTxRoundTrip(t *testing.T) {
 	require.True(t, found.Settled)
 
 	getJSON(t, ts.URL+"/testenv/txs?type=vote", http.StatusBadRequest, nil)
+}
+
+// Test flow:
+//  1. Store a settlement with distinct assigned and finished counts.
+//  2. Read the settlement through the admin handler and compare both counts.
+func TestLedgerface_SettlementShowsAssignedAndFinishedCounts(t *testing.T) {
+	const assigned, finished = 3, 2
+	message, err := codectypes.NewAnyWithValue(&inferencetypes.MsgSettleDevshardEscrow{
+		HostStats: []*inferencetypes.DevshardSettlementHostStats{{Assigned: assigned, Finished: finished}},
+	})
+	require.NoError(t, err)
+	body, err := (&txtypes.TxBody{Messages: []*codectypes.Any{message}}).Marshal()
+	require.NoError(t, err)
+	raw, err := (&txtypes.TxRaw{BodyBytes: body}).Marshal()
+	require.NoError(t, err)
+	ledger := txledger.New()
+	ledger.Put(raw, nil)
+	store := seed.Defaults()
+	admin := adminface.NewServer(store, nil, nil)
+	ledgerface.Mount(admin.Group(), store, ledger)
+
+	response := httptest.NewRecorder()
+	admin.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/testenv/txs?type=settle", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	var settlements struct {
+		Txs []ledgerface.TxView `json:"txs"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&settlements))
+	require.Len(t, settlements.Txs, 1)
+	require.NotNil(t, settlements.Txs[0].Settle)
+	require.Equal(t, []ledgerface.SettleHostStatView{{Assigned: assigned, Finished: finished}}, settlements.Txs[0].Settle.HostStats)
 }
 
 func getJSON(t *testing.T, url string, status int, out any) {

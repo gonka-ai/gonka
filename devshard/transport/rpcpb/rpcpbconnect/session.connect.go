@@ -60,6 +60,9 @@ const (
 	// SessionServiceGetSignaturesProcedure is the fully-qualified name of the SessionService's
 	// GetSignatures RPC.
 	SessionServiceGetSignaturesProcedure = "/devshard.transport.v1.SessionService/GetSignatures"
+	// SessionServiceVerifyUsageChallengeProcedure is the fully-qualified name of the SessionService's
+	// VerifyUsageChallenge RPC.
+	SessionServiceVerifyUsageChallengeProcedure = "/devshard.transport.v1.SessionService/VerifyUsageChallenge"
 )
 
 // SessionServiceClient is a client for the devshard.transport.v1.SessionService service.
@@ -74,6 +77,7 @@ type SessionServiceClient interface {
 	GetMempool(context.Context, *connect.Request[rpcpb.GetMempoolRequest]) (*connect.Response[rpcpb.GetMempoolResponse], error)
 	GetState(context.Context, *connect.Request[rpcpb.GetStateRequest]) (*connect.Response[rpcpb.GetStateResponse], error)
 	GetSignatures(context.Context, *connect.Request[rpcpb.GetSignaturesRequest]) (*connect.Response[rpcpb.GetSignaturesResponse], error)
+	VerifyUsageChallenge(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyUsageChallengeResponse], error)
 }
 
 // NewSessionServiceClient constructs a client for the devshard.transport.v1.SessionService service.
@@ -147,21 +151,28 @@ func NewSessionServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(sessionServiceMethods.ByName("GetSignatures")),
 			connect.WithClientOptions(opts...),
 		),
+		verifyUsageChallenge: connect.NewClient[rpcpb.SignedEnvelope, rpcpb.VerifyUsageChallengeResponse](
+			httpClient,
+			baseURL+SessionServiceVerifyUsageChallengeProcedure,
+			connect.WithSchema(sessionServiceMethods.ByName("VerifyUsageChallenge")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // sessionServiceClient implements SessionServiceClient.
 type sessionServiceClient struct {
-	chat             *connect.Client[rpcpb.SignedEnvelope, rpcpb.ChatFrame]
-	seedHeightSync   *connect.Client[rpcpb.SignedEnvelope, rpcpb.SeedHeightSyncResponse]
-	repairHeightSync *connect.Client[rpcpb.SignedEnvelope, rpcpb.RepairResponse]
-	verifyTimeout    *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyTimeoutResponse]
-	verifyErrorMiss  *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyErrorMissResponse]
-	challengeReceipt *connect.Client[rpcpb.SignedEnvelope, rpcpb.ChallengeReceiptResponse]
-	getDiffs         *connect.Client[rpcpb.GetDiffsRequest, rpcpb.GetDiffsResponse]
-	getMempool       *connect.Client[rpcpb.GetMempoolRequest, rpcpb.GetMempoolResponse]
-	getState         *connect.Client[rpcpb.GetStateRequest, rpcpb.GetStateResponse]
-	getSignatures    *connect.Client[rpcpb.GetSignaturesRequest, rpcpb.GetSignaturesResponse]
+	chat                 *connect.Client[rpcpb.SignedEnvelope, rpcpb.ChatFrame]
+	seedHeightSync       *connect.Client[rpcpb.SignedEnvelope, rpcpb.SeedHeightSyncResponse]
+	repairHeightSync     *connect.Client[rpcpb.SignedEnvelope, rpcpb.RepairResponse]
+	verifyTimeout        *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyTimeoutResponse]
+	verifyErrorMiss      *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyErrorMissResponse]
+	challengeReceipt     *connect.Client[rpcpb.SignedEnvelope, rpcpb.ChallengeReceiptResponse]
+	getDiffs             *connect.Client[rpcpb.GetDiffsRequest, rpcpb.GetDiffsResponse]
+	getMempool           *connect.Client[rpcpb.GetMempoolRequest, rpcpb.GetMempoolResponse]
+	getState             *connect.Client[rpcpb.GetStateRequest, rpcpb.GetStateResponse]
+	getSignatures        *connect.Client[rpcpb.GetSignaturesRequest, rpcpb.GetSignaturesResponse]
+	verifyUsageChallenge *connect.Client[rpcpb.SignedEnvelope, rpcpb.VerifyUsageChallengeResponse]
 }
 
 // Chat calls devshard.transport.v1.SessionService.Chat.
@@ -214,6 +225,11 @@ func (c *sessionServiceClient) GetSignatures(ctx context.Context, req *connect.R
 	return c.getSignatures.CallUnary(ctx, req)
 }
 
+// VerifyUsageChallenge calls devshard.transport.v1.SessionService.VerifyUsageChallenge.
+func (c *sessionServiceClient) VerifyUsageChallenge(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyUsageChallengeResponse], error) {
+	return c.verifyUsageChallenge.CallUnary(ctx, req)
+}
+
 // SessionServiceHandler is an implementation of the devshard.transport.v1.SessionService service.
 type SessionServiceHandler interface {
 	Chat(context.Context, *connect.Request[rpcpb.SignedEnvelope], *connect.ServerStream[rpcpb.ChatFrame]) error
@@ -226,6 +242,7 @@ type SessionServiceHandler interface {
 	GetMempool(context.Context, *connect.Request[rpcpb.GetMempoolRequest]) (*connect.Response[rpcpb.GetMempoolResponse], error)
 	GetState(context.Context, *connect.Request[rpcpb.GetStateRequest]) (*connect.Response[rpcpb.GetStateResponse], error)
 	GetSignatures(context.Context, *connect.Request[rpcpb.GetSignaturesRequest]) (*connect.Response[rpcpb.GetSignaturesResponse], error)
+	VerifyUsageChallenge(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyUsageChallengeResponse], error)
 }
 
 // NewSessionServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -295,6 +312,12 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 		connect.WithSchema(sessionServiceMethods.ByName("GetSignatures")),
 		connect.WithHandlerOptions(opts...),
 	)
+	sessionServiceVerifyUsageChallengeHandler := connect.NewUnaryHandler(
+		SessionServiceVerifyUsageChallengeProcedure,
+		svc.VerifyUsageChallenge,
+		connect.WithSchema(sessionServiceMethods.ByName("VerifyUsageChallenge")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/devshard.transport.v1.SessionService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case SessionServiceChatProcedure:
@@ -317,6 +340,8 @@ func NewSessionServiceHandler(svc SessionServiceHandler, opts ...connect.Handler
 			sessionServiceGetStateHandler.ServeHTTP(w, r)
 		case SessionServiceGetSignaturesProcedure:
 			sessionServiceGetSignaturesHandler.ServeHTTP(w, r)
+		case SessionServiceVerifyUsageChallengeProcedure:
+			sessionServiceVerifyUsageChallengeHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -364,4 +389,8 @@ func (UnimplementedSessionServiceHandler) GetState(context.Context, *connect.Req
 
 func (UnimplementedSessionServiceHandler) GetSignatures(context.Context, *connect.Request[rpcpb.GetSignaturesRequest]) (*connect.Response[rpcpb.GetSignaturesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.SessionService.GetSignatures is not implemented"))
+}
+
+func (UnimplementedSessionServiceHandler) VerifyUsageChallenge(context.Context, *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.VerifyUsageChallengeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.SessionService.VerifyUsageChallenge is not implemented"))
 }

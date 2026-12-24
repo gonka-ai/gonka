@@ -229,6 +229,8 @@ type Request struct {
 	Messages    []Message   `yaml:"messages,omitempty"`
 	Timeout     string      `yaml:"timeout"`
 	Mix         *RequestMix `yaml:"mix"`
+
+	ClientLeaveRatio float64 `yaml:"client_leave_ratio,omitempty"`
 }
 
 // RequestMix draws per-request parameters from weighted choices. Each
@@ -293,7 +295,7 @@ type Assertions struct {
 // keep the defaults from invariantSettings. Cases ties a run-level invariant,
 // such as "no-runtime-for-deactivated-escrow", to a scenario case so its known_bug marker applies.
 type InvariantAssertions struct {
-	// Checks selects evaluator groups; empty runs every group.
+	// Checks selects evaluator groups or resident escrow subchecks; empty runs the default groups.
 	Checks        []string          `yaml:"checks,omitempty"`
 	Enabled       bool              `yaml:"enabled"`
 	Baseline      InvariantWindow   `yaml:"baseline"`
@@ -302,6 +304,8 @@ type InvariantAssertions struct {
 	Grace         string            `yaml:"grace"`
 	MaxPendingAge string            `yaml:"max_pending_age"`
 	Cases         map[string]string `yaml:"cases"`
+
+	MoneyUnmatched float64 `yaml:"money_unmatched_fraction,omitempty"`
 }
 
 // InvariantWindow is an offset range from the workload start.
@@ -409,7 +413,7 @@ func (s Scenario) validate(dataset bool) error {
 		return err
 	}
 	for _, name := range s.Assertions.Invariants.Checks {
-		found := false
+		found := isResidentSubcheck(name)
 		for _, evaluator := range invariantEvaluators {
 			if evaluator.name == name {
 				found = true
@@ -710,6 +714,9 @@ func (s Scenario) validateCases() error {
 }
 
 func (r Request) validate(dataset bool) error {
+	if !(r.ClientLeaveRatio >= 0 && r.ClientLeaveRatio <= 1) {
+		return fmt.Errorf("workload.request.client_leave_ratio must be between zero and one")
+	}
 	if r.Timeout != "" {
 		timeout, err := time.ParseDuration(r.Timeout)
 		if err != nil || timeout <= 0 {
@@ -862,6 +869,9 @@ func invariantNames() []string {
 
 func (s Scenario) validateInvariants(workload time.Duration) error {
 	inv := s.Assertions.Invariants
+	if !(inv.MoneyUnmatched >= 0 && inv.MoneyUnmatched < 1) {
+		return fmt.Errorf("assertions.invariants.money_unmatched_fraction must be at least zero and less than one")
+	}
 	for name, value := range map[string]string{"grace": inv.Grace, "max_pending_age": inv.MaxPendingAge} {
 		if value == "" {
 			continue

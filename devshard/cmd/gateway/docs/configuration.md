@@ -14,7 +14,7 @@ Parse failures are accumulated, so a boot reports **every** misconfigured variab
 
 ## Per-model settings
 
-Every setting that applies to the whole network can also be set for one model, under `models.<id>` in `/v1/admin/settings`, with the same key as the network setting: `{"max_burns_per_request": 16, "models": {"MiniMaxAI/MiniMax-M2.7": {"max_burns_per_request": 8, "host_cutoff_max_ms": 60000}}}`. A field a model leaves out inherits the network value, and `max_model_len` is the one key only a model has. The same JSON in `GATEWAY_MODELS_JSON` sets them at boot; the admin value wins per model and per field. The whole configuration is validated again with each model's values laid over it, so a model that raises `host_cutoff_max_ms` past its own `perf_ejection_max_seconds` is refused as `models[<id>].host_cutoff_max_ms`. Process-wide keys (the kill switch, the buffers, the funding loop, `engine_max_concurrent_timeout_votes`, `perf_host_staleness_seconds`) are not accepted under `models`: a 400. A stored block for a model `rotation_models_json` no longer lists does not stop the gateway starting: the boot logs a warning and the block is ignored. Every settings write is then refused with a 400 naming the model until `{"models": {"<id>": null}}` clears it. [`config/README.md`](../config/README.md), "Per-model settings", has the key rules.
+Every setting that applies to the whole network can also be set for one model, under `models.<id>` in `/v1/admin/settings`, with the same key as the network setting: `{"max_burns_per_request": 16, "models": {"MiniMaxAI/MiniMax-M2.7": {"max_burns_per_request": 8, "host_cutoff_max_ms": 60000}}}`. A field a model leaves out inherits the network value, and `max_model_len` is the one key only a model has. The same JSON in `GATEWAY_MODELS_JSON` sets them at boot; the admin value wins per model and per field. The whole configuration is validated again with each model's values laid over it, so a model that raises `host_cutoff_max_ms` past its own `perf_ejection_max_seconds` is refused as `models[<id>].host_cutoff_max_ms`. Process-wide keys (the kill switch, the buffers, the funding loop, `engine_max_concurrent_timeout_votes`, `perf_host_staleness_seconds`, `chat_frames_enabled`, `chat_frames_sample_percent`) are not accepted under `models`: a 400. A stored block for a model `rotation_models_json` no longer lists does not stop the gateway starting: the boot logs a warning and the block is ignored. Every settings write is then refused with a 400 naming the model until `{"models": {"<id>": null}}` clears it. [`config/README.md`](../config/README.md), "Per-model settings", has the key rules.
 
 ## Variable names
 
@@ -65,18 +65,20 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `GATEWAY_ENGINE_RECEIPT_TIMEOUT_MS` | 5 000 | receipt deadline; doubled above 100 000 input tokens |
 | `GATEWAY_ENGINE_FIRST_TOKEN_FLOOR_MS` | 6 000 | lower bound on the first-token curve |
 | `GATEWAY_ENGINE_FIRST_TOKEN_CEILING_MS` | 30 000 | upper bound, whatever the host's own p75 asks for |
-| `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | silence window past the deadline an attempt owed content by, before it stops counting toward the attempt budget |
+| `GATEWAY_ENGINE_INTER_CHUNK_STALL_MS` | 30 000 | before the first content token: silence past the deadline an attempt owed content by, before it stops counting toward the attempt budget; after content starts, stalls are content-token throughput under ten tok/min that trips (30s sustained or 3 under-floor strikes), not gaps between frames ([race.md](./race.md), "Liveness") |
+| `GATEWAY_CHAT_FRAMES_ENABLED` | true | whether chat frames and their signatures are on for each request; accepts the shared bool grammar (`1`/`t`/`true`/`on`/`yes`, `0`/`f`/`false`/`off`/`no`); an unrecognized word disables process-wide without failing start; `/v1/admin/settings` key `chat_frames_enabled` overrides it; client chat-frame HTTP headers (`X-Devshard-Chat-Frames`, `X-Devshard-Chat-Frame-Join`) are ignored for all callers ([race.md](./race.md), "Chat frames") |
+| `GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT` | 100 | when `GATEWAY_CHAT_FRAMES_ENABLED` is on, the percent of those requests that receive both frames and a signature; one draw covers both; unset means every such request; `0` means none; a value outside 0–100 is ignored; `/v1/admin/settings` key `chat_frames_sample_percent` overrides it and a value outside 0–100 is refused |
 | `GATEWAY_ENGINE_LOSER_GRACE_MS` | 600 000 | how long a loser may keep running after the crown |
 | `GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS` | 1 500 | lower bound on the slow-start hedge that starts a second attempt before the judged deadline; `0` turns it off |
 | `GATEWAY_ENGINE_MAX_ATTEMPTS_PER_REQUEST` | 2 | unfinished attempts one request may hold at once; `0` bounds it only by the host group ([race.md](./race.md), "Tunables and backstops") |
 | `GATEWAY_DRAIN_TIMEOUT_SECONDS` | 2 400 | how long a race may run after its client leaves; at least 1 200 ([race.md](./race.md), "Tunables and backstops") |
 | `GATEWAY_ENGINE_MAX_STARTED_ATTEMPTS_PER_REQUEST` | 3 | attempts one request may start in all, hedges and retries included; past it no hedge or retry starts, and the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
-| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | chain votes for unfinished nonces being posted at once, not a bound on settling escrows; one past it waits for a poster rather than being dropped |
-| `DEVSHARD_STATS_ENABLED` | false | the per-nonce ledger and its JSON API on `DEVSHARD_STATS_PORT` (9091), on every interface, with 10 s read, 60 s write and 120 s idle timeouts; the ledger's diff observer is also what removes a cached reply on a negative validation vote |
+| `GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES` | 64 | concurrent background timeout votes and CPU usage challenge steps. Excess work waits for a poster. The schedule limits each escrow to half the slots rounded down (32 by default), with one slot at 1 and no limit at 0. See [poll scheduling](gateway-timeouts.md#cpu-usage-challenges) |
+| `DEVSHARD_STATS_ENABLED` | false | the per-nonce ledger and its JSON API on `DEVSHARD_STATS_PORT` (9091), on every interface, with 10 s read, 60 s write and 120 s idle timeouts; the ledger's diff observer is also what removes a cached reply on a negative validation vote; a CPU invalidation removes it without the ledger |
 | `DEVSHARD_STATS_SNAPSHOT_SECONDS` | 60 | how often the nonce ledger writes its snapshot to disk, and so the most a crash can roll it back; a value below 1 is ignored with a warning |
 | `DEVSHARD_STATS_RETENTION_EPOCHS` | 2 | how many epochs before the current one the nonce ledger keeps retired escrows; `0` keeps every epoch |
 | `GATEWAY_PERF_EWMA_HALFLIFE_SECONDS` | 600 | how fast a host's history forgets |
-| `GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK` | 8 | votes one pre-finalize flush may post for that escrow; `0` skips the flush. The tick does not vote |
+| `GATEWAY_TIMEOUT_SWEEP_BUDGET_PER_TICK` | 8 | votes one pre-finalize flush may post for that escrow; `0` skips the flush. The tick does not vote. A ready CPU usage challenge step uses one place in the budget |
 | `GATEWAY_TIMEOUT_SWEEP_GRACE_SECONDS` | 120 | ignored. Votes post at their mark. A non-zero value is logged once |
 | `DEVSHARD_POC_REQUEST_MODE` | relaxed | `relaxed` keeps serving through proof-of-compute; `off` refuses new requests while the chain blocks them; in either mode the funding planner funds through a confirmation PoC and pauses only for an epoch PoC |
 | `GATEWAY_HEIGHT_SYNC_ENABLED` | true | whether the escrow's heartbeat cadence runs. Turn it off for a fleet whose hosts do not carry height sync, or every interval logs a heartbeat it could not stamp ([`docs/escrows.md`](escrows.md), "Height sync") |
@@ -97,6 +99,10 @@ Signing keys are addressed **by the name of the variable that holds them**, neve
 | `OTEL_ENDPOINT` / `OTEL_HEADERS` | unset | the OTLP gRPC collector and its headers as `key=value,key=value`; a malformed header is skipped with a warning |
 | `DEVSHARD_LOG_FORMAT` | json | one JSON object per line, which promtail and the Loki panels read; any other value is the text form |
 | `DEVSHARD_LOG_LEVEL` | info | the minimum level that is logged: `debug`, `warn` (or `warning`) or `error`; unset or any other value stays at `info`, so a typo cannot start a debug flood |
+
+## Host-side CPU challenge checks
+
+Set `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` on the verifier host. It defaults to `true`. With `false`, a CPU check that would attribute a fetch, signature, hash or format fault to the executor returns `INCONCLUSIVE_VERIFIER` with `vote_reason="fetch_blame_disabled"`. Availability failures are retried until the cutoff under either setting. The answer has zero violation weight. The switch leaves the check for an empty, verified response enabled. See [Payload check](../../../docs/inference-lifecycle.md#payload-check) for the outcomes.
 
 ## The rest of the variables
 
@@ -132,7 +138,7 @@ These are read the same way and rarely need changing. Where a knob has a longer 
 | `GATEWAY_MAX_CONSECUTIVE_BURNS` | 2 | nonces one escrow may burn in a row before the next one is sent over a full congestion window; `0` never forces a send ([`routing.md`](routing.md), "The forced send") |
 | `GATEWAY_MAX_BURNS_PER_REQUEST` | 16 | nonces one request may burn across all its attempts; an escrow whose walk to a usable host costs more burns than the request has left is not picked, and past it the next binding burns nothing and sends nothing; the request is answered overloaded when no attempt of it is alive; `0` never caps ([`routing.md`](routing.md), "The burn cap of a request") |
 | `GATEWAY_DISPATCH_QUEUE_DEPTH` | 1 024 | waiters one escrow's dispatcher holds; past it an unpinned request walks to the next escrow, and when every escrow of the model is full it is refused busy (503); 1 to 65 536, read when an escrow's dispatcher starts |
-| `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)) |
+| `GATEWAY_FORCE_UPSTREAM_STREAMING` | true | whether a non-streaming request is still streamed from the host and assembled by the gateway ([`request.md`](request.md)). When disabled for a non-streaming client, the gateway skips both the output byte bound and the positive `MaxTokens` cap in its [Finish comparison](../../../docs/inference-lifecycle.md#gateway-byte-bounds). The input check is independent of streaming. |
 | `GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE` | unset | forces the hosts' logprobs optimization on or off for every inference; unset leaves each host on its own default (`DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED`, on). The admin override `logprobs_optimization` takes precedence, and removing it falls back to this value |
 | `GATEWAY_REQUESTS_RETENTION_HOURS` / `GATEWAY_REQUESTS_RETENTION_MAX_ROWS` | 168 / 1 000 000 | how long and how many request records are kept; neither may be zero |
 | `DEVSHARD_REQUEST_CAPTURE_ENABLED` | false | whether sampled requests are written to capture files ([`api/README.md`](../api/README.md), "Request capture") |
@@ -235,6 +241,8 @@ To pin a model to exact values across releases, PUT every knob that matters to y
 ### A new version of a model
 
 The chain names a new version with a new model id. Every setting is keyed by the exact id — filter settings, built-in bindings, `models` — so nothing carries over: the new id runs the `default` preset and is admin-only until it is configured. Configure it with one PUT that names the preset of the version it replaces, and give it its own block under `models` in `/v1/admin/settings`.
+
+The gateway pins the escrow epoch's model allowance when it opens a routing session on v7 or later. It skips the lookup for earlier versions and temporary settlement sessions. See [Token allowances for a new model](../../../docs/upgrade.md#token-allowances-for-a-new-model).
 
 ## Where to change what
 

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // schedulingPoster is the registry's poster as the race sees it: execution
@@ -53,7 +52,7 @@ func (p *schedulingPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release
 	return p.schedule.Register(timeouts.Action{
 		EscrowID: step.Event.EscrowID,
 		Nonce:    step.Nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		MarkMs:   p.marks[step.Nonce],
 		Run: func(ctx context.Context) timeouts.Result {
 			p.runs.Add(1)
@@ -100,7 +99,7 @@ func TestTwoUnfinishedLosersRegisterExecutionVotesAndNoQueueTask(t *testing.T) {
 	outcome := race(first)
 	outcome.Attempts = []AttemptOutcome{first, second}
 	for _, nonce := range []uint64{11, 12} {
-		races.heldWinners.hold(heldWinnerKey{escrowID: outcome.EscrowID, nonce: nonce}, heldWinner{outcome: outcome})
+		races.heldFinishes.hold(heldFinishKey{escrowID: outcome.EscrowID, nonce: nonce}, heldFinish{outcome: outcome})
 	}
 	registration := races.admit()
 
@@ -112,7 +111,7 @@ func TestTwoUnfinishedLosersRegisterExecutionVotesAndNoQueueTask(t *testing.T) {
 	awaitReleased(t, registration)
 	require.Equal(t, int32(2), poster.runs.Load())
 	for _, nonce := range []uint64{11, 12} {
-		_, held := races.heldWinners.take(heldWinnerKey{escrowID: outcome.EscrowID, nonce: nonce})
+		_, held := races.heldFinishes.take(heldFinishKey{escrowID: outcome.EscrowID, nonce: nonce})
 		require.False(t, held, "nonce %d's held winner is decided when its vote is tried", nonce)
 	}
 }
@@ -194,7 +193,7 @@ func TestAPanickingRaceReleasesItsClaims(t *testing.T) {
 	require.True(t, schedule.Register(timeouts.Action{
 		EscrowID: "escrow-1",
 		Nonce:    7,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		Run: func(context.Context) timeouts.Result {
 			ran.Store(true)
 			return timeouts.Result{Outcome: timeouts.Done}
