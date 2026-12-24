@@ -146,11 +146,11 @@ type lane struct {
 	driveIndex int
 	driveFrom  time.Time
 	driving    bool
-	running    int
 	flushing   int
 	holding    int
 	closed     bool
 
+	runningNonces   map[uint64]bool
 	reconcileQueued bool
 	release         func()
 }
@@ -306,6 +306,8 @@ func (s *Schedule) Open(escrowID string, hooks Lane) {
 		entries:    make(map[key]*entry),
 		waiting:    newQueue(floorBefore, entryIndex),
 		driveIndex: indexNone,
+
+		runningNonces: make(map[uint64]bool),
 	}
 }
 

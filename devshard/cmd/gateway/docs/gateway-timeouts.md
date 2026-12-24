@@ -63,7 +63,7 @@ The schedule is memory and dies with the process, together with every race and c
 | `racesFromNonce`, `adoptRecoveredNonces`, `TimeoutSweep.GraceSeconds` | `Schedule.Claim`, held by the race from commit to settle. `GraceSeconds` stays readable as a deprecated no-op. |
 | `SweepBeforeFinalize` | `Schedule.Flush`. |
 | `TimeoutSweep.BudgetPerTick` | The limit of one pre-finalize `Flush`. The tick does not read it. |
-| `Engine.MaxConcurrentTimeoutVotes` | Unchanged. The schedule's `Limit`, read before each start. |
+| `Engine.MaxConcurrentTimeoutVotes` | Unchanged. The schedule's `Limit`, read before each start. The schedule gives each escrow at most half the limit, rounded down (32 of 64 by default), with one vote allowed at 1 and no cap at 0. |
 
 ---
 
@@ -140,7 +140,7 @@ func Flushing(ctx context.Context) bool
 
 **Lanes.** Each escrow has a lane: its floor, a heap of actions ordered by mark, and its `Drive` and `Hold`. `Register` for an escrow without a lane returns false and calls nothing. `FloorMoved` pops that lane's crossed actions only, oldest first. A floor of zero or less is unknown, and nothing crosses.
 
-**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. One timer is set to the earliest wall gate, retry, or floor push.
+**Running.** A crossed action whose `NotBefore` and retry time have passed waits in one ready heap: first attempts before retries, then oldest mark. Up to `Limit()` run at once, each on its own goroutine. Votes on different nonces of one escrow can run together. They share its [finalize lock](../registry/README.md#votes). A queued or active `Finalize` or `SweepBeforeFinalize` blocks new shares. One timer is set to the earliest wall gate, retry, or floor push.
 
 **Claims.** `Claim(escrow, nonce)` keeps every action of that nonce from starting until the returned release is called. A crossed action waits beside the heaps, still holding its escrow, and joins the ready heap on the last release. Claims nest and release is idempotent. Claims live on the schedule, not on a lane, so a claim taken before the session registers still applies. `Flush` and `Stop` ignore claims, as `SweepBeforeFinalize` ignores the grace today.
 
@@ -150,13 +150,13 @@ func Flushing(ctx context.Context) bool
 - `Retry` calls `Tried` and runs it again at `RetryAt`, or `DriveEvery` from now.
 - `Wait` keeps it untried. With a `RetryAt` it runs again then. Without one it runs after the floor moves past what the schedule last saw.
 
-**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `Cancel` while it runs calls the callbacks at once and ignores the result. `Handoff(from, to)` drops the action of kind `from` and carries its uncalled callbacks to `to`. It is the refusal that became an execution: whoever waits on the vote owed for that nonce keeps waiting, and the hold does not lapse.
+**Replacing.** `Register` with the same escrow, nonce, and kind replaces the action and keeps the callbacks of the one it replaced. While that action runs, the replacement waits and runs after it, never beside it. `Cancel` while it runs calls the callbacks at once and ignores the result. `Handoff(from, to)` drops the action of kind `from` and carries its uncalled callbacks to `to`. If a refusal is still running, its replacement execution waits in the schedule until the refusal returns, keeping the hold without occupying another posting slot.
 
 **Floor push.** A lane with a mark ahead and a known floor is pushed at `observedAt + (mark − floor) + DriveSlack`, then no sooner than `DriveEvery` (one heightsync block time) after the last push. At most one push per lane runs at a time. A quiet session therefore gets one push per mark, not one per nonce.
 
 **Hold.** The lane holds its escrow while any action waits for its first try, or has `HoldRetries`. `Wait` and a claim are not tries. Hold changes are merged on the callback goroutine, so a release and a new hold in quick succession may stay one hold. The registry takes the hold again after the escrow is published, because a hold taken while it is still opening finds nothing to hold.
 
-**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. It first waits for that escrow's running vote. `Run` sees `Flushing(ctx)`, so the registry's closure skips the finalize `TryLock` its caller already holds. It returns after the callbacks those Runs caused, so the hold is current when settlement decides. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
+**Flush.** `Flush(ctx, escrow, limit)` runs one escrow's crossed actions, ignoring retry delays and claims but honoring `NotBefore`, on the caller's goroutine, each once, at most `limit` of them. `SweepBeforeFinalize` takes the whole finalize lock before calling `Flush`. The schedule waits for running actions on that lane to return. Each synchronous `Run` sees `Flushing(ctx)` and skips `TryShare`. Unless the context ends, `Flush` waits for callbacks before returning so settlement sees the current hold. `failed` counts `Retry` outcomes; a closed or unvoteable nonce is not a failure.
 
 **Stop and Close.** `Stop` runs every crossed action whose `NotBefore` has passed, ignoring retry delays and claims, never retrying. It drops everything else, waits for running votes, pushes, and callbacks until `ctx` ends, and gives back every hold. `Register` returns false after it. `Close(escrow)` drops that lane's actions and gives back its hold.
 
@@ -179,7 +179,7 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | --- | --- |
 | Skip from `TimeoutReady` | `Done` |
 | Chain max nonce unknown | `Wait` with `RetryAt` one tick ahead. Not a try, the hold stays |
-| Finalize holds the escrow and not `Flushing(ctx)` | `Wait` with `RetryAt` one `DriveEvery` ahead. `Flush` posts it under that lock |
+| `Finalize` or `SweepBeforeFinalize` waits for or holds the lock outside `Flushing(ctx)` | `TryShare` fails. The vote returns `Wait` with `RetryAt` one retry interval ahead (`Registry.retryEvery`) |
 | Session left the active phase | `Done` |
 | Applied | `Done`, `Applied` |
 | `needsWait` from `VoteTimeout` on a record still `Pending` (the session's deadline is ahead of the mark) | `Wait` with `RetryAt` at that deadline, at least one tick ahead |
@@ -273,7 +273,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | `Pending` nonce committed | Race refusal task with the prompt, book written | Claimed at commit; at settle `Register(refused)`, `HoldRetries`, book written |
 | `Pending` nonce with a receipt, confirm not applied | Execution task; `WaitTimeoutDeadline` turns it into a refusal, not in the book | Refusal by status, in the book |
 | Receipt applies before the refusal mark | The wait loops into execution | `Handoff(refused, execution)` keeps the callbacks and the hold |
-| Receipt applies while the refusal `Run` is in flight | `needsWait`, the race waits for execution | The refusal result is ignored. The `Handoff` already registered execution |
+| Receipt applies while the refusal `Run` is in flight | `needsWait`, the race waits for execution | `Handoff` registers execution immediately. It runs only after the refusal returns, and the schedule ignores the refusal result |
 | Refusal with a queued confirm | `confirmed_before_vote`, retried as a failed refusal | `TimeoutReady` publishes the confirm, then the hand-off |
 | Refusal failed, unjudged or not `ErrTimeoutNotApplied`, escrow present | Retried at 30s, 60s, 120s, 240s | Silence and a connection or response timeout vote yes on the first round. Other collection failures `Retry` at 30s, then 60s; the third round chains a successor while the floor is below the proof-close mark, and gives up once the floor is there. A short vote retries only on the header clock; on the wall clock it is final |
 | Refusal judged and not applied | Book paid, no retry | `Done`, book paid |
@@ -303,7 +303,7 @@ Miss claims are listed because they share `settleQueue` with today's votes and m
 | Record `Finished` or `TimedOut` | Not selected | Not registered |
 | Nonce cap reached | Sweep and vote skip | `TimeoutReady` skip, `Done` |
 | Chain max nonce unknown | Sweep selects nothing | `Wait` with a retry time, hold kept |
-| Finalize holds the escrow | Sweep `TryLock` fails, skips | `Wait` with a retry time. `Flush` posts it under the lock |
+| `Finalize` or `SweepBeforeFinalize` waits for or holds the lock | The sweep skips a busy escrow | A failed `TryShare` returns `Wait` with a retry time. Synchronous votes in `Flush` use the sweep's exclusive lock |
 | Settlement about to finalize | `SweepBeforeFinalize`, no grace, backoff ignored | `Flush`, retry delays and claims ignored, `BudgetPerTick` per pass |
 | Settlement rehydrates a session | Sweep finds its records on the next tick | Session open registers them before `Flush` runs |
 | Escrow retired while a vote waits for its first try | The race registration or the sweep hold keeps it draining | The lane hold keeps it draining; the vote posts from the open lane |
