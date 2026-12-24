@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -33,9 +34,10 @@ This single transaction does TWO things:
      are deducted from the cold account's balance. The warm key never needs
      to hold tokens.
 
-The default fee allowance is 10 GNK, which covers many months of routine DAPI
-operation. When depleted, simply re-run this command to refresh both the authz
-grants and the fee allowance.
+The default fee allowance is 10 GNK; paid PoC store commits spend it. Re-run
+this command to refresh both the authz grants and the fee allowance: an
+existing allowance that is low or expires earlier is revoked and granted again
+in the same transaction.
 
 The account key retains full control and can revoke either the permissions or
 the fee allowance at any time.
@@ -124,6 +126,11 @@ type settlementHostStatsJSON struct {
 	Cost                 uint64 `json:"cost"`
 	RequiredValidations  uint32 `json:"required_validations,omitempty"`
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
+	Validated            uint32 `json:"validated,omitempty"`
+	Finished             uint32 `json:"finished,omitempty"`
+	Cancelled            uint32 `json:"cancelled,omitempty"`
+	Failed               uint32 `json:"failed,omitempty"`
+	Assigned             uint64 `json:"assigned,omitempty"`
 }
 
 type slotSignatureJSON struct {
@@ -179,6 +186,11 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 					Cost:                 hs.Cost,
 					RequiredValidations:  hs.RequiredValidations,
 					CompletedValidations: hs.CompletedValidations,
+					Validated:            hs.Validated,
+					Finished:             hs.Finished,
+					Cancelled:            hs.Cancelled,
+					Failed:               hs.Failed,
+					Assigned:             hs.Assigned,
 				}
 			}
 
@@ -206,12 +218,39 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 				Signatures:                  sigs,
 			}
 
+			if err := preflightManualSettlement(cmd.Context(), clientCtx, msg); err != nil {
+				return err
+			}
 			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
 		},
 	}
 
 	flags.AddTxFlagsToCmd(cmd)
 	return cmd
+}
+
+func preflightManualSettlement(ctx context.Context, clientCtx client.Context, msg *types.MsgSettleDevshardEscrow) error {
+	if clientCtx.Offline {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resp, err := types.NewQueryClient(clientCtx).DevshardEscrow(ctx, &types.QueryGetDevshardEscrowRequest{Id: msg.EscrowId})
+	if err != nil {
+		return fmt.Errorf("read escrow %d before settlement: %w", msg.EscrowId, err)
+	}
+	return validateManualSettlementAccounting(resp.GetEscrow(), resp.GetFound(), msg)
+}
+
+func validateManualSettlementAccounting(escrow *types.DevshardEscrow, found bool, msg *types.MsgSettleDevshardEscrow) error {
+	if !found || escrow == nil {
+		return fmt.Errorf("escrow %d not found", msg.EscrowId)
+	}
+	if err := types.ValidateDevshardSettlementAccounting(*escrow, msg); err != nil {
+		return fmt.Errorf("settlement accounting for escrow %d: %w", msg.EscrowId, err)
+	}
+	return nil
 }
 
 func SetClaimRecipientsCmd() *cobra.Command {

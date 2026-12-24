@@ -87,3 +87,38 @@ func TestPruneFailingPrunerDoesNotStopOthers(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, state.InferencePrunedEpoch)
 }
+
+// Confirmation cleanup shares the block limit in both rotation orders, including
+// when it partially succeeds before returning an error.
+func TestPruneConfirmationPoCSharesBlockBudget(t *testing.T) {
+	k, ctx := auditKeeper(t)
+	require.NoError(t, k.PruningState.Set(ctx, types.PruningState{}))
+	const budget = keeper.PruneWorkPerBlock
+	setPruningConfig(ctx, k, PruningSettings{InferenceThreshold: 2, InferenceMaxPrune: budget - 1})
+	setConfirmationCleanupBudget(t, k, ctx, 10)
+	plantTriggerRows(t, k, ctx, 1050, 4, false)
+	require.NoError(t, k.SetConfirmationPoCEvent(ctx, completedConfirmationEvent(8, 0, 1050)))
+	for i := int64(0); i < 2*budget-1; i++ {
+		require.NoError(t, k.SetInference(ctx, types.Inference{
+			Index: fmt.Sprintf("inf-%05d", i), EpochId: 1, Status: types.InferenceStatus_FINISHED,
+		}))
+	}
+
+	// Inference goes first, leaving one removal for the confirmation prefix.
+	require.NoError(t, k.Prune(ctx.WithBlockHeight(0), 10))
+	require.Equal(t, int(budget), countInferencesToPrune(t, k, ctx, 1))
+	require.Equal(t, 3, validationCount(t, k, ctx, 1050))
+
+	// Inference now goes last. The first successful confirmation removal
+	// must reduce its allowance even though the second removal fails.
+	setPruningConfig(ctx, k, PruningSettings{InferenceMaxPrune: budget})
+	t.Cleanup(func() { keeper.SetConfirmationCleanupFailAfterForTest(0) })
+	keeper.SetConfirmationCleanupFailAfterForTest(2)
+	require.ErrorContains(t, k.Prune(ctx.WithBlockHeight(1), 10), "confirmation cleanup removal failed")
+	require.Equal(t, 2, validationCount(t, k, ctx, 1050))
+	require.Equal(t, 1, countInferencesToPrune(t, k, ctx, 1))
+
+	require.NoError(t, k.Prune(ctx.WithBlockHeight(2), 10))
+	require.Zero(t, validationCount(t, k, ctx, 1050))
+	require.Zero(t, countInferencesToPrune(t, k, ctx, 1))
+}
