@@ -5,7 +5,7 @@
 # Renders both the mixed (legacy pinning) and the all-HA shapes, asserts on the
 # result, then runs the real HAProxy from the production image over each one.
 # Rendering needs no HAProxy locally; the syntax check needs Docker.
-HAPROXY_IMAGE ?= haproxy:3.2-alpine
+HAPROXY_IMAGE ?= haproxy:3.2.28-alpine@sha256:6e68cf7542cc9e23f052ce6bf95af9d3373685fe1f766caa58a6620188f34099
 
 test-local-compose:
 	@set -eu; \

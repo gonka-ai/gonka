@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"slices"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	"github.com/productscience/inference/x/inference/keeper"
@@ -69,12 +69,6 @@ func CreateUpgradeHandler(
 		// admission defaults before the audit so this block reads the governed caps.
 		if err := migrateEpochValidationParams(ctx, k); err != nil {
 			return nil, err
-		}
-
-		// Capability state can already exist even when the version map entry is
-		// missing. Set it explicitly so RunMigrations does not re-run InitGenesis.
-		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
 		}
 
 		// Canonical-account validation finishes before any audit write. Distribution

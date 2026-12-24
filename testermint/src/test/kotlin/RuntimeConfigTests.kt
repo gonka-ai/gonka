@@ -161,15 +161,16 @@ class RuntimeConfigTests : TestermintTest() {
         val triggerThread = thread(start = true) { trigger() }
 
         val resultTimeoutSeconds = maxWaitSeconds.toLong() + 15L
+        // Time the wake, not the trigger: the trigger can keep running after the poll has returned.
         val elapsed = measureTimeMillis {
             val resp = result.get(resultTimeoutSeconds, TimeUnit.SECONDS)
             pollThread.join(5_000)
-            triggerThread.join(resultTimeoutSeconds * 2)
             assertThat(resp.unchanged).isFalse()
             assertThat(resp.hasConfig()).isTrue()
             assertThat(resp.config.paramsBlockHeight).isGreaterThan(atHeight)
             verifyResponse(resp)
         }
+        triggerThread.join(resultTimeoutSeconds * 2)
         assertThat(elapsed).isLessThan(maxElapsedMs)
     }
 
@@ -208,10 +209,11 @@ class RuntimeConfigTests : TestermintTest() {
             )
         }
 
+        // Time the wake, not runProposal: after the change lands it still waits for voting end
+        // and 2 more blocks, and the whole proposal takes 26-31 s in CI.
         val elapsed = measureTimeMillis {
             val firstResp = firstResult.get(75, TimeUnit.SECONDS)
             firstPollThread.join(5_000)
-            triggerThread.join(120_000)
 
             assertThat(firstResp.unchanged).isFalse()
             assertThat(firstResp.hasConfig()).isTrue()
@@ -239,6 +241,7 @@ class RuntimeConfigTests : TestermintTest() {
                 }
             }
         }
+        triggerThread.join(120_000)
         assertThat(elapsed).isLessThan(maxElapsedMs)
         verifyChain(chainEscrow(genesis))
     }
