@@ -122,6 +122,8 @@ type HostResponse struct {
 	ExecutionExpected bool
 
 	ReceivedResponseHashes [][32]byte
+	// ReceivedStreamTail contains the bytes of a stream line interrupted by a read error.
+	ReceivedStreamTail []byte
 	// ChatFrames is what the gateway saw of the executor's frame signatures.
 	ChatFrames ChatFrameCheck
 }
@@ -269,6 +271,7 @@ type Host struct {
 	answerNow   func() time.Time
 	answerAfter func(time.Duration) <-chan time.Time
 	answerHolds answerHolds
+	usageChecks usageChallengeChecks
 
 	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
 	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
@@ -424,12 +427,10 @@ func (h *Host) Start() {
 	})
 }
 
-// Close cancels in-flight Validate and waits for workers to unwind. Cancel
-// aborts ML immediately; the wait is only so Release can DELETE the pending
-// lease while storage is still open. It is safe to call multiple times and
-// safe to call on hosts that were never started.
+// Close cancels validation and usage checks and waits for workers to release pending leases while storage is open, including on repeated calls or before startup.
 func (h *Host) Close() {
 	h.validationCloseOnce.Do(func() {
+		h.usageChecks.stop()
 		h.validationLifecycleMu.Lock()
 		h.validationClosed = true
 		if h.validationCancel != nil {
@@ -442,6 +443,7 @@ func (h *Host) Close() {
 		}
 		h.validationLifecycleMu.Unlock()
 		h.validationWorkers.Wait()
+		h.usageChecks.workers.Wait()
 	})
 }
 
@@ -904,14 +906,8 @@ func requestBlockedWhenUnavailable(req HostRequest) bool {
 		return true
 	}
 	for _, diff := range req.Diffs {
-		for _, tx := range diff.Txs {
-			if tx.GetStartInference() != nil ||
-				tx.GetTimeoutInference() != nil ||
-				tx.GetErrorMiss() != nil ||
-				tx.GetValidation() != nil ||
-				tx.GetValidationVote() != nil {
-				return true
-			}
+		if types.DiffHasActiveCompletionWork(diff) {
+			return true
 		}
 	}
 	return false
@@ -934,7 +930,7 @@ func (h *Host) currentAvailability() devshard.AvailabilityStatus {
 
 // checkDiffNonceLimitLocked enforces chain max_nonce before applying a new diff.
 // Caller must hold h.mu.
-func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
+func (h *Host) checkDiffNonceLimitLocked(diff types.Diff, checkPhase bool) error {
 	currentNonce := h.sm.LatestNonce()
 	if diff.Nonce <= currentNonce {
 		return nil
@@ -947,7 +943,7 @@ func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
 	if diff.Nonce > max {
 		return fmt.Errorf("%w: nonce %d exceeds chain maximum %d", types.ErrNonceLimitExceeded, diff.Nonce, maxNonce)
 	}
-	if h.sm.Phase() != types.PhaseActive {
+	if !checkPhase || h.sm.Phase() != types.PhaseActive {
 		return nil
 	}
 	if !types.DiffHasActiveCompletionWork(diff) {

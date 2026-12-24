@@ -189,8 +189,11 @@ func (c *raceCoordinator) launch(assignment scheduler.Assignment, role AttemptRo
 		Classifier:  contentGate{streamClassifier: c.deps.Classify(attempt.participant), sink: sink},
 		Sink:        sink,
 		Now:         c.deps.Now,
-		Events:      c.events,
-		Reported:    c.done,
+		PoCGenerating: func() bool {
+			return c.deps.Snapshots.Snapshot().PoCGenerating()
+		},
+		Events:   c.events,
+		Reported: c.done,
 	})
 }
 

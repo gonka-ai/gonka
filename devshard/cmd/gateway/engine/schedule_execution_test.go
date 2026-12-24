@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/timeouts"
-	"devshard/types"
 )
 
 // schedulingPoster is the registry's poster as the race sees it: execution
@@ -53,7 +52,7 @@ func (p *schedulingPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release
 	return p.schedule.Register(timeouts.Action{
 		EscrowID: step.Event.EscrowID,
 		Nonce:    step.Nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		MarkMs:   p.marks[step.Nonce],
 		Run: func(ctx context.Context) timeouts.Result {
 			p.runs.Add(1)
@@ -194,7 +193,7 @@ func TestAPanickingRaceReleasesItsClaims(t *testing.T) {
 	require.True(t, schedule.Register(timeouts.Action{
 		EscrowID: "escrow-1",
 		Nonce:    7,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		Run: func(context.Context) timeouts.Result {
 			ran.Store(true)
 			return timeouts.Result{Outcome: timeouts.Done}

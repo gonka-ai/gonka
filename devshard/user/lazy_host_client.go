@@ -115,6 +115,19 @@ func (c *lazyHostClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64
 	return tv.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
+func (c *lazyHostClient) VerifyUsageChallenge(ctx context.Context, id uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*types.UsageChallengeVote, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	verifier, ok := hc.(usageChallengeVerifier)
+	if !ok {
+		return nil, fmt.Errorf("%T does not verify usage challenges", hc)
+	}
+	return verifier.VerifyUsageChallenge(ctx, id, diffs, failures)
+}
+
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {

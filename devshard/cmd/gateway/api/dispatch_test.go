@@ -208,9 +208,10 @@ func (s *recordingSession) ProcessResponse(hostIdx int, reply *host.HostResponse
 	return s.applyErr
 }
 
-func (s *recordingSession) PinPendingFinish(uint64)               { s.calls = append(s.calls, "PinPendingFinish") }
-func (s *recordingSession) BindReceivedStream(uint64, [][32]byte) {}
-func (s *recordingSession) ArmQuietSettle()                       {}
+func (s *recordingSession) PinPendingFinish(uint64) { s.calls = append(s.calls, "PinPendingFinish") }
+func (s *recordingSession) BindServedStream(uint64, user.ServedStreamFacts, user.UsageChallengeDecision) {
+}
+func (s *recordingSession) ArmQuietSettle() {}
 func (s *recordingSession) UnpinPendingFinish(uint64) {
 	s.calls = append(s.calls, "UnpinPendingFinish")
 }
@@ -767,6 +768,7 @@ func TestSendBindsTheReceivedStreamToItsFinish(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Send = %v, want nil", err)
 			}
+			response.(hostReply).BindServedStream(user.ServedStreamFacts{}, user.UsageChallengeEligible)
 			response.ReleaseFinish()
 			if err := session.SendPendingDiff(context.Background()); err != nil {
 				t.Fatalf("SendPendingDiff = %v, want nil", err)

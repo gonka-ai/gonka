@@ -23,6 +23,8 @@ const (
 	// DomainChatFrame so Seed, Combine, and EventHash preimages cannot collide.
 	DomainChatFrameCombine = "devshard.chatframe.combine.v1"
 	DomainChatFrameEvent   = "devshard.chatframe.event.v1"
+
+	DomainUsageChallengeVote = "devshard.usagechallengevote.v1"
 )
 
 // signedPreimageDomain is the prefix CanonicalSignedBytes adds. Empty means the
@@ -34,6 +36,8 @@ var signedPreimageDomain = map[protoreflect.FullName]string{
 	"devshard.v1.TimeoutVoteContent":        DomainTimeoutVote,
 	"devshard.v1.ErrorMissVoteContent":      DomainErrorMissVote,
 	"devshard.v1.ChatFrameSignatureContent": DomainChatFrame,
+
+	"devshard.v1.UsageChallengeVoteContent": DomainUsageChallengeVote,
 }
 
 // SignedPreimageDomain is the domain tag CanonicalSignedBytes prefixes, or "".
@@ -63,4 +67,18 @@ func CanonicalSignedBytes(msg proto.Message) ([]byte, error) {
 	out = append(out, domain...)
 	out = append(out, body...)
 	return out, nil
+}
+
+// UsageChallengeVotePreimage returns the bytes a verifier signs and the state machine verifies.
+func UsageChallengeVotePreimage(escrowID string, inferenceID uint64, responseHash []byte, vote *UsageChallengeVote) ([]byte, error) {
+	return CanonicalSignedBytes(&UsageChallengeVoteContent{
+		EscrowId:     escrowID,
+		InferenceId:  inferenceID,
+		VoterSlot:    vote.VoterSlot,
+		Method:       vote.Method,
+		Outcome:      vote.Outcome,
+		Fault:        vote.Fault,
+		Reason:       vote.Reason,
+		ResponseHash: responseHash,
+	})
 }

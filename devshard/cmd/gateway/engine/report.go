@@ -381,8 +381,7 @@ func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
 	if modes.PoCMode != config.PoCModeRelaxed {
 		return false
 	}
-	return snapshot.EpochPhase == chain.EpochPhasePoCGenerate ||
-		snapshot.ConfirmationPoCPhase == chain.ConfirmationPoCGeneration
+	return snapshot.PoCGenerating()
 }
 
 // Asked with the phase the coordinator sees, so the log line and the ladders cannot disagree.

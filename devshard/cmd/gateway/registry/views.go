@@ -271,15 +271,28 @@ func (r *Registry) Holds(escrowID string) uint64 {
 // ShareChainMaxNonce hands every published and draining session, and every serving session opened later, the chain's max_nonce. See README.md.
 func (r *Registry) ShareChainMaxNonce(maxNonce uint64) {
 	capped := uint32(min(maxNonce, math.MaxUint32))
+	var sessions []EscrowSession
+	defer func() {
+		for _, session := range sessions {
+			pruneUsageChallengePolls(session)
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	moved := r.chainMaxNonce.Load() != capped
 	r.chainMaxNonce.Store(capped)
 	for _, entry := range r.live.Load().ordered {
 		entry.session.SetChainMaxNonce(capped)
+		if moved {
+			sessions = append(sessions, entry.session)
+		}
 	}
 	if draining := r.drainingView.Load(); draining != nil {
 		for _, entry := range *draining {
 			entry.session.SetChainMaxNonce(capped)
+			if moved {
+				sessions = append(sessions, entry.session)
+			}
 		}
 	}
 }

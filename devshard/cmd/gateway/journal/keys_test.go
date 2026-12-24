@@ -22,6 +22,7 @@ import (
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
 	"devshard/types"
+	"devshard/user"
 )
 
 // methodsThatWriteNoLine are the exported methods that write no line of their own.
@@ -143,6 +144,18 @@ func everyProducer() map[string]func(events *Journal) {
 		"HostVersionUnsupported": func(events *Journal) { events.HostVersionUnsupported(hostAlpha) },
 		"HostCutOff": func(events *Journal) {
 			events.HostCutOff(hostAlpha, "qwen", "consecutive_transport_faults", 1, 5*time.Second)
+		},
+		"UsageChallengeOpening": func(events *Journal) {
+			events.UsageChallengeOpening(UsageChallengeLine{
+				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, Stage: user.UsageChallengeTriggered, HasEvidence: true, DeclaredOutputTokens: 7, StreamHashes: 2},
+				Reason: "stream_unbound",
+			})
+		},
+		"UsageChallengePoll": func(events *Journal) {
+			events.UsageChallengePoll(UsageChallengeLine{
+				Event:  user.UsageChallengeEvent{EscrowID: "7", Nonce: 4, DiffNonce: 10, Stage: user.UsageChallengeRefused, Detail: "inference_sealed"},
+				Reason: "stream_unbound", Outcome: "inconclusive_verifier", VoteReason: "verifier_fetch",
+			})
 		},
 		"HostCutOffLifted":      func(events *Journal) { events.HostCutOffLifted(hostAlpha, "qwen", 0) },
 		"HostDeniedCrown":       func(events *Journal) { events.HostDeniedCrown(hostAlpha, "qwen", 3) },

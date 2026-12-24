@@ -15,7 +15,7 @@ The binary is [`../main.go`](../main.go): it copies the version the build stamps
 | `devshards.go`, `devshards_publish.go`, `devshards_republish.go`, `devshards_sessions.go`, `devshards_seeds.go` | turn stored rows into live escrow sessions |
 | `runtime_params.go` | binds an escrow's heartbeat schedule to the chain's operational governance |
 | `observers.go` | adapts one event into the several readers that want it |
-| `cache_invalidation.go` | carries negative validation verdicts to the response cache |
+| `cache_invalidation.go` | carries negative validation verdicts and [CPU invalidations](../api/README.md#the-response-cache) to the response cache |
 | `planner_wiring.go` | feeds the funding planner the registry's escrow money and money-short wakeups, and exports its decisions and unsettled counts as metrics |
 | `operations.go` | the admin operations behind [`api`](../api/README.md) |
 | `model_filters.go` | the operator's per-model filter settings |
@@ -38,15 +38,18 @@ Most of `compose` is a straight line. Six places are not:
 - **The journal and the nonce recorder are built around each other.** The journal takes the recorder as its ledger sink when it is built; the recorder receives the journal as an argument of `Start`, which `serve` calls once both exist; `diffJournal()` wraps it so a negative validation vote also reaches the response cache. `journalSettings` keeps a disabled recorder out of the journal's interface field.
 - **The capture and cache collectors are registered after the server**, which owns both sinks. Nothing evicts capture files, so the refusal count is the only signal that capture has turned itself off at its byte cap.
 
+The session factory is built before the API server that owns the reply cache. `replyInvalidationNotice` receives the server pointer after construction so a committed CPU invalidation can evict the cached reply for that escrow and nonce.
+
 ## Two readers of one fact
 
-Five small adapters exist because two subsystems want the same event for different reasons, and neither belongs inside the other:
+Six small adapters exist because two subsystems want the same event for different reasons, and neither belongs inside the other:
 
 - **`nonceAccountedRaces`** hands one race outcome to both readers of it. The metrics recorder asks how the fleet performed and is called on the spot; the ledger asks where each nonce went and receives the outcome through the [`journal`](../journal/), so the response path never takes the ledger's lock. The engine knows about neither. The warmup votes through the same poster the race uses and is counted by the same recorder, through `probeVotes`.
 - **`tracedDispatches`** counts dispatch events on the spot and hands a burn, a tripped burn budget and a nonce spent on a host its request excluded to the [`journal`](../journal/), which writes their lines and the burn's ledger fact; the excluded-host serve has no counter, so its line is its only record. It wraps rather than living inside [`metrics`](../metrics/) because counting and narrating are different jobs, and it keeps the scheduler free of a logger. A burned nonce is logged with its nonce and *never labelled with it* — a counter keyed by nonce would grow without end.
 - **`probeVotes`** counts a warmup's timeout vote like a race vote and hands it to the journal as a probe vote: it reaches the ledger without the race's `timeout vote failed` line, because the warmup writes its own.
 - **`shadowOutcomes`** hands a shadow probe's result to the shadow metrics recorder, which counts it and times the first token and the whole probe, and to the [`journal`](../journal/), which writes the `shadow probe served` or `shadow probe failed` line. The [`shadow`](../shadow/) package knows about neither.
 - **`phaseNarrator`** turns the observer's five-second poll into a chain change only when something an operator cares about actually moved — the epoch or its phase, or requests blocked or unblocked — and hands that change to the [`journal`](../journal/), which writes the line. Subscribing the journal without it would write the same snapshot twelve times a minute.
+- **`usageChallengeObservations`** sends the session's CPU challenge events to the served-binding and usage challenge counters and to the [journal](../docs/observability.md#usage-challenges).
 
 ## Relaxed mode, in one place
 

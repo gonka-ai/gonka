@@ -338,6 +338,12 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 			"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 			"choices": []map[string]any{choice},
 		}
+		if f.EmptyStream && f.EmptyStreamUsage && finish != nil {
+			promptTokens := promptTokenEstimate(body)
+			chunk["usage"] = map[string]int{
+				"prompt_tokens": promptTokens, "completion_tokens": 0, "total_tokens": promptTokens,
+			}
+		}
 		data, err := json.Marshal(chunk)
 		if err != nil {
 			return err
@@ -361,6 +367,11 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 		}
 		if err := writeChunk(map[string]any{}, &stop, nil); err != nil {
 			return err
+		}
+		if f.WideEmptyUsage {
+			if _, err := fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":0}}\n\n", WideEmptyPromptTokens); err != nil {
+				return err
+			}
 		}
 		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 		if flusher != nil {

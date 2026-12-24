@@ -41,6 +41,9 @@ type routingDeps struct {
 	Schedule     *timeouts.Schedule
 	DriveEvery   time.Duration
 	Now          func() time.Time
+
+	UsageChallengePoC user.UsageChallengePoC
+	UsageChallenges   func(user.UsageChallengeEvent)
 }
 
 // newRouting joins the escrow set to the picker through the capacity model; an unjoined escrow serves nothing.
@@ -66,6 +69,9 @@ func newRouting(deps routingDeps) (*registry.Registry, *scheduler.Scheduler, *wa
 		Now:              deps.Now,
 		Timeouts:         deps.Schedule,
 		DriveEvery:       deps.DriveEvery,
+
+		UsageChallengePoC: deps.UsageChallengePoC,
+		UsageChallenges:   deps.UsageChallenges,
 	}
 	prober := warmup.New(deps.Config, deps.Ledger.Book(), deps.Snapshots, deps.Now)
 	listeners := escrowPublications{deps.Ledger}

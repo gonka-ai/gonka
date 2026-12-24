@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"fmt"
+
 	"devshard/heightsync"
 	"devshard/transport/rpcpb"
 	"devshard/types"
@@ -293,6 +295,27 @@ func VerifyErrorMissResponseFromProto(r *rpcpb.VerifyErrorMissResponse) *VerifyE
 		Mempool:     r.GetMempool(),
 		RejectCause: r.GetRejectCause(),
 	}
+}
+
+// VerifyUsageChallengeRequestToProto encodes the request before it is signed.
+func VerifyUsageChallengeRequestToProto(inferenceID uint64, diffs []types.Diff, failures []*types.UsageChallengeRPCFailure) (*rpcpb.VerifyUsageChallengeRequest, error) {
+	req := &rpcpb.VerifyUsageChallengeRequest{InferenceId: inferenceID, RpcFailures: failures}
+	if len(diffs) > 0 {
+		req.Diffs = make([]*rpcpb.Diff, 0, len(diffs))
+	}
+	for i, diff := range diffs {
+		wire, err := DiffToProto(diff)
+		if err != nil {
+			return nil, fmt.Errorf("encode diff %d: %w", i, err)
+		}
+		req.Diffs = append(req.Diffs, wire)
+	}
+	return req, nil
+}
+
+// UsageChallengeDiffsFromProto decodes the request's catch-up diffs.
+func UsageChallengeDiffsFromProto(diffs []*rpcpb.Diff) ([]types.Diff, error) {
+	return DiffsFromJSON(diffsJSONFromProto(diffs), CatchUpLimits)
 }
 
 // ChallengeReceiptRequestToProto is the Connect inner payload for ChallengeReceipt.

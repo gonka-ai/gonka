@@ -106,7 +106,7 @@ func (r *Registry) narrateCompletionsFailed(escrowID string, err error) {
 	}
 }
 
-func (r *Registry) withServingSession(ctx context.Context, escrowID string, work func(EscrowSession) error) error {
+func (r *Registry) withServingSession(ctx context.Context, escrowID string, work func(EscrowSession) error) (err error) {
 	if r.chainMaxNonce.Load() == unknownChainMaxNonce {
 		return fmt.Errorf("%w: escrow %s waits for the chain max_nonce before it is settled", chain.ErrDevshardBusy, escrowID)
 	}
@@ -124,18 +124,26 @@ func (r *Registry) withServingSession(ctx context.Context, escrowID string, work
 	if err != nil {
 		return fmt.Errorf("rehydrating serving session for escrow %s: %w", escrowID, err)
 	}
+	temporary := &ephemeralSession{session: session}
 	r.mu.Lock()
-	r.ephemeral[escrowID] = session
+	r.ephemeral[escrowID] = temporary
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
-		delete(r.ephemeral, escrowID)
+		if r.ephemeral[escrowID] == temporary {
+			delete(r.ephemeral, escrowID)
+		}
 		r.mu.Unlock()
+		temporary.users.Wait()
+		if live := session.UserSession(); live != nil {
+			live.FlushUsageChallengeHistory(ctx)
+		}
+		err = errors.Join(err, session.Close())
 	}()
 	if r.rehydrated != nil {
 		r.rehydrated(escrowID, session)
 	}
-	return errors.Join(work(session), session.Close())
+	return work(session)
 }
 
 func (r *Registry) closeInProgress(escrowID string) bool {
@@ -149,6 +157,9 @@ func (r *Registry) openServingSession(ctx context.Context, escrowID string) (Esc
 	session, err := r.servingSessions(ctx, escrowID)
 	if err != nil {
 		return nil, err
+	}
+	if r.usageChallengePoC != nil && session.UserSession() != nil {
+		session.UserSession().SetUsageChallengePoC(r.usageChallengePoC)
 	}
 	if r.timeoutSink != nil && session.UserSession() != nil {
 		session.UserSession().AttachTimeoutSink(r.timeoutSink)

@@ -8,6 +8,7 @@ import (
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/timeouts"
 	"devshard/gatewayprotocol/timeoutclaim"
+	"devshard/gatewayprotocol/usagechallenge"
 	"devshard/state"
 	"devshard/types"
 	"devshard/user"
@@ -20,7 +21,12 @@ const (
 	driveEveryFloor    = time.Second
 )
 
+func executionRetryDelay(failures int) time.Duration {
+	return executionRetryTick << (failures - 1)
+}
+
 type timeoutLane struct {
+	usagechallenge.Builder
 	schedule *timeouts.Schedule
 	registry *Registry
 }
@@ -50,15 +56,31 @@ func (l *timeoutLane) Handoff(escrowID string, nonce uint64, markMs int64, group
 	if !quorum.Voteable(group, threshold, nonce) {
 		return
 	}
-	l.schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, l.execution(escrowID, nonce, nil))
+	l.schedule.Handoff(timeouts.Refused, l.execution(escrowID, nonce, nil))
 }
 
 func (l *timeoutLane) Cancel(escrowID string, nonce uint64, kind types.TimeoutReason) {
-	l.schedule.Cancel(escrowID, nonce, kind)
+	switch kind {
+	case types.TimeoutReason_TIMEOUT_REASON_REFUSED:
+		l.schedule.Cancel(escrowID, nonce, timeouts.Refused)
+	case types.TimeoutReason_TIMEOUT_REASON_EXECUTION:
+		l.schedule.Cancel(escrowID, nonce, timeouts.Execution)
+	}
 }
 
 func (l *timeoutLane) Close(escrowID string) {
 	l.schedule.Close(escrowID)
+}
+
+func (l *timeoutLane) HoldUsageChallenge(escrowID string) (func(), bool) {
+	_, release, ok := l.registry.HoldForVote(escrowID)
+	return release, ok
+}
+
+func (l *timeoutLane) ReportUsageChallenge(event user.UsageChallengeEvent) {
+	if report := l.registry.usageChallenges; report != nil {
+		report(event)
+	}
 }
 
 func (r *Registry) ensureTimeoutHold(escrowID string) {
@@ -71,7 +93,7 @@ func (l *timeoutLane) execution(escrowID string, nonce uint64, prompt []byte) ti
 	return timeouts.Action{
 		EscrowID: escrowID,
 		Nonce:    nonce,
-		Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		Kind:     timeouts.Execution,
 		Run:      l.registry.ExecutionRun(escrowID, nonce, prompt),
 	}
 }
@@ -112,7 +134,7 @@ func (r *Registry) ExecutionRun(escrowID string, nonce uint64, prompt []byte) fu
 			report(VoteGaveUp, failures, result.Outcome)
 			return timeouts.Result{Outcome: timeouts.Done}
 		}
-		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(executionRetryTick << (failures - 1))}
+		return timeouts.Result{Outcome: timeouts.Retry, RetryAt: now.Add(executionRetryDelay(failures))}
 	}
 }
 
@@ -190,14 +212,14 @@ func (r *Registry) refusalProofSuccessor(session EscrowSession, live *user.Sessi
 	return &timeouts.Action{
 		EscrowID:    escrowID,
 		Nonce:       nonce,
-		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		Kind:        timeouts.Refused,
 		MarkMs:      proofMark,
 		HoldRetries: true,
 		Run:         r.RefusalRun(escrowID, nonce, prompt, escrowMissing),
 	}
 }
 
-func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64, kind types.TimeoutReason, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
+func (r *Registry) acquireVoteSession(ctx context.Context, escrowID string, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
 	now := r.voteNow()
 	finish = func() {}
 	if ctx.Err() != nil {
@@ -218,7 +240,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	handle, isHandle := session.(sessionHandle)
 	locked := false
 	if isHandle && !timeouts.Flushing(ctx) {
-		if !handle.finalizing.TryLock() {
+		if !handle.finalizing.TryShare() {
 			release()
 			return nil, nil, finish, waitAgain(now, every), false
 		}
@@ -226,9 +248,18 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	}
 	finish = func() {
 		if locked {
-			handle.finalizing.Unlock()
+			handle.finalizing.Unshare()
 		}
 		release()
+	}
+	return session, live, finish, timeouts.Result{}, true
+}
+
+func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64, kind types.TimeoutReason, every time.Duration) (session EscrowSession, live *user.Session, finish func(), stop timeouts.Result, ready bool) {
+	now := r.voteNow()
+	session, live, finish, stop, ready = r.acquireVoteSession(ctx, escrowID, every)
+	if !ready {
+		return nil, nil, finish, stop, false
 	}
 	if session.Phase() != types.PhaseActive {
 		finish()
@@ -300,9 +331,10 @@ func voteSkipped(result user.TimeoutResult) bool {
 
 func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool) {
 	r.mu.Lock()
-	if session, open := r.ephemeral[escrowID]; open {
+	if temporary, open := r.ephemeral[escrowID]; open {
+		temporary.users.Add(1)
 		r.mu.Unlock()
-		return session, func() {}, true
+		return temporary.session, temporary.users.Done, true
 	}
 	r.mu.Unlock()
 	return r.holdForSweep(escrowID)

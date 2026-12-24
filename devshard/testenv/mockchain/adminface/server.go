@@ -56,6 +56,7 @@ func Mount(g *echo.Group, st *store.Store, advancer EpochAdvancer, escrowPub Esc
 	g.GET("/testenv/participants", handleListParticipants(st))
 	g.POST("/testenv/grantees", handleGrantees(st))
 	g.GET("/testenv/revision", handleRevision(st))
+	g.POST(poCChallengePath, handlePoCChallenge(st))
 }
 
 // ParticipantRequest sets how the Participant query answers for one address.

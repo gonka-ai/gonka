@@ -171,7 +171,7 @@ coupled to devshard host sealing.
 
 A validator that fetches a payload after the epoch partition has been
 dropped receives an HTTP 404 from the executor and **skips silently**:
-no `MsgValidation`, no challenge, no failure record.
+no `MsgValidation`, no challenge, no failure record. See [Payload check](#payload-check) for how a CPU verifier handles a missing body.
 
 ### Why this is safe
 
@@ -207,6 +207,7 @@ no further protocol path that needs the live inference record. Fired by:
 
 - `applyValidation` flipping `Status` from `Finished` / `Challenged`
   to `Validated` / `Invalidated`,
+- an applied CPU usage challenge batch making a `Finished` inference terminal, with sealing still subject to the nonce gate,
 - `applyTimeoutInference` flipping to `TimedOut`.
 
 ### Trigger B — settlement entry
@@ -216,25 +217,16 @@ no further protocol path that needs the live inference record. Fired by:
 `MsgValidationVote` will be accepted by the state machine. The host
 seals every inference still in `StatusFinished` or `StatusChallenged`.
 
+See [CPU challenge states](#cpu-challenge-states) for the effect on an open dispute.
+
 ### Trigger C — stale-finished grace (temporary)
 
-An inference that finished during the Active phase but was never
-touched by a validation, challenge, or timeout. The host seals it
-only when **both** of:
+The active-phase sweep can seal a `Finished` record even with a CPU dispute open. It requires both gates.
 
-- enough nonces have passed since `MsgFinishInference`
-  (`InferenceSealGraceNonces`, governance-pinned at session create, default
-  `10 * len(group)` with floor 20), and
-- enough wall-clock time has passed since the host observed that
-  finish (`InferenceSealGraceSeconds`, governance-pinned at session
-  create, default `3600` seconds / 1 hour).
+- The sweep nonce must reach the inference ID plus `InferenceSealGraceNonces` (default `10 * len(group)` with a floor of 20). A late Finish does not restart this interval.
+- The carried state clock must be known and reach the confirmation time plus `ExecutionTimeout` and `InferenceSealGraceSeconds` (default grace 3600 seconds). Missing confirmation time prevents this sweep from sealing the record.
 
-A two-gate is needed because nonce growth is traffic-dependent — at
-high throughput a nonce-only gate collapses to near-zero wall-clock
-time, which is unsafe in the face of late validators or
-challenge-induced voting that may still need the payload to verify.
-A wall-clock-only gate is unsafe in the opposite direction at low
-traffic. Both must pass.
+A two-gate is needed because nonce growth is traffic-dependent — at high throughput a nonce-only gate collapses to near-zero elapsed time on the carried state clock, which is unsafe in the face of late validators or challenge-induced voting that may still need the payload to verify. A gate based only on the carried state clock is unsafe in the opposite direction at low traffic. Both must pass.
 
 **Trigger C is explicitly a temporary measure.** It is the only
 trigger that seals an inference whose validation outcome is still
@@ -246,12 +238,7 @@ requirement is bounded by a protocol-visible event (e.g. an explicit
 "validation window closed" message or an on-chain commitment), at
 which point Trigger C disappears.
 
-Under v2 composition, **Trigger A** uses the same nonce and
-wall-clock gates before sealing post-terminal inferences
-(delayed seal after terminal). The grace values are frozen in
-`SessionConfig` at session create (from chain `DevshardEscrowParams`
-via `GetEscrow`) and do not feed into the state root, so adjusting
-governance defaults only affects newly created sessions.
+For **Trigger A**, a terminal record passes the same nonce gate and skips the clock gate. The grace values are frozen in `SessionConfig` at session create (from chain `DevshardEscrowParams` via `GetEscrow`) and do not feed into the state root, so adjusting governance defaults only affects newly created sessions.
 
 ## 5. Cross-cutting consequences
 
@@ -342,3 +329,138 @@ lands. Rejected verifier votes increment
 `not_error_body`, `unknown` for a blank cause and `other` for any
 other cause a verifier returns; `completeness` is `cancelled` / `drift` /
 `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.
+
+## 7. CPU usage challenges
+
+An executor is paid for the token counts it signs in `MsgFinishInference`, up to the reservation. Without a dispute, only a sampled ML replay checks them later. A CPU usage challenge lets the gateway dispute a Finish that its stream does not support. CPU verifiers, hosts of the escrow other than the executor, settle the dispute from the executor's stored body, without an ML node.
+
+A dispute can cost the executor its payment when the stored body is unavailable, does not match the Finish, cannot be parsed or lacks logprob positions for choice 0 (except for a terminal error with both token counts zero). It cannot show that the token counts are right or that the model produced the text. Sampled ML validation still covers both.
+
+The gateway pairs the committed Finish with the facts from the attempt on the same nonce, in either order. The attempt reports those facts even if the race has already ended. If dispatch returns no reply after a receipt, the attempt still reports its facts for a late Finish. A Finish can also arrive before the stream ends. In that case the attempt can report a cut when it hits the [streaming backstop](../cmd/gateway/docs/race.md#escalation).
+
+### Opening a dispute
+
+```mermaid
+flowchart TD
+    Start["Attempt and committed Finish"] --> Receipt{"Receipt and no PoC abort?"}
+    Receipt -->|No| Skip["Skip"]
+    Receipt -->|Yes| Error{"Executor error bound to Finish?"}
+    Error -->|Yes| Miss["Leave to error-miss path"]
+    Error -->|No| Empty{"Measured empty choice 0 and no tokens burned?"}
+    Empty -->|Yes| EmptyReason["EMPTY_STREAM"]
+    Empty -->|No| Match{"Any received hash matches Finish?"}
+    Match -->|Yes| Skip
+    Match -->|No| UnboundReason["STREAM_UNBOUND"]
+    EmptyReason --> Gate{"Opening gates pass?"}
+    UnboundReason --> Gate
+    Gate -->|No| Skip
+    Gate -->|Yes| Zero{"EMPTY_STREAM with zero output?"}
+    Zero -->|Yes| PoC{"PoC ruled out and still eligible?"}
+    PoC -->|No or unknown| Skip
+    PoC -->|Yes| Queue["Queue opening"]
+    Zero -->|No| Queue
+```
+
+A hash can match either `ResponseHash` or `ServedHash`. A cut stream may have no comparable hash. An unmeasured stream cannot establish emptiness. An attempt in a profile that counts empty answers as token burns uses positive stream completion usage to rule out `EMPTY_STREAM`.
+
+Race scoring samples generation at launch and report time under the configured PoC mode. The dispute decision reads generation directly after catch-up and again at completion, even in off mode. A receipted attempt that starts outside generation and ends during generation skips the dispute unless the nonce has an applied or ready Finish or the attempt has a classified stream error. Measuring a partial tail on a failed dispatch preserves the original score.
+
+For an empty stream with zero declared output tokens, the phase observer waits for two successful phase reads that started after the attempt ended. A start of epoch or confirmation PoC generation observed after the attempt started explains the empty stream. Otherwise the observer checks the executor's generating flag in the open PoC challenge query. It retries query errors on its poll interval. If the check times out or the observer is unavailable, the gateway skips the opening. It also checks the record again before queuing the transaction.
+
+Both reasons require an Active v7 session, a live `Finished` record with no applied ML vote or prior CPU opening, and at least one eligible verifier. The gateway needs a live schedule lane, a vote hold, and room for another diff under the [nonce and fee limits](../cmd/gateway/docs/gateway-timeouts.md#nonce-and-fee-limits). The state machine needs a known floor time and the previous diff's state root to apply the opening. The gateway holds the transaction while the floor time is unknown.
+
+An escrow created before the gateway upgrades to v7 stays below v7. The gateway stores its own version route in every escrow it creates and opens that escrow's session at the stored version, so an upgraded gateway keeps running v6 sessions with v7 code. A host runs a separate `versiond` child per approved version, and its v6 child does not know `MsgUsageChallenge`: it rejects the diff with the opening and every later diff of that session. In a session below v7 the gateway skips the opening with outcome `version_unsupported`, and the state machine rejects the transaction. A host needs no such check, since each child serves only sessions of its own version.
+
+`MsgUsageChallenge` carries the inference ID and reason. The gateway stages it after the Finish commits and orders it before pending ML votes. The composer can defer those votes for one diff when the attempt already supplies a reason, an eligible verifier exists, and the lane, session and floor allow opening without waiting for the PoC check.
+
+The state machine checks the reason code and record state when it applies the opening. It has no opening deadline measured from the Finish. A gateway can therefore open a dispute after the executor goes offline. The opening carries no stream evidence. Verifiers inspect the executor's stored body, which cannot establish what bytes reached the gateway. A complete bound stream can retain an inflated token count. The CPU check does not recount tokens.
+
+### Verifier admission and messages
+
+The public verifier queue uses the state root committed by the previous diff and the inference ID. Recovery reads `DiffStateHash` for the latest nonce and uses the snapshot's `LastDiffRoot` when the journal lacks that hash. A failed read or disagreement between the two roots fails recovery. When neither source provides a root, the state machine reconstructs it from the restored state.
+
+The queue selects addresses by slot weight. It uses the hash of the derived seed and ID modulo the remaining sorted slot count, then removes all slots of the selected address. It uses the same hash for each draw and selects up to four distinct addresses in a deterministic order (`devshard/state/validation.go`, `usageChallengeQueue` and `maxUsageChallengeVerifiers`). The gateway asks them in turn. If one reports a violation or the queue runs out, the whole eligible group can vote (`devshard/state/usage_challenge_step.go`, `NextUsageChallengeStep`). All slots of the executor's address are excluded from both stages.
+
+Openings, ordinary votes and batches require an active session and cannot share a diff with finalization. The ML-closed history batch is exempt. The opening records the carried floor time. That time starts the first verifier's window. Each next window starts where the previous one ends, including an early yield. Until the group is admitted, an address whose mark has passed can still answer unless it already signed a yield. A late assigned reply received after group admission goes into the group batch at ordinary slot weight.
+
+The gateway sends an owner-authorized peer `VerifyUsageChallenge` RPC with a signed envelope. The call can carry catch-up diffs and earlier RPC failure reports. The receiver bounds both lists before decoding them. The call uses the same peer weight as `VerifyTimeout` and `VerifyErrorMiss`. A reported `Unimplemented` or `InvalidArgument` can advance the queue if the reported floor point is recoverable from the applied prefix. A report for nonce N requires the opening nonce < N ≤ the current nonce and a floor time at N at or after the reported verifier’s mark. Individual requests and votes carry only preceding failures, in queue order. The gateway reports these failures without a verifier signature, and they carry no vote weight. A report without a recoverable point cannot shorten a window.
+
+The sequence shows a check that reaches the group. See [Gateway timeouts](../cmd/gateway/docs/gateway-timeouts.md#cpu-usage-challenges) for the windows, retries and batch submission rule.
+
+```mermaid
+sequenceDiagram
+    participant E as Executor
+    participant G as Gateway
+    participant S as Session state
+    participant C as Assigned verifier
+    participant P as Eligible group
+    E-->>G: Signed Finish
+    G->>S: Apply MsgFinishInference
+    G->>S: Apply MsgUsageChallenge in a later diff
+    S-->>G: Queue and opening floor time
+    G->>C: VerifyUsageChallenge
+    C->>E: GetPayload
+    E-->>C: Stored payload and signature
+    C-->>G: Signed VIOLATION
+    G->>S: Apply MsgUsageChallengeVote
+    G->>P: VerifyUsageChallenge in parallel
+    P-->>G: Signed CPU answers
+    G->>S: Apply MsgUsageChallengeVotes
+```
+
+### CPU challenge states
+
+The labels show the CPU stage within an inference record. The record remains `Finished` during both stages. See [Collusion in a CPU usage challenge](attacks.md#collusion-in-a-cpu-usage-challenge) for a verifier that sides with the executor.
+
+```mermaid
+stateDiagram-v2
+    state "Finished" as Finish
+    state "Finished with assigned checks" as Assigned
+    state "Finished with group checks" as Group
+    state "CPU closed, charge kept" as Kept
+    state "Invalidated, charge refunded" as Refunded
+    state "CPU closed by ML" as ML
+    state "Sealed, charge kept" as Sealed
+    [*] --> Finish: Apply Finish
+    Finish --> Assigned: Apply opening
+    Assigned --> Assigned: Verifier yields and queue continues
+    Assigned --> Group: VIOLATION or queue exhausted
+    Assigned --> Kept: VALID or INCONCLUSIVE_RECORD
+    Group --> Kept: Batch at or below threshold
+    Group --> Refunded: Batch above threshold
+    Assigned --> ML: ML vote applies first
+    Group --> ML: ML vote applies first
+    Assigned --> Sealed: Seal before decision
+    Group --> Sealed: Seal before decision
+```
+
+A signed `INCONCLUSIVE_VERIFIER` yields at the current floor. If an RPC failure already advanced that verifier, the signed yield keeps the earlier time. Only the group can invalidate on CPU evidence. A batch needs a signed answer and rejects duplicate addresses and reports that also carry a vote from the same address. See [Host signature verification](signature-verification.md#2-the-preimage-layer).
+
+Once the group's invalidation is committed, the gateway removes the reply it cached for that inference. An identical request can still resume a live stream or use another cached reply. Otherwise it starts a new race if admitted. See [Removing an entry](../cmd/gateway/api/README.md#removing-an-entry).
+
+### Payload check
+
+The verifier uses the ML validation payload retrieval path on the CPU. It fetches the stored prompt and response, verifies the executor signature and the prompt, response and served-view hashes, then checks the response for logprob positions in choice 0. It uses no ML node or validation credit. The payload read cap scales with the declared output count up to 512 MiB. See [Payload fetch timing](../cmd/gateway/docs/gateway-timeouts.md#payload-fetch-timing).
+
+| Evidence or result | Signed answer |
+|---|---|
+| Verified response with logprob positions in choice 0 | `VALID` |
+| Verified response without those positions | `VIOLATION` / `EMPTY_STREAM`, except for the terminal-error case below |
+| Both Finish counts zero and the error-miss predicate recognizes a terminal error, even with malformed choice data. A positive token count disables this exception. | `INCONCLUSIVE_RECORD` / `TERMINAL_ERROR` |
+| Signature or hash mismatch, or malformed payload outside the verified terminal-error exception | `VIOLATION` / `HASH_MISMATCH` or `MALFORMED_PAYLOAD` |
+| Executor-attributed temporary availability failure, including a repeated rate limit, still unresolved at the check cutoff | `VIOLATION` / `PAYLOAD_UNAVAILABLE` at the cutoff |
+| Oversized payload or `GetPayload` reports not found within the epoch window | `VIOLATION` / `PAYLOAD_UNAVAILABLE` immediately |
+| `GetPayload` reports not found and the verifier's phase is more than one epoch past the requested epoch | `INCONCLUSIVE_RECORD` / `PAYLOAD_EXPIRED` |
+| The check has no verdict when the reply reserve starts, including after a local fetch failure | `INCONCLUSIVE_VERIFIER` / `VERIFIER_FETCH` |
+
+The executor stores payloads by phase epoch. Its phase advances at PoC start, while the roster epoch advances when the new validators take over. A lookup also checks the next partition to cover that gap. A not-found reply within the epoch window establishes a final missing-payload fault. A peer-readiness timeout can also count as a retryable availability fault after that window. The [payload retention](#3-payload-retention-is-epoch-scoped-not-per-inference) lasts longer than the access window. Once the executor knows its current roster epoch, new `Attach` calls and unbound `GetPayload` calls are limited to escrows from that epoch and the previous one.
+
+The verifier retries executor-attributed availability failures until the check cutoff, then signs `PAYLOAD_UNAVAILABLE` if the latest fetch still establishes that the executor has not served the payload. A successful retry checks the retrieved evidence in the usual way. A cutoff during payload retrieval can retain an earlier executor refusal or rate limit, including one from a completed attempt in the same check. A verifier-side failure supersedes earlier availability evidence. Conclusive signature, hash, malformed-body, not-found and size results remain final as soon as they are established, including at the cutoff. A check admitted with only the reply reserve left can sign `VERIFIER_FETCH` without fetching. An expired outer RPC context returns no answer to the caller. See [Host-side CPU challenge checks](../cmd/gateway/docs/configuration.md#host-side-cpu-challenge-checks) for the setting that controls attribution.
+
+The verifier stores its signed answer before returning it. Repeated polls reuse the [stored reply](storage-design.md#cpu-usage-challenge-replies) while it is retained, including after a restart.
+
+### ML closure and signed history
+
+An applied `MsgValidation` shows that v7's own ML validation has taken up the record. The network trusts that validation more than the CPU check, so the CPU check stops instead of running a second check of the same record next to it. Only the CPU dispute ends. The ML path does not change: a positive vote adds its weight and leaves the record `Finished`, and a negative vote from any other validator still moves it to `Challenged`, where `VoteThreshold` decides. As on v7's own ML path, the state machine cannot tell whether the sender was sampled: each host samples with its own secret seed, and v7 no longer reveals the seeds ([Remove the RevealSeed phase](#1-remove-the-revealseed-phase)). See [Collusion in a CPU usage challenge](attacks.md#collusion-in-a-cpu-usage-challenge).
+
+The first applied `MsgValidation` closes an open CPU dispute. A positive ML result leaves the record `Finished`. A negative one follows the usual ML path to `Challenged`. The gateway cancels CPU collection and queues any signed answers already collected in a `MsgUsageChallengeVotes` batch with `closed_by_ml` set. The batch authenticates the answers and records history while the record is live. Before a temporary session closes, the gateway tries to send pending history (`devshard/user/usage_challenge_lifecycle.go`, `FlushUsageChallengeHistory`). A fresh active diff carrying history consumes a nonce and its fee. History preserves the ML verdict and the executor payment. Already applied CPU answers stay in their signed diffs.

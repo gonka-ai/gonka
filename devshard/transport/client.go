@@ -121,6 +121,8 @@ type sseStreamLogs struct {
 // connection would dominate a seed round and chew the 2-minute retry budget.
 const DefaultHeightSeedTimeout = 5 * time.Second
 
+const defaultVerifyTimeout = 3 * time.Minute
+
 // ClientConfig holds per-endpoint timeout settings.
 type ClientConfig struct {
 	InferenceTimeout time.Duration // /chat/completions, default 30m
@@ -332,7 +334,7 @@ func DefaultClientConfig() ClientConfig {
 	return ClientConfig{
 		InferenceTimeout:  30 * time.Minute,
 		GossipTimeout:     10 * time.Second,
-		VerifyTimeout:     3 * time.Minute,
+		VerifyTimeout:     defaultVerifyTimeout,
 		QueryTimeout:      30 * time.Second,
 		HeightSeedTimeout: DefaultHeightSeedTimeout,
 		RoutePrefix:       DefaultRoutePrefix(),
@@ -709,7 +711,10 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 
 	for {
 		raw, readErr := readBoundedSSELine(br, maxLine)
-		if len(raw) > 0 {
+		if len(raw) > 0 && readErr != nil && !errors.Is(readErr, io.EOF) {
+			// The interrupted line is available for stream measurement without forwarding it.
+			result.ReceivedStreamTail = raw
+		} else if len(raw) > 0 {
 			streamBytes += int64(len(raw))
 			if notifier != nil {
 				if len(event)+len(raw) > maxLine {
@@ -833,7 +838,7 @@ func readBoundedSSELine(br *bufio.Reader, max int) ([]byte, error) {
 			}
 			return buf, io.EOF
 		default:
-			return nil, err
+			return buf, err
 		}
 	}
 }

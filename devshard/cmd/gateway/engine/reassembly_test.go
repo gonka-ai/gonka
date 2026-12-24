@@ -26,7 +26,7 @@ func TestClassifierMapsOneChunkToItsFacts(t *testing.T) {
 		{
 			name:  "content_chunk",
 			chunk: `data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n",
-			want:  chunkFacts{Content: true, ContentSource: "delta.content", ContentEvents: 1},
+			want:  chunkFacts{Content: true, ContentSource: "delta.content", ContentEvents: 1, ChoiceZeroContent: true},
 		},
 		{
 			name:  "role_only_chunk_is_neither_content_nor_error",

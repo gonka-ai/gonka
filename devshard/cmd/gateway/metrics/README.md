@@ -43,6 +43,10 @@ The race recorder's own label strings live in `vocabulary.go`, beside the packag
 - **`statusNoCode`** (`0`) labels an attempt that failed without an upstream status.
 - **The reasons.** `none` is what a successful request, or an event with no reason, carries; `escrow_missing`, `balance_exhausted`, `reply_refused` and `no_attempts` name a failed request's cause ahead of its first attempt's own failure reason.
 
+## CPU usage challenge labels
+
+The [usage challenge counters](../docs/observability.md#usage-challenges) use the bounded labels in `vocabulary.go`. An unknown reason, vote outcome or vote reason enum maps to `unknown`. Unspecified vote outcomes and vote reasons have empty labels when the event supplies no detail. Unrecognized detail strings map to `other`. The journal can retain the original value.
+
 ## How a collector reaches its source
 
 - **Collectors are registered at construction time**, where a duplicate family is a wiring bug that must stop the process rather than silently drop a series.

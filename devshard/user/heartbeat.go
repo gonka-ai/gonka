@@ -687,6 +687,7 @@ func (s *Session) composeSpan(force bool) ([]composedDiff, error) {
 // nonces so a later heartbeat span can stamp the post-raise floor. Pinned
 // finishes stay queued. Caller holds s.mu.
 func (s *Session) drainUnpinnedPendingLocked() ([]composedDiff, error) {
+	s.pruneUsageChallengesLocked()
 	var out []composedDiff
 	limit := len(s.pendingTxs) + 1
 	for i := 0; i < limit; i++ {
@@ -827,6 +828,14 @@ func (s *Session) restoreParkedPendingLocked(split parkedPending) {
 	})
 	out := make([]*types.DevshardTx, 0, len(merged)+len(s.pendingTxs))
 	for _, item := range merged {
+		if challenge := item.tx.GetUsageChallenge(); challenge != nil && !s.usageChallengeOpeningPendingLocked(challenge.InferenceId, item.tx) {
+			continue
+		}
+		if history := item.tx.GetUsageChallengeVotes(); history.GetClosedByMl() {
+			if poll := s.usageChallengePolls[history.InferenceId]; poll == nil || poll.history != item.tx {
+				continue
+			}
+		}
 		out = append(out, item.tx)
 	}
 	for _, tx := range s.pendingTxs {

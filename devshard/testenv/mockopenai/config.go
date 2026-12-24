@@ -14,6 +14,9 @@ import (
 	"devshard/testenv/replay"
 )
 
+// WideEmptyPromptTokens fits an unsigned token count but exceeds the signed range.
+const WideEmptyPromptTokens uint64 = 10_000_000_000_000_000_000
+
 // Config wires the mock OpenAI HTTP server.
 type Config struct {
 	Addr       string
@@ -70,6 +73,10 @@ type FaultConfig struct {
 	// EmptyStream answers a stream with a role delta, finish_reason stop and
 	// [DONE] but no content, like a backend that accepted and produced nothing.
 	EmptyStream bool
+	// EmptyStreamUsage includes input usage in the final empty stream chunk.
+	EmptyStreamUsage bool
+	// WideEmptyUsage appends a usage event outside the signed int64 range.
+	WideEmptyUsage bool
 	// StreamFirstTokenP99 and StreamChunkP99 turn the fixed delays into
 	// lognormal draws with the fixed value as median. Zero or <= median keeps
 	// the delay fixed. JitterSeed mixes with the request body per request.
@@ -149,6 +156,8 @@ type FaultPatch struct {
 	StreamErrorEnvelope *bool   `json:"stream_error_envelope,omitempty"`
 	Hang                *bool   `json:"hang,omitempty"`
 	EmptyStream         *bool   `json:"empty_stream,omitempty"`
+	EmptyStreamUsage    *bool   `json:"empty_stream_usage,omitempty"`
+	WideEmptyUsage      *bool   `json:"wide_empty_usage,omitempty"`
 }
 
 func (p FaultPatch) apply(dst *FaultConfig) {
@@ -184,6 +193,12 @@ func (p FaultPatch) apply(dst *FaultConfig) {
 	}
 	if p.EmptyStream != nil {
 		dst.EmptyStream = *p.EmptyStream
+	}
+	if p.EmptyStreamUsage != nil {
+		dst.EmptyStreamUsage = *p.EmptyStreamUsage
+	}
+	if p.WideEmptyUsage != nil {
+		dst.WideEmptyUsage = *p.WideEmptyUsage
 	}
 }
 

@@ -1,5 +1,11 @@
 package engine
 
+import (
+	"bytes"
+
+	"devshard/internal/sseclass"
+)
+
 // sseClassifier joins one attempt's bounded reassembly to the SSE verdicts. See race.md, "Classification and reassembly".
 type sseClassifier struct {
 	emptyAnswerCountsTokens bool
@@ -26,14 +32,21 @@ func (c *sseClassifier) Classify(chunk []byte) chunkFacts {
 		}
 	}
 	c.retained.retain(events)
-	return c.facts(classifyChunk(events, c.emptyAnswerCountsTokens))
+	facts := c.facts(classifyChunk(events, c.emptyAnswerCountsTokens))
+	facts.Unmeasured = facts.Unmeasured || firstDrop
+	return facts
 }
 
 // Flush classifies the unterminated final event, which reads as nothing at all until it does.
 func (c *sseClassifier) Flush() chunkFacts {
 	tail := c.carry.Tail()
 	c.retained.retain(tail)
-	return c.facts(classifyChunk(tail, c.emptyAnswerCountsTokens))
+	facts := c.facts(classifyChunk(tail, c.emptyAnswerCountsTokens))
+	trimmed := bytes.TrimSpace(tail)
+	if len(trimmed) > 0 && bytes.HasPrefix(sseclass.DataField, trimmed) {
+		facts.Unmeasured = true
+	}
+	return facts
 }
 
 func (c *sseClassifier) Release() {
@@ -58,6 +71,8 @@ func (c *sseClassifier) facts(signal chunkSignal) chunkFacts {
 		UnreadablePayloads:    signal.UnreadablePayloads,
 		TokensBurned:          signal.UsageCompletionTokens > 0 && c.emptyAnswerCountsTokens,
 		LogprobsDecoded:       signal.LogprobsDecoded,
+		ChoiceZeroContent:     signal.ChoiceZeroContent,
+		Unmeasured:            signal.Unmeasured,
 	}
 	if !signal.Error.present() {
 		return facts

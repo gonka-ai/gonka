@@ -108,6 +108,7 @@ type fakeChain struct {
 	apiDown         bool
 	createsRejected bool
 	confirmationPoC bool
+	pocChallenged   string
 }
 
 func newFakeChain(shape fakeChainShape) *fakeChain {
@@ -469,6 +470,18 @@ func (c *fakeChain) confirmationPoCActive() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.confirmationPoC
+}
+
+func (c *fakeChain) challengeInPoC(participant string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pocChallenged = participant
+}
+
+func (c *fakeChain) ParticipantUnderPoCChallenge(_ context.Context, participant string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pocChallenged != "" && c.pocChallenged == participant, nil
 }
 
 func (c *fakeChain) rejectCreates(rejected bool) {

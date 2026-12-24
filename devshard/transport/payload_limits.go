@@ -146,7 +146,28 @@ func CheckTxsJSONBody(body []byte) error {
 	return nil
 }
 
-var diffTxsField = (&rpcpb.Diff{}).ProtoReflect().Descriptor().Fields().ByName("txs").Number()
+var (
+	diffTxsField         = (&rpcpb.Diff{}).ProtoReflect().Descriptor().Fields().ByName("txs").Number()
+	usageChallengeFields = (&rpcpb.VerifyUsageChallengeRequest{}).ProtoReflect().Descriptor().Fields()
+)
+
+// CheckUsageChallengePayload bounds both repeated fields before unmarshaling.
+func CheckUsageChallengePayload(payload []byte) error {
+	if err := CheckDiffsPayload(payload, CatchUpLimits, usageChallengeFields.ByName("diffs").Number()); err != nil {
+		return err
+	}
+	failuresField := usageChallengeFields.ByName("rpc_failures").Number()
+	failures := 0
+	return limitOnly(walkFields(payload, func(num protowire.Number, _ []byte) error {
+		if num == failuresField {
+			failures++
+			if failures > types.MaxGroupSize {
+				return fmt.Errorf("%w: more than %d RPC failures", types.ErrDecodeLimit, types.MaxGroupSize)
+			}
+		}
+		return nil
+	}))
+}
 
 // CheckDiffsPayload counts the Diff messages in field diffsField of an encoded
 // request, and the txs and tx entries inside them, against lim before

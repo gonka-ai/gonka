@@ -114,6 +114,8 @@ What the classifier reads out of an event (race crowning / throughput) matches a
 - **Usage** is read from the decoded event. A later event with a positive count replaces an earlier one.
 - **A capability refusal is kept out of `Error`** and travels as `CapabilityRefused` instead, so it does not end the race; its message still reaches the perf recorder.
 
+`runAttempt` sends its stream facts to the session before reporting to the coordinator. Reading the tail after a failed send feeds the [CPU challenge decision](../../../docs/inference-lifecycle.md#opening-a-dispute) without changing the race outcome. A receipt can bind those facts to a later Finish even if dispatch returned no reply. A missing choice index defaults to zero. A malformed index or an incomplete event prefix leaves the stream unmeasured, so the dispute cannot infer an empty answer. A proven executor error keeps its error-miss proof even when the trailer is truncated.
+
 ## Outcome, samples and verdicts
 
 `Terminal` is an attempt's classified end state, and every downstream vocabulary — limiter verdict, perf sample, metric label — is a total function of it. `terminalStatuses` is the one table linking an upstream status to the terminal it produces: `StatusFor` reads it forward for metrics and dispatch-error classification reads the derived inverse, `terminalForStatus`, so the two cannot disagree about which status a label describes.

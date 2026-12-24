@@ -16,7 +16,6 @@ import (
 	"devshard/cmd/gateway/timeouts"
 	"devshard/gatewayprotocol/settlement"
 	"devshard/signing"
-	"devshard/types"
 )
 
 type recordingSweeper struct {
@@ -88,7 +87,7 @@ func newFlushSweeper(t *testing.T, applied, failed int, onRun func()) *flushSwee
 		require.True(t, sweeper.schedule.Register(timeouts.Action{
 			EscrowID: "2",
 			Nonce:    nonce,
-			Kind:     types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+			Kind:     timeouts.Execution,
 			MarkMs:   1,
 			Run:      run,
 		}))

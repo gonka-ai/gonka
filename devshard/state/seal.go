@@ -810,7 +810,7 @@ func (sm *StateMachine) ExportAllInferenceRecords() map[uint64]types.InferenceRe
 
 	out := make(map[uint64]types.InferenceRecord, len(sm.state.Inferences)+len(sm.sealedNonces))
 	for id, rec := range sm.state.Inferences {
-		out[id] = *rec
+		out[id] = *copyInferenceRecord(rec)
 	}
 	for id := range sm.sealedNonces {
 		if _, live := out[id]; live {
@@ -1133,6 +1133,15 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					continue
 				}
 				inf.Status = types.StatusTimedOut
+			case *types.DevshardTx_UsageChallengeVotes:
+				msg := inner.UsageChallengeVotes
+				if msg == nil || msg.ClosedByMl {
+					continue
+				}
+				// The journal contains only applied batches.
+				if inf := out[msg.InferenceId]; inf != nil && sm.usageChallengeViolationReached(msg.Votes, threshold) {
+					inf.Status = types.StatusInvalidated
+				}
 			case *types.DevshardTx_Validation:
 				msg := inner.Validation
 				if msg == nil {

@@ -142,12 +142,18 @@ func (s *Stack) LoadConfig(t *testing.T) *config.File {
 func (s *Stack) Endpoints(t *testing.T, cfg *config.File) Endpoints {
 	t.Helper()
 	eps := s.MockChainEndpoints(t, cfg)
-	eps.MockDapiHTTP = "http://" + s.composePublishedAddr(t, "mock-dapi", cfg.MockDapi.HTTPPort)
+	eps.MockDapiHTTP = s.MockDAPIHTTP(t, cfg)
 	eps.MockDapiGRPC = s.composePublishedAddr(t, "mock-dapi", cfg.MockDapi.GRPCPort)
 	eps.MockOpenAIHTTP = "http://" + s.composePublishedAddr(t, cfg.PrimaryMLNodeID(), cfg.MockOpenAI.HTTPPort)
 	eps.RouterHTTP = "http://" + s.composePublishedAddr(t, "versiond-router", 8080)
 	eps.GatewayHTTP = "http://" + s.composePublishedAddr(t, gatewayComposeService, cfg.Gateway.Port)
 	return eps
+}
+
+// MockDAPIHTTP is available before the gateway starts.
+func (s *Stack) MockDAPIHTTP(t *testing.T, cfg *config.File) string {
+	t.Helper()
+	return "http://" + s.composePublishedAddr(t, "mock-dapi", cfg.MockDapi.HTTPPort)
 }
 
 // RouterHTTP is the host-published versiond-router URL. Use this when the

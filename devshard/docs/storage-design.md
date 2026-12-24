@@ -62,6 +62,7 @@ devshard_diffs      PARTITION BY RANGE (epoch_id)
 devshard_signatures PARTITION BY RANGE (epoch_id)
 devshard_snapshots  PARTITION BY RANGE (epoch_id)
 devshard_sealed_inferences PARTITION BY RANGE (epoch_id)
+devshard_usage_challenge_votes PARTITION BY RANGE (epoch_id)
 ```
 
 Why: This matches `decentralized-api/payloadstorage/postgres_storage.go` and
@@ -70,11 +71,8 @@ keeps pruning as partition drops.
 Consequence: Devshard parent tables are created once at process startup via
 `MigratePostgres` in `devshard/storage/postgres_migrate.go` (payload parent
 `inferences` uses `ensureSchema` in `payloadstorage/postgres_storage.go`).
-Per-epoch child
-partitions are created lazily on first write through `ensurePartition` only —
-no `CREATE TABLE` on hot paths. `PruneEpoch` drops epoch partitions at runtime;
-that is retention, not schema migration (also described in
-[Schema Evolution Across Devshard Versions](#schema-evolution-across-devshard-versions)).
+The first write to an epoch creates its child partitions through `ensurePartition`. [CPU replies](#cpu-usage-challenge-replies) can also need partition DDL for an existing epoch. `PruneEpoch` drops epoch partitions at runtime; that is retention, not schema migration (also described in [Schema Evolution Across Devshard Versions](#schema-evolution-across-devshard-versions)).
+
 Range prune lists existing devshard partitions through `pg_inherits` and drops
 only partitions older than the cutoff.
 
@@ -103,13 +101,26 @@ each `epoch_<N>.db` is applied at first open via `MigrateMeta` /
 Decision: `NewSQLite` reads `_meta.db` and then scans existing `epoch_*.db`
 files to verify and repair the index.
 
-Why: `_meta.db` is only a routing index. A crash can leave a session row without
+Why: `escrow_epoch` in `_meta.db` is only a routing index. A crash can leave a session row without
 a meta row, or a stale meta row without a session. Eager reconciliation keeps the
 runtime path simple and makes corruption visible at boot.
 
 Consequence: SQLite startup is not fully lazy. It opens epoch files during
 reconciliation. With N=3 retention this is bounded by the intended operating
 window; if old files accumulate, startup work grows until pruning catches up.
+
+### CPU Usage Challenge Replies
+
+CPU checks share work for the same inference in one host session without taking the ML validation lease. SQLite keeps the first signed reply in `usage_challenge_votes` in the session's epoch file. Postgres keys `devshard_usage_challenge_votes` by `(epoch_id, escrow_id, inference_id)`. The store rejects writes with a different epoch. Both stores prune replies with the session epoch. SQLite-to-Postgres migration copies them with the session.
+
+Use a separate database for each participant. Replicas of one identity share the first committed reply. Host replicas sharing a PostgreSQL vote store must use the same participant address (`devshard/storage/usage_challenge_participant.go`, `BindUsageChallengeParticipant`). Replay requires the original record and a valid signature from that identity.
+
+Before looking up a vote, the host binds the store to its primary slot's participant address. A different participant fails this check even for another escrow. SQLite keeps the binding in the `usage_challenge_participant` table in `_meta.db`. Postgres keeps it in `devshard_storage_identity.usage_challenge_participant`, separate from the database lineage marker. Hybrid storage checks the backend that owns the escrow.
+
+An epoch already in the partition cache can lack its vote partition. On a partition constraint failure (`23514`), repair takes an exclusive lock on the vote parent in a read-committed transaction, checks that the session and its index still belong to that epoch, creates the missing vote partition and retries the insert once after commit. The writer needs schema creation and partition management privileges. Both prune paths drop the vote partition last, after the session partition. A repair that runs after the session partition is gone finds no session and returns a missing session instead of recreating the epoch.
+
+A stored reply can outlive the executor's payload. See [ML closure and signed history](inference-lifecycle.md#ml-closure-and-signed-history) for answers that made it into the diff log.
+
 
 ### Storage Mode Selection
 
@@ -228,6 +239,8 @@ signatures, finalized/settled, snapshot, **sealed inferences**, and
 **validation obs** (live + sealed). After a successful full migrate,
 `_meta.db` / `epoch_*.db` are renamed to `*.migrated.<ts>` so the next boot
 does not re-attach them.
+
+`MigrateSQLiteSessions` copies sealed inferences and validation observations after the journal, then copies the [CPU replies](#cpu-usage-challenge-replies). Before copying votes it applies any existing SQLite participant binding to the destination. A retry checks the destination, fills missing diffs and signatures and counts complete escrows even if they were already present. A conflict aborts migration. This includes a different vote in PostgreSQL for the same epoch, escrow and inference (`devshard/storage/migrate_sqlite_to_pg.go`, `migrateUsageChallengeVotes`). Startup waits for migration to finish before serving traffic.
 
 The `.pg-bound` marker tracks whether Postgres currently holds sessions for the
 store, not whether it ever did. Its invariant is: **`<storeDir>/.pg-bound`
