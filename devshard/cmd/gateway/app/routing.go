@@ -37,6 +37,7 @@ type routingDeps struct {
 	Timeouts     timeoutSink
 	Shadow       *shadow.Runner
 	Now          func() time.Time
+	OnDemand     *onDemandValidations
 }
 
 // newRouting joins the escrow set to the picker through the capacity model; an unjoined escrow serves nothing.
@@ -53,13 +54,16 @@ func newRouting(deps routingDeps) (*registry.Registry, *scheduler.Scheduler, *wa
 		Membership:       deps.Capacity,
 		Exhaustion:       deps.Depletion,
 		Narrator:         deps.Journal,
-		Retiring:         deps.Ledger.EscrowRetiring,
-		Closing:          deps.Ledger.EscrowClosing,
-		Rehydrated:       deps.Ledger.EscrowRehydrated,
-		ServedBindings:   servedBindingStrikes(deps.Hosts, deps.Journal, deps.Served, deps.Finishes),
-		SweptVotes:       sweptTimeouts(deps.Timeouts),
-		PeerRPC:          deps.PeerRPC,
-		Now:              deps.Now,
+		Retiring: func(escrowID string, session registry.EscrowSession) {
+			deps.Ledger.EscrowRetiring(escrowID, session)
+			deps.OnDemand.escrowRetiring(escrowID, session)
+		},
+		Closing:        deps.Ledger.EscrowClosing,
+		Rehydrated:     deps.Ledger.EscrowRehydrated,
+		ServedBindings: servedBindingStrikes(deps.Hosts, deps.Journal, deps.Served, deps.Finishes),
+		SweptVotes:     sweptTimeouts(deps.Timeouts),
+		PeerRPC:        deps.PeerRPC,
+		Now:            deps.Now,
 	}
 	prober := warmup.New(deps.Config, deps.Ledger.Book(), deps.Snapshots, deps.Now)
 	listeners := escrowPublications{deps.Ledger}

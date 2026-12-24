@@ -38,6 +38,7 @@ The hard part is not proxying. It is that **every nonce costs the escrow money w
 | [`journal/`](./journal/) | one ordered path for race, request and ledger events to their log line or ledger fact |
 | [`warmup/`](./warmup/) | teaching a newly published escrow to its own group |
 | [`shadow/`](./shadow/) | probing the participants that serve no client |
+| [`ondemand/`](./ondemand/) | on-demand validation: having a finished answer validated by another host, and following the verdict |
 | [`heights/`](./heights/) | carrying mainnet height into the escrow's log: the courier, and the optional follower |
 | [`hostping/`](./hostping/) | pinging the live escrows' hosts for reachability and clock drift |
 | [`store/`](./store/) | control-plane state in SQLite |
@@ -83,7 +84,7 @@ The per-weight *allowance* is the exception: it follows the raw chain phase rath
 
 ### Shutdown
 
-Fifteen steps, in a fixed order, described in [`docs/operations.md`](./docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
+Sixteen steps, in a fixed order, described in [`docs/operations.md`](./docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
 
 Five positions in that order are load-bearing:
 

@@ -1013,7 +1013,7 @@ func TestRPCClient_ChallengeReceiptReadMaxBytes(t *testing.T) {
 		rpc := newLargeRPCClient(t, largeRPCLookup{core: largeRPCCore{challengeRan: &ran}},
 			transport.EndpointChallengeReceipt, transport.DefaultClientConfig())
 		n := transport.DefaultRPCReadMaxBytes + 1
-		_, _, err := rpc.ChallengeReceipt(context.Background(), 1, &host.InferencePayload{Prompt: make([]byte, n)}, nil)
+		_, _, _, err := rpc.ChallengeReceipt(context.Background(), 1, &host.InferencePayload{Prompt: make([]byte, n)}, nil)
 		require.NoError(t, err)
 		require.True(t, ran.Load(), "16KiB+1 prompt must reach ServeChallengeReceipt")
 	})
@@ -1022,7 +1022,7 @@ func TestRPCClient_ChallengeReceiptReadMaxBytes(t *testing.T) {
 		rpc := newLargeRPCClient(t, largeRPCLookup{core: largeRPCCore{challengeRan: &ran}},
 			transport.EndpointChallengeReceipt, transport.DefaultClientConfig())
 		start := time.Now()
-		_, _, err := rpc.ChallengeReceipt(context.Background(), 1,
+		_, _, _, err := rpc.ChallengeReceipt(context.Background(), 1,
 			&host.InferencePayload{Prompt: make([]byte, transport.DefaultRPCLargeReadMaxBytes+1)}, nil)
 		require.Error(t, err)
 		require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err))

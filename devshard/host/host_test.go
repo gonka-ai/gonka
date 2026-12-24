@@ -1230,7 +1230,7 @@ func TestHost_SignReceipt_NoDuplicateExecution(t *testing.T) {
 
 	// Simulate in-flight execution by pre-marking inference 1 as executing.
 	h.mu.Lock()
-	h.executing[1] = struct{}{}
+	h.executing[1] = nil
 	h.mu.Unlock()
 
 	// Request returns receipt (proves executor alive) but skips execution.
@@ -1298,7 +1298,7 @@ func TestHost_ChallengeReceipt_AlreadyExecuting(t *testing.T) {
 	// Simulate: manually mark inference as executing (it already completed above,
 	// so we re-add it to test the guard).
 	h.mu.Lock()
-	h.executing[1] = struct{}{}
+	h.executing[1] = nil
 	h.mu.Unlock()
 
 	// ChallengeReceipt returns receipt (proves executor is alive) but skips execution.

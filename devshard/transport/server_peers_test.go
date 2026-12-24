@@ -31,9 +31,9 @@ type countingPeer struct {
 	closed     atomic.Bool
 }
 
-func (p *countingPeer) ChallengeReceipt(context.Context, uint64, *host.InferencePayload, []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (p *countingPeer) ChallengeReceipt(context.Context, uint64, *host.InferencePayload, []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	p.challenges.Add(1)
-	return nil, nil, errors.New("executor down")
+	return nil, nil, nil, errors.New("executor down")
 }
 
 func (p *countingPeer) Close() { p.closed.Store(true) }

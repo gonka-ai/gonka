@@ -215,7 +215,7 @@ request's escrow.
         +-- Watch dies → clear token → Attach again on a live door
 ```
 
-`WaitReady` (Chat, GetPayload) prefers the waiter's own escrow as the next
+`WaitReady` (Chat, GetPayload, OpenVideo) prefers the waiter's own escrow as the next
 door so a later shard is not stranded behind a settled creator id. Most
 unaries fail fast on `tokenRequest` instead of waiting.
 
@@ -361,6 +361,7 @@ is unlimited).
 | Chat | 1 | 6000/min |
 | GetMempool, GetPayload | 6 | 1000/min |
 | GetDiffs | 60 | 100/min |
+| OpenVideo | 300 | 20/min |
 | Attach / Watch | 0 | floor / stream cap, not this bucket |
 
 The handshake gate charges the process floor on a `Content-Length` larger
@@ -628,7 +629,7 @@ The nginx per-IP ceiling disappears for this path. Replace it on the published l
   path zones + TCP `conn_rate` on `src` replace nginx `limit_req` on handshake.
 - **Per-peer channel limits** (phase 4) in the **child** interceptor: token-bucket plus
   per-method weights keyed on the session peer, not on IP. Dedicated per-session
-  caps: `GetDiffs` 100/min, `GetMempool` 1000/min, `GetPayload` 1000/min.
+  caps: `GetDiffs` 100/min, `GetMempool` 1000/min, `GetPayload` 1000/min, `OpenVideo` 20/min.
 - HAProxy `maxconn`, Go's stream cap, and the per-peer channel limits.
 
 Unknown-escrow first-bind is already split (see **Rate limits** above): per gonka

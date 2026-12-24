@@ -22,6 +22,7 @@ import (
 	"devshard/cmd/gateway/internal/strictjson"
 	"devshard/cmd/gateway/journal"
 	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/ondemand"
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
@@ -208,7 +209,8 @@ func statusForError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrDevshardNotActivatable), errors.Is(err, store.ErrAPIKeyIDTaken), errors.Is(err, ErrLastAPIKey), errors.Is(err, ErrEnvAPIKey):
 		return http.StatusConflict
-	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey), errors.Is(err, videos.ErrNotOnHost):
+	case errors.Is(err, ErrUnknownDevshard), errors.Is(err, ErrUnknownParticipant), errors.Is(err, ErrUnknownAPIKey),
+		errors.Is(err, videos.ErrNotOnHost), errors.Is(err, ondemand.ErrUnknownAnswer), errors.Is(err, ondemand.ErrUnknownEscrow):
 		return http.StatusNotFound
 	case errors.Is(err, escrow.ErrEscrowPruned), errors.Is(err, escrow.ErrEscrowSettledOnChain):
 		return http.StatusGone
@@ -247,6 +249,14 @@ func writeControlFailure(w http.ResponseWriter, err error) bool {
 	}
 	writeError(w, http.StatusInternalServerError, err.Error())
 	return true
+}
+
+func (s *Server) writeOnDemandFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, ondemand.ErrUnknownAnswer) || errors.Is(err, ondemand.ErrUnknownEscrow) {
+		s.writeErrorFor(w, err)
+		return
+	}
+	writeControlFailure(w, err)
 }
 
 // limiterRefusal names the limiter's refusal for the rejection counter and the journal; refused is false for any other error.

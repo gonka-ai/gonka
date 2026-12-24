@@ -858,6 +858,12 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 		return nil, err
 	}
 
+	// Read before the mempool: a video that finishes in between has its finish there.
+	var videoRequest []byte
+	if payload == nil && len(wires) == 0 {
+		videoRequest = s.host.VideoRequest(req.InferenceID)
+	}
+
 	// A nil payload with diffs is catch-up. The verifier discards the mempool,
 	// and building it takes the host lock. An execution vote sends no diffs
 	// and reads this mempool, so that call still builds it.
@@ -868,7 +874,7 @@ func (s *Server) ServeChallengeReceipt(ctx context.Context, req ChallengeReceipt
 			return nil, err
 		}
 	}
-	return &ChallengeReceiptResponse{Receipt: receipt, Mempool: mempoolBytes}, nil
+	return &ChallengeReceiptResponse{Receipt: receipt, Mempool: mempoolBytes, VideoRequest: videoRequest}, nil
 }
 
 func mapVerifyHTTP(c echo.Context, err error) error {

@@ -101,7 +101,7 @@ func handshakeGate(auth *PeerAuthHandler, next http.Handler, implemented map[str
 		ctx := r.Context()
 		watch := isWatchPath(r.URL.Path)
 		chat := isChatPath(r.URL.Path)
-		if watch || chat {
+		if watch || chat || r.URL.Path == rpcpbconnect.PayloadServiceOpenVideoProcedure {
 			ctx = withResponseWriter(ctx, w)
 		}
 		ctx, err := admitSession(auth, ctx, r.Header, watch)

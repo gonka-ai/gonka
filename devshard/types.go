@@ -82,6 +82,8 @@ type ValidateRequest struct {
 	EscrowID        string // Session escrow ID for building the payload URL path
 	EpochID         uint64 // Epoch when the executor stored the payload
 	ExecutorAddress string // Executor's validator address for signature verification
+
+	OnDemand bool // the escrow owner asked for this validation, it was not sampled
 }
 
 // ValidateResult contains the outcome of a validation.

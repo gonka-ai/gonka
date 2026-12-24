@@ -175,9 +175,7 @@ Mainnet executor payloads in **decentralized-api**
 own epoch `PruneEpoch` / `ManagedStorage` retention policy. It is not
 coupled to devshard host sealing.
 
-A validator that fetches a payload after the epoch partition has been
-dropped receives an HTTP 404 from the executor and **skips silently**:
-no `MsgValidation`, no challenge, no failure record.
+A validator that fetches a payload after the epoch partition has been dropped receives an HTTP 404 from the executor and **skips silently**: no `MsgValidation`, no challenge, no failure record. While the executor should still hold the payload (until the chain is more than one epoch past the escrow's), a 404 is an "invalid" result instead, unless `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` is set to false.
 
 ### Why this is safe
 
@@ -252,19 +250,34 @@ requirement is bounded by a protocol-visible event (e.g. an explicit
 "validation window closed" message or an on-chain commitment), at
 which point Trigger C disappears.
 
-Under v2 composition, **Trigger A** uses the same nonce and
-wall-clock gates before sealing post-terminal inferences
-(delayed seal after terminal). The grace values are frozen in
+Under v2 composition, **Trigger A** waits only for the nonce gate before sealing post-terminal inferences (delayed seal after terminal); the clock gate applies to Finished ones. The grace values are frozen in
 `SessionConfig` at session create (from chain `DevshardEscrowParams`
 via `GetEscrow`) and do not feed into the state root, so adjusting
 governance defaults only affects newly created sessions.
 
+### On-demand validation
+
+The escrow owner can ask any host except the executor to validate a Finished answer, sampled or not (`SessionService.RequestValidation`). The host answers `TAKEN` or the rule that refuses it, and a taken validation runs through the same queue and publishes the same `MsgValidation` as a sampled one. State rules, signed bytes and roots do not change.
+
+| Answer | Meaning |
+|---|---|
+| `TAKEN` | Queued. This promises an attempt, not a result; the result appears in the host's mempool. The same call sent again answers `ALREADY_VALIDATED` while the attempt runs and `CANNOT_VALIDATE` once it has ended without a verdict, and never counts toward the limit a second time |
+| `NOT_FINISHED` | Not live here, or not Finished: still running, vote open, resolved or sealed |
+| `OWN_ANSWER` | One of this address's slots executed it |
+| `ALREADY_VALIDATED` | This address has validated it, or is validating it now. Also the answer to a repeated call whose first reply was lost |
+| `TOO_LATE` | The state clock is past `max(ConfirmedAt, StartedAt) + ExecutionTimeout + InferenceSealGraceSeconds/2`, the session is not Active, or fewer than 32 nonces are left before the active limit |
+| `CANNOT_VALIDATE` | This host cannot judge this answer: it took the validation earlier and the attempt ended without a verdict, or its own sampled validation found that the answer cannot be compared |
+| `UNAVAILABLE` | The host does not validate, is stopping, has requests disabled or has a full queue |
+| `NO_CREDIT` | No validation credit for the model, the model is not served here, or the answer is a video and the host is validating another one |
+| `QUOTA` | This host's share of the limit is used up, see [attacks.md](attacks.md), "On-demand validation" |
+
+A "valid" result adds valid weight and leaves the record Finished, so another host can be asked about the same answer. An "invalid" result moves it to Challenged and the usual vote decides. Two cases are treated more carefully than in a sampled validation, see [attacks.md](attacks.md), "On-demand validation".
+
+**A vote that opens after a valid majority.** Opening a vote does not count the tallies. If "valid" weight is already above `VoteThreshold` when the "invalid" result arrives, the record stays Challenged until one more host votes. With the threshold at half of the slots, that vote closes it as Validated whichever way it goes. If no host is left to vote, the record stays Challenged until the final drain and the executor stays paid.
+
 ## 5. Cross-cutting consequences
 
-- **Validator behavior on missing payload.** A 404 from the executor
-  is mapped to a sentinel skip both at the validator side and at the
-  host's `validateAsync` loop, so the host produces no
-  `MsgValidation` and the validator does not retry the same id.
+- **Validator behavior on missing payload.** While the payload is still due, a 404 from the executor is an "invalid" result by default (§3). After that it is mapped to a sentinel skip both at the validator side and at the host's `validateAsync` loop, so the host produces no `MsgValidation` and the validator does not retry the same id.
 - **Diff replay on recovery.** The diff log is canonical and is
   replayed on cold start. Tier A and B seals naturally re-fire on
   the same terminal transitions and settlement entry. Tier C's
@@ -282,7 +295,7 @@ governance defaults only affects newly created sessions.
     one row to the index and removes the live `Mutable.Inferences`
     entry from future snapshots; payload bytes are untouched.
   - **devshardd videos** (`<data-dir>/videos`) — files on the replica that
-    made them, removed `DEVSHARD_VIDEO_RETENTION` after they were finished
+    made them, removed 24 hours after the last change of their job
     ([video-generation.md](./video-generation.md)).
   Epoch-level partition drops in payload storage and `PruneEpoch` in
   session storage remain the long-tail reclamation path for everything
@@ -388,7 +401,7 @@ The gateway and every host of a group run one version, so executor and validator
 
 An engine failure costs the executor nothing unless a validator samples it. A sampled one is invalid when a majority of the group can serve the request, even if the executor's node failed only for a moment.
 
-A video request has rules of its own: every failure is a finish at zero cost, and validators check only the tokens it claims, with the reason `false_video_claim` ([video-generation.md](./video-generation.md)).
+A video request has rules of its own: every failure is a finish at zero cost, and validators check the tokens it claims, with the reason `false_video_claim`, and one step of the video on their own ML node, which gives a valid vote or none, and an invalid one when the executor does not open its video ([video-generation.md](./video-generation.md)).
 
 ## 8. A restarted executor rebuilds a lost finish
 

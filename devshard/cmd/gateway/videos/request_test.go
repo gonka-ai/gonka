@@ -78,6 +78,7 @@ func TestARequestNoHostWouldTakeIsRefused(t *testing.T) {
 		fmt.Sprintf(template, `"seconds":121`):                "seconds",
 		fmt.Sprintf(template, `"fps":0`):                      "fps",
 		fmt.Sprintf(template, `"num_inference_steps":101`):    "num_inference_steps",
+		fmt.Sprintf(template, `"num_inference_steps":2`):      "num_inference_steps",
 		fmt.Sprintf(template, `"guidance_scale":20.5`):        "guidance_scale",
 		fmt.Sprintf(template, `"seed":9007199254740992`):      "seed",
 		fmt.Sprintf(template, `"seed":-9007199254740992`):     "seed",

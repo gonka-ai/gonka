@@ -22,6 +22,8 @@ var (
 	receiptOrphanTotal       *prometheus.CounterVec
 	validationTotal          *prometheus.CounterVec
 	validationOrphanTotal    *prometheus.CounterVec
+	onDemandValidationsTotal *prometheus.CounterVec
+	onDemandResultsTotal     *prometheus.CounterVec
 	validationFaultTotal     *prometheus.CounterVec
 	validationQueueDrops     prometheus.Counter
 	payloadRequestTotal      *prometheus.CounterVec
@@ -134,6 +136,14 @@ func initRegistry() {
 		Name: "devshard_validation_orphan_total",
 		Help: "Validation jobs that did not publish expected validation txs.",
 	}, []string{"reason"})
+	onDemandValidationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_on_demand_validations_total",
+		Help: "Requests by an escrow owner to validate a finished inference, by this host's answer.",
+	}, []string{"answer"})
+	onDemandResultsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "devshard_on_demand_validation_results_total",
+		Help: "On-demand validations whose verdict was published, by verdict.",
+	}, []string{"verdict"})
 	validationFaultTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "devshard_validation_executor_fault_total",
 		Help: "Validations that voted false because the executor did not serve usable payloads.",
@@ -337,6 +347,8 @@ func initRegistry() {
 		receiptOrphanTotal,
 		validationTotal,
 		validationOrphanTotal,
+		onDemandValidationsTotal,
+		onDemandResultsTotal,
 		validationFaultTotal,
 		validationQueueDrops,
 		payloadRequestTotal,
@@ -495,6 +507,18 @@ func IncValidation(stage Stage, metricStatus MetricStatus) {
 func IncValidationOrphan(reason Reason) {
 	ensureMetrics()
 	validationOrphanTotal.WithLabelValues(string(reason)).Inc()
+}
+
+// IncOnDemandValidation counts one request to validate a finished inference by the host's answer.
+func IncOnDemandValidation(answer string) {
+	ensureMetrics()
+	onDemandValidationsTotal.WithLabelValues(answer).Inc()
+}
+
+// IncOnDemandValidationResult counts one published on-demand validation by its verdict.
+func IncOnDemandValidationResult(verdict string) {
+	ensureMetrics()
+	onDemandResultsTotal.WithLabelValues(verdict).Inc()
 }
 
 // IncValidationExecutorFault counts executor-attributable payload failures that

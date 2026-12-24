@@ -15,6 +15,7 @@ import (
 
 	"common/httpguard"
 
+	"devshard"
 	"devshard/gossip"
 	"devshard/host"
 	"devshard/internal/testutil"
@@ -107,6 +108,11 @@ func setupHTTPEnv(t *testing.T, numHosts int, balance, grace uint64, cfgs ...typ
 // the production wiring.
 func setupHTTPEnvWiring(t *testing.T, numHosts int, balance, grace uint64, hostVerifier bool, cfgs ...types.SessionConfig) *httpTestEnv {
 	t.Helper()
+	return setupHTTPEnvEngine(t, numHosts, balance, grace, hostVerifier, stub.NewInferenceEngine(), cfgs...)
+}
+
+func setupHTTPEnvEngine(t *testing.T, numHosts int, balance, grace uint64, hostVerifier bool, engine devshard.InferenceEngine, cfgs ...types.SessionConfig) *httpTestEnv {
+	t.Helper()
 	hostSigners := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range hostSigners {
 		hostSigners[i] = testutil.MustGenerateKey(t)
@@ -127,7 +133,6 @@ func setupHTTPEnvWiring(t *testing.T, numHosts int, balance, grace uint64, hostV
 	for i := range hostSigners {
 		sm, err := state.NewStateMachine("escrow-1", config, group, balance, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, balance))
 		require.NoError(t, err)
-		engine := stub.NewInferenceEngine()
 		store := storage.NewMemory()
 		require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 			EscrowID:       "escrow-1",
@@ -751,7 +756,7 @@ func TestHTTP_ExecutionTimeoutRejectedWhenExecutorHasFinish(t *testing.T) {
 	require.NoError(t, err)
 	executorIdx := prepared.HostIdx()
 
-	receipt, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
+	receipt, _, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt)
 	confirmTx := findConfirmStart(env.hosts[executorIdx].MempoolTxs(), prepared.Nonce())
@@ -783,7 +788,7 @@ func TestHTTP_NextRequestSettlesFinishFromExecutorMempool(t *testing.T) {
 	require.NoError(t, err)
 	executorIdx := prepared.HostIdx()
 
-	receipt, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
+	receipt, _, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt)
 	confirmTx := findConfirmStart(env.hosts[executorIdx].MempoolTxs(), prepared.Nonce())
@@ -819,7 +824,7 @@ func TestHTTP_ExecutionTimeoutAfterFinishPulledPendingDoesNotTimeout(t *testing.
 	require.NoError(t, err)
 	executorIdx := prepared.HostIdx()
 
-	receipt, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
+	receipt, _, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt)
 	confirmTx := findConfirmStart(env.hosts[executorIdx].MempoolTxs(), prepared.Nonce())

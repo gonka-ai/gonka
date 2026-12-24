@@ -30,7 +30,7 @@ func TestVideosAreReachableByTheCreatorAfterSettlement(t *testing.T) {
 		Config: types.SessionConfig{}, Group: []types.SlotAssignment{{SlotID: 0, ValidatorAddress: hosts[0].Address()}},
 	}))
 	require.NoError(t, store.MarkSettled(escrowID))
-	library, err := video.NewLibrary(t.TempDir(), 1, time.Hour)
+	library, err := video.NewLibrary(t.TempDir())
 	require.NoError(t, err)
 	manager.SetVideos(library)
 	server := echo.New()

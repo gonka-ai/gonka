@@ -11,7 +11,7 @@ func videoRecord(id string, createdAt time.Time) VideoRecord {
 		ID: id, Caller: "key-1", RequestHash: "hash of " + id, Model: "wan", EscrowID: "7", Nonce: 42, PrivateKeyEnv: "OWNER_KEY",
 		Participant: "host-a", HostURL: "https://host-a/devshard/v1",
 		Width: 1280, Height: 720, Seconds: 5, FPS: 24, Tokens: 108_000,
-		Status: VideoQueued, CreatedAt: createdAt, Deadline: createdAt.Add(time.Hour),
+		Status: VideoQueued, CreatedAt: createdAt,
 	}
 }
 
@@ -38,7 +38,7 @@ func TestAVideosRecordOutlivesARestart(t *testing.T) {
 			t.Fatalf("SaveVideo() = %v", err)
 		}
 	}
-	first.Status, first.Progress, first.Failure = VideoFailed, 40, VideoFailureHostBusy
+	first.Status, first.Progress, first.Failure = VideoFailed, 40, VideoFailureGeneration
 	if err := before.SaveVideo(t.Context(), first); err != nil {
 		t.Fatalf("SaveVideo() = %v", err)
 	}

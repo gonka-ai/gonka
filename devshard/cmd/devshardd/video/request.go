@@ -10,9 +10,17 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 )
 
+// maxRecordSize is the longest record a gateway reads. recordReserve is what a record holds besides the request.
 const (
+	maxRecordSize = 2 << 20
+	recordReserve = 4 << 10
+
+	outputsField = "num_outputs_per_prompt"
+	seedField    = "seed"
+
 	pixelsPerToken = 1024
 
 	minSide    = 16
@@ -20,18 +28,16 @@ const (
 	maxSeconds = 120
 	maxFPS     = 120
 
+	minInferenceSteps = 3
 	maxInferenceSteps = 100
 	maxGuidanceScale  = 20
 	maxSeed           = 1<<53 - 1
 )
 
-var (
-	promptKey     = []byte(`"prompt"`)
-	requestFields = []string{
-		"model", "prompt", "negative_prompt", "width", "height", "seconds", "fps",
-		"num_inference_steps", "guidance_scale", "seed", "max_tokens",
-	}
-)
+var requestFields = []string{
+	"model", "prompt", "negative_prompt", "width", "height", "seconds", "fps",
+	"num_inference_steps", "guidance_scale", "seed", "max_tokens",
+}
 
 type aspectRatio struct{ width, height uint64 }
 
@@ -51,18 +57,6 @@ type Request struct {
 	GuidanceScale     *float64 `json:"guidance_scale"`
 	Seed              *int64   `json:"seed"`
 	MaxTokens         uint64   `json:"max_tokens"`
-}
-
-// IsRequest reports a body that asks for a video: a text prompt and no chat messages.
-func IsRequest(body []byte) bool {
-	if !bytes.Contains(body, promptKey) {
-		return false
-	}
-	var request struct {
-		Prompt   *string         `json:"prompt"`
-		Messages json.RawMessage `json:"messages"`
-	}
-	return json.Unmarshal(body, &request) == nil && request.Prompt != nil && request.Messages == nil
 }
 
 // ParseRequest reads a video request and refuses an unknown field, a value out of range and a budget that does not cover the video.
@@ -94,8 +88,8 @@ func ParseRequest(body []byte) (Request, error) {
 			return Request{}, fmt.Errorf("%s must be between %d and %d, got %d", field.name, field.lowest, field.limit, field.value)
 		}
 	}
-	if steps := request.NumInferenceSteps; steps != nil && (*steps < 1 || *steps > maxInferenceSteps) {
-		return Request{}, fmt.Errorf("num_inference_steps must be between 1 and %d, got %d", maxInferenceSteps, *steps)
+	if steps := request.NumInferenceSteps; steps != nil && (*steps < minInferenceSteps || *steps > maxInferenceSteps) {
+		return Request{}, fmt.Errorf("num_inference_steps must be between %d and %d, got %d", minInferenceSteps, maxInferenceSteps, *steps)
 	}
 	if scale := request.GuidanceScale; scale != nil && (*scale < 0 || *scale > maxGuidanceScale) {
 		return Request{}, fmt.Errorf("guidance_scale must be between 0 and %d, got %g", maxGuidanceScale, *scale)
@@ -136,6 +130,61 @@ func checkFieldNames(body []byte) error {
 		}
 	}
 	return nil
+}
+
+// fitsRecord reports whether a gateway can read the record of this video, which repeats the request.
+func (r Request) fitsRecord() bool {
+	encoded, err := json.Marshal(r)
+	return err == nil && len(encoded)+recordReserve <= maxRecordSize
+}
+
+// SameRequest reports as an error the first field in which the request a video was made for differs from the signed one. A node may add only one output per prompt, and a seed when none was asked.
+func SameRequest(asked Request, made json.RawMessage) error {
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(made))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return fmt.Errorf("read the request a video was made for: %w", err)
+	}
+	for _, field := range asked.formFields() {
+		if !isSameValue(fields[field[0]], field[1]) {
+			return differentField(field[0])
+		}
+		delete(fields, field[0])
+	}
+	if outputs, isGiven := fields[outputsField]; isGiven && !isSameValue(outputs, "1") {
+		return differentField(outputsField)
+	}
+	delete(fields, outputsField)
+	if asked.Seed == nil {
+		seed, _ := fields[seedField].(json.Number)
+		if _, err := seed.Int64(); err != nil {
+			return differentField(seedField)
+		}
+		delete(fields, seedField)
+	}
+	for name := range fields {
+		return differentField(name)
+	}
+	return nil
+}
+
+func differentField(name string) error {
+	return fmt.Errorf("the video was made for another %q", name)
+}
+
+// isSameValue holds a JSON value against a form field: the engine reads some of the numbers as floats and some as text.
+func isSameValue(value any, formText string) bool {
+	switch typed := value.(type) {
+	case string:
+		return typed == formText
+	case json.Number:
+		got, gotErr := typed.Float64()
+		want, wantErr := strconv.ParseFloat(formText, 64)
+		return gotErr == nil && wantErr == nil && got == want
+	default:
+		return false
+	}
 }
 
 func (r Request) closestAspectRatio() string {

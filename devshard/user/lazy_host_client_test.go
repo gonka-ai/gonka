@@ -136,7 +136,7 @@ func TestLazyHostClient_AdmissionViewBeforeResolve(t *testing.T) {
 //  2. Expect each one that *transport.RPCClient implements to be implemented by lazyHostClient too.
 func TestLazyHostClient_MatchesRPCClientMethodSet(t *testing.T) {
 	probed := []string{
-		"Send", "GetSignatures", "VerifyTimeout", "VerifyErrorMiss", "SeedHeightSync",
+		"Send", "GetSignatures", "VerifyTimeout", "VerifyErrorMiss", "RequestValidation", "SeedHeightSync",
 		"WithoutAdmission", "ChatBudgetWait", "CatalogHealthzURL", "ObservedStampNow",
 		"ObservedHeightNow", "HeightSyncPeerTips", "BaseURL", "RoutePrefix", "Close",
 	}

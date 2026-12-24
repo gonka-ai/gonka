@@ -26,6 +26,8 @@ type Overrides struct {
 	Models                  map[string]ModelSettings     `json:"models,omitempty"`
 	ModelLimits             map[string]LegacyModelLimits `json:"model_limits,omitempty"`
 	ModelAccess             LegacyModelAccess            `json:"model_access,omitempty"`
+
+	OnDemandValidationEnabled *bool `json:"on_demand_validation_enabled,omitempty"`
 }
 
 // ParticipantOverrides is the settings key `participants`; a nil list is not overridden.

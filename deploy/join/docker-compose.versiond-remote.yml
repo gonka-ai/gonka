@@ -47,8 +47,8 @@ services:
       - DEVSHARD_TAPE_VALIDATION=${DEVSHARD_TAPE_VALIDATION:-}
       - DEVSHARD_TAPE_MODELS=${DEVSHARD_TAPE_MODELS:-}
       # Video generation: devshard/docs/video-generation.md
-      - DEVSHARD_MAX_RUNNING_VIDEOS=${DEVSHARD_MAX_RUNNING_VIDEOS:-}
-      - DEVSHARD_VIDEO_RETENTION=${DEVSHARD_VIDEO_RETENTION:-}
+      # Where the ML nodes reach this container, to check other hosts' videos. Empty: it checks none.
+      - DEVSHARD_ML_CALLBACK_URL=${DEVSHARD_ML_CALLBACK_URL:-}
       - DEVSHARD_OTEL_ENABLED=${DEVSHARD_OTEL_ENABLED:-false}
       - OTEL_ENDPOINT=${OTEL_ENDPOINT:-}
       - OTEL_HEADERS=${OTEL_HEADERS:-}

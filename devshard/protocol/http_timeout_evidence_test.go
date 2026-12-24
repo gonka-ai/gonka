@@ -153,7 +153,7 @@ func TestHTTP_ExecutionTimeout_HonestFinishRejects(t *testing.T) {
 			prepared, err := env.session.PrepareInference(context.Background(), defaultParams())
 			require.NoError(t, err)
 			executorIdx := prepared.HostIdx()
-			receipt, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
+			receipt, _, _, err := env.clients[executorIdx].ChallengeReceipt(ctx, prepared.Nonce(), refusedPayload(), env.session.Diffs())
 			require.NoError(t, err)
 			confirmTx := findConfirmStart(env.hosts[executorIdx].MempoolTxs(), prepared.Nonce())
 			require.NotNil(t, confirmTx)

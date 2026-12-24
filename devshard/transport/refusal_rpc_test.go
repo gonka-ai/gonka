@@ -83,7 +83,7 @@ func TestRefusalRetryUsesThePeerRPC(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(4), nonce)
 	require.Equal(t, root, got)
-	_, _, err = exec.ChallengeReceipt(context.Background(), 1, &host.InferencePayload{Prompt: []byte("p")}, nil)
+	_, _, _, err = exec.ChallengeReceipt(context.Background(), 1, &host.InferencePayload{Prompt: []byte("p")}, nil)
 	require.NoError(t, err)
 	require.Equal(t, int32(1), stateHits.Load())
 	require.Equal(t, int32(1), challengeHits.Load())
@@ -163,9 +163,9 @@ func (e *recordingExecutor) ChallengeReceiptWires(ctx context.Context, inference
 	return nil, nil, nil
 }
 
-func (e *recordingExecutor) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (e *recordingExecutor) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	if err := e.wait(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	raw, err := challengeReceiptBody(inferenceID, payload, diffs)
 	require.NoError(e.t, err)
@@ -179,7 +179,7 @@ func (e *recordingExecutor) ChallengeReceipt(ctx context.Context, inferenceID ui
 		payload: payload != nil,
 	})
 	e.sampleHeap()
-	return nil, nil, nil
+	return nil, nil, nil, nil
 }
 
 func (e *recordingExecutor) wait(ctx context.Context) error {

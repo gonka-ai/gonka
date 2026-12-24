@@ -168,12 +168,17 @@ func (env *autoSealEnv) startConfirm(t *testing.T, inferenceID, startNonce uint6
 
 func (env *autoSealEnv) finishInference(t *testing.T, inferenceID, finishNonce uint64) {
 	t.Helper()
+	env.finishClaiming(t, inferenceID, finishNonce, 80, 40)
+}
+
+func (env *autoSealEnv) finishClaiming(t *testing.T, inferenceID, finishNonce, inputTokens, outputTokens uint64) {
+	t.Helper()
 	executorSlot := uint32(inferenceID % uint64(len(env.group)))
 	finishMsg := &types.MsgFinishInference{ServedHash: testutil.TestServedHash,
 		InferenceId:  inferenceID,
 		ResponseHash: append([]byte(nil), stub.NewInferenceEngine().ResponseHash...),
-		InputTokens:  80,
-		OutputTokens: 40,
+		InputTokens:  inputTokens,
+		OutputTokens: outputTokens,
 		ExecutorSlot: executorSlot,
 		EscrowId:     env.escrowID,
 	}

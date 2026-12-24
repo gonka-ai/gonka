@@ -253,6 +253,23 @@ func StartTxVersioned(inferenceID uint64, version string) *types.DevshardTx {
 	return tx
 }
 
+// FinishDiffs returns the owner's diffs 1 to 3 that start, confirm and finish one inference. It fills in the fields that tie the messages together and signs them.
+func FinishDiffs(t *testing.T, user, executor signing.Signer, escrowID string, start *types.MsgStartInference, finish *types.MsgFinishInference) []types.Diff {
+	t.Helper()
+	confirmedAt := start.StartedAt + 1
+	confirm := &types.MsgConfirmStart{
+		InferenceId: start.InferenceId, ConfirmedAt: confirmedAt,
+		ExecutorSig: SignExecutorReceipt(t, executor, escrowID, start.InferenceId, start.PromptHash, start.Model, start.InputLength, start.MaxTokens, start.StartedAt, confirmedAt),
+	}
+	finish.InferenceId, finish.EscrowId = start.InferenceId, escrowID
+	finish.ProposerSig = SignProposerTx(t, executor, finish)
+	return []types.Diff{
+		SignDiff(t, user, escrowID, 1, []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{StartInference: start}}}),
+		SignDiff(t, user, escrowID, 2, []*types.DevshardTx{{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: confirm}}}),
+		SignDiff(t, user, escrowID, 3, []*types.DevshardTx{{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}}}),
+	}
+}
+
 // MustGzip compresses body the way a sender puts it on the wire.
 func MustGzip(t *testing.T, body []byte) []byte {
 	t.Helper()

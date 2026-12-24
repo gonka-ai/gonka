@@ -34,9 +34,7 @@ const (
 // What a client reads about a video that was not made, by the reason it is stored under.
 var videoFailureMessages = map[store.VideoFailure]string{
 	store.VideoFailureRequestRefused: "the host refused the request",
-	store.VideoFailureHostBusy:       "the host was already generating as many videos as it can; send the request again",
 	store.VideoFailureGeneration:     "the host failed to generate the video",
-	store.VideoFailureTimedOut:       "the video was not ready in time",
 	store.VideoFailureHostSilent:     "the host stopped answering",
 	store.VideoFailureInterrupted:    "the gateway and the host restarted while the video was being generated; send the request again",
 }

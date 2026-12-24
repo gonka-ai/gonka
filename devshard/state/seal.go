@@ -619,6 +619,8 @@ func (sm *StateMachine) logAutoSealDiagnosticLocked(
 //   - nonce gate (always):  sealNonce >= id + InferenceSealGraceNonces   (id == start nonce)
 //   - clock gate (Finished only): stateClock - ConfirmedAt >=
 //     InferenceSealGraceSeconds + ExecutionTimeout
+//   - a Finished video stays live until a verdict or the settlement drain: its
+//     ConfirmedAt says nothing about when it was finished
 //
 // ConfirmedAt is written at ConfirmStart, so ExecutionTimeout is added to
 // keep a full grace window after the latest legal Finish. Mixed binaries
@@ -650,7 +652,7 @@ func (sm *StateMachine) autoSealLocked(side string, sealNonce uint64) ([]uint64,
 	var candidates []autoSealCandidate
 	var eligible []uint64
 	for id, rec := range sm.state.Inferences {
-		if !sealEligibleStatus(rec.Status) {
+		if !sealEligibleStatus(rec.Status) || rec.Status == types.StatusFinished && rec.ClaimsVideo() {
 			continue
 		}
 		candidate := autoSealCandidate{

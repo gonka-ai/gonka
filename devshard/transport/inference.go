@@ -217,7 +217,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		}
 	} else if resp.ExecutionJob != nil {
 		resp.ExecutionJob.ResponseWriter = w
-		execCtx, cancelExec := s.host.ExecutionContext(ctx)
+		execCtx, cancelExec := s.host.ExecutionContext(ctx, resp.ExecutionJob)
 		execResult, execErr := s.host.RunExecution(execCtx, resp.ExecutionJob)
 		cancelExec()
 		if execErr != nil {

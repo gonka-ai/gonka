@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -240,35 +239,30 @@ func TestLoadRuntimeConfig_TapeValidationMode(t *testing.T) {
 }
 
 // Test flow:
-//  1. Load the configuration with video settings unset, set, and out of range.
-//  2. Assert the defaults, the values, and an error that names the variable.
-func TestVideoSettingsComeFromTheEnvironment(t *testing.T) {
-	for name, testCase := range map[string]struct {
-		running, retention string
-		wantRunning        int
-		wantRetention      time.Duration
-		wantErr            string
-	}{
-		"defaults":             {wantRunning: 2, wantRetention: 24 * time.Hour},
-		"set":                  {running: "5", retention: "3h", wantRunning: 5, wantRetention: 3 * time.Hour},
-		"no videos":            {running: "0", wantRunning: 0, wantRetention: 24 * time.Hour},
-		"negative":             {running: "-1", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
-		"not a number":         {running: "two", wantErr: "DEVSHARD_MAX_RUNNING_VIDEOS"},
-		"shorter than a run":   {retention: "59m", wantErr: "DEVSHARD_VIDEO_RETENTION"},
-		"retention is no time": {retention: "day", wantErr: "DEVSHARD_VIDEO_RETENTION"},
+//  1. Load the configuration with the ML nodes' address of this host unset, set, and malformed.
+//  2. Assert it has no default, loses a trailing slash, and a malformed one is an error that names the variable.
+func TestCallbackAddressComesFromTheEnvironment(t *testing.T) {
+	for value, want := range map[string]string{
+		"":                         "",
+		"http://versiond:8080/":    "http://versiond:8080",
+		"https://host.example/api": "https://host.example/api",
+		"versiond:8080":            "error",
+		"ftp://versiond":           "error",
+		"http://":                  "error",
+		"http://user@host":         "error",
+		"http://host?key=1":        "error",
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("DEVSHARD_MAX_RUNNING_VIDEOS", testCase.running)
-			t.Setenv("DEVSHARD_VIDEO_RETENTION", testCase.retention)
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(mlCallbackURLEnv, value)
 			t.Setenv("DEVSHARD_BINARY_LOG_VERSION", "")
 			config, err := loadRuntimeConfig(nil, "v6", "v6")
-			if testCase.wantErr != "" {
-				require.ErrorContains(t, err, testCase.wantErr)
+			if want == "error" {
+				require.ErrorContains(t, err, mlCallbackURLEnv)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, testCase.wantRunning, config.MaxRunningVideos)
-			require.Equal(t, testCase.wantRetention, config.VideoRetention)
+			require.Equal(t, want, config.MLCallbackURL)
+			require.Equal(t, want == "", newVideoRelay(config) == nil)
 		})
 	}
 }

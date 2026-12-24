@@ -21,6 +21,7 @@ import (
 
 const (
 	pollInterval   = 5 * time.Second
+	hostSilence    = 10 * time.Minute
 	firstSendGrace = 2 * time.Second
 	recordAge      = 7 * 24 * time.Hour
 
@@ -207,7 +208,6 @@ func (s *Service) start(ctx context.Context, order Order, requestHash string, pa
 	dueAfter := func(seconds int64) time.Time {
 		return video.CreatedAt.Add(time.Duration(seconds)*time.Second + user.TimeoutBuffer)
 	}
-	video.Deadline = dueAfter(timeouts.ExecutionTimeout)
 	escrow, _, err := s.deps.Records.Devshard(ctx, assignment.Escrow)
 	video.PrivateKeyEnv = escrow.PrivateKeyEnv
 	err = inPlainWords(ErrRecordsUnusable, video.ID, errors.Join(err, s.deps.Records.SaveVideo(ctx, video)))

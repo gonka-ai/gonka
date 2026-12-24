@@ -35,7 +35,7 @@ func TestAnHonestExecutorIsNeverVotedInvalid(t *testing.T) {
 		"an escaped media link":     {strings.Replace(promptWithPart(linkedImage), `"image_url":`, `"image\u005furl":`, 1), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			engine, _ := videoTestEngine(t, finishedVideoNode(), 1)
+			engine, _ := videoTestEngine(t, finishedVideoNode())
 			finish, err := engine.Execute(runContext(t), devshardpkg.ExecuteRequest{InferenceID: 7, EscrowID: "42", Model: "m", Prompt: []byte(testCase.prompt)})
 			require.NoError(t, err)
 			require.Equal(t, testCase.wantTokens, finish.OutputTokens)

@@ -370,6 +370,7 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 			h.recordFinishObsLocked(fi.InferenceId, diff.Nonce, time.Now())
 		}
 	}
+	h.countFinishedLocked(diff.Txs)
 	if h.store == nil {
 		return
 	}

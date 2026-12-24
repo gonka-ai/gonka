@@ -85,11 +85,12 @@ func (p *progressPeer) ChallengeCatchUp(_ context.Context, _ uint64, diffs []typ
 	return err
 }
 
-func (p *progressPeer) ChallengeReceipt(_ context.Context, _ uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (p *progressPeer) ChallengeReceipt(_ context.Context, _ uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	if len(diffs) > 0 {
 		p.decodedReceipts++
 	}
-	return p.takeStep(payload != nil, diffs)
+	receipt, mempool, err := p.takeStep(payload != nil, diffs)
+	return receipt, mempool, nil, err
 }
 
 func (p *progressPeer) ChallengeReceiptWires(_ context.Context, _ uint64, payload *InferencePayload, diffs []types.DiffWire, _ WireReload) ([]byte, []*types.DevshardTx, error) {
@@ -624,9 +625,9 @@ func (p *scriptedPeer) ChallengeCatchUp(ctx context.Context, id uint64, diffs []
 	return p.progressPeer.ChallengeCatchUp(ctx, id, diffs, version)
 }
 
-func (p *scriptedPeer) ChallengeReceipt(ctx context.Context, id uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (p *scriptedPeer) ChallengeReceipt(ctx context.Context, id uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	if err := p.interrupt(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	return p.progressPeer.ChallengeReceipt(ctx, id, payload, diffs)
 }

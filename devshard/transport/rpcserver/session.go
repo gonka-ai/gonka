@@ -12,6 +12,7 @@ import (
 	"devshard"
 	"devshard/bridge"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/observability"
 	"devshard/storage"
 	"devshard/transport"
@@ -376,6 +377,37 @@ func (h *SessionHandler) VerifyErrorMiss(ctx context.Context, req *connect.Reque
 		return nil, mapCoreError(err)
 	}
 	return connect.NewResponse(transport.VerifyErrorMissResponseToProto(resp)), nil
+}
+
+func (h *SessionHandler) RequestValidation(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.RequestValidationResponse], error) {
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
+	}
+	_, srv, payload, err := h.openSignedOwner(ctx, req.Msg, "rpc_request_validation")
+	if err != nil {
+		return nil, err
+	}
+	var inner rpcpb.RequestValidationRequest
+	if err := unmarshalPayload(payload, &inner); err != nil {
+		return nil, err
+	}
+	diffs := make([]types.Diff, 0, len(inner.GetDiffs()))
+	for _, d := range inner.GetDiffs() {
+		diff, err := transport.DiffFromJSON(transport.DiffJSONFromProto(d))
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+		diffs = append(diffs, diff)
+	}
+	type onDemandCore interface {
+		ServeRequestValidation(inferenceID uint64, diffs []types.Diff) host.OnDemandAnswer
+	}
+	core, ok := srv.(onDemandCore)
+	if !ok {
+		return nil, unimplementedCore()
+	}
+	answer := core.ServeRequestValidation(inner.GetInferenceId(), diffs)
+	return connect.NewResponse(&rpcpb.RequestValidationResponse{Answer: rpcpb.OnDemandAnswer(answer)}), nil
 }
 
 func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Request[rpcpb.SignedEnvelope]) (*connect.Response[rpcpb.ChallengeReceiptResponse], error) {

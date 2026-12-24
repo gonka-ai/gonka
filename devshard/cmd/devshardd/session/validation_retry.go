@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"common/chain"
@@ -87,8 +88,19 @@ func (r *ValidationRetryLoop) WithLeaseTTL(d time.Duration) *ValidationRetryLoop
 	return r
 }
 
-// Run starts the retry ticker. Blocks until ctx is cancelled.
+// retryWorkers is one more than the video checks a process runs at once: a check holds its worker for minutes, and the other one still recovers the text leases.
+const retryWorkers = 2
+
+// Run starts the retry workers. Blocks until ctx is cancelled and every worker has ended.
 func (r *ValidationRetryLoop) Run(ctx context.Context) {
+	var workers sync.WaitGroup
+	for range retryWorkers {
+		workers.Go(func() { r.retryEveryInterval(ctx) })
+	}
+	workers.Wait()
+}
+
+func (r *ValidationRetryLoop) retryEveryInterval(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 	for {

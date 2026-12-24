@@ -36,11 +36,15 @@ const (
 	// PayloadServiceGetPayloadProcedure is the fully-qualified name of the PayloadService's GetPayload
 	// RPC.
 	PayloadServiceGetPayloadProcedure = "/devshard.transport.v1.PayloadService/GetPayload"
+	// PayloadServiceOpenVideoProcedure is the fully-qualified name of the PayloadService's OpenVideo
+	// RPC.
+	PayloadServiceOpenVideoProcedure = "/devshard.transport.v1.PayloadService/OpenVideo"
 )
 
 // PayloadServiceClient is a client for the devshard.transport.v1.PayloadService service.
 type PayloadServiceClient interface {
 	GetPayload(context.Context, *connect.Request[rpcpb.GetPayloadRequest]) (*connect.Response[rpcpb.GetPayloadResponse], error)
+	OpenVideo(context.Context, *connect.Request[rpcpb.OpenVideoRequest]) (*connect.ServerStreamForClient[rpcpb.OpenVideoChunk], error)
 }
 
 // NewPayloadServiceClient constructs a client for the devshard.transport.v1.PayloadService service.
@@ -60,12 +64,19 @@ func NewPayloadServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(payloadServiceMethods.ByName("GetPayload")),
 			connect.WithClientOptions(opts...),
 		),
+		openVideo: connect.NewClient[rpcpb.OpenVideoRequest, rpcpb.OpenVideoChunk](
+			httpClient,
+			baseURL+PayloadServiceOpenVideoProcedure,
+			connect.WithSchema(payloadServiceMethods.ByName("OpenVideo")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // payloadServiceClient implements PayloadServiceClient.
 type payloadServiceClient struct {
 	getPayload *connect.Client[rpcpb.GetPayloadRequest, rpcpb.GetPayloadResponse]
+	openVideo  *connect.Client[rpcpb.OpenVideoRequest, rpcpb.OpenVideoChunk]
 }
 
 // GetPayload calls devshard.transport.v1.PayloadService.GetPayload.
@@ -73,9 +84,15 @@ func (c *payloadServiceClient) GetPayload(ctx context.Context, req *connect.Requ
 	return c.getPayload.CallUnary(ctx, req)
 }
 
+// OpenVideo calls devshard.transport.v1.PayloadService.OpenVideo.
+func (c *payloadServiceClient) OpenVideo(ctx context.Context, req *connect.Request[rpcpb.OpenVideoRequest]) (*connect.ServerStreamForClient[rpcpb.OpenVideoChunk], error) {
+	return c.openVideo.CallServerStream(ctx, req)
+}
+
 // PayloadServiceHandler is an implementation of the devshard.transport.v1.PayloadService service.
 type PayloadServiceHandler interface {
 	GetPayload(context.Context, *connect.Request[rpcpb.GetPayloadRequest]) (*connect.Response[rpcpb.GetPayloadResponse], error)
+	OpenVideo(context.Context, *connect.Request[rpcpb.OpenVideoRequest], *connect.ServerStream[rpcpb.OpenVideoChunk]) error
 }
 
 // NewPayloadServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -91,10 +108,18 @@ func NewPayloadServiceHandler(svc PayloadServiceHandler, opts ...connect.Handler
 		connect.WithSchema(payloadServiceMethods.ByName("GetPayload")),
 		connect.WithHandlerOptions(opts...),
 	)
+	payloadServiceOpenVideoHandler := connect.NewServerStreamHandler(
+		PayloadServiceOpenVideoProcedure,
+		svc.OpenVideo,
+		connect.WithSchema(payloadServiceMethods.ByName("OpenVideo")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/devshard.transport.v1.PayloadService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case PayloadServiceGetPayloadProcedure:
 			payloadServiceGetPayloadHandler.ServeHTTP(w, r)
+		case PayloadServiceOpenVideoProcedure:
+			payloadServiceOpenVideoHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -106,4 +131,8 @@ type UnimplementedPayloadServiceHandler struct{}
 
 func (UnimplementedPayloadServiceHandler) GetPayload(context.Context, *connect.Request[rpcpb.GetPayloadRequest]) (*connect.Response[rpcpb.GetPayloadResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.PayloadService.GetPayload is not implemented"))
+}
+
+func (UnimplementedPayloadServiceHandler) OpenVideo(context.Context, *connect.Request[rpcpb.OpenVideoRequest], *connect.ServerStream[rpcpb.OpenVideoChunk]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("devshard.transport.v1.PayloadService.OpenVideo is not implemented"))
 }

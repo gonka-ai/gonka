@@ -173,6 +173,15 @@ const (
 	Removed         = "removed"
 )
 
+// How an on-demand validation ended.
+const (
+	Executor     = "executor"
+	Result       = "result"
+	ValidatedBy  = "validated_by"
+	VotesValid   = "votes_valid"
+	VotesInvalid = "votes_invalid"
+)
+
 // Process and transport.
 const (
 	Port             = "port"

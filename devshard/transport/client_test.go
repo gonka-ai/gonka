@@ -148,7 +148,7 @@ func TestHTTPClient_ChallengeReceipt_ReturnsRecoveryMempool(t *testing.T) {
 		StartedAt:   1000,
 	}
 
-	receipt, mempool, err := client.ChallengeReceipt(ctx, 1, payload, []types.Diff{diff})
+	receipt, mempool, _, err := client.ChallengeReceipt(ctx, 1, payload, []types.Diff{diff})
 	require.NoError(t, err)
 	require.NotEmpty(t, receipt, "challenge must return the executor receipt")
 	require.NotEmpty(t, mempool, "client must return executor mempool from challenge response")

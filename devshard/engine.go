@@ -124,9 +124,8 @@ var ErrValidationLeaseAbandoned = errors.New("validation lease abandoned")
 // else owns the work. Callers that release the lease should also back off.
 var ErrValidationLeaseTTLExceeded = errors.New("elapsed since acquire exceeds lease TTL")
 
-// ErrValidationDeferred leaves the obligation retryable when local credits are
-// exhausted. It must never mark a lease skipped.
-var ErrValidationDeferred = errors.New("validation deferred: no credit")
+// ErrValidationDeferred leaves the obligation retryable when this host cannot validate yet: it has no credit, or it checks another video. It must never mark a lease skipped.
+var ErrValidationDeferred = errors.New("validation deferred")
 
 // ErrValidationSkipped signals that a validation attempt was deliberately
 // abandoned without producing a MsgValidation or MsgValidationVote.
@@ -135,7 +134,7 @@ var ErrValidationDeferred = errors.New("validation deferred: no credit")
 // quiet no-op rather than a validation failure.
 var ErrValidationSkipped = errors.New("devshard validation skipped")
 
-// ErrValidationNotComparable is a skip that no retry changes: two honest runs of the inference differ, so no replay can judge it.
+// ErrValidationNotComparable is a skip that this process does not retry: no replay can judge the answer, or this host cannot check it.
 var ErrValidationNotComparable = fmt.Errorf("%w: the answer cannot be compared", ErrValidationSkipped)
 
 // InferenceEngine executes inference on an ML node.

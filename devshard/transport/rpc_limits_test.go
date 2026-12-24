@@ -109,6 +109,7 @@ func TestRPCProcedureWeight_Table(t *testing.T) {
 	require.Equal(t, RPCWeightGetDiffs, RPCProcedureWeight(rpcpbconnect.SessionServiceGetDiffsProcedure))
 	require.Equal(t, RPCWeightGetMempool, RPCProcedureWeight(rpcpbconnect.SessionServiceGetMempoolProcedure))
 	require.Equal(t, RPCWeightGetPayload, RPCProcedureWeight(rpcpbconnect.PayloadServiceGetPayloadProcedure))
+	require.Equal(t, RPCWeightOpenVideo, RPCProcedureWeight(rpcpbconnect.PayloadServiceOpenVideoProcedure))
 	require.Equal(t, RPCWeightChat, RPCProcedureWeight(rpcpbconnect.SessionServiceChatProcedure))
 	require.Equal(t, RPCWeightChallenge, RPCProcedureWeight(rpcpbconnect.SessionServiceChallengeReceiptProcedure))
 	require.Equal(t, RPCWeightGossipTxs, RPCProcedureWeight(rpcpbconnect.GossipServiceTxsProcedure))

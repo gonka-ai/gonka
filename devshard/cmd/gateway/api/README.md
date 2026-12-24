@@ -105,6 +105,10 @@ In `race`, the second `X-Devshard-ID` write is the authoritative one for a reply
 
 `HTTPServer` gives every request a context derived from one it returns the cancel of (`BaseContext`), and `Shutdown` alone never calls it, so a request that ends within the shutdown's graceful share is never cut. Nothing else ends an SSE stream: the shutdown calls the cancel only once that share has passed with requests still open, so a stream that would never end cannot hold the shutdown for the whole grace period ([`docs/operations.md`](../docs/operations.md), "Shutdown"); a race whose client is cancelled this way detaches and drains like any other client departure.
 
+## On-demand validation
+
+`on_demand_validation.go` has the operator's call, described in [`docs/operations.md`](../docs/operations.md), "On-demand validation".
+
 ## The request row carries two kinds of token count
 
 `estimated_input_tokens` is the gateway's own count of the prompt — the request's one count, which the congestion windows and the nonce ledger read too — and `estimated_input_tokens_source` says where it came from: `tokenizer_exact`, `tokenizer_sampled`, `media_estimate` for a request with an image, a video or audio, or `bytes_estimate` for a model without a loaded tokenizer, a request the stats tokenizer left uncounted or that found the prompt count gate full, and every row written before the column existed ([`docs/request.md`](../docs/request.md), "The prompt token count"). The tokenizer counts the messages without the chat template, so even an exact count stays below the host's `prompt_tokens`. `prompt_tokens` and `winner_output_tokens` are what the host reported in its `usage` object. They are different kinds of number about the same request, so the row names them apart rather than serving an estimate beside a measurement under names that read as a pair. A host that reports no usage leaves the measured halves at zero; the estimate is never copied into them, or the estimate's own error would disappear from exactly the rows that would have shown it.

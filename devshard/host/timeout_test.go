@@ -66,6 +66,7 @@ type mockExecutorClient struct {
 
 	challengeReceipt    []byte
 	challengeMempool    []*types.DevshardTx
+	challengeVideo      []byte
 	challengeReceiptErr error
 	challengePayload    *InferencePayload
 	challengeDiffs      []types.Diff
@@ -80,11 +81,11 @@ func (m *mockExecutorClient) ChallengeCatchUp(context.Context, uint64, []types.D
 	return m.challengeReceiptErr
 }
 
-func (m *mockExecutorClient) ChallengeReceipt(_ context.Context, _ uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (m *mockExecutorClient) ChallengeReceipt(_ context.Context, _ uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	m.challengePayload = payload
 	m.challengeDiffs = diffs
 	m.challengePages = append(m.challengePages, append([]types.Diff(nil), diffs...))
-	return m.challengeReceipt, m.challengeMempool, m.challengeReceiptErr
+	return m.challengeReceipt, m.challengeMempool, m.challengeVideo, m.challengeReceiptErr
 }
 
 var testPrompt = testutil.TestPrompt

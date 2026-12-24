@@ -102,6 +102,8 @@ func TestProxyHAProxySpeaksH2ToVersiondRouter(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(string(prod), "${RPC_POLICY_RULES}"), "H1 and H2 must share procedure budgets")
 	require.Contains(t, string(prod), "expose-experimental-directives")
+	require.Contains(t, text, "/devshard.transport.v1.SessionService/RequestValidation")
+	require.Contains(t, string(policy), "/devshard.transport.v1.SessionService/RequestValidation")
 	require.Contains(t, string(policy), "normalize-uri percent-decode-unreserved strict")
 	require.Contains(t, string(policy), "normalize-uri percent-to-uppercase")
 	require.Contains(t, string(policy), "path_reg ^(/devshard)?/[^/]+/sessions/.*[%]")

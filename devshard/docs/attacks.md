@@ -22,7 +22,7 @@ User receives the executor's MsgFinishInference but excludes it from diffs, then
 
 Timeout requires >voteThreshold signed accept votes. Hosts contact the executor during verification -- if the executor has the finish in its mempool, they refuse. The user can't suppress the executor's evidence from other hosts. An executor that restarted has an empty mempool, so it rebuilds the finish from the stored response before it answers ([inference-lifecycle.md](./inference-lifecycle.md#8-a-restarted-executor-rebuilds-a-lost-finish)).
 
-After `grace` nonces without inclusion, the executor withholds its state signature. Without 2/3+ signatures the user can't settle. Grace is nonce-based (not time-based) because the user is the sequencer -- wall-clock time would let the user delay requests to game the window.
+Leaving the finish out does not save the user money either: the final drain credits the executor with the reserved cost of an answer that never got its finish. Production hosts do not withhold their state signature over a missing finish; `WithGrace`, which would do that after `grace` nonces, is used only in tests.
 
 ## StartedAt manipulation
 
@@ -36,9 +36,41 @@ Execution timeout uses confirmed_at as its deadline base instead of started_at. 
 
 A second MsgValidation for an already-challenged inference fails because rec.Status != StatusFinished. The failed tx stays in the mempool, goes stale, and causes the host to withhold its signature.
 
-Fix: applyValidation returns nil (no-op) for already-resolved states (Challenged, Validated, Invalidated). Same pattern as applyValidationVote's skip for resolved challenges.
+Fix: applyValidation accepts a record that is Finished, Challenged, Validated or Invalidated. On a Challenged record the validation counts as a vote. On a resolved record (Validated, Invalidated) it only records that the host took part. A second validation from the same address is a no-op.
 
 Test: TestApplyDiff_Validation_Redundant_NoOp.
+
+## On-demand validation
+
+The escrow owner can ask a host to validate a finished answer of another host (`RequestValidation`, see [inference-lifecycle.md](inference-lifecycle.md), "On-demand validation"). Without a limit an owner could have every answer replayed, or keep sending one executor's answers until honest validators flag some of them by mistake.
+
+Fix: for an executor address with F finished answers in the escrow, the group takes at most `T = 3 + floor(F/4)` on-demand validations. Validation `j` belongs to entry `j mod n` in the list of the `n` slots of the other addresses. The list walks the group from the executor's first slot and names every address's first slot, then every second slot, and so on. A host accepts while it has taken fewer validations than it has entries among the first `T`, so the hosts' shares add up to `T` however the owner spreads its requests, and no message between hosts is needed.
+
+| 16 slots | F=1 | F=12 | F=100 | F=1000 |
+|---|---|---|---|---|
+| One slot per address, whole group | 3, on 3 hosts | 6 | 28 | 253 |
+| Executor 8 slots, B 4, C 2, D 2 | B 1, C 1, D 1 | B 2, C 2, D 2 | B 14, C 7, D 7 | B 126, C 64, D 63 |
+
+- **Small escrows.** The first answer can be validated by up to three different addresses, so one offline host, or one host that says "valid", does not end the matter. The price is that many tiny escrows allow up to three replays per answer.
+- **Restart.** Both counts are in memory. A restarted host starts them at zero and gets back its share of the three starting validations, but no share of the quarter for answers finished before the restart.
+- **Several processes of one address** count separately, and each counts all finished answers. A validation lease still stops the same answer from being validated twice by one address.
+- **No result.** A validation that ends without one (ML node error, lease held elsewhere) stays spent. Giving it back would let an owner make a host fetch the same payload again and again. The host remembers its last 256 such validations and answers `CANNOT_VALIDATE` when asked again, so a repeat costs neither side anything until that memory or the process is gone.
+- **No host setting.** The share is a constant, because an executor that cheats would be the first to turn the feature off. A host that cannot validate answers with the reason, and the owner asks another one.
+- **An error answer is not judged.** An error such as "the prompt is too long" has no recorded tokens to compare, and the owner picks the prompt. An on-demand validation of an answer that carries a top-level error, streamed or plain JSON, and claims no input and no output tokens therefore ends without a verdict. An error that claims tokens is judged, and so is an empty answer without an error. An executor gains nothing by answering with errors: they are free, sampled validation still judges them, and a streamed one that is no refusal (400 or 422) can be settled as an error miss.
+- **A video is judged like a sampled one**, by the tokens it claims and by one step (see [video-generation.md](video-generation.md)). While a failed step gives no vote, its validation ends in `CANNOT_VALIDATE`. The host's own sampled validation of that video still runs, so an owner cannot use up its turn with a request.
+- **One video at a time.** A host that is validating a video answers `NO_CREDIT` to a request for another. Two requests that reach a free host together can both be taken; one of them then ends without a result and stays spent.
+- **One missed fetch is no evidence.** The owner also picks the moment of the validation. When the executor does not deliver the payload (no attach, no response, a rate limit that outlasted its retry), an on-demand validation waits two minutes and fetches once more before it votes "invalid". A payload that is gone, too large or does not match its hashes stays final. Two minutes outlast a process restart and leave about 28 of the 30 minutes that the default grace keeps for the validation and the vote. If the escrow closes earlier, the record seals without that verdict and the executor stays paid. Sampled validations and the votes of an open vote do not wait.
+- **An executor that hides.** The gateway first waits for an executor that does not show its mempool, so that a short outage is not held against it, but for at most 10 minutes from the request. Then it asks a host anyway, and an executor that still does not hand the payload over is voted "invalid". Refusing `GetMempool` therefore delays a validation and does not prevent it, except for a request made in the last 10 minutes of the time a validation may start.
+- **A forged result.** A host can put a validation in another host's name into its mempool. The gateway sequences only results that the state machine would count, so a forged one costs the escrow no nonce, and it reads every mempool on its own, so a copy in the forger's does not keep the real one out. In one mempool it tries only the first copy of a result. `devshardd` takes no gossiped transactions, so no other host can put a copy into the asked host's mempool. A host that takes them (`devshard-host`) can get a forged copy that hides the real result for a read, or that makes the host skip the validation.
+
+What an owner can still do with a quarter:
+
+- Choose which quarter. Prompts picked to get honest answers flagged reach a validator more often than under random sampling. A refund still needs more than `VoteThreshold` slots to say "invalid".
+- Spend hosts' time: one replay per validation, unpaid as for a sampled validation, and a vote of the whole group for each "invalid" result.
+- Ask again after a "valid" result, or leave that result out of the diffs. Every ask counts toward the limit.
+- Use up validation credits that a sampled validation would have used.
+
+Tests: TestOnDemandValidationAllowance_BoundAndSmallEscrow, TestHostRequestValidation_QuotaAndRestart, TestSessionHandler_RequestValidationOwnerOnly.
 
 ## Gossip seen-map poisoning
 
@@ -119,11 +151,21 @@ Fix: a validator compares the claimed tokens with the request and the stored rec
 
 Tests: TestAValidatorChecksOnlyWhatAVideoClaims, TestAHostOfAVideoModelChecksClaims.
 
-## Ordering a video that cannot be ready in time
+## Making a check look like a false video, or a call to somewhere else
 
-The user orders the largest video with the most steps, and the ML node cannot make it before the escrow's execution timeout. The node works on it for up to 31 minutes at the default timeout, and the user pays nothing.
+A check of a video passes data from the executor to another host's ML node. The executor could break the transfer off, so that half of it looks like a false video, or try to make the checking host or its ML node call an address of its choice. A stranger could call the relay, whose path the public proxy forwards.
 
-That is accepted, because a video that was not made claims nothing. The loss is bounded: a request has limits on size, length and steps, one process generates at most `DEVSHARD_MAX_RUNNING_VIDEOS` videos at once, 2 by default, and refuses the next one, and a minute before the timeout the host gives up and deletes the job, which stops the node's work. [Video generation](./video-generation.md#when-a-video-is-not-made).
+Fix: the relay states the full length of the message and breaks the connection when less arrives, and the host drops the verdict of a check whose relay saw any failure. The executor's address comes from the chain, and nothing in a message is used as one. The relay needs a random token, which allows one opening and one reveal for one video while the check runs. An executor opens a video only to a member of its group who sends the right random value.
+
+A host that does not open its video gets an invalid vote. It can still answer that the video is too old or unknown to it, which gives no vote. [Video generation](./video-generation.md#how-another-host-checks-a-video).
+
+Tests: TestACheckThatBreaksGivesNoVerdict, TestAnExecutorThatDoesNotOpenItsVideoIsVotedInvalid, TestOnlyTheExecutorsFaultBecomesAVoteOnAnUnopenedVideo, TestAFailedRevealDropsTheVerdict, TestATokenAllowsOneOpenAndOneReveal, TestAStepIsRefused.
+
+## Ordering a video that takes hours
+
+A video has no execution timeout, so its host is paid when it finishes, however long it takes. The user's money stays reserved until then, and a host that falsely says it is still making the video keeps it reserved until the settlement and is then paid.
+
+That is accepted. A request has limits on size, length and steps, the ML node queues orders and refuses one when its queue is full, and a video that was not made claims nothing. [Video generation](./video-generation.md#when-a-video-is-not-made).
 
 Test: TestAVideoThatCannotBeMadeCostsNothing.
 

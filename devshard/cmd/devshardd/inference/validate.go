@@ -43,6 +43,13 @@ func tagExecutorPayloadFault(err error) error {
 	return fmt.Errorf("%w: %w", errExecutorPayloadFault, err)
 }
 
+// errExecutorUnavailable marks the executor fault of a payload that was never delivered: no attach, no response, or a rate limit that outlasted its retry. A payload that is gone, too large or does not match its hashes is not marked.
+var errExecutorUnavailable = errors.New("executor unavailable")
+
+func tagExecutorUnavailable(err error) error {
+	return fmt.Errorf("%w: %w", errExecutorUnavailable, tagExecutorPayloadFault(err))
+}
+
 func signPayloadRequest(
 	recorder PayloadAuthClient,
 	inferenceID string,
@@ -294,7 +301,7 @@ func classifyPayloadFetchError(ctx context.Context, err error) error {
 	}
 	if errors.Is(err, ErrPayloadRateLimited) {
 		if errors.Is(err, errPayloadRateLimitRetried) && !transport.OutboundPeersReleased() {
-			return tagExecutorPayloadFault(err)
+			return tagExecutorUnavailable(err)
 		}
 		return err
 	}
@@ -302,12 +309,12 @@ func classifyPayloadFetchError(ctx context.Context, err error) error {
 		return tagExecutorPayloadFault(err)
 	}
 	if errors.Is(err, transport.ErrPeerPayloadUnanswered) && !transport.OutboundPeersReleased() {
-		return tagExecutorPayloadFault(err)
+		return tagExecutorUnavailable(err)
 	}
 	if errors.Is(err, transport.ErrPeerNotReady) || transport.OutboundPeersReleased() {
 		return err
 	}
-	return tagExecutorPayloadFault(err)
+	return tagExecutorUnavailable(err)
 }
 
 var (

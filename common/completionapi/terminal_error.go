@@ -118,6 +118,20 @@ func IsRefusalStatus(statusCode int) bool {
 	return statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity
 }
 
+// IsErrorAnswer reports a stored response, streamed or plain JSON, that carries a top-level error object.
+func IsErrorAnswer(responsePayload []byte) bool {
+	var stored SerializedStreamedResponse
+	if err := json.Unmarshal(responsePayload, &stored); err != nil {
+		return false
+	}
+	lines := stored.Events
+	if lines == nil {
+		lines = []string{"data: " + string(responsePayload)}
+	}
+	_, isError := terminalErrorFromLines(lines)
+	return isError
+}
+
 func terminalErrorFromLines(lines []string) (ErrorDetails, bool) {
 	for _, line := range lines {
 		payload, ok := sseDataJSON(line)

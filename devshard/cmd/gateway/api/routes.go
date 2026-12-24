@@ -70,6 +70,7 @@ func (s *Server) routes() []route {
 		{pattern: "/v1/admin/devshards/{id}/activate", label: "/v1/admin/devshards/{id}/activate", admin: true, alwaysOn: true, handler: s.handleAdminDevshardActivate},
 		{pattern: "/v1/admin/devshards/{id}/deactivate", label: "/v1/admin/devshards/{id}/deactivate", admin: true, alwaysOn: true, handler: s.handleAdminDevshardDeactivate},
 		{pattern: "/v1/admin/devshards/{id}/settle", label: "/v1/admin/devshards/{id}/settle", admin: true, alwaysOn: true, handler: s.handleAdminDevshardSettle},
+		{pattern: "/v1/admin/devshards/{id}/validation/{nonce}", label: "/v1/admin/devshards/{id}/validation/{nonce}", admin: true, alwaysOn: true, handler: s.handleAdminOnDemandValidation},
 		{pattern: "/v1/admin/devshards/{id}/participants", label: "/v1/admin/devshards/{id}/participants", admin: true, alwaysOn: true, handler: s.handleAdminDevshardParticipants},
 		{pattern: "/v1/admin/escrows", label: "/v1/admin/escrows", admin: true, alwaysOn: true, handler: s.handleAdminEscrows},
 		{pattern: "/v1/admin/api-keys", label: "/v1/admin/api-keys", admin: true, alwaysOn: true, handler: s.handleAdminAPIKeys},

@@ -144,8 +144,27 @@ var migrations = []string{
 		status TEXT NOT NULL,
 		progress INTEGER NOT NULL,
 		failure TEXT NOT NULL,
-		created_at TEXT NOT NULL,
-		deadline TEXT NOT NULL
+		created_at TEXT NOT NULL
+	);`,
+	`CREATE TABLE IF NOT EXISTS on_demand_validations (
+		escrow_id TEXT NOT NULL,
+		nonce INTEGER NOT NULL,
+		executor TEXT NOT NULL,
+		state TEXT NOT NULL,
+		reason TEXT NOT NULL,
+		host TEXT NOT NULL,
+		host_since TEXT NOT NULL,
+		silent_calls INTEGER NOT NULL,
+		host_answers TEXT NOT NULL,
+		votes_valid INTEGER NOT NULL,
+		votes_invalid INTEGER NOT NULL,
+		vote_threshold INTEGER NOT NULL,
+		requests INTEGER NOT NULL,
+		final INTEGER NOT NULL,
+		requested_at TEXT NOT NULL,
+		deadline TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (escrow_id, nonce)
 	);`,
 	`ALTER TABLE generated_videos ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''`,
 }

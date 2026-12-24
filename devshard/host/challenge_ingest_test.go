@@ -78,15 +78,15 @@ func (c *heldExecutorReply) ChallengeCatchUp(context.Context, uint64, []types.Di
 	return nil
 }
 
-func (c *heldExecutorReply) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, _ []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (c *heldExecutorReply) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, _ []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	receipt, _, err := c.executor.ChallengeReceipt(ctx, inferenceID, payload, c.diffs)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	mempool := c.executor.MempoolTxs()
 	c.signed <- findMempoolConfirm(mempool)
 	<-c.release
-	return receipt, mempool, nil
+	return receipt, mempool, nil, nil
 }
 
 func TestHost_RefusedChallengeAnsweredAfterItsConfirmAppliedLeavesNoCopy(t *testing.T) {

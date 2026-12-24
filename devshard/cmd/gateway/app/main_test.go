@@ -326,8 +326,8 @@ func (l *peerClosedListener) connections() []*peerClosedConn {
 
 // Test flow:
 //  1. Serve a gRPC server on a free port behind a listener that sees when a client closes its side, and point the gateway's chain endpoint at it.
-//  2. Start run() and wait until the gateway has connected.
-//  3. Cancel the context and wait for run() to return.
+//  2. Compose the gateway as run() does, serve it, and wait until its last boot step is over and it has connected.
+//  3. Cancel the context and wait for serve() to return.
 //  4. Assert every connection the gateway opened was closed by the gateway, before the server is stopped, since stopping the server would close them from its side.
 func TestShutdownClosesTheChainConnection(t *testing.T) {
 	inner, err := net.Listen("tcp", "127.0.0.1:0")
@@ -343,15 +343,47 @@ func TestShutdownClosesTheChainConnection(t *testing.T) {
 	t.Setenv("DEVSHARD_CHAIN_GRPC", inner.Addr().String())
 	t.Setenv("DEVSHARD_PORT", fmt.Sprintf("%d", freePort(t)))
 
-	ctx, cancel := context.WithCancel(context.Background())
+	values, err := env.Load()
+	if err != nil {
+		t.Fatalf("env.Load() = %v, want nil", err)
+	}
+	storageDir, err := resolveStorageDir(values.StorageDir)
+	if err != nil {
+		t.Fatalf("resolveStorageDir() = %v, want nil", err)
+	}
+	gatewayStore, err := store.Open(storageDir)
+	if err != nil {
+		t.Fatalf("store.Open() = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	runResult := make(chan error, 1)
-	go func() { runResult <- run(ctx) }()
+	composed, err := compose(ctx, values, storageDir, gatewayStore, chainBackedSessions(gatewayStore, storageDir))
+	if err != nil {
+		_ = gatewayStore.Close()
+		t.Fatalf("compose() = %v, want nil", err)
+	}
+	booted := make(chan struct{})
+	composedBoot := composed.bootSteps
+	composed.bootSteps = func(g *gateway, ctx, background context.Context, settings *config.Config, started *bootState) []bootStep {
+		bootIsOver := bootStep{name: "boot is over", start: func() error { close(booted); return nil }}
+		return append(composedBoot(g, ctx, background, settings, started), bootIsOver)
+	}
+	served := make(chan error, 1)
+	go func() { served <- composed.serve(ctx) }()
 
-	<-chainListener.arrived
+	for _, event := range []struct {
+		name     string
+		happened <-chan struct{}
+	}{{"the end of boot", booted}, {"the first chain connection", chainListener.arrived}} {
+		select {
+		case <-event.happened:
+		case err := <-served:
+			t.Fatalf("serve() = %v before %s", err, event.name)
+		}
+	}
 	cancel()
-	if err := <-runResult; err != nil {
-		t.Fatalf("run() after cancel: %v, want nil", err)
+	if err := <-served; err != nil {
+		t.Fatalf("serve() after cancel: %v, want nil", err)
 	}
 
 	for _, conn := range chainListener.connections() {
@@ -905,6 +937,7 @@ func recordedShutdownParts(listener *shutdownRecorder, recorder func(name string
 		races:           recorder("races"),
 		videos:          recorder("videos"),
 		dispatchers:     recorder("dispatchers"),
+		onDemand:        recorder("on-demand validation"),
 		escrowLifecycle: recorder("escrow lifecycle"),
 		chainObserver:   recorder("chain observer"),
 		nonceSweep:      recorder("nonce sweep"),
@@ -935,7 +968,7 @@ func TestShutdownStopsAcceptingFirstAndClosesTheStoreLast(t *testing.T) {
 		t.Fatalf("stopAll(): %v", err)
 	}
 
-	want := []string{"http server", "races", "videos", "dispatchers", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections", "chain connection"}
+	want := []string{"http server", "races", "videos", "dispatchers", "on-demand validation", "escrow lifecycle", "chain observer", "nonce sweep", "escrow sessions", "journal", "nonce accounting", "runtime params", "height follower", "store", "public api connections", "chain connection"}
 	assertSame(t, "shutdown sequence", sequence, want)
 }
 

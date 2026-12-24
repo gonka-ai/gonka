@@ -18,6 +18,19 @@ message GetPayloadResponse {
   string executor_signature = 4;
 }
 
+// OpenVideo opens one step of a finished video of the called host to a member of the escrow's group, who checks it.
+message OpenVideoRequest {
+  uint64 inference_id = 1;
+  bytes  randomness   = 2; // picks the step; must equal the called host's own value
+  bytes  answer_hash  = 3; // empty: open the step. Set: reveal the host's closed fingerprints of it
+}
+
+// OpenVideoChunk is a piece of the ML node's message, at most 1 MiB. A stream that ends without an error is the whole message.
+message OpenVideoChunk {
+  bytes data = 1;
+}
+
 service PayloadService {
   rpc GetPayload(GetPayloadRequest) returns (GetPayloadResponse);
+  rpc OpenVideo(OpenVideoRequest) returns (stream OpenVideoChunk);
 }

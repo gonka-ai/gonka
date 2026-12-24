@@ -3,58 +3,72 @@ package inference
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"common/chain"
+	mlnodeclient "common/nodemanager"
 	nmgen "common/nodemanager/gen"
 	devshardpkg "devshard"
 	"devshard/cmd/devshardd/video"
 	"devshard/observability"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
 	videoRunTime    = time.Minute
 	videoPrompt     = `{"model":"m","prompt":"a cat","width":1280,"height":720,"seconds":5,"fps":24,"max_tokens":108000}`
 	videoCostTokens = 108_000
+	committedVideo  = `{"id":"c0de","status":"completed","request":{"prompt":"a cat","model":"m","seconds":"5","size":"1280x720","fps":24.0,"aspect_ratio":"16:9","num_outputs_per_prompt":1,"seed":7},"commitment":{"id":"c0de","root":"beef"},"seconds":186.2}`
 )
 
-func videoTestEngine(t *testing.T, node http.Handler, maxRunning int) (*Engine, func() int) {
+func videoTestEngine(t *testing.T, node http.Handler) (*Engine, func() int) {
 	t.Helper()
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
-	nodes := startEngineMLClient(t, &engineMockNM{
+	return videoTestEngineOn(t, startEngineMLClient(t, &engineMockNM{
 		acquireFunc: func(context.Context, *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
 			return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: "node", Endpoint: server.URL}, nil
 		},
-	})
-	engine, _, freeCredits := creditTestEngine(t, false, nodes, nil)
+	}), nil)
+}
+
+func videoTestEngineOn(t *testing.T, nodes *mlnodeclient.Client, known *mlnodeclient.Manager) (*Engine, func() int) {
+	t.Helper()
+	engine, _, freeCredits := creditTestEngine(t, false, nodes, known)
 	stored := &memoryPayloads{}
 	engine.payloadStore, engine.payloadRead, engine.chainParams, engine.phase = stored, stored, fixedChainParams{}, new(chain.Phase)
-	library, err := video.NewLibrary(t.TempDir(), maxRunning, time.Hour)
+	library, err := video.NewLibrary(t.TempDir())
 	require.NoError(t, err)
-	engine.UseVideos(video.NewRunner(library, http.DefaultClient))
+	engine.UseVideos(video.NewRunner(library, NewNoRedirectClient(0)))
 	return engine, freeCredits
 }
 
 func finishedVideoNode() http.Handler {
+	return videoNode(func(w http.ResponseWriter) { _, _ = io.WriteString(w, committedVideo) })
+}
+
+func videoNode(create func(http.ResponseWriter)) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/videos", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"id":"video-1","status":"queued"}`)
+	mux.HandleFunc("POST /v1/videos/committed", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		create(w)
 	})
-	mux.HandleFunc("GET /v1/videos/{id}", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"status":"completed"}`)
-	})
-	mux.HandleFunc("GET /v1/videos/{id}/content", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/videos/committed/c0de", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, committedVideo) })
+	mux.HandleFunc("GET /v1/videos/committed/c0de/content", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "movie")
 	})
-	mux.HandleFunc("DELETE /v1/videos/{id}", func(http.ResponseWriter, *http.Request) {})
 	return mux
 }
 
@@ -77,21 +91,21 @@ func videoRequest(t *testing.T, relay http.ResponseWriter, recovery devshardpkg.
 }
 
 // Test flow:
-//  1. Execute a video request and one no host has a place for.
+//  1. Execute a video request and one the node refuses.
 //  2. Assert the finish claims the video's tokens or nothing, and its hashes match the stored and the relayed answer.
 //  3. Assert the same nonce sent again rebuilds the same finish from storage, and only a made video earns a validation credit, once.
 func TestAVideoIsFinishedLikeAnyInference(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		maxRunning  int
+		node        http.Handler
 		wantTokens  uint64
 		wantCredits int
 		wantRelay   string
 	}{
-		"made":     {maxRunning: 1, wantTokens: videoCostTokens, wantCredits: 1, wantRelay: `"sha256"`},
-		"no place": {maxRunning: 0, wantTokens: 0, wantRelay: `"code":429`},
+		"made":    {node: finishedVideoNode(), wantTokens: videoCostTokens, wantCredits: 1, wantRelay: `"sha256"`},
+		"refused": {node: videoNode(func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadRequest) }), wantRelay: `"code":400`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			engine, freeCredits := videoTestEngine(t, finishedVideoNode(), testCase.maxRunning)
+			engine, freeCredits := videoTestEngine(t, testCase.node)
 			relay := httptest.NewRecorder()
 
 			result, err := engine.Execute(runContext(t), videoRequest(t, relay, devshardpkg.RecoveryNone))
@@ -115,10 +129,79 @@ func TestAVideoIsFinishedLikeAnyInference(t *testing.T) {
 }
 
 // Test flow:
+//  1. Execute a video request on a host with two nodes, once with the node manager's locks and once with it out of reach. The first call is answered 502, is cut off, or is answered 503.
+//  2. Assert a 502 and a cut connection end the video at no cost after exactly one call, a 503 leaves it to the second node, and every node that failed is given back as failed.
+//  3. Assert the stored record rebuilds the same hashes and a validator finds its claim honest.
+func TestAVideoMovesToAnotherNodeOnlyWhenNoneWasBegun(t *testing.T) {
+	const model = "m"
+	for name, testCase := range map[string]struct {
+		firstAnswer func(t *testing.T, w http.ResponseWriter)
+		wantCalls   int32
+		wantTokens  uint64
+		wantRelease []nmgen.ReleaseOutcome
+	}{
+		"502": {func(_ *testing.T, w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) }, 1, 0, []nmgen.ReleaseOutcome{nmgen.ReleaseOutcome_TRANSPORT_ERROR}},
+		"cut off": {func(t *testing.T, w http.ResponseWriter) {
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if assert.NoError(t, err) {
+				_ = connection.Close()
+			}
+		}, 1, 0, []nmgen.ReleaseOutcome{nmgen.ReleaseOutcome_TRANSPORT_ERROR}},
+		"503": {func(_ *testing.T, w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }, 2, videoCostTokens, []nmgen.ReleaseOutcome{nmgen.ReleaseOutcome_TRANSPORT_ERROR, nmgen.ReleaseOutcome_SUCCESS}},
+	} {
+		for _, isManagerUp := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, node manager up %t", name, isManagerUp), func(t *testing.T) {
+				var calls atomic.Int32
+				server := httptest.NewServer(videoNode(func(w http.ResponseWriter) {
+					if calls.Add(1) == 1 {
+						testCase.firstAnswer(t, w)
+						return
+					}
+					_, _ = io.WriteString(w, committedVideo)
+				}))
+				t.Cleanup(server.Close)
+				known := mlnodeclient.NewManager(time.Hour)
+				known.Observe(model, "node-0", server.URL)
+				known.Observe(model, "node-1", server.URL)
+				var released []nmgen.ReleaseOutcome
+				nodes := startEngineMLClient(t, &engineMockNM{
+					releaseFunc: func(_ context.Context, req *nmgen.ReleaseMLNodeRequest) (*nmgen.ReleaseMLNodeResponse, error) {
+						released = append(released, req.Outcome)
+						return &nmgen.ReleaseMLNodeResponse{}, nil
+					},
+					acquireFunc: func(_ context.Context, _ *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
+						if !isManagerUp {
+							return nil, status.Error(codes.Unavailable, "down")
+						}
+						return &nmgen.AcquireMLNodeResponse{LockId: "lock", NodeId: fmt.Sprintf("node-%d", calls.Load()), Endpoint: server.URL}, nil
+					},
+				})
+				engine, _ := videoTestEngineOn(t, nodes, known)
+
+				result, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryNone))
+
+				require.NoError(t, err)
+				require.Equal(t, testCase.wantCalls, calls.Load())
+				require.Equal(t, testCase.wantTokens, result.OutputTokens)
+				if isManagerUp {
+					require.Equal(t, testCase.wantRelease, released)
+				}
+				rebuilt, err := resultFromStoredResponse(result.ResponseBody)
+				require.NoError(t, err)
+				require.Equal(t, result.ResponseHash, rebuilt.ResponseHash)
+				require.Equal(t, result.ServedHash, rebuilt.ServedHash)
+				require.Equal(t, result.OutputTokens, rebuilt.OutputTokens)
+				require.NoError(t, video.CheckClaim([]byte(videoPrompt), result.ResponseBody, result.InputTokens, result.OutputTokens))
+			})
+		}
+	}
+}
+
+// Test flow:
 //  1. Send again the nonce of a video this host never started, as after a lost disk.
 //  2. Assert there is no finish, so the host does not answer for a video another replica may still be making.
 func TestAVideoStartedElsewhereIsNotStartedAgain(t *testing.T) {
-	engine, _ := videoTestEngine(t, finishedVideoNode(), 1)
+	engine, _ := videoTestEngine(t, finishedVideoNode())
 
 	_, err := engine.Execute(runContext(t), videoRequest(t, nil, devshardpkg.RecoveryStoredOnly))
 
@@ -171,7 +254,7 @@ func TestAValidatorChecksOnlyWhatAVideoClaims(t *testing.T) {
 //  2. Assert the check waits for a credit, then votes invalid and leaves the credit for the next one.
 func TestAHostOfAVideoModelChecksClaims(t *testing.T) {
 	const stored = `{"object":"video","model":"m","status":"completed"}`
-	engine, freeCredits := videoTestEngine(t, finishedVideoNode(), 1)
+	engine, freeCredits := videoTestEngine(t, finishedVideoNode())
 	validator := newFaultTestValidator(10, true, func(context.Context, devshardpkg.ValidateRequest, string, uint64) ([]byte, []byte, error) {
 		return []byte(videoPrompt), []byte(stored), nil
 	}, nil, nil)
@@ -216,4 +299,36 @@ func TestANodeIsReleasedAfterItsRunIsCancelled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, released, 1)
 	require.Equal(t, "lock", <-released)
+}
+
+// Test flow:
+//  1. Execute a text request and one with a picture on a host that also makes videos; the node streams a fixed answer.
+//  2. Assert the signed hashes and the tokens are the fixed ones, so the video record's fields never reach other answers.
+func TestTextAndPictureAnswersKeepTheirSignedBytes(t *testing.T) {
+	const (
+		opening = `{"model":"m","stream":true,"max_tokens":8,"messages":[{"role":"user","content":`
+		answer  = `data: {"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}` + "\n\ndata: [DONE]\n\n"
+
+		signedHash = "1dbcfc76761a2dc24569f6f5c88cb9776d1d9ecfa050a326379da74fbcc3ff1b"
+	)
+	node := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, answer)
+	})
+	for name, prompt := range map[string]string{
+		"text":    opening + `"hi"}]}`,
+		"picture": opening + `[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, _ := videoTestEngine(t, node)
+
+			result, err := engine.Execute(runContext(t), devshardpkg.ExecuteRequest{InferenceID: 7, EscrowID: "42", Model: "m", Prompt: []byte(prompt)})
+
+			require.NoError(t, err)
+			require.Equal(t, signedHash, hex.EncodeToString(result.ResponseHash))
+			require.Equal(t, signedHash, hex.EncodeToString(result.ServedHash))
+			require.EqualValues(t, 3, result.InputTokens)
+			require.EqualValues(t, 1, result.OutputTokens)
+		})
+	}
 }

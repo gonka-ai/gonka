@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -56,6 +57,43 @@ func TestGetPayload_ReadyTimeoutIsUnanswered(t *testing.T) {
 	_, err := rpc.GetPayload(context.Background(), &rpcpb.GetPayloadRequest{InferenceId: "1"}, 512)
 	require.ErrorIs(t, err, ErrPeerPayloadUnanswered)
 	require.ErrorIs(t, err, ErrPeerNotReady)
+}
+
+// Test flow:
+//  1. Ask for a video's opening when the peer's session does not come up in time, when the caller stopped, and when this process closed the connection.
+//  2. Assert only the first is the peer's silence.
+func TestOpenVideoTellsASilentPeerFromAClosedConnection(t *testing.T) {
+	prev := chatReadyTimeout
+	t.Cleanup(func() { chatReadyTimeout = prev })
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+
+	for name, testCase := range map[string]struct {
+		ctx            context.Context
+		isClosed       bool
+		wantUnanswered bool
+	}{
+		"silent":                  {t.Context(), false, true},
+		"the caller's time is up": {stopped, false, true},
+		"closed":                  {t.Context(), true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signer := devtest.MustGenerateKey(t)
+			pc := NewPeerConn(PeerConnConfig{BaseURL: "http://127.0.0.1:1", HostAddress: "gonka1silentvideo", Signer: signer, DirectMux: true, DoorEscrowID: "escrow-1"})
+			t.Cleanup(pc.Close)
+			chatReadyTimeout = 0
+			if testCase.isClosed {
+				chatReadyTimeout = time.Minute
+				pc.Close()
+			}
+			rpc := NewRPCClient(NewHTTPClient("http://127.0.0.1:1", "escrow-1", signer), pc, ParseRPCEndpoints(EndpointPayload))
+
+			err := rpc.OpenVideo(testCase.ctx, &rpcpb.OpenVideoRequest{InferenceId: 1}, nil)
+
+			require.ErrorIs(t, err, ErrPeerNotReady)
+			require.Equal(t, testCase.wantUnanswered, errors.Is(err, ErrPeerPayloadUnanswered))
+		})
+	}
 }
 
 func TestGetPayload_ClosedConnIsNotUnanswered(t *testing.T) {
@@ -161,7 +199,10 @@ func TestPayloadDecodedSize(t *testing.T) {
 	require.False(t, IsRetryableNonInference(err), "decoded pin must not retry like a quota")
 }
 
-type reusePayloadStub struct{ id int }
+type reusePayloadStub struct {
+	rpcpbconnect.PayloadServiceClient
+	id int
+}
 
 func (s *reusePayloadStub) GetPayload(context.Context, *connect.Request[rpcpb.GetPayloadRequest]) (*connect.Response[rpcpb.GetPayloadResponse], error) {
 	return nil, nil

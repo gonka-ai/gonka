@@ -55,7 +55,7 @@ func hostsAt(t *testing.T, answer http.HandlerFunc) (*Hosts, store.VideoRecord) 
 }
 
 // Test flow:
-//  1. Serve a host that checks the owner's signature over the method and the path, and reports a running video, a finished one with progress out of range, one it refused and one it ran out of time for.
+//  1. Serve a host that checks the owner's signature over the method and the path, and reports a running video, a finished one with progress out of range, one it refused and one it failed to make.
 //  2. Assert State reads each with its reason, and the progress kept within 0 and 100.
 func TestAVideosStateIsReadAsTheEscrowsOwner(t *testing.T) {
 	var answer string
@@ -73,7 +73,7 @@ func TestAVideosStateIsReadAsTheEscrowsOwner(t *testing.T) {
 		{`{"status":"in_progress","progress":40}`, HostState{Status: store.VideoInProgress, Progress: 40}, store.VideoFailureGeneration},
 		{`{"status":"completed","progress":4000}`, HostState{Status: store.VideoCompleted, Progress: 100}, store.VideoFailureNone},
 		{`{"status":"failed","error":{"code":400,"message":"too long"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 400, Message: "too long"}}, store.VideoFailureRequestRefused},
-		{`{"status":"failed","error":{"code":504,"message":"late"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 504, Message: "late"}}, store.VideoFailureTimedOut},
+		{`{"status":"failed","error":{"code":502,"message":"broke"}}`, HostState{Status: store.VideoFailed, Error: &HostFailure{Code: 502, Message: "broke"}}, store.VideoFailureGeneration},
 	} {
 		answer = testCase.answer
 		got, err := hosts.State(t.Context(), video)

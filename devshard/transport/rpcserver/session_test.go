@@ -237,6 +237,7 @@ func withEscrow(h http.Handler, escrowID string) http.Handler {
 }
 
 type sessionEnv struct {
+	handler http.Handler
 	session rpcpbconnect.SessionServiceClient
 	gossip  rpcpbconnect.GossipServiceClient
 	payload rpcpbconnect.PayloadServiceClient
@@ -261,7 +262,8 @@ func newSessionEnvWith(t *testing.T, lookup SessionLookup, escrowID string, sign
 	t.Helper()
 	auth := newTestAuth(PeerAuthConfig{})
 	mux := NewMux(auth, NewSessionHandler(lookup), opts...)
-	srv := httptest.NewServer(withEscrow(mux, escrowID))
+	handler := withEscrow(mux, escrowID)
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
 	if signer == nil {
@@ -282,6 +284,7 @@ func newSessionEnvWith(t *testing.T, lookup SessionLookup, escrowID string, sign
 	}))
 	require.NoError(t, err)
 	return sessionEnv{
+		handler: handler,
 		session: rpcpbconnect.NewSessionServiceClient(srv.Client(), srv.URL),
 		gossip:  rpcpbconnect.NewGossipServiceClient(srv.Client(), srv.URL),
 		payload: rpcpbconnect.NewPayloadServiceClient(srv.Client(), srv.URL),

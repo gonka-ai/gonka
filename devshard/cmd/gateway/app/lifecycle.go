@@ -86,7 +86,7 @@ type bootStep struct {
 	start func() error
 }
 
-// bootOrder is the eleven-step contract every boot follows. See operations.md, "Boot".
+// bootOrder is the twelve-step contract every boot follows. See operations.md, "Boot".
 func (g *gateway) bootOrder(ctx, backgroundCtx context.Context, settings *config.Config, started *bootState) []bootStep {
 	return []bootStep{
 		{name: "chain observer", start: func() error { g.observer.Start(backgroundCtx); return nil }},
@@ -102,6 +102,7 @@ func (g *gateway) bootOrder(ctx, backgroundCtx context.Context, settings *config
 		{name: "owed refusal votes", start: func() error { return g.replayOwedVotes(ctx) }},
 		{name: "unfinished videos", start: func() error { return g.videos.Resume(ctx) }},
 		{name: "escrow lifecycle", start: func() error { g.manager.Start(backgroundCtx); return nil }},
+		{name: "on-demand validation", start: func() error { g.onDemand.Start(backgroundCtx); return nil }},
 		{name: "devshard write republish", start: func() error {
 			started.republished = g.republishOnDevshardWrites(backgroundCtx, started.unopenedEscrows)
 			return nil
@@ -153,6 +154,7 @@ type shutdownParts struct {
 	races           stopper
 	videos          stopper
 	dispatchers     stopper
+	onDemand        stopper
 	escrowLifecycle stopper
 	chainObserver   stopper
 	nonceSweep      stopper
@@ -166,13 +168,14 @@ type shutdownParts struct {
 	publicAPI       idleConnections
 }
 
-// shutdownOrder is the fifteen-step contract every shutdown follows. See operations.md, "Shutdown".
+// shutdownOrder is the sixteen-step contract every shutdown follows. See operations.md, "Shutdown".
 func shutdownOrder(parts shutdownParts) []shutdownStep {
 	return []shutdownStep{
 		{name: "http server", stop: stopListener(parts.listener, parts.endRequests)},
 		{name: "races", stop: waitFor(parts.races)},
 		{name: "videos", stop: waitFor(parts.videos)},
 		{name: "dispatchers", stop: waitFor(parts.dispatchers)},
+		{name: "on-demand validation", stop: waitFor(parts.onDemand)},
 		{name: "escrow lifecycle", stop: waitFor(parts.escrowLifecycle)},
 		{name: "chain observer", stop: waitFor(parts.chainObserver)},
 		{name: "nonce sweep", stop: waitFor(parts.nonceSweep)},
@@ -290,6 +293,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		races:           g.races,
 		videos:          g.videos,
 		dispatchers:     g.router,
+		onDemand:        g.onDemand,
 		escrowLifecycle: g.manager,
 		chainObserver:   g.observer,
 		nonceSweep:      g.nonces,

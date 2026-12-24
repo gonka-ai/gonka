@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
 )
 
@@ -20,9 +20,11 @@ const (
 
 	directoryMode = 0o700
 
-	doneProgress   = 100
-	watcherTimeout = 2 * time.Minute
-	touchInterval  = watcherTimeout / 4
+	doneProgress = 100
+	// videoRetention is how long a video is kept after the last change of its job, above the two hours a check may need.
+	videoRetention = 24 * time.Hour
+	// unfinishedRetention is longer: a host that was down must still know it ordered a video, or it may order it again.
+	unfinishedRetention = 7 * videoRetention
 )
 
 // Why a video cannot be read or deleted: the host keeps nothing about it, it is still being generated, or it has no finished file.
@@ -32,15 +34,14 @@ var (
 	ErrNotReady     = errors.New("the video has no finished file")
 )
 
-// Status is where a video stands. All but StatusInterrupted are the ML node's own words. An interrupted video lost its watcher to a restart, and sending its nonce again resumes it.
+// Status is where a video stands, as the ML node names it.
 type Status string
 
 const (
-	StatusQueued      Status = "queued"
-	StatusInProgress  Status = "in_progress"
-	StatusCompleted   Status = "completed"
-	StatusFailed      Status = "failed"
-	StatusInterrupted Status = "interrupted"
+	StatusQueued     Status = "queued"
+	StatusInProgress Status = "in_progress"
+	StatusCompleted  Status = "completed"
+	StatusFailed     Status = "failed"
 )
 
 // State is what the escrow owner sees of a video.
@@ -61,40 +62,31 @@ func (k videoKey) name() string {
 	return k.escrowID + "-" + strconv.FormatUint(k.nonce, 10)
 }
 
-// job is a video as kept on disk: what its owner is told, and enough to resume it after a restart. The process that generates it keeps the file's modification time fresh, so another process of the host can tell a live job from an abandoned one.
+// job is a video as kept on disk: what its owner is told, and enough to resume it after a restart. Prompt is bytes, so that it is read back as it was signed. MadeAt stays zero when the process that ordered the video did not see it made.
 type job struct {
-	Endpoint string          `json:"endpoint,omitempty"`
-	VideoID  string          `json:"video_id,omitempty"`
-	Deadline time.Time       `json:"deadline"`
-	State    State           `json:"state"`
-	Response json.RawMessage `json:"response,omitempty"`
-	Tokens   uint64          `json:"tokens,omitempty"`
-
-	touchedAt time.Time
+	Endpoint  string          `json:"endpoint,omitempty"`
+	VideoID   string          `json:"video_id,omitempty"`
+	Prompt    []byte          `json:"prompt,omitempty"`
+	Committed *committed      `json:"committed,omitempty"`
+	MadeAt    time.Time       `json:"made_at"`
+	State     State           `json:"state"`
+	Response  json.RawMessage `json:"response,omitempty"`
+	Tokens    uint64          `json:"tokens,omitempty"`
 }
 
 func (j job) isFinished() bool { return len(j.Response) > 0 }
 
-func (j job) isAbandoned(now time.Time) bool {
-	return !j.isFinished() && now.Sub(j.touchedAt) > watcherTimeout
-}
-
-// Library keeps videos on disk and counts the ones this process is generating.
+// Library keeps videos on disk.
 type Library struct {
-	directory  string
-	retention  time.Duration
-	maxRunning int
-
-	mu      sync.Mutex
-	running int
+	directory string
 }
 
-// NewLibrary opens the directory videos are kept in. maxRunning is how many this host generates at once.
-func NewLibrary(directory string, maxRunning int, retention time.Duration) (*Library, error) {
+// NewLibrary opens the directory videos are kept in.
+func NewLibrary(directory string) (*Library, error) {
 	if err := os.MkdirAll(directory, directoryMode); err != nil {
 		return nil, fmt.Errorf("create the video directory: %w", err)
 	}
-	return &Library{directory: directory, retention: retention, maxRunning: maxRunning}, nil
+	return &Library{directory: directory}, nil
 }
 
 // State reports a video of an escrow's nonce.
@@ -102,9 +94,6 @@ func (l *Library) State(escrowID string, nonce uint64) (State, error) {
 	stored, err := l.load(videoKey{escrowID, nonce})
 	if err != nil {
 		return State{}, err
-	}
-	if stored.isAbandoned(time.Now()) {
-		return State{Status: StatusInterrupted}, nil
 	}
 	return stored.State, nil
 }
@@ -134,11 +123,11 @@ func (l *Library) Delete(escrowID string, nonce uint64) error {
 	return errors.Join(removeIfPresent(l.path(key, fileSuffix)), removeIfPresent(l.path(key, jobSuffix)))
 }
 
-// removeExpired deletes everything older than the retention. It returns the interrupted jobs among it that name a video on an ML node.
-func (l *Library) removeExpired(now time.Time) (interrupted []job, err error) {
+// RemoveExpired deletes everything older than videoRetention, and an unfinished job once it is older than unfinishedRetention.
+func (l *Library) RemoveExpired(now time.Time) error {
 	entries, err := os.ReadDir(l.directory)
 	if err != nil {
-		return nil, fmt.Errorf("list videos: %w", err)
+		return fmt.Errorf("list videos: %w", err)
 	}
 	var failures []error
 	for _, entry := range entries {
@@ -150,49 +139,52 @@ func (l *Library) removeExpired(now time.Time) (interrupted []job, err error) {
 			failures = append(failures, err)
 			continue
 		}
-		if now.Sub(info.ModTime()) <= l.retention {
-			continue
+		if age := now.Sub(info.ModTime()); age > videoRetention && (age > unfinishedRetention || !l.isUnfinishedJob(entry.Name())) {
+			failures = append(failures, removeIfPresent(filepath.Join(l.directory, entry.Name())))
 		}
-		path := filepath.Join(l.directory, entry.Name())
-		if filepath.Ext(path) == jobSuffix {
-			// A job that cannot be read names no video, and goes like the rest.
-			if expired, err := readJob(path); err == nil && !expired.isFinished() && expired.VideoID != "" {
-				interrupted = append(interrupted, expired)
-			}
-		}
-		failures = append(failures, removeIfPresent(path))
 	}
-	return interrupted, errors.Join(failures...)
+	return errors.Join(failures...)
 }
 
-// claim takes one of the host's places. A video that already runs on the ML node never waits for one.
-func (l *Library) claim(isOnNode bool) (release func(), isClaimed bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !isOnNode && l.running >= l.maxRunning {
-		return nil, false
+func (l *Library) isUnfinishedJob(name string) bool {
+	if !strings.HasSuffix(name, jobSuffix) {
+		return false
 	}
-	l.running++
-	return func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.running--
-	}, true
+	raw, err := os.ReadFile(filepath.Join(l.directory, name))
+	var stored job
+	return err == nil && json.Unmarshal(raw, &stored) == nil && !stored.isFinished()
+}
+
+// Prompts returns the signed prompt of every video of the escrow that is kept here, by nonce.
+func (r *Runner) Prompts(escrowID string) (map[uint64][]byte, error) {
+	entries, err := os.ReadDir(r.library.directory)
+	if err != nil {
+		return nil, fmt.Errorf("list videos: %w", err)
+	}
+	prompts := make(map[uint64][]byte)
+	var failures []error
+	for _, entry := range entries {
+		name, isOfEscrow := strings.CutPrefix(entry.Name(), escrowID+"-")
+		digits, isJob := strings.CutSuffix(name, jobSuffix)
+		nonce, err := strconv.ParseUint(digits, 10, 64)
+		if !isOfEscrow || !isJob || err != nil {
+			continue
+		}
+		stored, err := r.library.load(videoKey{escrowID, nonce})
+		if err != nil {
+			failures = append(failures, err)
+		} else if len(stored.Prompt) > 0 {
+			prompts[nonce] = stored.Prompt
+		}
+	}
+	return prompts, errors.Join(failures...)
 }
 
 func (l *Library) load(key videoKey) (job, error) {
-	return readJob(l.path(key, jobSuffix))
-}
-
-func readJob(path string) (job, error) {
-	info, err := os.Stat(path)
+	raw, err := os.ReadFile(l.path(key, jobSuffix))
 	if errors.Is(err, fs.ErrNotExist) {
 		return job{}, ErrNotFound
 	}
-	if err != nil {
-		return job{}, fmt.Errorf("read the video job: %w", err)
-	}
-	raw, err := os.ReadFile(path)
 	if err != nil {
 		return job{}, fmt.Errorf("read the video job: %w", err)
 	}
@@ -200,17 +192,7 @@ func readJob(path string) (job, error) {
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return job{}, fmt.Errorf("read the video job: %w", err)
 	}
-	stored.touchedAt = info.ModTime()
 	return stored, nil
-}
-
-// touch keeps a job from looking abandoned.
-func (l *Library) touch(key videoKey) error {
-	now := time.Now()
-	if err := os.Chtimes(l.path(key, jobSuffix), now, now); err != nil {
-		return fmt.Errorf("touch the video job: %w", err)
-	}
-	return nil
 }
 
 func (l *Library) save(key videoKey, stored job) error {

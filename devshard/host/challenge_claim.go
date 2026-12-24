@@ -96,9 +96,8 @@ func (h *Host) challengeReceiptLocked(ctx context.Context, inferenceID uint64, p
 		return sig, confirmedAt, nil, nil
 	}
 
-	h.executing[inferenceID] = struct{}{}
-
 	job := h.newExecuteRequest(inferenceID, rec, payload)
+	h.executing[inferenceID] = videoPrompt(job.Prompt)
 	if heldBefore && h.storedResponse != nil {
 		job.Recovery = devshard.RecoveryStoredFirst
 	}

@@ -17,7 +17,7 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// chatReadyTimeout caps WaitReady for Chat and GetPayload. A dead origin
+// chatReadyTimeout caps WaitReady for Chat, GetPayload and OpenVideo. A dead origin
 // must not hold the attempt until InferenceTimeout or the caller's deadline.
 // The validator's HTTP payload client keeps payloadFetchHeaderTimeout for
 // dial, TLS, and response headers. Tests shorten this.

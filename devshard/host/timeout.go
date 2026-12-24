@@ -140,7 +140,7 @@ type ExecutorClient interface {
 	// contains a MsgFinishInference for this escrow and inference that would
 	// apply to the started record. That finish is copied into the caller's
 	// sink so the user can sequence it.
-	ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) (receipt []byte, mempool []*types.DevshardTx, err error)
+	ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) (receipt []byte, mempool []*types.DevshardTx, videoRequest []byte, err error)
 }
 
 // SessionTip is an executor client that can report its applied nonce and state root.
@@ -291,7 +291,8 @@ func challengeRefused(
 	ev EvidenceVerifier,
 ) (refusedChallenge, error) {
 	return judgeRefusedChallenge(escrowID, inferenceID, rec, ingest, ev, func() ([]byte, []*types.DevshardTx, error) {
-		return executorClient.ChallengeReceipt(ctx, inferenceID, payload, diffs)
+		receipt, mempool, _, err := executorClient.ChallengeReceipt(ctx, inferenceID, payload, diffs)
+		return receipt, mempool, err
 	})
 }
 
@@ -341,7 +342,8 @@ func judgeRefusedChallenge(
 //     carries it and the user can sequence it. The nil payload does not sign
 //     a receipt or run the model; an executor that restarted rebuilds its lost
 //     finish from the stored response before it answers.
-//  5. If the executor is unreachable, or the finish does not verify -> accept.
+//  5. The proven prompt of a video the executor is still making rejects too: a video has no execution timeout.
+//  6. If the executor is unreachable, or neither proof verifies -> accept.
 func VerifyExecutionTimeout(
 	ctx context.Context,
 	st types.EscrowState,
@@ -376,12 +378,15 @@ func VerifyExecutionTimeout(
 	// start execution. A host that never applied the start has no finish
 	// to return, and the timeout stands.
 	if executorClient != nil {
-		_, executorMempool, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
+		_, executorMempool, videoRequest, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
 		if err == nil {
 			if finishTx := verifiedFinish(ev, st.EscrowID, inferenceID, rec, nil, executorMempool); finishTx != nil {
 				if ingest != nil {
 					ingest.AddTx(finishTx)
 				}
+				return false, nil
+			}
+			if provesVideo(videoRequest, rec) {
 				return false, nil
 			}
 		}

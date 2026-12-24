@@ -358,7 +358,7 @@ func (j *Journal) deliver(entry *queuedEvent) {
 		renderRequestRefused(j.lines, entry.request)
 	case KindReplyNotCached:
 		renderReplyNotCached(j.lines, entry.request)
-	case KindHostTransition, KindExcludedHostServed, KindForcedSend, KindEscrowTransition, KindChainTransition, KindFundingTransition, KindShadowProbe, KindVideoFinished:
+	case KindHostTransition, KindExcludedHostServed, KindForcedSend, KindEscrowTransition, KindChainTransition, KindFundingTransition, KindShadowProbe, KindVideoFinished, KindOnDemandValidation:
 		entry.render(j.lines)
 	}
 }

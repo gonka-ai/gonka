@@ -101,6 +101,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Engine.MaxConcurrentTimeoutVotes", configuration.Engine.MaxConcurrentTimeoutVotes, int64(64)},
 		{"TimeoutSweep.BudgetPerTick", configuration.TimeoutSweep.BudgetPerTick, int64(8)},
 		{"TimeoutSweep.GraceSeconds", configuration.TimeoutSweep.GraceSeconds, int64(120)},
+		{"Modes.OnDemandValidationEnabled", configuration.Modes.OnDemandValidationEnabled, false},
 		{"HeightSync.Enabled", configuration.HeightSync.Enabled, true},
 		{"HeightSync.RequireSeed", configuration.HeightSync.RequireSeed, true},
 		{"HeightSync.QuietSettleDelayMS", configuration.HeightSync.QuietSettleDelayMS, user.DefaultQuietSettleDelay.Milliseconds()},

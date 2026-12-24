@@ -773,7 +773,7 @@ func (c *RPCClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMiss
 	return out, nil
 }
 
-func (c *RPCClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (c *RPCClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	if !c.Uses(EndpointChallengeReceipt) {
 		return c.HTTPClient.ChallengeReceipt(ctx, inferenceID, payload, diffs)
 	}
@@ -794,7 +794,7 @@ func (c *RPCClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, pa
 		return proto.Marshal(inner)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	return c.challengeReceiptRaw(ctx, raw)
 }
@@ -826,10 +826,10 @@ func (c *RPCClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint6
 	return resp.GetReceipt(), mempool, nil
 }
 
-func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte, []*types.DevshardTx, error) {
+func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte, []*types.DevshardTx, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 	defer cancel()
-	var receipt []byte
+	var receipt, videoRequest []byte
 	var mempool []*types.DevshardTx
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceChallengeReceiptProcedure, func() error {
 		env, err := c.signEnvelope(raw)
@@ -848,14 +848,14 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 		if dErr != nil {
 			return dErr
 		}
-		receipt = resp.Msg.GetReceipt()
+		receipt, videoRequest = resp.Msg.GetReceipt(), resp.Msg.GetVideoRequest()
 		mempool = decoded
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
+		return nil, nil, nil, fmt.Errorf("challenge-receipt: %w", err)
 	}
-	return receipt, mempool, nil
+	return receipt, mempool, videoRequest, nil
 }
 
 // ChallengeCatchUp sends one encoded page with a nil payload and drops the

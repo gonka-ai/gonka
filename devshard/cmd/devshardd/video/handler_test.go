@@ -46,7 +46,7 @@ func signedCall(t *testing.T, server *echo.Echo, signer signing.Signer, method, 
 
 func serveOneVideo(t *testing.T, owner signing.Signer) *echo.Echo {
 	t.Helper()
-	runner, library := newTestRunner(t, scriptedNode(`{"status":"completed"}`), t.TempDir(), 1)
+	runner, library := newTestRunner(t, finishingNode(), t.TempDir())
 	_, err := runner.Generate(testContext(t), catTask(7), lockTestNode)
 	require.NoError(t, err)
 

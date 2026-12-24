@@ -102,8 +102,11 @@ func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) h
 		mux.Handle(rpcpbconnect.NewGossipServiceHandler(&rpcpbconnect.UnimplementedGossipServiceHandler{}, unaryOpts...))
 	}
 	if cfg.payload != nil {
-		mux.Handle(rpcpbconnect.NewPayloadServiceHandler(cfg.payload, payloadOpts...))
+		pattern, payloads := rpcpbconnect.NewPayloadServiceHandler(cfg.payload, payloadOpts...)
+		_, videos := rpcpbconnect.NewPayloadServiceHandler(cfg.payload, chatOpts...)
+		mux.Handle(splitByProcedure(pattern, payloads, videos, rpcpbconnect.PayloadServiceOpenVideoProcedure))
 		implemented[rpcpbconnect.PayloadServiceGetPayloadProcedure] = struct{}{}
+		implemented[rpcpbconnect.PayloadServiceOpenVideoProcedure] = struct{}{}
 	} else {
 		mux.Handle(rpcpbconnect.NewPayloadServiceHandler(&rpcpbconnect.UnimplementedPayloadServiceHandler{}, payloadOpts...))
 	}
@@ -161,6 +164,7 @@ func sessionLargeProcedures() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure,
 	}
 }
 
@@ -171,6 +175,7 @@ func sessionUnaryProcedures() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,
@@ -189,6 +194,7 @@ func AllProcedurePaths() []string {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,
@@ -196,5 +202,6 @@ func AllProcedurePaths() []string {
 		rpcpbconnect.GossipServiceNonceProcedure,
 		rpcpbconnect.GossipServiceTxsProcedure,
 		rpcpbconnect.PayloadServiceGetPayloadProcedure,
+		rpcpbconnect.PayloadServiceOpenVideoProcedure,
 	}
 }

@@ -67,6 +67,9 @@ type InferenceRecord struct {
 	ValidatedBy       Bitmap128       `json:"validated_by,omitempty"`
 }
 
+// ClaimsVideo reports whether the finish claimed a made video: no input tokens and a price in output tokens. It is false before the finish and for a video that was not made.
+func (r *InferenceRecord) ClaimsVideo() bool { return r.InputTokens == 0 && r.OutputTokens > 0 }
+
 // HostStats tracks per-host performance metrics within a session.
 type HostStats struct {
 	Missed               uint32

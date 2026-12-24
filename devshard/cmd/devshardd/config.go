@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,9 +28,7 @@ import (
 )
 
 const (
-	defaultMaxRunningVideos = 2
-	defaultVideoRetention   = 24 * time.Hour
-	minVideoRetention       = time.Hour
+	mlCallbackURLEnv = "DEVSHARD_ML_CALLBACK_URL"
 )
 
 var sdkConfigOnce sync.Once
@@ -58,8 +56,7 @@ type runtimeConfig struct {
 	TapeValidation          string
 	TapeSettings            inference.TapeSettings
 	ShutdownGrace           time.Duration
-	MaxRunningVideos        int
-	VideoRetention          time.Duration
+	MLCallbackURL           string
 	Node                    ChainNodeConfig
 }
 
@@ -171,16 +168,9 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		return runtimeConfig{}, err
 	}
 
-	maxRunningVideos, err := parseCountEnv("DEVSHARD_MAX_RUNNING_VIDEOS", defaultMaxRunningVideos)
+	mlCallbackURL, err := parseCallbackURL(mlCallbackURLEnv)
 	if err != nil {
 		return runtimeConfig{}, err
-	}
-	videoRetention, err := parseDurationEnv("DEVSHARD_VIDEO_RETENTION", defaultVideoRetention)
-	if err != nil {
-		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %w", err)
-	}
-	if videoRetention < minVideoRetention {
-		return runtimeConfig{}, fmt.Errorf("DEVSHARD_VIDEO_RETENTION: %s is shorter than %s, which a running video may need", videoRetention, minVideoRetention)
 	}
 
 	return runtimeConfig{
@@ -201,8 +191,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 		TapeValidation:              tapeMode,
 		TapeSettings:                tapeSettings,
 		ShutdownGrace:               shutdownGrace,
-		MaxRunningVideos:            maxRunningVideos,
-		VideoRetention:              videoRetention,
+		MLCallbackURL:               mlCallbackURL,
 		Node:                        loadNodeConfigFromEnv(),
 	}, nil
 }
@@ -344,16 +333,17 @@ func loadTapeSettings() (inference.TapeSettings, error) {
 	return settings, nil
 }
 
-func parseCountEnv(key string, fallback int) (int, error) {
-	value := strings.TrimSpace(os.Getenv(key))
+// parseCallbackURL reads the address of this host that its ML nodes use. Empty means they have none.
+func parseCallbackURL(key string) (string, error) {
+	value := strings.TrimRight(strings.TrimSpace(os.Getenv(key)), "/")
 	if value == "" {
-		return fallback, nil
+		return "", nil
 	}
-	count, err := strconv.Atoi(value)
-	if err != nil || count < 0 {
-		return 0, fmt.Errorf("%s: %q is not a count", key, value)
+	address, err := url.Parse(value)
+	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+		return "", fmt.Errorf("%s: want http(s)://host[:port][/path]", key)
 	}
-	return count, nil
+	return value, nil
 }
 
 func envOr(key, fallback string) string {

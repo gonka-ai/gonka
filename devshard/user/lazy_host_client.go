@@ -115,6 +115,19 @@ func (c *lazyHostClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64
 	return tv.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
+func (c *lazyHostClient) RequestValidation(ctx context.Context, inferenceID uint64, diffs []types.Diff) (host.OnDemandAnswer, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return host.OnDemandAnswerUnspecified, err
+	}
+	defer done()
+	r, ok := hc.(ValidationRequester)
+	if !ok {
+		return host.OnDemandAnswerUnspecified, fmt.Errorf("%T cannot ask for an on-demand validation", hc)
+	}
+	return r.RequestValidation(ctx, inferenceID, diffs)
+}
+
 func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	hc, done, err := c.client(ctx)
 	if err != nil {
@@ -203,4 +216,17 @@ func (c *lazyHostClient) Close() {
 	if !c.view {
 		c.lazy.Close()
 	}
+}
+
+func (c *lazyHostClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error) {
+	hc, done, err := c.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	reader, ok := hc.(mempoolReader)
+	if !ok {
+		return nil, fmt.Errorf("%T does not serve its mempool", hc)
+	}
+	return reader.GetMempool(ctx)
 }

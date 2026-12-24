@@ -13,6 +13,7 @@ One SQLite database at `<storageDir>/gateway.db`, holding what must survive a re
 | `api_keys.go` | the client API keys, key values in plain text; a revoked key keeps its row, so its ID is never reused |
 | `model_filters.go` | the operator's per-model filter settings, one row per model, so a settings write never touches them |
 | `accounting.go` | the asynchronous per-request ledger, with its own retention |
+| `on_demand_validations.go` | the answers validated on demand and what came of them |
 | `owed_votes.go` | the refusal votes a race owes, with their prompts, until they are posted |
 | `videos.go` | the videos hosts generate: which host and nonce, how far, and why one failed; never the prompt |
 | `retry.go` | the retry policy for a locked database |
@@ -103,10 +104,14 @@ Its layout is fixed-width where `RFC3339Nano` is not. Retention compares and ord
 
 ## Generated videos
 
-`generated_videos` holds one row per ordered video, so a restart neither loses a video that is being made nor the way to a finished one ([`videos/README.md`](../videos/README.md)). A row names the host, the nonce, the price, the caller who may read it and the variable that holds the escrow owner's key, never the key. It has no prompt and no file, only a hash of the request, by which a repeated order is known; the hash is empty for a caller without a key. `SaveVideo` changes only the status, the progress and the failure of a row it already has. Rows are removed a week after their deadline.
+`generated_videos` holds one row per ordered video, so a restart neither loses a video that is being made nor the way to a finished one ([`videos/README.md`](../videos/README.md)). A row names the host, the nonce, the price, the caller who may read it and the variable that holds the escrow owner's key, never the key. It has no prompt and no file, only a hash of the request, by which a repeated order is known; the hash is empty for a caller without a key. `SaveVideo` changes only the status, the progress and the failure of a row it already has. Rows are removed a week after they were ordered.
 
 ## Owed refusal votes
 
 `NewOwedVotes` registers a single writer with the store, and `Store.Close` drains it, so a vote still owed when the gateway stops is on disk when the store closes. A row holds what a refusal vote needs and the session cannot rebuild — escrow, nonce, start stamp and the prompt — plus the request, participant and model its events carry; the table is keyed by `(escrow_id, nonce)`.
 
 Like the ledger, the writer sits behind a queue of `owedVoteQueueDepth` (1024) and sheds rather than blocks; saves and deletes share the queue, so a delete never runs ahead of its save. The engine never hands over a refusal whose request carried an image, a video or audio. A prompt over `maxOwedVotePromptBytes` (1 MiB; a request body may be 10 MiB) is not kept. A shed or failed save, and a prompt over the bound, leave the vote owed in memory only, as it was before the book existed: a restart loses it and finalize pays the nonce in full. A shed or failed delete leaves a row the next boot replays, which the session skips as closed and the engine then deletes. `Stats` counts every shed write, a write after the drain included, as `Dropped` and every write the database refused as `Failed`; a prompt over the bound is not counted. The table holds roughly the refusals of the last minute and a bit, since a vote is deleted once it posts.
+
+## On-demand validation
+
+One row per answer, keyed by escrow and nonce. A later request for the same answer reopens the row and raises its `requests` counter; `SaveOnDemandValidation` writes only if the counter still has the value the writer read, so a step that began before a new request cannot overwrite it. `final` marks a row whose record can no longer change: no step reads it and no write replaces it. `ondemand.Service` deletes rows with the retention of the request ledger ([`ondemand/README.md`](../ondemand/README.md)).

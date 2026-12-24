@@ -3,8 +3,6 @@ package inference
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
-	"fmt"
 	"net/http"
 
 	devshardpkg "devshard"
@@ -21,17 +19,13 @@ func (e *Engine) UseVideos(runner *video.Runner) {
 // executeVideo answers a video request. The response is stored, relayed and hashed as a chat completion is; the file itself stays with the host until the owner fetches it.
 func (e *Engine) executeVideo(ctx context.Context, req devshardpkg.ExecuteRequest) (*devshardpkg.ExecuteResult, error) {
 	answer, err := e.videos.Generate(ctx, video.Task{
-		EscrowID:           req.EscrowID,
-		Nonce:              req.InferenceID,
-		Model:              req.Model,
-		Body:               req.Prompt,
-		IsStartedElsewhere: req.Recovery == devshardpkg.RecoveryStoredOnly,
+		EscrowID: req.EscrowID,
+		Nonce:    req.InferenceID,
+		Model:    req.Model,
+		Body:     req.Prompt,
 	}, func(ctx context.Context, run func(string) (*http.Response, error)) (*http.Response, error) {
 		return e.doWithLockedNode(ctx, observability.PathExecute, req.Model, req.EscrowID, run)
 	})
-	if errors.Is(err, video.ErrNotStarted) {
-		return nil, fmt.Errorf("%w: %w", devshardpkg.ErrNoStoredResponse, err)
-	}
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonExecuteErr, observability.WhereRuntimeExecute, err)
 	}

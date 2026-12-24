@@ -17,6 +17,7 @@ import (
 const (
 	pixelsPerToken = 1024
 
+	minInferenceSteps = 3
 	maxInferenceSteps = 100
 	maxGuidanceScale  = 20
 	maxSeed           = 1<<53 - 1
@@ -127,8 +128,8 @@ func (r Request) validate() error {
 	if err := r.checkLimits(modalities.GeneralVideoLimits()); err != nil {
 		return err
 	}
-	if steps := r.NumInferenceSteps; steps != nil && (*steps < 1 || *steps > maxInferenceSteps) {
-		return fmt.Errorf("num_inference_steps must be between 1 and %d, got %d", maxInferenceSteps, *steps)
+	if steps := r.NumInferenceSteps; steps != nil && (*steps < minInferenceSteps || *steps > maxInferenceSteps) {
+		return fmt.Errorf("num_inference_steps must be between %d and %d, got %d", minInferenceSteps, maxInferenceSteps, *steps)
 	}
 	if scale := r.GuidanceScale; scale != nil && (*scale < 0 || *scale > maxGuidanceScale) {
 		return fmt.Errorf("guidance_scale must be between 0 and %d, got %g", maxGuidanceScale, *scale)

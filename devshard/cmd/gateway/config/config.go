@@ -99,6 +99,8 @@ type Modes struct {
 	Disabled            bool
 	DisabledMessage     string
 	DisabledRedirectURL string
+
+	OnDemandValidationEnabled bool
 }
 
 type Rotation struct {

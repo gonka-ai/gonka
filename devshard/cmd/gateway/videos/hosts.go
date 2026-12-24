@@ -66,13 +66,8 @@ func (state HostState) failure() store.VideoFailure {
 	if state.Error == nil {
 		return store.VideoFailureGeneration
 	}
-	switch state.Error.Code {
-	case http.StatusBadRequest:
+	if state.Error.Code == http.StatusBadRequest {
 		return store.VideoFailureRequestRefused
-	case http.StatusTooManyRequests:
-		return store.VideoFailureHostBusy
-	case http.StatusGatewayTimeout:
-		return store.VideoFailureTimedOut
 	}
 	return store.VideoFailureGeneration
 }

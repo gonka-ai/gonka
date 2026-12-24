@@ -31,7 +31,7 @@ func TestVideoLinesNameTheOutcomeAndItsReason(t *testing.T) {
 		want   logcapture.Entry
 	}{
 		{"made", with(store.VideoCompleted, store.VideoFailureNone, nil), logcapture.Entry{Level: "info", Msg: "video generated", Fields: append(slices.Clip(common), "output_tokens", uint64(86_400))}},
-		{"refused", with(store.VideoFailed, store.VideoFailureHostBusy, nil), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(slices.Clip(common), "reason", "host_busy")}},
+		{"refused", with(store.VideoFailed, store.VideoFailureGeneration, nil), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(slices.Clip(common), "reason", "generation_failed")}},
 		{"unanswered", with(store.VideoFailed, store.VideoFailureHostSilent, unreachable), logcapture.Entry{Level: "warn", Msg: "video not generated", Fields: append(slices.Clip(common), "reason", "host_unavailable", "error", unreachable.Error())}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -627,7 +627,8 @@ func finishPayload(
 	unreachable func(error) bool,
 ) (refusedChallenge, error) {
 	return finishChallengeCall(ctx, escrowID, inferenceID, rec, ingest, ev, unreachable, func(ctx context.Context) ([]byte, []*types.DevshardTx, error) {
-		return executor.ChallengeReceipt(ctx, inferenceID, payload, diffs)
+		receipt, mempool, _, err := executor.ChallengeReceipt(ctx, inferenceID, payload, diffs)
+		return receipt, mempool, err
 	})
 }
 

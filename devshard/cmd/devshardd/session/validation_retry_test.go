@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -445,121 +446,138 @@ func TestRetryStaleValidation_Canceled_SessionNotLoaded_Releases(t *testing.T) {
 	require.Empty(t, leases.setResultCalls)
 }
 
+// Test flow:
+//  1. Let a lease of another owner run out on a fake clock, and fail the first retry.
+//  2. Assert the row is free, let the hot path take it and run out too, and retry again.
+//  3. Assert the second retry publishes a valid vote and the lease is no longer pending.
 func TestRetryStaleValidationsForEscrow_TransientErrorReleaseThenHotPathReacquireSubmits(t *testing.T) {
-	h := newFinishedRetryHost(t)
-	leases := storage.NewMemory()
-	ctx := context.Background()
-	require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
+	synctest.Test(t, func(t *testing.T) {
+		h := newFinishedRetryHost(t)
+		leases := storage.NewMemory()
+		ctx := context.Background()
+		require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
 
-	validateCalls := 0
-	inner := &stubEngine{
-		validateFn: func(_ context.Context, _ devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
-			validateCalls++
-			if validateCalls == 1 {
-				return nil, errors.New("local ml 503")
-			}
-			return &devshardpkg.ValidateResult{Valid: true}, nil
-		},
-	}
-	rl := &ValidationRetryLoop{
-		leases:   leases,
-		inner:    inner,
-		manager:  &stubSessionManager{snap: h},
-		owner:    retryOwner("addr"),
-		leaseTTL: 50 * time.Millisecond,
-	}
-
-	time.Sleep(60 * time.Millisecond)
-	rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
-
-	assert.Equal(t, 1, inner.calls)
-	require.False(t, ownsMemoryLease(ctx, t, leases, "escrow-1", 1, 3, "addr"),
-		"release deletes the stale row; retry must not immediately reacquire it")
-
-	won, err := leases.Acquire(ctx, "escrow-1", 1, 3, retryOwner("hot-path"))
-	require.NoError(t, err)
-	require.True(t, won, "hot path should be able to recreate the released lease")
-
-	time.Sleep(60 * time.Millisecond)
-	rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
-
-	assert.Equal(t, 2, inner.calls)
-	owned, err := leases.OwnsPendingLease(ctx, "escrow-1", 1, 3, retryOwner("addr"))
-	require.NoError(t, err)
-	require.False(t, owned, "submitted lease must no longer be pending")
-
-	var found bool
-	for _, tx := range h.HostMempool().Txs() {
-		if v := tx.GetValidation(); v != nil && v.InferenceId == 1 {
-			found = true
-			assert.True(t, v.Valid)
+		validateCalls := 0
+		inner := &stubEngine{
+			validateFn: func(_ context.Context, _ devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
+				validateCalls++
+				if validateCalls == 1 {
+					return nil, errors.New("local ml 503")
+				}
+				return &devshardpkg.ValidateResult{Valid: true}, nil
+			},
 		}
-	}
-	require.True(t, found, "second retry should publish MsgValidation")
-}
+		rl := &ValidationRetryLoop{
+			leases:   leases,
+			inner:    inner,
+			manager:  &stubSessionManager{snap: h},
+			owner:    retryOwner("addr"),
+			leaseTTL: 50 * time.Millisecond,
+		}
 
-func TestRetryStaleValidationsForEscrow_StaleSubmittedWithLocalMempoolDoesNotRevalidate(t *testing.T) {
-	h := newFinishedRetryHost(t)
-	leases := storage.NewMemory()
-	ctx := context.Background()
-	require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
+		time.Sleep(60 * time.Millisecond)
+		rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
 
-	inner := &stubEngine{}
-	rl := &ValidationRetryLoop{
-		leases:   leases,
-		inner:    inner,
-		manager:  &stubSessionManager{snap: h},
-		owner:    retryOwner("addr"),
-		leaseTTL: 50 * time.Millisecond,
-	}
+		assert.Equal(t, 1, inner.calls)
+		require.False(t, ownsMemoryLease(ctx, t, leases, "escrow-1", 1, 3, "addr"),
+			"release deletes the stale row; retry must not immediately reacquire it")
 
-	time.Sleep(60 * time.Millisecond)
-	rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
-	require.Equal(t, 1, inner.calls)
-	require.True(t, hasValidationTx(h.MempoolTxs(), 1))
+		won, err := leases.Acquire(ctx, "escrow-1", 1, 3, retryOwner("hot-path"))
+		require.NoError(t, err)
+		require.True(t, won, "hot path should be able to recreate the released lease")
 
-	time.Sleep(60 * time.Millisecond)
-	rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
+		time.Sleep(60 * time.Millisecond)
+		rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
 
-	require.Equal(t, 1, inner.calls, "local mempool already has the submitted validation")
-	require.True(t, hasValidationTx(h.MempoolTxs(), 1))
-}
+		assert.Equal(t, 2, inner.calls)
+		owned, err := leases.OwnsPendingLease(ctx, "escrow-1", 1, 3, retryOwner("addr"))
+		require.NoError(t, err)
+		require.False(t, owned, "submitted lease must no longer be pending")
 
-func TestRetryStaleValidationsForEscrow_StaleSubmittedAlreadyAppliedDoesNotRepublish(t *testing.T) {
-	h, hosts, user := newFinishedRetryHostWithSigners(t)
-	ctx := context.Background()
-	validatorSlot := h.PrimarySlot()
-	validationMsg := &types.MsgValidation{
-		InferenceId:   1,
-		ValidatorSlot: validatorSlot,
-		Valid:         true,
-		EscrowId:      "escrow-1",
-	}
-	validationMsg.ProposerSig = testutil.SignProposerTx(t, hosts[0], validationMsg)
-	validationDiff := testutil.SignDiff(t, user, "escrow-1", 4, []*types.DevshardTx{
-		{Tx: &types.DevshardTx_Validation{Validation: validationMsg}},
+		var found bool
+		for _, tx := range h.HostMempool().Txs() {
+			if v := tx.GetValidation(); v != nil && v.InferenceId == 1 {
+				found = true
+				assert.True(t, v.Valid)
+			}
+		}
+		require.True(t, found, "second retry should publish MsgValidation")
 	})
-	_, err := h.HandleRequest(ctx, host.HostRequest{Diffs: []types.Diff{validationDiff}})
-	require.NoError(t, err)
-	require.True(t, h.SnapshotState().Inferences[1].ValidatedBy.IsSet(validatorSlot))
+}
 
-	leases := storage.NewMemory()
-	require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
-	require.NoError(t, leases.SetResult(ctx, "escrow-1", 1, 3, storage.LeaseStatusSubmitted, retryOwner("old-owner")))
-	inner := &stubEngine{}
-	rl := &ValidationRetryLoop{
-		leases:   leases,
-		inner:    inner,
-		manager:  &stubSessionManager{snap: h},
-		owner:    retryOwner("addr"),
-		leaseTTL: 50 * time.Millisecond,
-	}
+// Test flow:
+//  1. Let a lease run out on a fake clock and retry it, which puts a vote into the host's mempool.
+//  2. Let the submitted lease run out too and retry again.
+//  3. Assert the inference was validated once and its vote is still there.
+func TestRetryStaleValidationsForEscrow_StaleSubmittedWithLocalMempoolDoesNotRevalidate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFinishedRetryHost(t)
+		leases := storage.NewMemory()
+		ctx := context.Background()
+		require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
 
-	time.Sleep(60 * time.Millisecond)
-	rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
+		inner := &stubEngine{}
+		rl := &ValidationRetryLoop{
+			leases:   leases,
+			inner:    inner,
+			manager:  &stubSessionManager{snap: h},
+			owner:    retryOwner("addr"),
+			leaseTTL: 50 * time.Millisecond,
+		}
 
-	require.Equal(t, 0, inner.calls, "durably applied validation must not be revalidated")
-	require.False(t, hasValidationTx(h.MempoolTxs(), 1))
+		time.Sleep(60 * time.Millisecond)
+		rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
+		require.Equal(t, 1, inner.calls)
+		require.True(t, hasValidationTx(h.MempoolTxs(), 1))
+
+		time.Sleep(60 * time.Millisecond)
+		rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
+
+		require.Equal(t, 1, inner.calls, "local mempool already has the submitted validation")
+		require.True(t, hasValidationTx(h.MempoolTxs(), 1))
+	})
+}
+
+// Test flow:
+//  1. Apply a diff with this host's vote, and let its submitted lease run out on a fake clock.
+//  2. Assert a retry neither validates nor publishes again.
+func TestRetryStaleValidationsForEscrow_StaleSubmittedAlreadyAppliedDoesNotRepublish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, hosts, user := newFinishedRetryHostWithSigners(t)
+		ctx := context.Background()
+		validatorSlot := h.PrimarySlot()
+		validationMsg := &types.MsgValidation{
+			InferenceId:   1,
+			ValidatorSlot: validatorSlot,
+			Valid:         true,
+			EscrowId:      "escrow-1",
+		}
+		validationMsg.ProposerSig = testutil.SignProposerTx(t, hosts[0], validationMsg)
+		validationDiff := testutil.SignDiff(t, user, "escrow-1", 4, []*types.DevshardTx{
+			{Tx: &types.DevshardTx_Validation{Validation: validationMsg}},
+		})
+		_, err := h.HandleRequest(ctx, host.HostRequest{Diffs: []types.Diff{validationDiff}})
+		require.NoError(t, err)
+		require.True(t, h.SnapshotState().Inferences[1].ValidatedBy.IsSet(validatorSlot))
+
+		leases := storage.NewMemory()
+		require.NoError(t, acquireMemoryLease(ctx, leases, "escrow-1", 1, 3, "old-owner"))
+		require.NoError(t, leases.SetResult(ctx, "escrow-1", 1, 3, storage.LeaseStatusSubmitted, retryOwner("old-owner")))
+		inner := &stubEngine{}
+		rl := &ValidationRetryLoop{
+			leases:   leases,
+			inner:    inner,
+			manager:  &stubSessionManager{snap: h},
+			owner:    retryOwner("addr"),
+			leaseTTL: 50 * time.Millisecond,
+		}
+
+		time.Sleep(60 * time.Millisecond)
+		rl.retryStaleValidationsForEscrow(ctx, "escrow-1")
+
+		require.Equal(t, 0, inner.calls, "durably applied validation must not be revalidated")
+		require.False(t, hasValidationTx(h.MempoolTxs(), 1))
+	})
 }
 
 func TestRetryStaleValidation_OwnershipLostAfterValidate_DoesNotSubmit(t *testing.T) {
@@ -1562,4 +1580,73 @@ func TestRetryStaleValidation_FailedCatchUpReclaimsOwedLease(t *testing.T) {
 	require.False(t, owned, "the finished inference is reclaimed on this tick")
 	require.Equal(t, 1, inner.calls)
 	require.True(t, hasValidationTx(managerMempoolEndpointTxs(t, e, escrowID), 1))
+}
+
+type fixedSessionManager struct{ snap hostSnap }
+
+func (m fixedSessionManager) ActiveEscrowIDs() []string            { return []string{"escrow-1"} }
+func (m fixedSessionManager) hostSnapshot(string) (hostSnap, bool) { return m.snap, true }
+
+type validateFunc func(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error)
+
+func (f validateFunc) Validate(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
+	return f(ctx, req)
+}
+
+// Test flow:
+//  1. Let the loop claim a stale lease whose check does not end, as a video check that holds its ML node.
+//  2. Make a second lease stale and let one interval pass.
+//  3. Assert the second one is validated while the first check still runs, and that Run ends only after the first check has ended.
+func TestRetryLoop_AHeldCheckDoesNotStopTheOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const video, text = uint64(1), uint64(2)
+		snap := inferenceSnap(video, types.StatusFinished)
+		snap.state.Inferences[text] = inferenceSnap(text, types.StatusFinished).state.Inferences[text]
+		stale := make(chan uint64, 2)
+		leases := &stubStaleLeaseStore{acquireFn: func(context.Context, string, storage.LeaseOwner, time.Duration) (uint64, uint64, error) {
+			select {
+			case id := <-stale:
+				return id, 0, nil
+			default:
+				return 0, 0, nil
+			}
+		}}
+		validated := make(chan uint64, 2)
+		var videoEnded atomic.Bool
+		loop := newTestValidationRetryLoop(leases, snap, nil)
+		loop.manager = fixedSessionManager{snap: snap}
+		loop.inner = validateFunc(func(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
+			validated <- req.InferenceID
+			if req.InferenceID == video {
+				<-ctx.Done()
+				videoEnded.Store(true)
+				return nil, ctx.Err()
+			}
+			return &devshardpkg.ValidateResult{Valid: true}, nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ended := make(chan struct{})
+		go func() {
+			loop.Run(ctx)
+			close(ended)
+		}()
+
+		stale <- video
+		time.Sleep(loop.interval)
+		synctest.Wait()
+		require.Len(t, validated, 1)
+		require.Equal(t, video, <-validated)
+
+		stale <- text
+		time.Sleep(loop.interval)
+		synctest.Wait()
+		require.Len(t, validated, 1)
+		require.Equal(t, text, <-validated)
+		require.False(t, videoEnded.Load())
+
+		cancel()
+		<-ended
+		require.True(t, videoEnded.Load())
+	})
 }

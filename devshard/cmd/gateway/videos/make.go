@@ -26,7 +26,7 @@ import (
 const (
 	receiptTimeout = 50 * time.Second
 	afterReceipt   = 5 * time.Second
-	maxRecordBytes = 64 << 10
+	maxRecordBytes = 2 << 20
 )
 
 // sendFunc delivers the video's nonce; isTaken holds once the escrow has the host's valid receipt for it.
@@ -72,9 +72,12 @@ func (s *Service) make(sent sentVideo) {
 		s.finish(sent.video, endingOf(state), isTaken)
 		return
 	}
-	s.follow(sent.video, func(HostState) (ending, bool) {
-		answered, _, _ := s.exchange(sent)
-		return endingOf(answered), answered.isOver()
+	s.follow(sent.video, func(state HostState) (ending, bool) {
+		// A settled escrow takes no finish, so there the state the host reports ends the video.
+		if sent.session.Phase() != types.PhaseSettlement {
+			state, _, _ = s.exchange(sent)
+		}
+		return endingOf(state), state.isOver()
 	})
 }
 
@@ -99,6 +102,7 @@ func (s *Service) followUnprompted(video store.VideoRecord) {
 
 func (s *Service) follow(video store.VideoRecord, collect func(HostState) (ending, bool)) {
 	var last HostState
+	silentAt := s.deps.Now().Add(hostSilence)
 	for {
 		state, err := s.deps.Hosts.State(s.lifetime, video)
 		hasAnswered := err == nil || errors.Is(err, ErrNotOnHost)
@@ -107,6 +111,7 @@ func (s *Service) follow(video store.VideoRecord, collect func(HostState) (endin
 		}
 		switch {
 		case hasAnswered && state.isRunning():
+			silentAt = s.deps.Now().Add(hostSilence)
 			video = s.progressed(video, state)
 		case hasAnswered:
 			if end, isOver := collect(state); isOver {
@@ -114,7 +119,7 @@ func (s *Service) follow(video store.VideoRecord, collect func(HostState) (endin
 				return
 			}
 		}
-		if s.lifetime.Err() == nil && s.deps.Now().After(video.Deadline) {
+		if s.lifetime.Err() == nil && s.deps.Now().After(silentAt) {
 			s.finish(video, overdue(last, err), true)
 			return
 		}

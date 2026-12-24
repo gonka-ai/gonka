@@ -166,6 +166,112 @@ func (x *GetPayloadResponse) GetExecutorSignature() string {
 	return ""
 }
 
+// OpenVideo opens one step of a finished video of the called host to a member of the escrow's group, who checks it.
+type OpenVideoRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InferenceId   uint64                 `protobuf:"varint,1,opt,name=inference_id,json=inferenceId,proto3" json:"inference_id,omitempty"`
+	Randomness    []byte                 `protobuf:"bytes,2,opt,name=randomness,proto3" json:"randomness,omitempty"`                   // picks the step; must equal the called host's own value
+	AnswerHash    []byte                 `protobuf:"bytes,3,opt,name=answer_hash,json=answerHash,proto3" json:"answer_hash,omitempty"` // empty: open the step. Set: reveal the host's closed fingerprints of it
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenVideoRequest) Reset() {
+	*x = OpenVideoRequest{}
+	mi := &file_devshard_transport_v1_payload_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenVideoRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenVideoRequest) ProtoMessage() {}
+
+func (x *OpenVideoRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_transport_v1_payload_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenVideoRequest.ProtoReflect.Descriptor instead.
+func (*OpenVideoRequest) Descriptor() ([]byte, []int) {
+	return file_devshard_transport_v1_payload_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *OpenVideoRequest) GetInferenceId() uint64 {
+	if x != nil {
+		return x.InferenceId
+	}
+	return 0
+}
+
+func (x *OpenVideoRequest) GetRandomness() []byte {
+	if x != nil {
+		return x.Randomness
+	}
+	return nil
+}
+
+func (x *OpenVideoRequest) GetAnswerHash() []byte {
+	if x != nil {
+		return x.AnswerHash
+	}
+	return nil
+}
+
+// OpenVideoChunk is a piece of the ML node's message, at most 1 MiB. A stream that ends without an error is the whole message.
+type OpenVideoChunk struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Data          []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenVideoChunk) Reset() {
+	*x = OpenVideoChunk{}
+	mi := &file_devshard_transport_v1_payload_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenVideoChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenVideoChunk) ProtoMessage() {}
+
+func (x *OpenVideoChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_devshard_transport_v1_payload_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenVideoChunk.ProtoReflect.Descriptor instead.
+func (*OpenVideoChunk) Descriptor() ([]byte, []int) {
+	return file_devshard_transport_v1_payload_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *OpenVideoChunk) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 var File_devshard_transport_v1_payload_proto protoreflect.FileDescriptor
 
 const file_devshard_transport_v1_payload_proto_rawDesc = "" +
@@ -181,10 +287,20 @@ const file_devshard_transport_v1_payload_proto_rawDesc = "" +
 	"\finference_id\x18\x01 \x01(\tR\vinferenceId\x12%\n" +
 	"\x0eprompt_payload\x18\x02 \x01(\fR\rpromptPayload\x12)\n" +
 	"\x10response_payload\x18\x03 \x01(\fR\x0fresponsePayload\x12-\n" +
-	"\x12executor_signature\x18\x04 \x01(\tR\x11executorSignature2s\n" +
+	"\x12executor_signature\x18\x04 \x01(\tR\x11executorSignature\"v\n" +
+	"\x10OpenVideoRequest\x12!\n" +
+	"\finference_id\x18\x01 \x01(\x04R\vinferenceId\x12\x1e\n" +
+	"\n" +
+	"randomness\x18\x02 \x01(\fR\n" +
+	"randomness\x12\x1f\n" +
+	"\vanswer_hash\x18\x03 \x01(\fR\n" +
+	"answerHash\"$\n" +
+	"\x0eOpenVideoChunk\x12\x12\n" +
+	"\x04data\x18\x01 \x01(\fR\x04data2\xd2\x01\n" +
 	"\x0ePayloadService\x12a\n" +
 	"\n" +
-	"GetPayload\x12(.devshard.transport.v1.GetPayloadRequest\x1a).devshard.transport.v1.GetPayloadResponseB\x1aZ\x18devshard/transport/rpcpbb\x06proto3"
+	"GetPayload\x12(.devshard.transport.v1.GetPayloadRequest\x1a).devshard.transport.v1.GetPayloadResponse\x12]\n" +
+	"\tOpenVideo\x12'.devshard.transport.v1.OpenVideoRequest\x1a%.devshard.transport.v1.OpenVideoChunk0\x01B\x1aZ\x18devshard/transport/rpcpbb\x06proto3"
 
 var (
 	file_devshard_transport_v1_payload_proto_rawDescOnce sync.Once
@@ -198,16 +314,20 @@ func file_devshard_transport_v1_payload_proto_rawDescGZIP() []byte {
 	return file_devshard_transport_v1_payload_proto_rawDescData
 }
 
-var file_devshard_transport_v1_payload_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_devshard_transport_v1_payload_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_devshard_transport_v1_payload_proto_goTypes = []any{
 	(*GetPayloadRequest)(nil),  // 0: devshard.transport.v1.GetPayloadRequest
 	(*GetPayloadResponse)(nil), // 1: devshard.transport.v1.GetPayloadResponse
+	(*OpenVideoRequest)(nil),   // 2: devshard.transport.v1.OpenVideoRequest
+	(*OpenVideoChunk)(nil),     // 3: devshard.transport.v1.OpenVideoChunk
 }
 var file_devshard_transport_v1_payload_proto_depIdxs = []int32{
 	0, // 0: devshard.transport.v1.PayloadService.GetPayload:input_type -> devshard.transport.v1.GetPayloadRequest
-	1, // 1: devshard.transport.v1.PayloadService.GetPayload:output_type -> devshard.transport.v1.GetPayloadResponse
-	1, // [1:2] is the sub-list for method output_type
-	0, // [0:1] is the sub-list for method input_type
+	2, // 1: devshard.transport.v1.PayloadService.OpenVideo:input_type -> devshard.transport.v1.OpenVideoRequest
+	1, // 2: devshard.transport.v1.PayloadService.GetPayload:output_type -> devshard.transport.v1.GetPayloadResponse
+	3, // 3: devshard.transport.v1.PayloadService.OpenVideo:output_type -> devshard.transport.v1.OpenVideoChunk
+	2, // [2:4] is the sub-list for method output_type
+	0, // [0:2] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name
@@ -224,7 +344,7 @@ func file_devshard_transport_v1_payload_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_devshard_transport_v1_payload_proto_rawDesc), len(file_devshard_transport_v1_payload_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -95,6 +95,8 @@ type ChallengeReceiptRequest struct {
 type ChallengeReceiptResponse struct {
 	Receipt []byte   `json:"receipt,omitempty"`
 	Mempool [][]byte `json:"mempool,omitempty"` // each: proto bytes of DevshardTx
+
+	VideoRequest []byte `json:"video_request,omitempty"` // prompt of the video the executor is making
 }
 
 // GossipNonceRequest is the JSON body for POST /sessions/:id/gossip/nonce.

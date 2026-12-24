@@ -1044,9 +1044,9 @@ func (c *HTTPClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMis
 
 // ChallengeReceipt forwards diffs + payload to the executor and returns the
 // receipt plus a snapshot of the executor mempool (recovery txs).
-func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 	defer cancel()
@@ -1073,21 +1073,21 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 		return body, nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	respBody, err := c.doPost(ctx, "/sessions/"+c.escrowID+"/challenge-receipt", body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var resp ChallengeReceiptResponse
 	if err := json.Unmarshal(respBody, &resp); err != nil {
-		return nil, nil, fmt.Errorf("unmarshal: %w", err)
+		return nil, nil, nil, fmt.Errorf("unmarshal: %w", err)
 	}
 	mempool, err := DevshardTxsFromBytes(resp.Mempool)
 	if err != nil {
-		return nil, nil, fmt.Errorf("decode mempool: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode mempool: %w", err)
 	}
-	return resp.Receipt, mempool, nil
+	return resp.Receipt, mempool, resp.VideoRequest, nil
 }
 
 // ChallengeReceiptWires posts the payload and one page of stored wires. The

@@ -263,6 +263,8 @@ Important devshard metric families:
 | `devshard_validation_total` | counter | `stage`, `status` | Validation lifecycle events. |
 | `devshard_validation_orphan_total` | counter | `reason` | Validation jobs that did not publish expected validation txs. |
 | `devshard_validation_queue_drops_total` | counter | none | Validation jobs dropped because the queue was full. |
+| `devshard_on_demand_validations_total` | counter | `answer` | Requests by an escrow owner to validate a finished inference, by this host's answer (`taken`, `quota`, `no_credit` and so on). |
+| `devshard_on_demand_validation_results_total` | counter | `verdict` | On-demand validations whose verdict this host published, `valid` or `invalid`. |
 | `devshard_payload_request_total` | counter | `status`, `reason` | Executor payload-serving request outcomes. |
 | `devshard_mlnode_attempts_total` | counter | `path`, `outcome`, `node_id` | ML node attempt outcomes. |
 | `devshard_mlnode_call_seconds` | histogram | `path`, `node_id`, `phase` | ML node latency. |

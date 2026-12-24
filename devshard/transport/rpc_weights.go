@@ -16,6 +16,7 @@ const (
 	RPCWeightGetMempool    = 6
 	RPCWeightGetPayload    = 6
 	RPCWeightGetDiffs      = 60
+	RPCWeightOpenVideo     = 300
 )
 
 // RPCProcedureWeight is the peer-bucket cost of an authenticated procedure.
@@ -31,7 +32,8 @@ func RPCProcedureWeight(procedure string) int {
 	case rpcpbconnect.SessionServiceRepairHeightSyncProcedure:
 		return RPCWeightRepair
 	case rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
-		rpcpbconnect.SessionServiceVerifyErrorMissProcedure:
+		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure:
 		return RPCWeightVerify
 	case rpcpbconnect.SessionServiceChallengeReceiptProcedure:
 		return RPCWeightChallenge
@@ -45,6 +47,8 @@ func RPCProcedureWeight(procedure string) int {
 		return RPCWeightGetMempool
 	case rpcpbconnect.PayloadServiceGetPayloadProcedure:
 		return RPCWeightGetPayload
+	case rpcpbconnect.PayloadServiceOpenVideoProcedure:
+		return RPCWeightOpenVideo
 	case rpcpbconnect.SessionServiceGetDiffsProcedure:
 		return RPCWeightGetDiffs
 	case rpcpbconnect.PeerAuthServiceWatchProcedure,

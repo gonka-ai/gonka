@@ -67,6 +67,7 @@ var knownRPCStatEndpoints = func() map[string]struct{} {
 		rpcpbconnect.SessionServiceVerifyTimeoutProcedure,
 		rpcpbconnect.SessionServiceVerifyErrorMissProcedure,
 		rpcpbconnect.SessionServiceChallengeReceiptProcedure,
+		rpcpbconnect.SessionServiceRequestValidationProcedure,
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 		rpcpbconnect.SessionServiceGetStateProcedure,
@@ -74,6 +75,7 @@ var knownRPCStatEndpoints = func() map[string]struct{} {
 		rpcpbconnect.GossipServiceNonceProcedure,
 		rpcpbconnect.GossipServiceTxsProcedure,
 		rpcpbconnect.PayloadServiceGetPayloadProcedure,
+		rpcpbconnect.PayloadServiceOpenVideoProcedure,
 	}
 	m := make(map[string]struct{}, len(procs)+1)
 	for _, p := range procs {

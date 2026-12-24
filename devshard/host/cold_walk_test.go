@@ -50,14 +50,14 @@ func (p *coldPeer) ChallengeCatchUp(_ context.Context, _ uint64, diffs []types.D
 	return nil
 }
 
-func (p *coldPeer) ChallengeReceipt(_ context.Context, _ uint64, _ *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
+func (p *coldPeer) ChallengeReceipt(_ context.Context, _ uint64, _ *InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, []byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.payloads++
 	for _, d := range diffs {
 		p.sent = append(p.sent, d.Nonce)
 	}
-	return nil, nil, nil
+	return nil, nil, nil, nil
 }
 
 // nonceJournal serves one nonce per page and records every nonce it loads.
