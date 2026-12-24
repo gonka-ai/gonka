@@ -58,6 +58,9 @@ func (k Keeper) AllPoCV2StoreCommitsForStage(goCtx context.Context, req *types.Q
 	}
 	defer iter.Close()
 
+	// Rows of one participant are adjacent, so its account is read once.
+	var lastAddr sdk.AccAddress
+	var hexPubKey string
 	for ; iter.Valid(); iter.Next() {
 		key, err := iter.Key()
 		if err != nil {
@@ -69,15 +72,17 @@ func (k Keeper) AllPoCV2StoreCommitsForStage(goCtx context.Context, req *types.Q
 		}
 
 		addr := key.K2()
-		acc := k.AccountKeeper.GetAccount(ctx, addr)
-		if acc == nil {
-			k.LogError("AllPoCV2StoreCommitsForStage. Account not found", types.PoC, "address", addr.String())
-			continue
+		if !addr.Equals(lastAddr) {
+			lastAddr, hexPubKey = addr, ""
+			if acc := k.AccountKeeper.GetAccount(ctx, addr); acc == nil {
+				k.LogError("AllPoCV2StoreCommitsForStage. Account not found", types.PoC, "address", addr.String())
+			} else if pubKey := acc.GetPubKey(); pubKey == nil {
+				k.LogError("AllPoCV2StoreCommitsForStage. PubKey not found", types.PoC, "address", addr.String())
+			} else {
+				hexPubKey = utils.PubKeyToHexString(pubKey)
+			}
 		}
-
-		pubKey := acc.GetPubKey()
-		if pubKey == nil {
-			k.LogError("AllPoCV2StoreCommitsForStage. PubKey not found", types.PoC, "address", addr.String())
+		if hexPubKey == "" {
 			continue
 		}
 
@@ -86,7 +91,7 @@ func (k Keeper) AllPoCV2StoreCommitsForStage(goCtx context.Context, req *types.Q
 			ModelId:            value.ModelId,
 			Count:              value.Count,
 			RootHash:           value.RootHash,
-			HexPubKey:          utils.PubKeyToHexString(pubKey),
+			HexPubKey:          hexPubKey,
 			TreeDepth:          value.TreeDepth,
 		})
 	}
