@@ -42,6 +42,7 @@ type RaceOutcome struct {
 	Attempts    []AttemptOutcome
 
 	PoCBypassActive bool
+	InterChunkStall time.Duration
 	Lifecycle       Lifecycle
 }
 
@@ -74,6 +75,7 @@ type AttemptOutcome struct {
 	UnreadablePayloads    int
 	MaxChunkGap           time.Duration
 	MaxChunkGapAt         int64
+	MaxAnswerPause        time.Duration
 	MeanChunkGap          time.Duration
 	DroppedEvents         int64
 
