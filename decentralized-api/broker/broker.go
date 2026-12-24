@@ -1806,7 +1806,7 @@ func (b *Broker) queryNodeStatus(node Node, state NodeState) (*statusQueryResult
 				logging.Info("queryNodeStatus. Node inference health check failed", types.Nodes, "nodeId", nodeId, "currentStatus", currentStatus.String(), "prevStatus", prevStatus.String(), "consecutiveFailures", healthStreak.failures, "failureLimit", inferenceHealthFailureLimit, "err", err)
 			}
 		}
-		// Model check only if still INFERENCE (healthy)
+		// Model check only if still INFERENCE after the health check. A tolerated health miss does not skip this check.
 		if currentStatus == types.HardwareNodeStatus_INFERENCE {
 			expectedModel, ok := b.resolveSupportedNodeModelID(state.EpochMLNodes, node.Models)
 			if ok && expectedModel != "" {

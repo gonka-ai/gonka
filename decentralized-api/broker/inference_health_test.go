@@ -144,3 +144,39 @@ func TestNodeNotYetServingFailsOnFirstHealthFailure(t *testing.T) {
 
 	require.Equal(t, types.HardwareNodeStatus_FAILED, node.State.CurrentStatus)
 }
+
+// assignEpochModel gives the node an epoch model, so that the status scan runs the model checks.
+func assignEpochModel(node *NodeWithState, modelID string) {
+	node.Node.Models = map[string]ModelArgs{modelID: {}}
+	node.State.EpochMLNodes = map[string]types.MLNodeInfo{modelID: {NodeId: node.Node.Id}}
+	node.State.EpochModels = map[string]types.Model{modelID: {Id: modelID}}
+}
+
+// Test flow:
+// 1. Serve a node that has its epoch model loaded and whose health request fails.
+// 2. Scan it once and check the failure is counted while the node stays in INFERENCE.
+func TestToleratedHealthFailureWithMatchingModelStaysInInference(t *testing.T) {
+	b, node, client := newHealthCheckedNode(t, types.HardwareNodeStatus_INFERENCE)
+	assignEpochModel(node, "model-a")
+	client.LastInferenceModel = "model-a"
+	client.InferenceIsHealthy = false
+
+	scanStatus(t, b)
+
+	require.Equal(t, 1, node.State.inferenceHealth.failures)
+	require.Equal(t, types.HardwareNodeStatus_INFERENCE, node.State.CurrentStatus)
+}
+
+// Test flow:
+// 1. Serve a node that has another model than its epoch model loaded and whose health request fails.
+// 2. Scan it once and check the model check marks it FAILED although the health failure alone is tolerated.
+func TestToleratedHealthFailureWithMismatchedModelFails(t *testing.T) {
+	b, node, client := newHealthCheckedNode(t, types.HardwareNodeStatus_INFERENCE)
+	assignEpochModel(node, "model-a")
+	client.LastInferenceModel = "model-b"
+	client.InferenceIsHealthy = false
+
+	scanStatus(t, b)
+
+	require.Equal(t, types.HardwareNodeStatus_FAILED, node.State.CurrentStatus)
+}
