@@ -12,7 +12,8 @@ import (
 
 const (
 	MaxLiveWarmKeysPerParticipant = 16
-	MaxWarmKeyGrantsPerEpoch      = 32
+	// Renewing an ML ops fee allowance also reissues the marker grant.
+	MaxWarmKeyGrantsPerEpoch = 64
 )
 
 // Reserve before ending a replacement so a rejected grant keeps the old ID.

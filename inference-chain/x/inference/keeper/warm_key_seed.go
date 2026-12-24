@@ -83,7 +83,8 @@ func (k Keeper) syncWarmKeyGrants(ctx context.Context, granter sdk.AccAddress) (
 		Granter:    granter.String(),
 		Pagination: &query.PageRequest{Limit: 100},
 	}
-	for range 2 {
+	// Sixteen ML ops keys can have 288 grants including legacy markers.
+	for range 4 {
 		page, err := k.AuthzKeeper.GranterGrants(ctx, req)
 		if err != nil {
 			return 0, err

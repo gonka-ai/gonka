@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/productscience/inference/app/upgrades/v0_2_18"
+	"github.com/productscience/inference/x/inference"
 	"github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -155,24 +157,61 @@ func TestWarmKeyLogUpgradeGasIgnoresUnrelatedGrants(t *testing.T) {
 	require.Equal(t, baseline, withUnrelated)
 }
 
+func warmKeyGrantAddr(id uint16) sdk.AccAddress {
+	addr := make(sdk.AccAddress, 20)
+	binary.BigEndian.PutUint16(addr, id)
+	return addr
+}
+
+func TestWarmKeySeedAndRefreshMLOpsPermissions(t *testing.T) {
+	testApp := createTestApp(t)
+	k := testApp.InferenceKeeper
+	ctx := warmKeyCtx(testApp).WithBlockHeight(500)
+	owner := warmKeyGrantAddr(500)
+	expires := ctx.BlockTime().Add(365 * 24 * time.Hour)
+	savePermissions := func(key sdk.AccAddress) {
+		t.Helper()
+		for _, msg := range inference.InferenceOperationKeyPerms {
+			grant := authz.NewGenericAuthorization(sdk.MsgTypeURL(msg))
+			require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, grant, &expires))
+		}
+	}
+	legacy := authz.NewGenericAuthorization(inferencetypes.LegacyMsgStartInferenceTypeURL)
+	keys := make([]sdk.AccAddress, keeper.MaxLiveWarmKeysPerParticipant)
+	for i := range keys {
+		keys[i] = warmKeyGrantAddr(uint16(i + 1))
+		savePermissions(keys[i])
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, keys[i], owner, legacy, &expires))
+	}
+	markWarmKeyParticipant(t, testApp, ctx, owner)
+	n, err := k.SeedWarmKeyLog(ctx)
+	require.NoError(t, err)
+	require.Equal(t, len(keys), n)
+
+	// The CLI resends all authz grants even when only the fee allowance ran out.
+	for _, key := range keys {
+		savePermissions(key)
+	}
+	savePermissions(keys[0])
+	entries, err := k.WarmKeyLogEntries(ctx, owner)
+	require.NoError(t, err)
+	require.Len(t, entries, 2*len(keys)+1)
+	require.Equal(t, keys[0].String(), entries[len(entries)-1].Grantee)
+}
+
 func TestWarmKeyPartialSeedPreservesKnownGrantAndAllowsReissue(t *testing.T) {
 	testApp := createTestApp(t)
 	k := testApp.InferenceKeeper
 	ctx := warmKeyCtx(testApp).WithBlockHeight(500)
 	epoch, err := k.EffectiveEpochIndex.Get(ctx)
 	require.NoError(t, err)
-	addr := func(b byte) sdk.AccAddress {
-		a := make(sdk.AccAddress, 20)
-		a[0] = b
-		return a
-	}
-	owner, kept, late := addr(250), addr(210), addr(211)
+	owner, last, late, kept := warmKeyGrantAddr(500), warmKeyGrantAddr(400), warmKeyGrantAddr(401), warmKeyGrantAddr(402)
 	marker := authz.NewGenericAuthorization(inferencetypes.WarmKeyGrantMarkerTypeURL)
 	other := authz.NewGenericAuthorization("/cosmos.bank.v1beta1.MsgSend")
-	for i := 1; i <= 200; i++ {
-		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, addr(byte(i)), owner, other, nil))
+	for i := uint16(1); i < 400; i++ {
+		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, warmKeyGrantAddr(i), owner, other, nil))
 	}
-	for _, key := range []sdk.AccAddress{kept, late} {
+	for _, key := range []sdk.AccAddress{last, late, kept} {
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, key, owner, marker, nil))
 	}
 	first, err := k.RecordWarmKeyGrant(ctx, owner, kept, nil)
@@ -180,19 +219,21 @@ func TestWarmKeyPartialSeedPreservesKnownGrantAndAllowsReissue(t *testing.T) {
 	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(epoch+1, owner)))
 	n, err := k.SeedNewWarmKeys(ctx, epoch)
 	require.NoError(t, err)
-	require.Zero(t, n)
+	require.Equal(t, 1, n)
 	events := ctx.EventManager().Events()
 	require.Equal(t, "warm_key_seed_limited", events[len(events)-1].Type)
 	entries, err := k.WarmKeyLogEntries(ctx, owner)
 	require.NoError(t, err)
-	require.Equal(t, []inferencetypes.WarmKeyLogEntry{first}, entries)
+	require.Len(t, entries, 2)
+	require.Equal(t, first, entries[0])
+	require.Equal(t, last.String(), entries[1].Grantee)
 
 	ctx = ctx.WithBlockHeight(501)
 	require.NoError(t, testApp.AuthzKeeper.SaveGrant(ctx, late, owner, marker, nil))
 	entries, err = k.WarmKeyLogEntries(ctx, owner)
 	require.NoError(t, err)
-	require.Len(t, entries, 2)
+	require.Len(t, entries, 3)
 	require.Equal(t, first, entries[0])
-	require.Equal(t, late.String(), entries[1].Grantee)
-	require.EqualValues(t, 501, entries[1].GrantedAtHeight)
+	require.Equal(t, late.String(), entries[2].Grantee)
+	require.EqualValues(t, 501, entries[2].GrantedAtHeight)
 }
