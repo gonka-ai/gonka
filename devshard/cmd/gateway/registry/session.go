@@ -12,6 +12,7 @@ import (
 	"devshard/gatewayprotocol/probe"
 	"devshard/heightsync"
 	"devshard/state"
+	"devshard/transport"
 	"devshard/types"
 	"devshard/user"
 )
@@ -292,6 +293,8 @@ func (s nonceStream) Advance(decide func(scheduler.HostBinding) scheduler.NonceI
 		return nil, nil
 	case errors.Is(err, user.ErrPreparedAfterCommit):
 		return nil, scheduler.NewSpentNonceError(bound, err)
+	case errors.Is(err, transport.ErrHostRequestTooLarge):
+		return nil, fmt.Errorf("%w: %w", scheduler.ErrRequestTooLarge, err)
 	case err != nil:
 		return nil, err
 	case prepared == nil:

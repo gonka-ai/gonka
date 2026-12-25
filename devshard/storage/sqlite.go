@@ -652,21 +652,11 @@ func appendDiffSQLiteTx(tx *sql.Tx, escrowID string, rec types.DiffRecord) error
 		return err
 	}
 
-	var warmJSON *string
-	if len(rec.WarmKeyDelta) > 0 {
-		b, err := json.Marshal(rec.WarmKeyDelta)
-		if err != nil {
-			return fmt.Errorf("marshal warm keys: %w", err)
-		}
-		str := string(b)
-		warmJSON = &str
-	}
-
 	res, err := tx.Exec(
 		`INSERT INTO diffs (escrow_id, nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (escrow_id, nonce) DO NOTHING`,
-		escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON, rec.CreatedAt,
+		escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON, rec.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert diff: %w", err)
@@ -684,7 +674,7 @@ func appendDiffSQLiteTx(tx *sql.Tx, escrowID string, rec types.DiffRecord) error
 		}
 		if idErr := checkDiffReplayIdentityRaw(
 			escrowID, rec.Nonce,
-			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON,
+			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON,
 			haveTxs, haveUserSig, havePost, haveHash, haveWarm,
 		); idErr != nil {
 			return idErr
@@ -799,7 +789,7 @@ func (s *SQLite) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types.D
 	defer tx.Rollback()
 
 	rows, err := tx.Query(
-		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at, header_times_json
+		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, created_at, header_times_json, warm_keys_json
 		 FROM diffs
 		 WHERE escrow_id = ? AND nonce >= ? AND nonce <= ?
 		 ORDER BY nonce`,

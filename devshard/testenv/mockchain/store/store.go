@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	mockoracle "devshard/chainoracle/blocks/observer"
 	"sort"
 	"sync"
 
@@ -23,8 +25,10 @@ type EpochGroupKey struct {
 type Store struct {
 	mu sync.RWMutex
 
-	ChainID     string
-	BlockHeight int64
+	MainnetProofs bool
+	mainnet       *mockoracle.Mock
+	ChainID       string
+	BlockHeight   int64
 	// ParamsBlockHeight is the chain height at which DevshardEscrowParams were last
 	// published (mock-chain analogue of dapi params_block_height).
 	ParamsBlockHeight int64
@@ -92,6 +96,8 @@ func (s *Store) Replace(other *Store) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.MainnetProofs = other.MainnetProofs
+	s.mainnet = other.mainnet
 	s.ChainID = other.ChainID
 	s.BlockHeight = other.BlockHeight
 	s.ParamsBlockHeight = other.ParamsBlockHeight
@@ -142,6 +148,7 @@ func cloneEscrowMap(in map[uint64]*inferencetypes.DevshardEscrow) map[uint64]*in
 			continue
 		}
 		c := *v
+		c.MainnetAnchorHash = append([]byte(nil), v.MainnetAnchorHash...)
 		if v.Slots != nil {
 			c.Slots = append([]string(nil), v.Slots...)
 		}
@@ -247,6 +254,7 @@ func (s *Store) GetEscrow(id uint64) *inferencetypes.DevshardEscrow {
 		return nil
 	}
 	c := *e
+	c.MainnetAnchorHash = append([]byte(nil), e.MainnetAnchorHash...)
 	if e.Slots != nil {
 		c.Slots = append([]string(nil), e.Slots...)
 	}
@@ -269,6 +277,12 @@ func (s *Store) SyncWarmKeyLog() {
 
 // GetWarmKeyLog returns every warm-key log entry of granter in id order.
 func (s *Store) GetWarmKeyLog(granter string) []*inferencetypes.WarmKeyLogEntry {
+	entries, _ := s.GetWarmKeyLogWithHeight(granter)
+	return entries
+}
+
+// GetWarmKeyLogWithHeight reads the log and its coverage height under one lock.
+func (s *Store) GetWarmKeyLogWithHeight(granter string) ([]*inferencetypes.WarmKeyLogEntry, int64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]*inferencetypes.WarmKeyLogEntry, 0, len(s.WarmKeyLog[granter]))
@@ -276,20 +290,26 @@ func (s *Store) GetWarmKeyLog(granter string) []*inferencetypes.WarmKeyLogEntry 
 		cp := *e
 		out = append(out, &cp)
 	}
-	return out
+	return out, s.BlockHeight
 }
 
 // GetWarmKeyEntry returns warm-key log entry id of granter, or nil.
 func (s *Store) GetWarmKeyEntry(granter string, id uint64) *inferencetypes.WarmKeyLogEntry {
+	entry, _ := s.GetWarmKeyEntryWithHeight(granter, id)
+	return entry
+}
+
+// GetWarmKeyEntryWithHeight snapshots one grant and the query height together.
+func (s *Store) GetWarmKeyEntryWithHeight(granter string, id uint64) (*inferencetypes.WarmKeyLogEntry, int64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, e := range s.WarmKeyLog[granter] {
 		if e.Id == id {
 			cp := *e
-			return &cp
+			return &cp, s.BlockHeight
 		}
 	}
-	return nil
+	return nil, s.BlockHeight
 }
 
 // Grantees returns grantees for a granter + message type.
@@ -325,6 +345,14 @@ func (s *Store) PutEscrow(e *inferencetypes.DevshardEscrow) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c := *e
+	if s.mainnet != nil {
+		anchor, err := s.mainnetAtLocked(context.Background(), s.BlockHeight)
+		if err != nil {
+			panic(err)
+		}
+		c.MainnetAnchorHeight = anchor.Height
+		c.MainnetAnchorHash = append([]byte(nil), anchor.BlockHash...)
+	}
 	if e.Slots != nil {
 		c.Slots = append([]string(nil), e.Slots...)
 	}
