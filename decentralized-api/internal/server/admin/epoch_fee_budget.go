@@ -205,11 +205,12 @@ func storeCommitRates(fp *types.FeeParams) (base, rate, gasPerNew uint64) {
 		return 0, 0, 0
 	}
 	group, rules := fp.RulesForTypeURL(sdk.MsgTypeURL(&types.MsgPoCV2StoreCommit{}))
-	var baseRule *types.MsgGasRule
+	// Same pick as keeper.ChargeStoreCommitGas: the last rule with Base, else the stored-delta rule.
+	var deltaRule, baseRule *types.MsgGasRule
 	for _, rule := range rules {
 		if d := rule.GetStoredDelta(); d != nil {
 			rate = d.GasPerUnit
-			baseRule = rule
+			deltaRule = rule
 		}
 		if s := rule.GetStatic(); s != nil {
 			gasPerNew = s.Gas
@@ -217,6 +218,9 @@ func storeCommitRates(fp *types.FeeParams) (base, rate, gasPerNew uint64) {
 		if rule.Base != nil {
 			baseRule = rule
 		}
+	}
+	if baseRule == nil {
+		baseRule = deltaRule
 	}
 	if pb := types.ResolvedPeriodBase(group, baseRule); pb != nil {
 		base = pb.Gas
