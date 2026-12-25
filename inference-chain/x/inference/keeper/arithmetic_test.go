@@ -29,7 +29,7 @@ func TestCheckedAddInt64(t *testing.T) {
 		{math.MaxInt64, 1, 0, true},
 		{-1, math.MaxInt64 + 1, 0, true},
 	} {
-		sum, overflow := checkedAddInt64(tc.balance, tc.amount)
+		sum, overflow := CheckedAddInt64(tc.balance, tc.amount)
 		require.Equal(t, tc.overflow, overflow)
 		require.Equal(t, tc.want, sum)
 	}

@@ -4,6 +4,10 @@
 
 The OnNewBlockDispatcher provides a more testable and maintainable approach to processing blockchain events. It separates concerns and makes the system more robust by eliminating the need for time-based reconciliation in favor of block-driven reconciliation.
 
+## Host event order
+
+For each height, `HostEventFeed` delivers events from `PreBlock`, `BeginBlock`, transactions and `EndBlock` in that order, followed by the `BLOCK` marker. The Cosmos SDK leaves `PreBlock` events in `FinalizeBlockEvents` without a `mode` attribute. This includes warm-key grants seeded during the upgrade, which hosts need before processing later changes to those grants.
+
 ## Key Components
 
 ### 1. Data Structures
