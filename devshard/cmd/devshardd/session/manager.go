@@ -24,6 +24,7 @@ import (
 	"common/utils"
 	validationpkg "common/validation"
 
+	"github.com/productscience/inference/devshardversion"
 	"github.com/productscience/inference/x/inference/calculations"
 	inferenceTypes "github.com/productscience/inference/x/inference/types"
 
@@ -59,13 +60,9 @@ type HostManager struct {
 	// on a lookup. Their lookups skip escrowLookupFloor.
 	knownCreators map[string]time.Time
 	// rosterEscrows keeps chain escrows inside retention (current epoch and
-	// the two before it). Unknown ids stay in escrowLookups. peers on each
-	// entry is the unbound GetPayload warm-key decision for that escrow.
+	// the two before it). Unknown ids stay in escrowLookups.
 	rosterEscrows map[string]*rosterEscrow
-	// rosterPeerSF collapses concurrent warm-key scans for one escrow and
-	// peer. It is not the session-create group: those keys are escrow ids.
-	rosterPeerSF singleflight.Group
-	sf           singleflight.Group
+	sf            singleflight.Group
 
 	store              storage.Storage
 	signer             *signing.Secp256k1Signer
@@ -75,12 +72,17 @@ type HostManager struct {
 	validationRecorder devshardpkg.ValidationCompletionRecorder
 	boundVersion       string
 	bridge             bridge.MainnetBridge
-	payloadStore       PayloadStore
-	recorder           PayloadAuthClient
-	availability       devshardpkg.AvailabilityProvider
-	maxNonce           devshardpkg.MaxNonceProvider
-	params             runtimeparams.Provider
-	maxBodySize        int64
+	// warmKeys is the host's grant source: every MsgWarmKeyBind a session
+	// applies is confirmed against it, and the bindings of a restored
+	// snapshot are confirmed the same way. Nil skips the confirmation
+	// (tests without a chain).
+	warmKeys     bridge.WarmKeyGrantSource
+	payloadStore PayloadStore
+	recorder     PayloadAuthClient
+	availability devshardpkg.AvailabilityProvider
+	maxNonce     devshardpkg.MaxNonceProvider
+	params       runtimeparams.Provider
+	maxBodySize  int64
 
 	recoveryGate   recoveryGate
 	backlogDrained atomic.Bool
@@ -403,6 +405,29 @@ func NewHostManager(
 }
 
 // SetAvailabilityProvider gates completion requests on devshard_requests_enabled.
+// SetWarmKeyGrantSource installs the chain's warm-key log view that binds
+// are confirmed against. Call before sessions are created or recovered.
+func (m *HostManager) SetWarmKeyGrantSource(src bridge.WarmKeyGrantSource) {
+	m.warmKeys = src
+}
+
+// warmKeySMOpts are the state-machine options every session gets for warm
+// keys: the grant source for local admission and, when the manager has one,
+// the chain-log confirmation of binds.
+func (m *HostManager) warmKeySMOpts() []state.SMOption {
+	opts := []state.SMOption{state.WithWarmKeyResolver(m.bridge.VerifyWarmKey)}
+	if m.warmKeys != nil {
+		src := m.warmKeys
+		opts = append(opts, state.WithWarmKeyHeightSource(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
+			return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, t)
+		}, func(cold string) uint64 { return bridge.WarmKeyRevision(src, cold) }))
+		opts = append(opts, state.WithWarmKeyConfirmer(func(cold, warm string, id uint64) error {
+			return bridge.ConfirmWarmKeyBind(src, cold, warm, id)
+		}))
+	}
+	return opts
+}
+
 func (m *HostManager) SetAvailabilityProvider(p devshardpkg.AvailabilityProvider) {
 	m.availability = p
 }
@@ -999,7 +1024,7 @@ func (m *HostManager) create(escrowID string, escrow *bridge.EscrowInfo) (*trans
 	config := bridge.SessionConfigAtBind(len(group), escrow)
 
 	sm, err := state.NewStateMachine(escrowID, config, group, escrow.Amount, creatorAddr, m.verifier, m.store,
-		m.sessionSMOpts(state.WithWarmKeyResolver(bridge.ApplyWarmKeyCheck(m.bridge)), state.WithVersion(m.boundVersion))...,
+		m.sessionSMOpts(append(m.warmKeySMOpts(), state.WithVersion(m.boundVersion))...)...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create state machine: %w", err)
@@ -1325,7 +1350,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 		return state.NewStateMachine(
 			escrowID, meta.Config, meta.Group, meta.InitialBalance,
 			meta.CreatorAddr, m.verifier, m.store,
-			m.sessionSMOpts(state.WithWarmKeyResolver(bridge.ApplyWarmKeyCheck(m.bridge)), state.WithVersion(recoveredVersion))...,
+			m.sessionSMOpts(append(m.warmKeySMOpts(), state.WithVersion(recoveredVersion))...)...,
 		)
 	}
 	sm, err := newStateMachine()
@@ -1336,7 +1361,8 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 	replayFrom := uint64(1)
 	if meta.LatestNonce > 0 {
 		snapNonce, snapData, snapErr := m.store.LoadSnapshot(escrowID)
-		if snapErr == nil && snapNonce > 0 && snapNonce <= meta.LatestNonce {
+		if snapErr == nil && snapNonce > 0 && snapNonce <= meta.LatestNonce &&
+			(!types.RequiresMainnetHeightProof(sm.ProtocolVersion()) || snapNonce <= meta.HostAdmissionNonce) {
 			snapState, committedEntries, sealedNonces, floorProto, decodeErr := host.UnmarshalStateSnapshotWithCommitted(snapData)
 			if decodeErr != nil {
 				logging.Error("failed to decode devshard snapshot, replaying full history", inferenceTypes.System,
@@ -1387,8 +1413,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 		if replayFrom <= meta.LatestNonce {
 			err = storage.ReadDiffPages(m.store, escrowID, replayFrom, meta.LatestNonce, func(page []types.DiffRecord) error {
 				for _, rec := range page {
-					sm.InjectWarmKeys(rec.WarmKeyDelta)
-					root, applyErr := sm.ApplyLocalPersistedRecord(rec)
+					root, applyErr := host.ReplayStoredDiff(context.Background(), sm, m.store, escrowID, rec)
 					if applyErr != nil {
 						return fmt.Errorf("replay nonce %d: %w", rec.Nonce, applyErr)
 					}
@@ -1556,8 +1581,19 @@ func (m *HostManager) Register(g *echo.Group) {
 			rpcserver.WithGossipService(rpcserver.NewGossipHandler(lookup)),
 			rpcserver.WithPayloadService(payloads),
 		))
+	} else if usesSharedPeerKey(m.boundVersion) {
+		// A v7 child must restart after its shared key becomes available rather
+		// than advertise readiness forever without any mounted peer RPC routes.
+		panic("devshard: v7 peer RPC authentication unavailable; refusing startup")
 	}
 	devshardserver.RegisterLazySessionRoutes(g, m, m, m, opts...)
+}
+
+// Local and E2E builds exercise the same peer authentication as v7.
+// This exception does not change the consensus rules for named versions.
+func usesSharedPeerKey(version string) bool {
+	version = strings.TrimSpace(version)
+	return version == "dev" || version == "testapp" || devshardversion.IsV7OrLater(version)
 }
 
 func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
@@ -1575,7 +1611,16 @@ func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
 			return
 		}
 		version := strings.TrimSpace(m.boundVersion)
-		sessionKey, err := m.signer.DerivePeerSessionKey(hostAddr, version, rpcserver.SessionKeyID)
+		var sessionKey []byte
+		var err error
+		shared := false
+		if usesSharedPeerKey(version) {
+			sessionKey, shared, err = storage.SharedPeerSessionKey(m.store, hostAddr, version, rpcserver.SessionKeyID)
+		}
+		if err == nil && !shared {
+			// Legacy protocols and non-HA stores retain their existing key.
+			sessionKey, err = m.signer.DerivePeerSessionKey(hostAddr, version, rpcserver.SessionKeyID)
+		}
 		if err != nil {
 			slog.Error("devshardd: peer session key", "err", err)
 			return

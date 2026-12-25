@@ -1097,9 +1097,27 @@ func TestDispatcherFailsWaitersWhenTheSessionErrors(t *testing.T) {
 }
 
 // Test flow:
-//  1. Submit two waiters before starting a dispatcher whose advance fails after deciding, then start it; assert both fail with the depleted escrow's error and one slot stays admitted.
-//  2. Build a harness that swallows the commit, submit a stale request excluding `hostB`; assert it fails with `ErrNoAvailableHost` and one burn-budget trip is recorded.
+//  1. Reject an oversized request and assign its nonce to the second waiter.
+//  2. Fail an advance on a depleted escrow and check that both waiters get the error and one slot stays admitted.
+//  3. Build a harness that swallows the commit, submit a stale request excluding `hostB`; assert it fails with `ErrNoAvailableHost` and one burn-budget trip is recorded.
 func TestDispatcherLeavesNoWaiterWithoutAWakeUp(t *testing.T) {
+	t.Run("an oversized request leaves the same nonce for the next waiter", func(t *testing.T) {
+		test := newHarness(t, harnessConfig{holdStart: true})
+		test.session.afterDecide = func(HostBinding) {
+			test.session.failAfterDecide = nil
+			if test.session.advances == 1 {
+				test.session.failAfterDecide = ErrRequestTooLarge
+			}
+		}
+		first := test.submit(t, test.clock.Now())
+		second := test.submit(t, test.clock.Now())
+		test.dispatcher.start()
+		if got := awaitReply(t, first).err; !errors.Is(got, ErrRequestTooLarge) || errors.Is(got, ErrEscrowAdvanceFailed) {
+			t.Fatalf("first request = %v, want only a size rejection", got)
+		}
+		wantAssignment(t, awaitReply(t, second), hostB, 1)
+		test.wantSlots(t, 1, 2)
+	})
 	t.Run("an advance that failed on the chosen waiter answers the rest too", func(t *testing.T) {
 		test := newHarness(t, harnessConfig{failAfterDecide: types.ErrInsufficientBalance, holdStart: true})
 		first := test.submit(t, test.clock.Now())

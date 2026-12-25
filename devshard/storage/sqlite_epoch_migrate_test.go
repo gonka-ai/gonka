@@ -63,3 +63,20 @@ func TestOpenEpochPool_MigrationsRunOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, n1, n2)
 }
+
+func TestMigrateEpochPoolDoesNotInventHostAdmission(t *testing.T) {
+	ctx := context.Background()
+	db := openEpochTestDB(t)
+	require.NoError(t, migrate.ApplySQLite(ctx, db, sqliteEpochMigrationSteps[:9]))
+	_, err := db.Exec(`INSERT INTO sessions (escrow_id,version,creator_addr,config_json,group_json,initial_balance,latest_nonce) VALUES ('old-v7','v7','creator','{}','[]',1000,10)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO diffs (escrow_id,nonce,txs_proto,header_times_json) VALUES ('old-v7',10,X'','[]')`)
+	require.NoError(t, err)
+	require.NoError(t, MigrateEpochPool(ctx, db))
+	var nonce uint64
+	require.NoError(t, db.QueryRow(`SELECT host_admission_nonce FROM sessions WHERE escrow_id='old-v7'`).Scan(&nonce))
+	require.Zero(t, nonce, "old journal length cannot establish host admission")
+	var headerTimes string
+	require.NoError(t, db.QueryRow(`SELECT header_times_json FROM diffs WHERE escrow_id='old-v7' AND nonce=10`).Scan(&headerTimes))
+	require.Equal(t, "[]", headerTimes)
+}

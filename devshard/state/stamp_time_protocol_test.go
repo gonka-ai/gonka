@@ -9,22 +9,13 @@ import (
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/internal/testutil"
-	"devshard/signing"
+
 	"devshard/types"
 )
 
 func newProtocolFloorDriver(t *testing.T, version string) *floorDriver {
 	t.Helper()
-	hosts := fourHosts(t)
-	user := testutil.MustGenerateKey(t)
-	group := testutil.MakeGroup(hosts)
-	config := testutil.DefaultConfig(len(hosts))
-	sm, err := NewStateMachine("escrow-1", config, group, 1_000_000, user.Address(),
-		signing.NewSecp256k1Verifier(),
-		testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000),
-		WithStateRootAndProtocolVersion(version))
-	require.NoError(t, err)
-	return &floorDriver{t: t, sm: sm, user: user, hosts: hosts}
+	return newVersionedFloorDriver(t, version, nil, 0)
 }
 
 // Step 8: v7 rejects a stamped start with observed_time_ms == 0.

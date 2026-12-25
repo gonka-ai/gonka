@@ -7,7 +7,7 @@ Which escrows exist right now, what each serves, and who its hosts are.
 ## What it owns
 
 - **The set itself** (`registry.go`, `escrow.go`) — escrow id to session, model, group, published or draining, behind a copy-on-write snapshot so a reader never blocks a writer.
-- **Sessions** (`session.go`) — two kinds. A serving session has host clients and can dispatch; a read-only one rehydrates from local storage alone and can build a settlement but can neither serve nor finalize.
+- **Sessions** (`session.go`) — a serving session can dispatch to hosts. A read-only session can recover an escrow and build a settlement. Both can consult the chain for historical warm-key grants.
 - **Membership and capacity** (`membership.go`, `views.go`) — the participant set each escrow contributes to the capacity model, and the in-flight count routing scores by.
 - **The unvoteable hosts** (`views.go`, `UnvoteableHosts`) — the hosts of a model's open escrows whose own nonces no timeout vote can reach (`quorum.Voteable` is false for them), which the host tracker reads to resume an ejection rung across an epoch boundary.
 - **Where the hosts are** (`views.go`, `HostDials`) — each live escrow's reachable addresses, deduplicated per address, so an observer such as [`hostping`](../hostping/README.md) reads the live set instead of keeping a mirror of it. A retired escrow contributes none.
@@ -90,7 +90,9 @@ Each transition above — published, retired idle or draining, a drained escrow 
 
 ## The two session kinds
 
-`ServingSessions` opens a chain-backed session with host clients (`user.NewHTTPSession`) — the only kind that can dispatch. `ReadOnlySessions` rehydrates from local storage alone (`user.NewLocalSession`): no chain, no host clients, so it can build a settlement but can neither serve nor finalize.
+`ServingSessions` opens a chain-backed session with host clients (`user.NewHTTPSession`). Only this kind can dispatch or finalize. `ReadOnlySessions` loads metadata, diffs and snapshots from local storage (`user.NewLocalSession`) without host clients.
+
+For v7, the read-only factory also passes the chain bridge to recovery. When a replayed binding or an active binding in a snapshot needs a grant check, recovery looks up the grant at the authenticated block height and evaluates it at that block's time. The bridge can query the chain if its local log lacks coverage. Missing evidence prevents recovery until the required history becomes available.
 
 Both rebuild the session through `user.RecoverSession`, which reads the escrow's journal in pages of at most 64 nonces or 8 MiB (`storage.ReadDiffPages`) for the replay, the backfill, the applied-transaction keys and the validation-observability rebuild (`storage.RebuildValidationObsFromJournal`), and trims what it holds to the newest 256 diffs as it goes, so reopening an escrow at its nonce ceiling holds one page of its journal rather than all of it ([request.md](../docs/request.md), "Memory").
 
@@ -120,7 +122,7 @@ The two notification interfaces are both called from paths that must not block. 
 
 ## Settlement and inspection
 
-`Finalize` and `BuildSettlement` both satisfy `escrow.SettlementSource` and both handle a non-resident escrow, but they rehydrate it differently. Finalizing collects host signatures, so it needs a serving session; a settlement payload comes entirely from local storage, so a read-only one is enough — no chain access, no host clients.
+`Finalize` and `BuildSettlement` implement `escrow.SettlementSource`. For an escrow outside the registry, finalization opens a serving session to collect host signatures. Building a payload only needs a read-only session with enough history to recover the escrow.
 
 `Finalize` runs even for an escrow already in settlement, because the phase does not say whether the quorum is held. Signatures are persisted per nonce and restored on rehydration, but a finalize that fell short of quorum still leaves the escrow in settlement without them. An escrow a restart or a cancelled settle caught mid-finalize stays in finalizing, and `user.Session.Finalize` first sends its remaining finalize rounds until the phase leaves finalizing; the session handle's `Finalize` only adds the per-escrow lock, so it never races a sweep or a finalize already running, and gives up waiting for it when its context ends (`session.go`, `sessionHandle.Finalize`). `user.Session.Finalize` returns at once when the quorum is present and otherwise collects the missing signatures from the hosts; skipping it would broadcast the same unsigned payload on every retry.
 
@@ -130,7 +132,11 @@ After a successful `Finalize`, the registry hands the session to the `Retiring` 
 
 `Inspect` resolves a session for reading alone. A live or draining escrow answers from its own session; one already retired is rehydrated from local storage, which is exactly when an operator asks these questions. The returned release closes a rehydrated session and does nothing for a resident one.
 
-The payload carries `user.Session.SettlementSignatures`: each signature checked against the gateway's own state root, spread over every slot its validator owns and copied under the session lock. Short of a checked quorum it carries every signature the session holds, copied under the same lock (`SignaturesAt`), when they cover the chain's quorum of slots, more than two thirds of them, and the shortfall is narrated as unverifiable: a read-only session has no warm-key resolver, so a signature by a warm key the state has not cached yet fails here and passes on chain. Below that quorum `BuildSettlement` fails and nothing is posted; the next tick builds it again. The choice is `settlement.ChooseSignatures`. Before a payload leaves, `settlementUnverifiable` runs the chain's own check over it — recomputed state root, recovered signers, and weight against 2/3+1 — using the snapshot's group and warm keys, and against the same host stats the transaction will carry rather than the raw map, which may hold nil slots. It **warns and never blocks**: warm keys are populated lazily, so a refusal here can freeze a settlement the chain would have accepted.
+`user.Session.SettlementSignatures` checks signatures against the gateway's state root and copies them to each slot the validator owns. When the check falls short, `settlement.ChooseSignatures` uses the signatures held for that nonce if they cover more than two thirds of the slots. Below that threshold, the gateway sends nothing and tries again on the next tick.
+
+Before sending, `settlementUnverifiable` recomputes the root using the host statistics in the transaction, recovers signers and checks quorum against the snapshot group. It looks up warm-key bindings at the settlement nonce. A failed local check produces a warning and does not prevent broadcast when enough signatures are present.
+
+The chain checks the live authorization when it executes the transaction. A key eligible at the signed nonce can expire or be revoked before broadcast. The chain can then reject a payload that passed local verification.
 
 The message itself, its slot order, the dropping of nil host stats and the state root come from [`devshard/gatewayprotocol/settlement`](../../../gatewayprotocol/settlement/README.md); the registry keeps the escrow-id parsing and the narration.
 

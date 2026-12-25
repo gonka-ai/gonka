@@ -120,6 +120,12 @@ func (d *dispatcher) drain() (time.Time, bool) {
 			}
 			continue
 		case err != nil:
+			if served, ok := offered.decision.(serve); ok && errors.Is(err, ErrRequestTooLarge) {
+				d.giveBack(offered.taken)
+				d.dequeue(served.waiter)
+				served.waiter.deliver(pickResult{err: err})
+				continue
+			}
 			d.failAdvance(offered.decision, offered.taken, err)
 			return time.Time{}, false
 		}

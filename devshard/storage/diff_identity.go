@@ -30,15 +30,15 @@ var ErrDiffFork = errors.New("diff fork: conflicting payload at same nonce")
 // diff payload (idempotent replay). On mismatch it increments
 // diff_fork_detected and returns ErrDiffFork.
 //
-// Compared: UserSig, PostStateRoot, StateHash, Txs, WarmKeyDelta.
+// Compared: UserSig, PostStateRoot, StateHash, Txs, legacy warm-key data.
 // Not compared: CreatedAt (may differ across writers), Signatures (upserted
-// separately with ON CONFLICT DO UPDATE).
+// separately with ON CONFLICT DO UPDATE), HostAdmitted (local write intent).
 func checkDiffReplayIdentity(escrowID string, want, have types.DiffRecord) error {
 	if want.Nonce != have.Nonce ||
 		!bytes.Equal(want.UserSig, have.UserSig) ||
 		!bytes.Equal(want.PostStateRoot, have.PostStateRoot) ||
 		!bytes.Equal(want.StateHash, have.StateHash) ||
-		!equalWarmKeyDelta(want.WarmKeyDelta, have.WarmKeyDelta) ||
+		!sameLegacyWarmKeys(want.LegacyWarmKeysJSON, have.LegacyWarmKeysJSON) ||
 		!equalTxs(want.Txs, have.Txs) {
 		observability.IncDiffForkDetected(escrowID)
 		slog.Error("diff_fork_detected",
@@ -51,6 +51,10 @@ func checkDiffReplayIdentity(escrowID string, want, have types.DiffRecord) error
 	return nil
 }
 
+func sameLegacyWarmKeys(a, b *string) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
 // checkDiffReplayIdentityRaw compares a candidate against durable columns
 // without unmarshaling txs (Postgres/SQLite conflict path).
 func checkDiffReplayIdentityRaw(
@@ -61,13 +65,11 @@ func checkDiffReplayIdentityRaw(
 	haveTxsProto, haveUserSig, havePost, haveHash []byte,
 	haveWarmJSON *string,
 ) error {
-	warmEqual := (wantWarmJSON == nil && haveWarmJSON == nil) ||
-		(wantWarmJSON != nil && haveWarmJSON != nil && *wantWarmJSON == *haveWarmJSON)
 	if !bytes.Equal(wantTxsProto, haveTxsProto) ||
 		!bytes.Equal(wantUserSig, haveUserSig) ||
 		!bytes.Equal(wantPost, havePost) ||
 		!bytes.Equal(wantHash, haveHash) ||
-		!warmEqual {
+		!sameLegacyWarmKeys(wantWarmJSON, haveWarmJSON) {
 		observability.IncDiffForkDetected(escrowID)
 		slog.Error("diff_fork_detected",
 			"escrow_id", escrowID,

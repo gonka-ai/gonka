@@ -157,7 +157,7 @@ func TestLogPlane_FabricatedAckRejected(t *testing.T) {
 func TestLogPlane_WarmBoundAckAccepted(t *testing.T) {
 	st, signers := baseState(t, 2)
 	warm := testutil.MustGenerateKey(t)
-	st.WarmKeys = map[uint32]string{0: warm.Address()}
+	st.History = signing.WarmKeyHistory{0: {{Addr: warm.Address(), FromNonce: 1, GrantID: 1}}}
 	hash := []byte{0xaa}
 	st.Tracker.Observe(1, []*types.DevshardTx{hbTx(50, 2, hash, nil)}, 50)
 
@@ -192,7 +192,7 @@ func TestLogPlane_SiblingWarmBoundAckAccepted(t *testing.T) {
 	st, signers := baseState(t, 2)
 	warm := testutil.MustGenerateKey(t)
 	st.SlotKeys[1] = signers[0].Address()
-	st.WarmKeys = map[uint32]string{0: warm.Address()}
+	st.History = signing.WarmKeyHistory{0: {{Addr: warm.Address(), FromNonce: 1, GrantID: 1}}}
 	hash := []byte{0xaa}
 	st.Tracker.Observe(1, []*types.DevshardTx{hbTx(50, 2, hash, nil)}, 50)
 
@@ -206,7 +206,7 @@ func TestLogPlane_SiblingWarmBoundAckAccepted(t *testing.T) {
 func TestLogPlane_SiblingWarmDifferentValidatorRejected(t *testing.T) {
 	st, _ := baseState(t, 2)
 	warm := testutil.MustGenerateKey(t)
-	st.WarmKeys = map[uint32]string{0: warm.Address()}
+	st.History = signing.WarmKeyHistory{0: {{Addr: warm.Address(), FromNonce: 1, GrantID: 1}}}
 	hash := []byte{0xaa}
 	st.Tracker.Observe(1, []*types.DevshardTx{hbTx(50, 2, hash, nil)}, 50)
 
@@ -374,6 +374,29 @@ func TestCheckDiffLogPlane_LongOpenSessionBounded(t *testing.T) {
 		Txs:   []*types.DevshardTx{hbTx(0, 3, nil, nil)},
 	}, st)
 	require.NoError(t, res.Err)
+}
+
+func TestLogPlane_MainnetCheckpointHonorsDiffFloor(t *testing.T) {
+	st, _ := baseState(t, 3)
+	seedFloor(st.Floor, 1, 80, []byte{0xaa})
+	seedFloor(st.Floor, 2, 85, []byte{0xbb})
+	check := func(height int64) heightsync.LogPlaneResult {
+		tx := &types.DevshardTx{Tx: &types.DevshardTx_MainnetHeight{
+			MainnetHeight: &types.MsgMainnetHeight{Height: height},
+		}}
+		return heightsync.CheckDiffLogPlane(t.Context(), heightsync.LogPlaneInput{
+			Nonce: 3, Txs: []*types.DevshardTx{tx},
+		}, st)
+	}
+
+	below := check(84)
+	require.ErrorIs(t, below.Err, heightsync.ErrHeightRegression)
+	require.Equal(t, "height_regression", below.Reason)
+	for _, h := range []int64{85, 86} {
+		res := check(h)
+		require.NoError(t, res.Err)
+		require.Empty(t, res.Marks, "an authenticated checkpoint may exceed the floor")
+	}
 }
 
 func TestLogPlane_RefStampBelowFloorRejected(t *testing.T) {
@@ -1201,4 +1224,21 @@ func TestCheckDiffLogPlane_MarksCapped(t *testing.T) {
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{Nonce: 2, Txs: txs[:heightsync.MaxDiffLogPlaneMarks]}, st)
 	require.Len(t, res.Marks, heightsync.MaxDiffLogPlaneMarks)
 	require.Zero(t, res.Suppressed)
+}
+
+func TestLogPlane_ExpiredOwnBindingStillBlocksSiblingAck(t *testing.T) {
+	st, signers := baseState(t, 2)
+	st.SlotKeys[1] = st.SlotKeys[0]
+	a, b := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
+	st.History = signing.WarmKeyHistory{0: {{Addr: a.Address(), FromNonce: 1, GrantID: 1}}, 1: {{Addr: b.Address(), FromNonce: 1, GrantID: 2}}}
+	st.BindingAllowed = func(_ uint32, binding signing.WarmKeyBinding) bool { return binding.GrantID == 2 }
+	hash := []byte{0xaa}
+	st.Tracker.Observe(1, []*types.DevshardTx{hbTx(50, 2, hash, nil)}, 50)
+	input := func(key *signing.Secp256k1Signer, slot uint32) heightsync.LogPlaneInput {
+		return heightsync.LogPlaneInput{Nonce: 2, Txs: []*types.DevshardTx{signedAckTx(signedAck(t, key, 1, slot, 50, hash, types.SyncState_SYNCED))}}
+	}
+	require.ErrorIs(t, heightsync.CheckDiffLogPlane(context.Background(), input(a, 0), st).Err, heightsync.ErrAckSigInvalid)
+	require.ErrorIs(t, heightsync.CheckDiffLogPlane(context.Background(), input(b, 0), st).Err, heightsync.ErrAckSigInvalid)
+	require.NoError(t, heightsync.CheckDiffLogPlane(context.Background(), input(b, 1), st).Err)
+	require.NoError(t, heightsync.CheckDiffLogPlane(context.Background(), input(signers[0], 0), st).Err)
 }

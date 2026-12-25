@@ -379,7 +379,7 @@ func TestRequiredDiffTxs_ReservesTimeoutAndItsEvidenceTogether(t *testing.T) {
 	require.Empty(t, requiredDiffTxs(pending, extra, nil, budget-1))
 }
 
-func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
+func TestComposeDiff_BudgetHoldsHeightAcksFromTwoBoundKeys(t *testing.T) {
 	for _, path := range []string{"memory", "stored"} {
 		t.Run(path, func(t *testing.T) {
 			ctx := context.Background()
@@ -389,12 +389,14 @@ func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
 			firstKey, laterKey := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
 			config := testutil.DefaultConfig(len(hosts))
 			store := testutil.MustMemoryStore(t, s.escrowID, user.Address(), config, s.group, balance)
+			grants := testutil.NewWarmKeyGrants()
+			grants.Grant(hosts[0].Address(), firstKey.Address())
+			grants.Grant(hosts[0].Address(), laterKey.Address())
 			sm, err := state.NewStateMachine(s.escrowID, config, s.group, balance, user.Address(),
-				signing.NewSecp256k1Verifier(), store, state.WithWarmKeyResolver(func(warm, cold string) (bool, error) {
-					return cold == hosts[0].Address() && (warm == firstKey.Address() || warm == laterKey.Address()), nil
-				}))
+				signing.NewSecp256k1Verifier(), store, state.WithWarmKeyResolver(grants.Resolver), state.WithWarmKeyConfirmer(grants.Confirmer))
 			require.NoError(t, err)
 			s.sm = sm
+			WithWarmKeyGrantSource(grants)(s)
 			if path == "stored" {
 				s.store = store
 			}
@@ -425,7 +427,7 @@ func TestComposeDiff_BudgetHoldsPrefixSensitiveHeightAcks(t *testing.T) {
 
 			preview, err := sm.PreviewLocalBestEffort(laterRef+1, []*types.DevshardTx{first, later, heartbeat})
 			require.NoError(t, err)
-			require.Equal(t, []*types.DevshardTx{first, heartbeat}, preview.Applied)
+			require.Equal(t, []*types.DevshardTx{first, later, heartbeat}, preview.Applied)
 			preview, err = sm.PreviewLocalBestEffort(laterRef+1, []*types.DevshardTx{later, heartbeat})
 			require.NoError(t, err)
 			require.Equal(t, []*types.DevshardTx{later, heartbeat}, preview.Applied)
@@ -473,7 +475,7 @@ func TestComposeDiff_StoredPinnedPairOverflowLeavesQueueAndNonce(t *testing.T) {
 	s.mu.Lock()
 	s.addPendingTx(finish)
 	s.addPendingTx(miss)
-	_, _, err := s.composeDiffLockedInclude(context.Background(), nil, []uint64{id}, 0, false)
+	_, _, err := s.composeDiffLockedInclude(context.Background(), nil, []uint64{id}, host.HostRequest{}, false)
 	s.mu.Unlock()
 
 	require.ErrorContains(t, err, "mandatory diff transactions exceed")
