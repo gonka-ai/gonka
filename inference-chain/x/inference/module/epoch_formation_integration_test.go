@@ -2,6 +2,8 @@ package inference
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"testing"
 
 	"cosmossdk.io/collections"
@@ -364,11 +366,12 @@ func newFormationRecoveryFixture(
 	setFrozenCoefficientConfig(t, k, ctx, upcomingEpoch.Index, params.PocParams)
 
 	for _, participant := range []string{veteran, delegator, newcomer} {
+		key := sha256.Sum256([]byte(participant))
 		require.NoError(t, k.SetParticipant(ctx, types.Participant{
 			Index:             participant,
 			Address:           participant,
 			Status:            types.ParticipantStatus_ACTIVE,
-			ValidatorKey:      "validator-key-" + participant,
+			ValidatorKey:      base64.StdEncoding.EncodeToString(key[:]),
 			InferenceUrl:      "http://" + participant,
 			CurrentEpochStats: types.NewCurrentEpochStats(),
 		}))
