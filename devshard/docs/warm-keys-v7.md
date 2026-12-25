@@ -58,11 +58,13 @@ A feed reset invalidates these cached point reads.
    anchor. Use this checkpoint and the diff nonce for planning and verification.
 2. On the gateway, `warmkeys.PlanAt` proposes changes in slot and grant order.
    A replacement retires the old grant before binding its successor.
-   If a participant's log cannot be read, the gateway skips rotation for
-   that participant and holds pending messages for its slots before preview.
-   A start assigned to one of those slots waits without spending the nonce.
-   Other slots and finalization can proceed. When the log becomes available,
-   the gateway can include the bind and the queued receipt in the same diff.
+   When a participant's full log is unavailable, the gateway skips rotation
+   for that participant. Starts still take their assigned turns. Preview
+   accepts messages signed by the cold key or a valid bound key. A recovered
+   signer that may need a new binding waits for the log. Malformed signatures
+   are rejected. A deferred receipt also holds its dependent result and
+   timeout. The gateway spends no active nonce on deferred work alone.
+   Once the log is available, a bind and the first receipt can share a diff.
 3. The state machine checks every active binding and every proposed bind at
    the authenticated height. If even one required grant cannot be checked,
    the entire diff waits, including during finalization and replay.

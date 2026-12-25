@@ -1553,28 +1553,7 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	if err != nil {
 		return types.Diff{}, 0, err
 	}
-	var deferred error
-	if len(unavailable) != 0 {
-		for _, tx := range extraTxs {
-			if err := s.warmKeyDependency(tx, unavailable); err != nil {
-				return types.Diff{}, 0, err
-			}
-		}
-		// Best-effort preview would discard a first receipt as unauthorized
-		// if the corresponding bind could not be planned yet.
-		pending = slices.DeleteFunc(pending, func(tx *types.DevshardTx) bool {
-			if err := s.warmKeyDependency(tx, unavailable); err != nil {
-				held = append(held, tx)
-				deferred = err
-				return true
-			}
-			return false
-		})
-	}
 	pending, extraTxs, held = deferTimeoutsForHeldEvidence(pending, extraTxs, held)
-	if deferred != nil && !pendingOnly && !s.composingFinalizeRound && len(changes)+len(extraTxs)+len(pending) == 0 && s.sm.Phase() == types.PhaseActive {
-		return types.Diff{}, 0, deferred
-	}
 	prelude = append(prelude, changes...)
 	budget := s.diffTxByteLimit
 	if budget == 0 {
@@ -1613,21 +1592,26 @@ func (s *Session) composeDiffLockedInclude(ctx context.Context, extraTxs []*type
 	}
 
 	var vd *state.ValidatedDiff
+	policy := state.WithUnavailableWarmKeyLogs(unavailable)
 	if pendingOnly {
-		vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, budget, required)
+		vd, overflow, err = s.sm.PreviewPendingBestEffort(nonce, candidates, budget, required, policy)
 		held = append(held, overflow...)
 	} else {
-		vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates)
+		vd, err = s.sm.PreviewLocalBestEffort(nonce, candidates, policy)
 	}
 	if err != nil {
 		return types.Diff{}, 0, fmt.Errorf("local apply: %w", err)
 	}
 	held = append(held, wireDeferred...)
-	if pendingOnly {
-		if len(vd.Applied) == 0 || (len(vd.Applied) == 1 && vd.Applied[0].GetMainnetHeight() != nil) {
-			s.retainPendingLocked(append(held, vd.Deferred...), nil)
+	noWork := len(vd.Applied) == 0 || (len(vd.Applied) == 1 && vd.Applied[0].GetMainnetHeight() != nil)
+	if noWork && (pendingOnly || (vd.DeferredReason != nil && !s.composingFinalizeRound && s.sm.Phase() == types.PhaseActive)) {
+		s.retainPendingLocked(append(held, vd.Deferred...), nil)
+		if pendingOnly {
 			return types.Diff{}, 0, nil
 		}
+		return types.Diff{}, 0, vd.DeferredReason
+	}
+	if pendingOnly {
 		if err := s.discardNextCompletionOrphanLocked(nonce); err != nil {
 			return types.Diff{}, 0, err
 		}

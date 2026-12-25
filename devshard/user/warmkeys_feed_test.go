@@ -236,17 +236,56 @@ func TestV7UnavailableParticipantDoesNotBlockOtherSlotsOrFinalization(t *testing
 	}
 	finish.ProposerSig = testutil.SignProposerTx(t, warm, finish)
 	s.addPendingFromHostLocked(1, nil, &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: finish}})
-	healthy := statetest.StartAt(h)
-	healthy.GetStartInference().InferenceId = 4
-	diff, _, err := s.composeDiffLocked(ctx, []*types.DevshardTx{healthy})
+	// The valid timeout must wait behind the evidence that needs the new binding.
+	reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
+	var votes []*types.TimeoutVote
+	for slot, key := range keys {
+		vote := testutil.SignTimeoutVote(t, key, escrow, msg.InferenceId, reason, true)
+		vote.VoterSlot = uint32(slot)
+		votes = append(votes, vote)
+	}
+	s.addPendingTx(timeoutInferenceTx(msg.InferenceId, reason, votes))
+	submit := func(id uint64, signer signing.Signer) {
+		t.Helper()
+		receipt := testutil.SignExecutorReceipt(t, signer, escrow, id, msg.PromptHash, msg.Model, msg.InputLength, msg.MaxTokens, stamp)
+		s.addPendingFromHostLocked(int(id%2), nil, &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
+			InferenceId: id, ExecutorSig: receipt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
+		}}})
+		result := &types.MsgFinishInference{
+			InferenceId: id, ExecutorSlot: uint32(id % 2), EscrowId: escrow,
+			ResponseHash: testutil.TestResponseHash, ServedHash: testutil.TestServedHash,
+			InputTokens: 80, OutputTokens: 40, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
+		}
+		result.ProposerSig = testutil.SignProposerTx(t, signer, result)
+		s.addPendingFromHostLocked(int(id%2), nil, &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: result}})
+	}
+	// Both slots keep taking turns, including the cold signer of the offline participant.
+	for id := uint64(4); id <= 9; id++ {
+		request := statetest.StartAt(h)
+		request.GetStartInference().InferenceId = id
+		diff, slot, err := s.composeDiffLocked(ctx, []*types.DevshardTx{request})
+		require.NoError(t, err)
+		require.Equal(t, id, diff.Nonce)
+		require.Equal(t, int(id%2), slot)
+		require.NotNil(t, diff.Txs[len(diff.Txs)-1].GetStartInference())
+		require.Len(t, s.pendingTxs, 3)
+		record, ok := sm.Inference(msg.InferenceId)
+		require.True(t, ok)
+		require.Equal(t, types.StatusPending, record.Status)
+		if id > 4 {
+			record, ok = sm.Inference(id - 1)
+			require.True(t, ok)
+			require.Equal(t, types.StatusFinished, record.Status)
+		}
+		if id < 9 {
+			submit(id, keys[slot])
+		}
+	}
+	empty, _, err := s.composeDiffLockedInclude(ctx, nil, nil, host.HostRequest{}, true)
 	require.NoError(t, err)
-	require.NotNil(t, diff.Txs[len(diff.Txs)-1].GetStartInference())
-	require.Len(t, s.pendingTxs, 2)
-	blocked := statetest.StartAt(h)
-	blocked.GetStartInference().InferenceId = 5
-	_, _, err = s.composeDiffLocked(ctx, []*types.DevshardTx{blocked})
-	require.ErrorIs(t, err, types.ErrHeaderPending)
-	require.Equal(t, uint64(4), s.Nonce())
+	require.Zero(t, empty.Nonce)
+	require.Len(t, s.pendingTxs, 3)
+	require.Equal(t, uint64(9), sm.LatestNonce())
 	log.offline = ""
 	recovered, _, err := s.composeDiffLocked(ctx, nil)
 	require.NoError(t, err)
@@ -255,16 +294,21 @@ func TestV7UnavailableParticipantDoesNotBlockOtherSlotsOrFinalization(t *testing
 	require.Equal(t, sig, recovered.Txs[2].GetConfirmStart().ExecutorSig)
 	require.Equal(t, finish.ProposerSig, recovered.Txs[3].GetFinishInference().ProposerSig)
 	require.Empty(t, s.pendingTxs)
-	before, after := host.HostRequest{Nonce: 4}, host.HostRequest{Nonce: 5}
+	before, after := host.HostRequest{Nonce: 9}, host.HostRequest{Nonce: recovered.Nonce}
 	s.setFrameSigners(&before, 1)
 	s.setFrameSigners(&after, 1)
 	require.False(t, before.FrameSignerAllowed(warm.Address()))
 	require.True(t, after.FrameSignerAllowedAny(ctx, []string{warm.Address()}))
 	log.offline = cold.Address()
+	submit(9, warm)
+	bound, _, err := s.composeDiffLocked(ctx, nil)
+	require.NoError(t, err)
+	require.Len(t, bound.Txs, 3)
+	require.NotNil(t, bound.Txs[2].GetFinishInference())
 	log.pointOffline = true
 	_, _, err = s.composeDiffLocked(ctx, []*types.DevshardTx{finalizeRoundTx()})
 	require.ErrorIs(t, err, types.ErrHeaderPending)
-	require.Equal(t, recovered.Nonce, sm.LatestNonce())
+	require.Equal(t, bound.Nonce, sm.LatestNonce())
 	log.pointOffline = false
 	final, _, err := s.composeDiffLocked(ctx, []*types.DevshardTx{finalizeRoundTx()})
 	require.NoError(t, err)

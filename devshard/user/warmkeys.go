@@ -59,40 +59,6 @@ func (s *Session) warmKeyProposalsAtLocked(nonce uint64, checkpoint *types.MsgMa
 	return changes, unavailable, nil
 }
 
-func (s *Session) warmKeyDependency(tx *types.DevshardTx, unavailable map[uint32]error) error {
-	switch {
-	case tx.GetStartInference() != nil:
-		idx := tx.GetStartInference().InferenceId % uint64(len(s.group))
-		return unavailable[s.group[idx].SlotID]
-	case tx.GetConfirmStart() != nil, tx.GetFinishInference() != nil:
-		id, _ := hostTxInferenceID(tx)
-		if slot, ok := s.sm.InferenceExecutorSlot(id); ok {
-			return unavailable[slot]
-		}
-	case tx.GetValidation() != nil:
-		return unavailable[tx.GetValidation().ValidatorSlot]
-	case tx.GetValidationVote() != nil:
-		return unavailable[tx.GetValidationVote().VoterSlot]
-	case tx.GetHeightAck() != nil:
-		return unavailable[tx.GetHeightAck().SlotId]
-	case tx.GetRevealSeed() != nil:
-		return unavailable[tx.GetRevealSeed().SlotId]
-	case tx.GetErrorMiss() != nil:
-		for _, vote := range tx.GetErrorMiss().Votes {
-			if err := unavailable[vote.GetVoterSlot()]; err != nil {
-				return err
-			}
-		}
-	case tx.GetTimeoutInference() != nil:
-		for _, vote := range tx.GetTimeoutInference().Votes {
-			if err := unavailable[vote.GetVoterSlot()]; err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // Legacy sessions use the live view and skip individual unavailable keys.
 func (s *Session) warmKeyProposalsLocked(nonce uint64) []*types.DevshardTx {
 	if s.warmKeySource == nil || s.sm == nil {
