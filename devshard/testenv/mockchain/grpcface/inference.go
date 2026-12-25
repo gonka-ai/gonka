@@ -113,11 +113,14 @@ func (s *InferenceServer) WarmKeyLog(ctx context.Context, req *inferencetypes.Qu
 	return &inferencetypes.QueryWarmKeyLogResponse{Entries: entries}, nil
 }
 
-func (s *InferenceServer) WarmKeyEntry(_ context.Context, req *inferencetypes.QueryWarmKeyEntryRequest) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
+func (s *InferenceServer) WarmKeyEntry(ctx context.Context, req *inferencetypes.QueryWarmKeyEntryRequest) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
 	if req.GetGranter() == "" || req.GetId() == 0 {
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
-	entry := s.store.GetWarmKeyEntry(req.GetGranter(), req.GetId())
+	entry, height := s.store.GetWarmKeyEntryWithHeight(req.GetGranter(), req.GetId())
+	if err := grpc.SetHeader(ctx, metadata.Pairs("x-cosmos-block-height", strconv.FormatInt(height, 10))); err != nil {
+		return nil, err
+	}
 	if entry == nil {
 		return nil, status.Error(codes.NotFound, "warm-key entry not found")
 	}

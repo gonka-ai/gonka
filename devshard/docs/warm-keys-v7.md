@@ -132,8 +132,21 @@ restart. A partial response can carry both evidence and `evidence_pending`.
 A verifier checks the evidence it needs for the challenged inference. The
 flag alone cannot postpone a due timeout.
 
-Run the rotation scenario from `devshard` with Docker and a Linux v7
-`build/devshardd` built with the `devshard_testenv` tag at the repository root.
+### Testing recovery
+
+Run both tests from `devshard`. The first uses an in-process gateway and
+host with the mock chain over gRPC. The host misses a grant event and the
+gateway loses the final response after streaming. The gateway polls the
+host again, holds the receipts until it can bind the key, then commits
+them. The test compares the gateway, host and replay state roots.
+
+```sh
+go test -count=1 -run '^TestWarmKeyRotationAfterMissedGrantAndLostResponse$' ./testenv/mockchain/grpcface
+```
+
+The cluster test checks streaming while both keys are valid, after revocation
+and after the gateway restarts. It requires Docker and a Linux v7 binary
+at `build/devshardd` in the repository root, built with the `devshard_testenv` tag.
 
 ```sh
 TESTENV_CITEST=1 go test -tags testenvci -timeout 30m -count=1 \

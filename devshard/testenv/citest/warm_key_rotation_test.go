@@ -88,11 +88,17 @@ func TestWarmKeyRotationAcrossHAReplayAndSnapshot(t *testing.T) {
 		harness.PatchComposeServiceInsertEnv(t, stack.ComposePath, replica.ID, "KEY_NAME", "ACCOUNT_PUBKEY: "+coldPublicKey)
 	}
 	chatNumber := 0
-	chat := func() {
+	request := func() harness.ChatCompletionRequest {
 		chatNumber++
-		harness.PostGatewayChatCompletion(t, chatClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, harness.ChatCompletionRequest{
+		return harness.ChatCompletionRequest{
 			Model: config.PrimaryModelID(cfg), Messages: []harness.ChatMessage{{Role: "user", Content: fmt.Sprintf("warm-key rotation regression %d", chatNumber)}}, MaxTokens: 16,
-		})
+		}
+	}
+	chat := func() {
+		harness.PostGatewayChatCompletion(t, chatClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, request())
+	}
+	stream := func() {
+		harness.PostGatewayChatCompletionStream(t, chatClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, request())
 	}
 	chat()
 	escrowID := harness.GetGatewayEscrowID(t, client, eps.GatewayHTTP)
@@ -113,7 +119,7 @@ func TestWarmKeyRotationAcrossHAReplayAndSnapshot(t *testing.T) {
 	for _, replica := range cfg.Hosts[:2] {
 		waitVersiondHostSessionMempool(t, stack, replica.ID, initial.ID, 3*time.Minute)
 	}
-	chat()
+	stream()
 	harness.RequireWarmKeyTransportAccepted(t, stack, cfg, eps, oldKey.PrivateKeyHex)
 	harness.RequireWarmKeyTransportAccepted(t, stack, cfg, eps, newKey.PrivateKeyHex)
 	overlap := readRotationView(t, client, debugURL)
@@ -129,7 +135,7 @@ func TestWarmKeyRotationAcrossHAReplayAndSnapshot(t *testing.T) {
 	waitRotationKeys(t, client, debugURL, chat, oldKey.Address, newKey.Address, false)
 	harness.RequireWarmKeyRevoked(t, eps, granter, oldKey.Address)
 	harness.RequireWarmKeyTransportRejected(t, stack, cfg, eps, oldKey.PrivateKeyHex)
-	chat()
+	stream()
 
 	harness.Step(t, "persist a live snapshot with both the historical grant and its revoke")
 	current := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, harness.TestenvAdminAPIKey, initial.ID)
@@ -166,7 +172,7 @@ func TestWarmKeyRotationAcrossHAReplayAndSnapshot(t *testing.T) {
 	eps = stack.Endpoints(t, cfg)
 	debugURL = eps.GatewayHTTP + "/devshard/" + escrowID + "/v1/debug/state"
 	harness.WaitGatewayChatReady(t, chatClient, eps.GatewayHTTP, 3*time.Minute, stack)
-	chat()
+	stream()
 	final := readRotationView(t, client, debugURL)
 	require.Equal(t, initial.ID, final.ID)
 	require.False(t, rotationKeyLive(final, oldKey.Address))
@@ -188,7 +194,7 @@ func TestWarmKeyRotationAcrossHAReplayAndSnapshot(t *testing.T) {
 		if err != nil {
 			return false
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&readOnly) == nil
 	}, 30*time.Second, 200*time.Millisecond, "inactive warm-key escrow must hydrate through the admin read-only path")
 	require.Equal(t, final.ID, readOnly.ID)
@@ -214,7 +220,7 @@ func readRotationView(t *testing.T, client *http.Client, url string) rotationVie
 	req.Header.Set("Authorization", "Bearer "+harness.TestenvAdminAPIKey)
 	resp, err := client.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode, "%s", body)

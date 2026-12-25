@@ -295,15 +295,21 @@ func (s *Store) GetWarmKeyLogWithHeight(granter string) ([]*inferencetypes.WarmK
 
 // GetWarmKeyEntry returns warm-key log entry id of granter, or nil.
 func (s *Store) GetWarmKeyEntry(granter string, id uint64) *inferencetypes.WarmKeyLogEntry {
+	entry, _ := s.GetWarmKeyEntryWithHeight(granter, id)
+	return entry
+}
+
+// GetWarmKeyEntryWithHeight snapshots one grant and the query height together.
+func (s *Store) GetWarmKeyEntryWithHeight(granter string, id uint64) (*inferencetypes.WarmKeyLogEntry, int64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, e := range s.WarmKeyLog[granter] {
 		if e.Id == id {
 			cp := *e
-			return &cp
+			return &cp, s.BlockHeight
 		}
 	}
-	return nil
+	return nil, s.BlockHeight
 }
 
 // Grantees returns grantees for a granter + message type.
