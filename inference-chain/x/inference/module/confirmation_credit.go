@@ -12,10 +12,8 @@ func hasCreditScales(scales []*types.ConfirmationWeightScale) bool {
 	return slices.ContainsFunc(scales, func(s *types.ConfirmationWeightScale) bool { return s.GetCreditScale() != nil })
 }
 
-// confirmationTally reports the per-participant credit the fold computed so a
-// caller can judge whether the event is void without recomputing weights.
-// measured is credit from measured nodes only (preserved excluded); preserved is
-// credit from preserved nodes; expected is the total expected credit.
+// confirmationTally is the credit per participant that decides whether the event is void.
+// preserved is the full credit of the preserved nodes, measured is what the accepted reading adds to it, expected is the credit of all nodes.
 type confirmationTally struct {
 	measured  map[string]int64
 	preserved map[string]int64
@@ -72,12 +70,12 @@ func foldConfirmation(group *types.EpochGroupData, active, measured []*types.Act
 			}
 			// Saturate before addition. Overproduction on one model must
 			// never replace another model's missing credit.
-			vMeasured := min(raw, observed[id])
-			vPreserved := min(raw-vMeasured, kept[id])
+			v := min(raw, observed[id])
+			v += min(raw-v, kept[id])
 			expected[p.Index] += c.Credit(raw)
-			confirmed[p.Index] += c.Credit(vMeasured + vPreserved)
-			measuredOnly[p.Index] += c.Credit(vMeasured)
-			preservedCredit[p.Index] += c.Credit(vPreserved)
+			confirmed[p.Index] += c.Credit(v)
+			measuredOnly[p.Index] += c.Credit(v) - c.Credit(kept[id])
+			preservedCredit[p.Index] += c.Credit(kept[id])
 		}
 	}
 	updated, ratios := foldEventReadings(group, confirmed, nil, expected, untested, skip)

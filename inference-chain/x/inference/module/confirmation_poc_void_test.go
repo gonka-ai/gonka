@@ -21,12 +21,18 @@ type confirmationRound struct {
 }
 
 // Test flow:
-//  1. Epoch 1 has a veteran (weight 100, all model-a voting power) and a delegator (weight 49), each with a large and a small node.
+//  1. Epoch 1 has a veteran (weight 100, all model-a voting power) and a delegator (weight 49), each with a large and a small node. Every case runs without a model limit and with credit scales 1 and 0.5.
 //  2. Run the confirmation PoC rounds of the case. A void round must leave members, weights and ratios as they were.
 //  3. Run the next PoC: voting powers come from the live group, a newcomer submits nonces and the veteran votes them valid.
 //  4. Form epoch 2. It must succeed and seat the newcomer.
 //  5. Check which rounds were void, why, and which members were still active after them.
 func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
+	t.Run("no model limit", func(t *testing.T) { testNextEpochFormsAfterEveryMemberFails(t, nil) })
+	t.Run("credit scale 1", func(t *testing.T) { testNextEpochFormsAfterEveryMemberFails(t, dec(1, 0)) })
+	t.Run("credit scale 0.5", func(t *testing.T) { testNextEpochFormsAfterEveryMemberFails(t, dec(5, -1)) })
+}
+
+func testNextEpochFormsAfterEveryMemberFails(t *testing.T, creditScale *types.Decimal) {
 	const veteran, delegator = testutil.Validator, testutil.Validator2
 	const veteranWeight, delegatorWeight, newcomerWeight = int64(100), int64(49), int64(100)
 	fullWeights := map[string]int64{veteran: veteranWeight, delegator: delegatorWeight}
@@ -35,6 +41,7 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 	lowWeights := map[string]int64{veteran: veteranWeight / 10, delegator: delegatorWeight / 10}
 	lowVeteranFullDelegator := map[string]int64{veteran: veteranWeight / 10, delegator: delegatorWeight}
 	delegatorLowWeight := map[string]int64{delegator: delegatorWeight / 10}
+	partialVeteranLowDelegator := map[string]int64{veteran: veteranWeight * 3 / 10, delegator: delegatorWeight / 10}
 	veteranSmallNodeWeight := map[string]int64{veteran: smallNodeWeight(veteranWeight)}
 	reducedWeights := map[string]int64{veteran: veteranWeight * 6 / 10, delegator: delegatorWeight * 6 / 10}
 
@@ -102,6 +109,12 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 			wantActiveMembers: []string{veteran, delegator},
 		},
 		{
+			name:              "every measured member falls below alpha while a preserved one also submits nonces",
+			rounds:            []confirmationRound{{submittedWeights: partialVeteranLowDelegator, isValidated: true, preservedMembers: []string{veteran}}},
+			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
+			wantActiveMembers: []string{veteran, delegator},
+		},
+		{
 			name:              "every member falls below alpha on its measured nodes while one is mostly preserved",
 			rounds:            []confirmationRound{{submittedWeights: lowWeights, isValidated: true, mostlyPreservedMembers: []string{veteran}}},
 			wantVoidReasons:   []string{confirmationVoidNoPassingMember},
@@ -122,7 +135,7 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
-			fixture.enableConfirmationPoC(t, fullWeights)
+			fixture.enableConfirmationPoC(t, fullWeights, creditScale)
 
 			voidReasons := []string{}
 			for sequence, round := range testCase.rounds {
@@ -156,23 +169,29 @@ func TestConfirmationPoC_NextEpochFormsAfterEveryMemberFails(t *testing.T) {
 	}
 }
 
-func (f *formationRecoveryFixture) enableConfirmationPoC(t *testing.T, weights map[string]int64) {
+func (f *formationRecoveryFixture) enableConfirmationPoC(t *testing.T, weights map[string]int64, creditScale *types.Decimal) {
 	t.Helper()
 	f.setAlphaThreshold(t, 0.5)
 	require.NoError(t, f.keeper.PrecomputeSPRTValues(f.ctx))
 	f.keeper.BankKeeper = noopBookkeepingBankKeeper{}
 	f.module.keeper.BankKeeper = noopBookkeepingBankKeeper{}
 
+	rootGroup, found := f.keeper.GetEpochGroupData(f.ctx, f.currentEpoch.Index, "")
+	require.True(t, found)
+	rootGroup.ConfirmationWeightScales[0].CreditScale = creditScale
 	active := types.ActiveParticipants{EpochId: f.currentEpoch.Index, CapWeightApplied: true}
-	for _, address := range []string{f.veteran, f.delegator} {
-		active.Participants = append(active.Participants, &types.ActiveParticipant{
-			Index:     address,
-			Weight:    weights[address],
-			CapWeight: weights[address],
-			Models:    []string{f.modelID},
-			MlNodes:   []*types.ModelMLNodes{{MlNodes: confirmationNodes(address, weights[address])}},
-		})
+	for _, member := range rootGroup.ValidationWeights {
+		participant := &types.ActiveParticipant{
+			Index:   member.MemberAddress,
+			Models:  []string{f.modelID},
+			MlNodes: []*types.ModelMLNodes{{MlNodes: confirmationNodes(member.MemberAddress, weights[member.MemberAddress])}},
+		}
+		credit := types.ConfirmationWeightOfParticipant(participant, rootGroup.ConfirmationWeightScales)
+		participant.Weight, participant.CapWeight = credit, credit
+		member.Weight, member.ConfirmationWeight = credit, credit
+		active.Participants = append(active.Participants, participant)
 	}
+	f.keeper.SetEpochGroupData(f.ctx, rootGroup)
 	require.NoError(t, f.keeper.SetActiveParticipants(f.ctx, active))
 }
 
