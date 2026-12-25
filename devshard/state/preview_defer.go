@@ -45,13 +45,15 @@ func (d *previewDeferrals) dropOrDefer(nonce uint64, tx *types.DevshardTx, err e
 	return true
 }
 
-// Compose orders confirmations before results and both before timeout votes.
+// Compose orders confirmations before results and both before timeout and error-miss votes.
 func (d *previewDeferrals) holdDependent(tx *types.DevshardTx) bool {
 	if len(d.evidence) == 0 {
 		return false
 	}
-	finish, timeout := tx.GetFinishInference(), tx.GetTimeoutInference()
-	if (finish != nil && d.evidence[finish.InferenceId]) || (timeout != nil && d.evidence[timeout.InferenceId]) {
+	finish, timeout, miss := tx.GetFinishInference(), tx.GetTimeoutInference(), tx.GetErrorMiss()
+	if (finish != nil && d.evidence[finish.InferenceId]) ||
+		(timeout != nil && d.evidence[timeout.InferenceId]) ||
+		(miss != nil && d.evidence[miss.InferenceId]) {
 		d.txs = append(d.txs, tx)
 		return true
 	}

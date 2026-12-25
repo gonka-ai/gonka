@@ -274,6 +274,38 @@ func TestPreviewUnavailableLogOnlyDefersUnboundSigners(t *testing.T) {
 	require.Equal(t, []*types.DevshardTx{timeout}, vd.Deferred)
 }
 
+func TestPreviewDefersErrorMissWithUnboundFinish(t *testing.T) {
+	sm, keys, warm := auditSetup(t)
+	balance := sm.Balance()
+	auditStart(t, sm, 1)
+	auditApply(t, sm, auditCS(auditConfirm(t, sm, 1, keys[1], 0)))
+
+	finish := auditFI(auditFinish(t, 1, warm))
+	msg := &types.MsgErrorMiss{InferenceId: 1}
+	for _, slot := range []uint32{0, 2} {
+		vote := testutil.SignErrorMissVote(t, keys[slot], "escrow-1", 1, true, finish.GetFinishInference().ResponseHash)
+		vote.VoterSlot = slot
+		msg.Votes = append(msg.Votes, vote)
+	}
+	miss := &types.DevshardTx{Tx: &types.DevshardTx_ErrorMiss{ErrorMiss: msg}}
+	pair := []*types.DevshardTx{finish, miss}
+	pinned := map[*types.DevshardTx]struct{}{finish: {}, miss: {}}
+	pending := state.WithUnavailableWarmKeyLogs(map[uint32]error{1: types.ErrHeaderPending})
+	next := sm.LatestNonce() + 1
+	vd, overflow, err := sm.PreviewPendingBestEffort(next, pair, 1<<20, pinned, pending)
+	require.NoError(t, err)
+	require.Empty(t, overflow)
+	require.Empty(t, vd.Applied)
+	require.Equal(t, pair, vd.Deferred)
+
+	retry := append([]*types.DevshardTx{testutil.WarmKeyBindTx(1, warm.Address(), 1)}, vd.Deferred...)
+	auditApply(t, sm, retry...)
+	st := sm.SnapshotState()
+	require.Equal(t, types.StatusTimedOut, st.Inferences[1].Status)
+	require.Equal(t, balance, st.Balance)
+	require.Zero(t, st.HostStats[1].Cost)
+}
+
 func TestPreviewWarmHeightAckWaitsForBindingAtL2(t *testing.T) {
 	sm, keys, warm := auditSetup(t)
 	auditApply(t, sm, &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{SlotsNum: 3, Reason: string(heightsync.ReasonQuietSession)}}})

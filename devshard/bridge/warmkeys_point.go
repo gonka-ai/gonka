@@ -100,13 +100,19 @@ func (c *WarmKeyLogCopy) storePointLocked(row WarmKeyEntry, through int64) {
 	// A missing grant may be one half of a replacement. A previous point
 	// read for another ID can therefore have missed its revocation too.
 	if gap := c.missingChangeLocked(g, row); gap > g.repairHeight {
+		// Keep older RPC responses out, but retry a batch only if the
+		// suspected gap invalidates a baseline or a cached point.
+		invalidated := g.complete
 		g.complete = false
 		g.repairHeight = gap
-		g.revision++
 		for id, p := range g.points {
 			if !p.entry.Ended() && p.through < gap {
 				delete(g.points, id)
+				invalidated = true
 			}
+		}
+		if invalidated {
+			g.revision++
 		}
 	}
 	g.apply(row)

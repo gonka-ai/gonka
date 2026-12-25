@@ -69,8 +69,10 @@ from before and after the correction. A second correction delays the diff.
    for that participant. Starts still take their assigned turns. Preview
    accepts messages signed by the cold key or a valid bound key. A recovered
    signer that may need a new binding waits for the log. Malformed signatures
-   are rejected. A deferred receipt also holds its dependent result and
-   timeout. The gateway spends no active nonce on deferred work alone.
+   are rejected. A deferred receipt holds its dependent result and timeout.
+   If a result has to wait, the gateway keeps the corresponding error-miss
+   votes so it can apply the refund when the result is recorded.
+   The gateway spends no active nonce on deferred work alone.
    Once the log is available, a bind and the first receipt can share a diff.
 3. The state machine checks every active binding and every proposed bind at
    the authenticated height. If even one required grant cannot be checked,

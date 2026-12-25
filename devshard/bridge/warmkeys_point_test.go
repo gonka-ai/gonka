@@ -315,6 +315,31 @@ func TestWarmKeyPointCompactionCannotBridgeUnobservedBlocks(t *testing.T) {
 	require.Equal(t, 3, fetch.count())
 }
 
+func TestWarmKeyFoldedGrantKeepsCurrentPointRevision(t *testing.T) {
+	const last = 101 + warmKeyFeedWindow
+	fetch := &pointWarmFetcher{}
+	fetch.height = last
+	other := WarmKeyEntry{Granter: "cold", Grantee: "first", ID: 1, GrantedAtHeight: 95}
+	grant := WarmKeyEntry{Granter: "cold", Grantee: "second", ID: 2, GrantedAtHeight: 101}
+	fetch.set("cold", other, grant)
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	cache.ApplyWarmKeyFeedPage(1, 100, []WarmKeyFeedEvent{{Height: 101, Entry: &grant}, {Height: 101}})
+	for h := int64(102); h <= last; h++ {
+		cache.ApplyWarmKeyFeedPage(1, 0, []WarmKeyFeedEvent{{Height: h}})
+	}
+
+	// Both reads are newer than the folded block. Neither can invalidate the other.
+	_, found, err := cache.WarmKeyEntryAtHeight("cold", 1, last)
+	require.NoError(t, err)
+	require.True(t, found)
+	before := cache.WarmKeyRevision("cold")
+	got, found, err := cache.WarmKeyEntryAtHeight("cold", 2, last)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, grant, got)
+	require.Equal(t, before, cache.WarmKeyRevision("cold"))
+}
+
 func TestWarmKeyPointCorrectionAfterCompactionUsesRPCHeight(t *testing.T) {
 	fetch := &pointWarmFetcher{}
 	fetch.height = 100
@@ -331,8 +356,10 @@ func TestWarmKeyPointCorrectionAfterCompactionUsesRPCHeight(t *testing.T) {
 	next := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 2, GrantedAtHeight: 101}
 	fetch.height = last
 	fetch.set("cold", old, next)
+	before := cache.WarmKeyRevision("cold")
 	_, _, err = cache.WarmKeyEntryAtHeight("cold", 2, last)
 	require.NoError(t, err)
+	require.Greater(t, cache.WarmKeyRevision("cold"), before)
 	got, found, err := cache.WarmKeyEntryAtHeight("cold", 1, last)
 	require.NoError(t, err)
 	require.True(t, found)
