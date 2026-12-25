@@ -947,6 +947,28 @@ func (p *EpochParams) Validate() error {
 	return nil
 }
 
+const ModelWeightShareBpsScale = 10_000
+
+func (m *PoCModelConfig) HasWeightLimit() bool {
+	bps := m.GetMaxWeightShareBps()
+	return bps > 0 && bps < ModelWeightShareBpsScale
+}
+
+func (d *DelegationParams) ValidateModelLimits(models []*PoCModelConfig) error {
+	for _, m := range models {
+		if !m.HasWeightLimit() {
+			continue
+		}
+		if d.GetVMin() <= 0 {
+			return fmt.Errorf("model limits require positive v_min")
+		}
+		if d.GetInitialModelId() == "" || d.InitialModelId == m.ModelId {
+			return fmt.Errorf("initial model must remain uncapped and have a model_id")
+		}
+	}
+	return nil
+}
+
 // Validate validates the set of params
 func (p Params) Validate() error {
 	// Check for nil nested structs before calling their Validate() methods
@@ -1031,6 +1053,9 @@ func (p Params) Validate() error {
 		}
 	}
 
+	if err := p.DelegationParams.ValidateModelLimits(p.PocParams.GetModelConfigs()); err != nil {
+		return err
+	}
 	if p.DelegationParams != nil {
 		if p.DelegationParams.DeployWindow < 0 {
 			return fmt.Errorf("delegation deploy_window cannot be negative")
@@ -1114,10 +1139,21 @@ func (p *PocParams) Validate() error {
 	if err != nil {
 		return err
 	}
+	var hasBase, hasLimits bool
 	seen := make(map[string]bool)
 	for _, model := range p.GetModelConfigs() {
 		if model == nil {
 			return fmt.Errorf("poc_params.models cannot contain nil entries")
+		}
+		if model.MaxWeightShareBps > ModelWeightShareBpsScale {
+			return fmt.Errorf("model %q max_weight_share_bps exceeds %d", model.ModelId, ModelWeightShareBpsScale)
+		}
+		if !model.HasWeightLimit() {
+			hasBase = hasBase || model.ModelId != ""
+		} else if model.ModelId == "" {
+			return fmt.Errorf("a limited model requires a model_id")
+		} else {
+			hasLimits = true
 		}
 		if model.ModelId != "" {
 			if seen[model.ModelId] {
@@ -1128,6 +1164,9 @@ func (p *PocParams) Validate() error {
 		if err := model.validateSchemeBlocks(requiredSchemes); err != nil {
 			return err
 		}
+	}
+	if hasLimits && !hasBase {
+		return fmt.Errorf("at least one PoC model must remain uncapped")
 	}
 	if _, needDecode := requiredSchemes[PocScheme_POC_SCHEME_DECODE]; needDecode && p.PocScheme == PocScheme_POC_SCHEME_DECODE && len(p.GetModelConfigs()) == 0 {
 		return fmt.Errorf("DECODE requires at least one model with a DECODE scheme block")

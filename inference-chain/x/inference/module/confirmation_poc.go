@@ -475,8 +475,7 @@ func (am AppModule) evaluateConfirmation(
 	}
 	activeParticipants := participants.Participants
 
-	confirmationParticipants := am.updateConfirmationWeightsV2(ctx, event, snapshot)
-	measured := weightByParticipant(restrictToEpochModels(confirmationParticipants, activeParticipants), presentScales)
+	measured := am.updateConfirmationWeightsV2(ctx, event, snapshot)
 
 	preservedSnapshot, snapshotFound, err := am.keeper.GetPreservedNodesSnapshot(ctx)
 	if err != nil {
@@ -486,9 +485,6 @@ func (am AppModule) evaluateConfirmation(
 	if !snapshotFound || preservedSnapshot.EpisodeAnchorHeight != event.TriggerHeight {
 		preservedSnapshot = types.PreservedNodesSnapshot{}
 	}
-
-	preserved := preservedWeightByParticipant(activeParticipants, &preservedSnapshot, presentScales)
-	totalExpected := weightByParticipant(activeParticipants, presentScales)
 
 	// Maintenance-covered participants are expected to be offline: skip both the
 	// ConfirmationWeight haircut and the CPoC ratio write so absence is not
@@ -502,8 +498,8 @@ func (am AppModule) evaluateConfirmation(
 		skipAddrs[addr] = struct{}{}
 	}
 
-	updated, ratios := foldEventReadings(epochGroupData, measured, preserved, totalExpected, skipAddrs)
-	voidReason, err := am.confirmationVoidReason(ctx, measured, preserved, totalExpected, skipAddrs)
+	updated, ratios, tally := foldConfirmation(epochGroupData, activeParticipants, measured, &preservedSnapshot, presentScales, skipAddrs)
+	voidReason, err := am.confirmationVoidReason(ctx, tally.measured, tally.preserved, tally.expected, skipAddrs)
 	if err != nil {
 		return fmt.Errorf("evaluateConfirmation: failed to check whether the event is void: %w", err)
 	}
@@ -549,7 +545,7 @@ func (am AppModule) evaluateConfirmation(
 // Pure: no keeper reads, no logging. Caller persists the result.
 func foldEventReadings(
 	epochGroupData *types.EpochGroupData,
-	measured, preserved, totalExpected map[string]int64,
+	measured, preserved, totalExpected, untested map[string]int64,
 	skipAddrs map[string]struct{},
 ) (updated bool, ratios map[string]*types.Decimal) {
 	ratios = make(map[string]*types.Decimal, len(epochGroupData.ValidationWeights))
@@ -562,8 +558,9 @@ func foldEventReadings(
 		if totalExpected[addr] == 0 {
 			continue
 		}
-		if reading < vw.ConfirmationWeight {
-			epochGroupData.ValidationWeights[i].ConfirmationWeight = reading
+		// Untested credit survives this event but does not affect the slashing ratio.
+		if credit := reading + untested[addr]; credit < vw.ConfirmationWeight {
+			epochGroupData.ValidationWeights[i].ConfirmationWeight = credit
 			updated = true
 		}
 

@@ -284,6 +284,7 @@ func TestFoldEventReadings_RotatingPreservedHonestThenDishonest(t *testing.T) {
 		map[string]int64{addr: 10}, // preservedHere
 		map[string]int64{addr: 11}, // formation-time expected
 		nil,
+		nil,
 	)
 	require.False(t, updated, "honest reading equal to initial must not lower ConfirmationWeight")
 	require.Equal(t, int64(11), initial.ValidationWeights[0].ConfirmationWeight)
@@ -297,6 +298,7 @@ func TestFoldEventReadings_RotatingPreservedHonestThenDishonest(t *testing.T) {
 		map[string]int64{addr: 1},
 		map[string]int64{addr: 11},
 		nil,
+		nil,
 	)
 	require.False(t, updated, "honest reading with rotated preservation must also stay at 11")
 	require.Equal(t, int64(11), initial.ValidationWeights[0].ConfirmationWeight)
@@ -309,6 +311,7 @@ func TestFoldEventReadings_RotatingPreservedHonestThenDishonest(t *testing.T) {
 		map[string]int64{addr: 4},
 		map[string]int64{addr: 1},
 		map[string]int64{addr: 11},
+		nil,
 		nil,
 	)
 	require.True(t, updated, "dishonest event must lower ConfirmationWeight")
@@ -338,6 +341,7 @@ func TestFoldEventReadings_AllPreservedZeroMeasuredIsNotPenalized(t *testing.T) 
 		map[string]int64{addr: 100}, // every one of their nodes was preserved this event
 		map[string]int64{addr: 100},
 		nil,
+		nil,
 	)
 
 	require.False(t, updated)
@@ -362,6 +366,7 @@ func TestFoldEventReadings_EmptyEventKeepsRatioAtOne(t *testing.T) {
 		map[string]int64{},
 		map[string]int64{},
 		map[string]int64{},
+		nil,
 		nil,
 	)
 
@@ -388,6 +393,7 @@ func TestFoldEventReadings_MaintenanceExemptSkipsWeightAndRatio(t *testing.T) {
 		map[string]int64{maint: 0, other: 10},
 		map[string]int64{maint: 0, other: 0},
 		map[string]int64{maint: 100, other: 50},
+		nil,
 		map[string]struct{}{maint: {}},
 	)
 
