@@ -109,6 +109,26 @@ func (m *progressMeter) read(now time.Time) silenceReading {
 	return silenceReading{longest: longest, beganInPoC: beganInPoC, sawLogprobs: m.sawLogprobs}
 }
 
+func (m *progressMeter) due(now time.Time, threshold time.Duration) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.silentSince.IsZero():
+		return time.Time{}
+	case m.longest >= threshold:
+		return m.silentSince
+	case m.ended:
+		return time.Time{}
+	case m.enteredAt.IsZero():
+		return m.silentSince.Add(threshold)
+	}
+	silent := m.enteredAt.Sub(m.silentSince)
+	if silent >= threshold {
+		return m.silentSince
+	}
+	return now.Add(max(threshold-silent, minimumStallRecheck))
+}
+
 func (m *progressMeter) stopLocked(now time.Time) {
 	m.keepLongestLocked(now)
 	m.ended = true

@@ -387,6 +387,8 @@ type stubPerf struct {
 	overruns             []string
 }
 
+func (p *stubPerf) RecordSample(perf.Sample) {}
+
 func (p *stubPerf) RecordOutputOverrun(participant, _ string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

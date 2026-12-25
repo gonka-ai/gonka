@@ -1,8 +1,16 @@
 package engine
 
-import "time"
+import (
+	"time"
 
-const midAnswerStallCountingThreshold = 30 * time.Second
+	"devshard/cmd/gateway/limits"
+	"devshard/cmd/gateway/perf"
+)
+
+const (
+	midAnswerStallCountingThreshold = 30 * time.Second
+	minimumStallRecheck             = time.Second
+)
 
 func (p EscalationPolicy) stallThreshold() time.Duration {
 	if p.MidAnswerStall > 0 {
@@ -21,14 +29,34 @@ func stallCauseOf(longest time.Duration, slow bool, threshold time.Duration) Sta
 	return StallNone
 }
 
-func (c *raceCoordinator) judgeStall(attempt *liveAttempt, outcome AttemptOutcome) {
+func (c *raceCoordinator) judgeStalls() {
+	now := c.deps.Now()
+	for _, attempt := range c.attempts {
+		if !attempt.done {
+			c.judgeStall(attempt, now)
+		}
+	}
+}
+
+func (c *raceCoordinator) judgeFinishedStall(attempt *liveAttempt, outcome AttemptOutcome, at time.Time) {
 	attempt.slowTripped = attempt.slowTripped || outcome.SlowOutput
-	silence := attempt.meter.read(attempt.completed)
-	cause := stallCauseOf(silence.longest, attempt.slowTripped, c.deps.Policy.stallThreshold())
-	if cause == StallNone || pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes) || excusedByPoCStart(silence, cause) {
+	if c.phaseAborted(attempt, outcome) || outcome.StateDivergent || outcome.LocalFault || outcome.GatewayPressure {
 		return
 	}
-	if c.phaseAborted(attempt, outcome) || outcome.StateDivergent || outcome.LocalFault || outcome.GatewayPressure {
+	c.judgeStall(attempt, at)
+}
+
+func (c *raceCoordinator) judgeStall(attempt *liveAttempt, at time.Time) {
+	if attempt.stallJudged {
+		return
+	}
+	silence := attempt.meter.read(at)
+	cause := stallCauseOf(silence.longest, attempt.slowTripped, c.deps.Policy.stallThreshold())
+	if cause == StallNone {
+		return
+	}
+	attempt.stallJudged = true
+	if pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes) || excusedByPoCStart(silence, cause) {
 		return
 	}
 	if c.request.ToolsCallable && !silence.sawLogprobs {
@@ -36,7 +64,17 @@ func (c *raceCoordinator) judgeStall(attempt *liveAttempt, outcome AttemptOutcom
 		return
 	}
 	attempt.stall = cause
-	attempt.stallCharged = c.deps.Policy.MidAnswerStall > 0
+	if c.deps.Policy.MidAnswerStall <= 0 {
+		return
+	}
+	attempt.stallCharged = true
+	c.deps.Limiter.OnResult(limits.Result{
+		Participant: attempt.participant,
+		Model:       c.request.Model,
+		Verdict:     limits.DecodeStalled,
+		LaunchedAt:  attempt.launchTime,
+	})
+	c.deps.Perf.RecordSample(perf.Sample{ParticipantKey: attempt.participant, Model: c.request.Model, LaunchedAt: attempt.launchTime})
 }
 
 func excusedByPoCStart(silence silenceReading, cause StallCause) bool {

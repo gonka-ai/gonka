@@ -12,7 +12,6 @@ import (
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
-	"devshard/cmd/gateway/perf"
 	"devshard/cmd/gateway/timeouts"
 )
 
@@ -30,12 +29,6 @@ const (
 	refusedVoteRetries         = 4
 	firstVoteRound             = 0
 )
-
-// hostTracker is satisfied by *perf.Tracker.
-type hostTracker interface {
-	hostPerf
-	RecordSample(sample perf.Sample)
-}
 
 // hostWindows is satisfied by *limits.ParticipantLimiter; neither Acquire nor a release is on it. See rules.md, "5. The slot and the escrow hold are taken with the nonce, and given back after the vote".
 type hostWindows interface {
@@ -70,7 +63,7 @@ type Deps struct {
 	Picker    picker
 	Targets   escrowTargets
 	Windows   hostWindows
-	Perf      hostTracker
+	Perf      hostPerf
 	Snapshots snapshotSource
 	Config    *config.Holder
 	Metrics   raceMetrics

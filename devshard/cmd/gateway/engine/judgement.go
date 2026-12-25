@@ -109,11 +109,12 @@ func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
 	return perf.Sample{
 		ParticipantKey: a.Participant,
 		Model:          o.Model,
-		Responsive:     o.responsive(a) && !a.StallCharged,
+		Responsive:     o.responsive(a),
 		FirstContent:   a.FirstContentDelay(),
 
 		TimePerOutputToken: TimePerOutputToken(a),
 		LaunchedAt:         a.LaunchedAt,
+		Charged:            a.StallCharged,
 	}, SampleRecorded
 }
 
@@ -121,8 +122,10 @@ func (o RaceOutcome) Verdict(a AttemptOutcome) (limits.Verdict, bool) {
 	switch {
 	case o.exemptOnBothLadders(a):
 		return limits.ModelOutcome, false
-	case a.StallCharged:
-		return limits.DecodeStalled, true
+	case a.StallCharged && a.wonOrLost() && o.responsive(a):
+		return limits.LateSuccess, true
+	case a.StallCharged && (a.Terminal == TerminalStalled || a.Terminal == TerminalHardTimeout):
+		return limits.ModelOutcome, false
 	case a.Terminal == TerminalEmptyStream && !a.NonceFinished:
 		return limits.EmptyAnswerLeftOpen, true
 	case a.Terminal == TerminalEmptyStream:

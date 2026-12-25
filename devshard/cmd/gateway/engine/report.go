@@ -48,6 +48,7 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 		}
 	case AttemptSlowOutput:
 		c.tripSlowOutput(attempt)
+		c.judgeStall(attempt, event.At)
 	case AttemptDone:
 		if event.Outcome != nil {
 			event.Outcome.MissProof.takeHeldFinish()
@@ -65,7 +66,7 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		return
 	}
 	attempt.recordDeadlines(attempt.outcome)
-	c.judgeStall(attempt, *attempt.outcome)
+	c.judgeFinishedStall(attempt, *attempt.outcome, attempt.completed)
 	attempt.recordStall(attempt.outcome)
 	attempt.outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	c.countRefusal(attempt)
@@ -172,6 +173,7 @@ func (c *raceCoordinator) tripSlowOutput(attempt *liveAttempt) {
 	if c.clientGoneAt.IsZero() || attempt != c.winner {
 		return
 	}
+	attempt.meter.end(c.deps.Now())
 	attempt.cancel()
 }
 

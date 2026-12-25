@@ -50,6 +50,7 @@ type hostPerf interface {
 	FirstContentP75(participant, model string) (time.Duration, bool)
 	Pressure(participant, model string) perf.Pressure
 	RecordOutputOverrun(participant, model string)
+	RecordSample(sample perf.Sample)
 }
 
 // crownGate carries the empty-stream crowning penalty between races.
@@ -100,6 +101,7 @@ const (
 	triggerSlowOutput
 	triggerEscalation
 	triggerMissedDeadline
+	triggerStall
 	triggerPick
 	triggerWriteOff
 )
@@ -144,6 +146,7 @@ type liveAttempt struct {
 
 	stall        StallCause
 	stallCharged bool
+	stallJudged  bool
 
 	outcome   *AttemptOutcome
 	lifecycle Lifecycle
