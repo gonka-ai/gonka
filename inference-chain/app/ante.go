@@ -44,7 +44,7 @@ type HandlerOptions struct {
 	AuthStoreService      corestoretypes.KVStoreService
 	CircuitKeeper         *circuitkeeper.Keeper
 	InferenceKeeper       *inferencemodulekeeper.Keeper
-	BlsKeeper             BlsDealerAttemptKeeper
+	BlsKeeper             BlsAnteKeeper
 	Codec                 codec.Codec
 	AuthzKeeper           AuthzAuthorizationKeeper
 }
@@ -399,6 +399,8 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		// Per-(epoch, participant) attempt ceiling on MsgSubmitDealerPart before
 		// handler crypto runs; ante state commits even if SubmitDealerPart rejects.
 		NewBlsDealerAttemptDecorator(options.BlsKeeper, options.Codec, options.AuthzKeeper),
+		// DKG membership for the BLS duties the attempt ceiling does not cover.
+		NewBlsDutyMembershipDecorator(options.BlsKeeper, options.InferenceKeeper),
 		ante.NewIncrementSequenceDecorator(options.AccountKeeper),
 		ibcante.NewRedundantRelayDecorator(options.IBCKeeper),
 	}
