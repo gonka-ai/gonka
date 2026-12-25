@@ -4,7 +4,16 @@ import "context"
 
 type warmKeyPoint struct {
 	entry   WarmKeyEntry
-	through int64
+	through int64 // authoritative RPC height, independent of feed compaction
+}
+
+// Fold only changes for known IDs. The other points advance implicitly,
+// so evicting an empty block never needs to scan the entire point cache.
+func (feed *warmKeyFeed) pointThrough(p warmKeyPoint) int64 {
+	if feed.foldedFrom != 0 && p.through >= feed.foldedFrom-1 {
+		return max(p.through, feed.first-1)
+	}
+	return p.through
 }
 
 type warmKeyPointFetcher interface {
@@ -101,6 +110,10 @@ func (c *WarmKeyLogCopy) storePointLocked(row WarmKeyEntry, through int64) {
 		}
 	}
 	g.apply(row)
+	// A late query cannot benefit from changes already folded before it arrived.
+	if !row.Ended() && through < c.feed.first-1 {
+		return
+	}
 	if g.points == nil {
 		g.points = make(map[uint64]warmKeyPoint)
 	}
@@ -124,7 +137,11 @@ func (c *WarmKeyLogCopy) missingChangeLocked(g *granterLog, row WarmKeyEntry) in
 			}
 			continue
 		}
-		if h < c.feed.first || h > c.feed.last || (!c.coverageLocked(g, h) && len(g.points) == 0) {
+		// Once the journal has folded a block, only a grant in the full
+		// baseline above can prove the event was present. A newly discovered
+		// grant may still invalidate older points advanced by that block.
+		beforeStream := h < c.feed.first && (c.feed.foldedFrom == 0 || h < c.feed.foldedFrom)
+		if beforeStream || h > c.feed.last || (!c.coverageLocked(g, h) && len(g.points) == 0) {
 			continue
 		}
 		found := false
@@ -151,8 +168,8 @@ func (c *WarmKeyLogCopy) readPointLocked(granter string, id uint64, height int64
 	var found bool
 	// A full load discards the points it supersedes. A remaining point
 	// can be newer than a full query which completed after it.
-	if point, ok := g.points[id]; ok && (point.entry.Ended() || c.feed.covers(point.through, height)) {
-		entry, found, through = point.entry, true, point.through
+	if point, ok := g.points[id]; ok && (point.entry.Ended() || c.feed.covers(c.feed.pointThrough(point), height)) {
+		entry, found, through = point.entry, true, c.feed.pointThrough(point)
 		if entry.Ended() {
 			through = height
 		}

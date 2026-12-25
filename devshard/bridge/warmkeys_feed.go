@@ -14,6 +14,7 @@ const (
 
 type warmKeyFeed struct {
 	generation uint64
+	foldedFrom int64 // first block folded in this continuous stream
 	first      int64 // first fully covered height (the first BLOCK is a boundary)
 	last       int64
 	pending    []WarmKeyFeedEvent
@@ -91,10 +92,24 @@ func (c *WarmKeyLogCopy) ApplyWarmKeyFeedPage(generation uint64, afterHeight int
 // preserves decisions at all previously covered heights.
 func (c *WarmKeyLogCopy) foldOldestLocked() {
 	height := c.feed.first
+	if c.feed.foldedFrom == 0 {
+		c.feed.foldedFrom = height
+	}
 	changes := c.feed.changes[height]
 	for _, e := range changes {
 		g := c.granters[e.Granter]
-		if g != nil && g.complete && g.coveredHeight == height-1 {
+		if g == nil {
+			continue
+		}
+		if point, ok := g.points[e.ID]; ok && !point.entry.Ended() && c.feed.pointThrough(point) == height-1 {
+			point.entry = mergeWarmKeyChange(point.entry, e)
+			if point.entry.matchesGrant(e.Granter, e.ID) {
+				g.points[e.ID] = point
+			} else {
+				delete(g.points, e.ID)
+			}
+		}
+		if g.complete && g.coveredHeight == height-1 {
 			mergeWarmKeyEntry(g.confirmed, e)
 			if g.confirmed[e.ID].GrantedAtHeight <= 0 {
 				g.complete = false

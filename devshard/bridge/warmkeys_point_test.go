@@ -260,3 +260,82 @@ func TestWarmKeyPointSurvivesOlderFullResponse(t *testing.T) {
 	require.Equal(t, row, got)
 	require.Equal(t, 2, fetch.count())
 }
+
+func TestWarmKeyPointCompactionDoesNotRefetchLiveKeys(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 100
+	live := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 1, GrantedAtHeight: 98}
+	ending := WarmKeyEntry{Granter: "cold", Grantee: "second", ID: 2, GrantedAtHeight: 99}
+	fetch.set("cold", live, ending)
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	for _, id := range []uint64{1, 2} {
+		_, _, err := cache.WarmKeyEntryAtHeight("cold", id, 100)
+		require.NoError(t, err)
+	}
+	fetch.setErr(ErrChainUnavailable)
+	cache.ApplyWarmKeyFeedPage(1, 100, []WarmKeyFeedEvent{{Height: 101}})
+	for h := int64(102); h <= 102+2*warmKeyFeedWindow; h++ {
+		if h == 102 {
+			cache.ApplyWarmKeyFeedPage(1, 0, []WarmKeyFeedEvent{{Height: h, Entry: &WarmKeyEntry{Granter: "cold", ID: 2, RevokedAtHeight: h, End: "REVOKED"}}})
+		}
+		cache.ApplyWarmKeyFeedPage(1, 0, []WarmKeyFeedEvent{{Height: h}})
+	}
+	got, ok, err := cache.WarmKeyEntryAtHeight("cold", 1, 102+2*warmKeyFeedWindow)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, live, got)
+	got, ok, err = cache.WarmKeyEntryAtHeight("cold", 2, 101)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, ending, got)
+	got, ok, err = cache.WarmKeyEntryAtHeight("cold", 2, 102)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, got.Ended())
+	require.Equal(t, 2, fetch.count())
+}
+
+func TestWarmKeyPointCompactionCannotBridgeUnobservedBlocks(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 100
+	fetch.set("cold", WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 1, GrantedAtHeight: 90})
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	_, _, err := cache.WarmKeyEntryAtHeight("cold", 1, 100)
+	require.NoError(t, err)
+	// Block 101 was never covered. The first closed interval starts at 102.
+	for h := int64(101); h <= 103+warmKeyFeedWindow; h++ {
+		cache.ApplyWarmKeyFeedPage(1, 0, []WarmKeyFeedEvent{{Height: h}})
+	}
+	fetch.height = 102
+	_, _, err = cache.WarmKeyEntryAtHeight("cold", 1, 102)
+	require.NoError(t, err)
+	// This answer was fetched after 103 was folded, so it cannot vouch for it.
+	_, _, err = cache.WarmKeyEntryAtHeight("cold", 1, 103)
+	require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+	require.Equal(t, 3, fetch.count())
+}
+
+func TestWarmKeyPointCorrectionAfterCompactionUsesRPCHeight(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 100
+	old := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 1, GrantedAtHeight: 95}
+	fetch.set("cold", old)
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	_, _, err := cache.WarmKeyEntryAtHeight("cold", 1, 100)
+	require.NoError(t, err)
+	const last = 101 + warmKeyFeedWindow
+	for h := int64(100); h <= last; h++ {
+		cache.ApplyWarmKeyFeedPage(1, 0, []WarmKeyFeedEvent{{Height: h}})
+	}
+	old.RevokedAtHeight, old.End = 101, "REPLACED"
+	next := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 2, GrantedAtHeight: 101}
+	fetch.height = last
+	fetch.set("cold", old, next)
+	_, _, err = cache.WarmKeyEntryAtHeight("cold", 2, last)
+	require.NoError(t, err)
+	got, found, err := cache.WarmKeyEntryAtHeight("cold", 1, last)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, old, got)
+	require.Equal(t, 3, fetch.count())
+}
