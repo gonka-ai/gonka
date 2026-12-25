@@ -32,6 +32,7 @@ const (
 	hostEventHeaderBatch      = 20
 	hostEventStoreDeadline    = 15 * time.Second
 	hostEventBootDeadline     = 30 * time.Second
+	blockModePre              = ""
 	blockModeBegin            = "BeginBlock"
 	blockModeEnd              = "EndBlock"
 )
@@ -885,12 +886,16 @@ type pendingEvent struct {
 
 func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.ResultBlockResults) []apiconfig.HostEvent {
 	var pending []pendingEvent
-	for _, ev := range res.FinalizeBlockEvents {
-		if eventMode(ev) != blockModeBegin {
-			continue
+	appendBlockEvents := func(mode string) {
+		for _, ev := range res.FinalizeBlockEvents {
+			if eventMode(ev) == mode {
+				pending = append(pending, f.parseABCI(ev)...)
+			}
 		}
-		pending = append(pending, f.parseABCI(ev)...)
 	}
+	// The SDK leaves PreBlock events, including grants seeded at upgrade, without a mode attribute.
+	appendBlockEvents(blockModePre)
+	appendBlockEvents(blockModeBegin)
 	for _, tx := range res.TxsResults {
 		if tx == nil {
 			continue
@@ -899,12 +904,7 @@ func (f *HostEventFeed) eventsForHeight(ctx context.Context, res *coretypes.Resu
 			pending = append(pending, f.parseABCI(ev)...)
 		}
 	}
-	for _, ev := range res.FinalizeBlockEvents {
-		if eventMode(ev) != blockModeEnd {
-			continue
-		}
-		pending = append(pending, f.parseABCI(ev)...)
-	}
+	appendBlockEvents(blockModeEnd)
 	if len(pending) > 0 {
 		f.filterEscrow(ctx, pending)
 	}
@@ -1055,7 +1055,7 @@ func eventMode(ev abcitypes.Event) string {
 			return attr.Value
 		}
 	}
-	return ""
+	return blockModePre
 }
 
 func attrsOf(ev abcitypes.Event) map[string][]string {

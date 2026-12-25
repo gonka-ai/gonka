@@ -96,6 +96,35 @@ func TestHostEventFeed_OrdersHeightAndCarriesHeader(t *testing.T) {
 	require.Equal(t, height, f.emitted.Load())
 }
 
+// Test flow:
+// 1. Mix unmarked upgrade grants with BeginBlock, transaction and EndBlock grants at one height.
+// 2. Check that the host feed preserves phase order and emits the closing block last.
+func TestHostEventFeed_EmitsPreBlockGrantsBeforeBeginBlock(t *testing.T) {
+	const height int64 = 40
+	grant := func(mode, id string) abcitypes.Event {
+		return abciEvent(warmKeyGrantedEvent, mode, "granter", "gonka1cold", "grantee", "gonka1warm"+id, "grant_id", id, "height", strconv.FormatInt(height, 10))
+	}
+	rpc := newFeedRPC()
+	rpc.results[height] = &coretypes.ResultBlockResults{
+		FinalizeBlockEvents: []abcitypes.Event{
+			grant(blockModeEnd, "5"), grant(blockModeBegin, "3"),
+			grant("", "1"), grant("unknown", "6"), grant("", "2"),
+		},
+		TxsResults: []*abcitypes.ExecTxResult{{Events: []abcitypes.Event{grant("", "4")}}},
+	}
+	feed, _, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	feed.bo.updateStatus(height, true)
+	feed.walk(t.Context())
+
+	events := ringEvents(t, ring)
+	require.Len(t, events, 6)
+	for i, event := range events[:5] {
+		require.Equal(t, apiconfig.HostEventKindWarmKeyGranted, event.Kind)
+		require.Equal(t, uint64(i+1), event.WarmKey.GrantID)
+	}
+	require.Equal(t, apiconfig.HostEventKindBlock, events[5].Kind)
+}
+
 func TestHostEventFeed_EpochLabelsAndFailedLookup(t *testing.T) {
 	epochs := mapEpochs{
 		latestIdx:   3,
