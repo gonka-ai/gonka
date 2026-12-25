@@ -155,8 +155,9 @@ func (c PeerConnConfig) signerAddress() string {
 }
 
 // registryKey is the PeerConn map identity: host child + signer.
-// The server keeps one session per peer address, so one child and signer
-// share one Watch. Different signers do not.
+// The registry holds the conn for the newest URL. Conns to earlier URLs stay
+// in peerConnSuperseded until their last Release, so one child and signer can
+// have one Watch per live URL. Different signers never share a conn.
 // Prometheus still uses childID.
 func (c PeerConnConfig) registryKey() string {
 	return c.childID() + "|" + c.signerAddress()
@@ -210,7 +211,7 @@ func (c PeerConnConfig) jitter(d time.Duration) time.Duration {
 	return half + time.Duration(rand.Int64N(int64(span)+1))
 }
 
-// PeerConn is one Attach → Watch session per (host, version, signer).
+// PeerConn is one Attach → Watch session per (host, version, URL, signer).
 type PeerConn struct {
 	cfg    PeerConnConfig
 	http   *http.Client
