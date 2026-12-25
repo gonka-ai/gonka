@@ -45,30 +45,24 @@ func (c *WarmKeyLogCopy) WarmKeyEntryAtHeight(granter string, id uint64, height 
 		if err != nil {
 			return WarmKeyEntry{}, false, err
 		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.resetGen != generation || through < height {
-			return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
+		// An RPC error can lose its response header. Only a query at a
+		// known height can distinguish an absent grant from a lagging node.
+		if exists || through != 0 {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.resetGen != generation || through < height {
+				return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
+			}
+			if !exists {
+				return WarmKeyEntry{}, false, nil
+			}
+			if !row.matchesGrant(granter, id) || row.GrantedAtHeight > through || row.RevokedAtHeight > through {
+				return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
+			}
+			c.storePointLocked(row, through)
+			entry, found = row.atHeight(height)
+			return entry, found, nil
 		}
-		if !exists {
-			return WarmKeyEntry{}, false, nil
-		}
-		if !row.matchesGrant(granter, id) || row.GrantedAtHeight > through || row.RevokedAtHeight > through {
-			return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
-		}
-		g := c.granters[granter]
-		if g == nil {
-			g = &granterLog{entries: make(map[uint64]WarmKeyEntry)}
-			c.granters[granter] = g
-		}
-		if g.points == nil {
-			g.points = make(map[uint64]warmKeyPoint)
-		}
-		if through >= g.points[id].through {
-			g.points[id] = warmKeyPoint{entry: row, through: through}
-		}
-		entry, found = row.atHeight(height)
-		return entry, found, nil
 	}
 	if _, ok := c.fetch.(WarmKeyHeightFetcher); !ok {
 		return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
@@ -79,10 +73,72 @@ func (c *WarmKeyLogCopy) WarmKeyEntryAtHeight(granter string, id uint64, height 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, found, covered = c.readPointLocked(granter, id, height)
-	if !covered {
+	if c.resetGen != generation || !covered {
 		return WarmKeyEntry{}, false, ErrWarmKeyViewBehind
 	}
 	return entry, found, nil
+}
+
+func (c *WarmKeyLogCopy) storePointLocked(row WarmKeyEntry, through int64) {
+	g := c.granters[row.Granter]
+	if g == nil {
+		g = &granterLog{entries: make(map[uint64]WarmKeyEntry)}
+		c.granters[row.Granter] = g
+	}
+	if through < g.repairHeight || (g.complete && through <= g.confirmedHeight) || through < g.points[row.ID].through {
+		return
+	}
+	// A missing grant may be one half of a replacement. A previous point
+	// read for another ID can therefore have missed its revocation too.
+	if gap := c.missingChangeLocked(g, row); gap > g.repairHeight {
+		g.complete = false
+		g.repairHeight = gap
+		g.revision++
+		for id, p := range g.points {
+			if !p.entry.Ended() && p.through < gap {
+				delete(g.points, id)
+			}
+		}
+	}
+	g.apply(row)
+	if g.points == nil {
+		g.points = make(map[uint64]warmKeyPoint)
+	}
+	g.points[row.ID] = warmKeyPoint{entry: row, through: through}
+}
+
+func (c *WarmKeyLogCopy) missingChangeLocked(g *granterLog, row WarmKeyEntry) int64 {
+	for _, h := range [...]int64{row.RevokedAtHeight, row.GrantedAtHeight} {
+		if h <= g.repairHeight || (g.complete && h <= g.confirmedHeight) {
+			continue
+		}
+		seen := func(e WarmKeyEntry) bool {
+			if h == row.RevokedAtHeight {
+				return e.RevokedAtHeight == h
+			}
+			return e.GrantedAtHeight == h
+		}
+		if g.complete && h <= g.coveredHeight {
+			if !seen(g.confirmed[row.ID]) {
+				return h
+			}
+			continue
+		}
+		if h < c.feed.first || h > c.feed.last || (!c.coverageLocked(g, h) && len(g.points) == 0) {
+			continue
+		}
+		found := false
+		for _, change := range c.feed.changes[h] {
+			if change.Granter == row.Granter && change.ID == row.ID && seen(change) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return h
+		}
+	}
+	return 0
 }
 
 func (c *WarmKeyLogCopy) readPointLocked(granter string, id uint64, height int64) (WarmKeyEntry, bool, bool) {
@@ -93,14 +149,16 @@ func (c *WarmKeyLogCopy) readPointLocked(granter string, id uint64, height int64
 	var entry WarmKeyEntry
 	var through int64
 	var found bool
-	if c.coverageLocked(g, height) {
-		entry, found = g.confirmed[id]
-		through = g.coveredHeight
-	} else if point, ok := g.points[id]; ok && (point.entry.Ended() || c.feed.covers(point.through, height)) {
+	// A full load discards the points it supersedes. A remaining point
+	// can be newer than a full query which completed after it.
+	if point, ok := g.points[id]; ok && (point.entry.Ended() || c.feed.covers(point.through, height)) {
 		entry, found, through = point.entry, true, point.through
 		if entry.Ended() {
 			through = height
 		}
+	} else if c.coverageLocked(g, height) {
+		entry, found = g.confirmed[id]
+		through = g.coveredHeight
 	} else {
 		return WarmKeyEntry{}, false, false
 	}
@@ -114,7 +172,8 @@ func (c *WarmKeyLogCopy) readPointLocked(granter string, id uint64, height int64
 		}
 	}
 	if !found {
-		return WarmKeyEntry{}, false, true
+		// A closed feed block can still be missing a grant event.
+		return WarmKeyEntry{}, false, height <= g.confirmedHeight
 	}
 	if !entry.matchesGrant(granter, id) {
 		return WarmKeyEntry{}, false, false

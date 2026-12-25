@@ -147,7 +147,7 @@ func installWarmHeightChecker(sm *state.StateMachine, src bridge.WarmKeyGrantSou
 	if sm == nil || src == nil {
 		return
 	}
-	sm.SetWarmKeyHeightChecker(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
+	sm.SetWarmKeyHeightSource(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
 		return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, t)
-	})
+	}, func(cold string) uint64 { return bridge.WarmKeyRevision(src, cold) })
 }

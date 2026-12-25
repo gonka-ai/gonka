@@ -52,6 +52,13 @@ The response must include a single valid `x-cosmos-block-height` at least
 as high as the checkpoint. This establishes coverage for that ID alone.
 A feed reset invalidates these cached point reads.
 
+A missing ID is conclusive only when a chain query covers the requested
+height. For a miss inferred from the feed, query the entry. If a missing
+entry has no response height, fall back to a full query. A discovered gap
+invalidates older live points and full coverage for that participant.
+The verifier retries the participant's grants once to avoid mixing answers
+from before and after the correction. A second correction delays the diff.
+
 ## Using the rotation package
 
 1. Authenticate the diff's mainnet height and time against the escrow's trust

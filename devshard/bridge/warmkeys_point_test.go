@@ -9,7 +9,9 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestWarmKeyPointReadDoesNotCopyLongLog(t *testing.T) {
@@ -55,11 +57,7 @@ type pointQueryClient struct {
 
 func (q *pointQueryClient) WarmKeyEntry(_ context.Context, req *inferencetypes.QueryWarmKeyEntryRequest, opts ...grpc.CallOption) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
 	q.reads++
-	for _, opt := range opts {
-		if header, ok := opt.(grpc.HeaderCallOption); ok {
-			*header.HeaderAddr = metadata.MD{"x-cosmos-block-height": q.headers}
-		}
-	}
+	setWarmHeader(opts, q.headers)
 	return &inferencetypes.QueryWarmKeyEntryResponse{Entry: &inferencetypes.WarmKeyLogEntry{
 		Granter: req.Granter, Grantee: "warm", Id: req.Id, GrantedAtHeight: 95,
 	}}, nil
@@ -92,4 +90,173 @@ func TestWarmKeyPointQueryRequiresItsOwnHeightAfterReset(t *testing.T) {
 	_, _, err = c.WarmKeyEntryAtHeight("cold", 1, 101)
 	require.ErrorIs(t, err, ErrWarmKeyViewBehind)
 	require.Equal(t, reads+1, client.reads)
+}
+
+type pointWarmFetcher struct{ heightWarmFetcher }
+
+func (f *pointWarmFetcher) FetchWarmKeyEntryWithHeight(ctx context.Context, cold string, id uint64) (WarmKeyEntry, bool, int64, error) {
+	entry, found, err := f.FetchWarmKeyEntry(ctx, cold, id)
+	return entry, found, f.height, err
+}
+
+func TestWarmKeyPointRecoversGrantOmittedBeforeLaterRevocation(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 100
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	src := &GRPCBridge{warmKeys: cache}
+	_, err := src.WarmKeyLogAtHeight("cold", 100)
+	require.NoError(t, err)
+	before := WarmKeyRevision(src, "cold")
+	fetch.height = 102
+	row := WarmKeyEntry{Granter: "cold", Grantee: "new", ID: 2, GrantedAtHeight: 101, RevokedAtHeight: 102, End: "REVOKED"}
+	fetch.set("cold", row)
+	cache.ApplyWarmKeyFeedPage(1, 100, []WarmKeyFeedEvent{
+		{Height: 101}, // closed without the grant
+		{Height: 102, Entry: &WarmKeyEntry{Granter: "cold", ID: 2, RevokedAtHeight: 102, End: "REVOKED"}},
+		{Height: 102},
+	})
+	_, found, err := src.WarmKeyEntryAtHeight("cold", 2, 100)
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Equal(t, 1, fetch.count(), "the full read established absence at 100")
+	current, found, err := src.WarmKeyEntryAtHeight("cold", 2, 101)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, current.Ended())
+	require.Equal(t, 2, fetch.count())
+	require.Greater(t, WarmKeyRevision(src, "cold"), before)
+	legacy, ok, err := cache.WarmKeyEntry("cold", 2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, row, legacy)
+	require.Equal(t, 2, fetch.count(), "the point also updated the live cache")
+
+	fetch.height = 100
+	_, err = cache.WarmKeyLogAtHeight("cold", 101)
+	require.ErrorIs(t, err, ErrWarmKeyViewBehind, "a lagging full read cannot restore the broken baseline")
+	fetch.height = 102
+	entries, err := cache.WarmKeyLogAtHeight("cold", 101)
+	require.NoError(t, err)
+	require.Equal(t, current, entries[2])
+	require.Equal(t, 3, fetch.granterFetches("cold"))
+}
+
+func TestWarmKeyPointInvalidatesEarlierViewOfMissingReplacement(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 100
+	old := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 1, GrantedAtHeight: 95}
+	fetch.set("cold", old)
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	_, _, err := cache.WarmKeyEntryAtHeight("cold", 1, 100)
+	require.NoError(t, err)
+	rev := WarmKeyRevision(cache, "cold")
+
+	// Both events of the replacement are missing. The first point alone
+	// cannot tell that the BLOCK marker is incomplete.
+	cache.ApplyWarmKeyFeedPage(1, 100, []WarmKeyFeedEvent{{Height: 101}})
+	first, found, err := cache.WarmKeyEntryAtHeight("cold", 1, 101)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.False(t, first.Ended())
+	old.RevokedAtHeight, old.End = 101, "REPLACED"
+	next := WarmKeyEntry{Granter: "cold", Grantee: "warm", ID: 2, GrantedAtHeight: 101}
+	fetch.height = 101
+	fetch.set("cold", old, next)
+	current, found, err := cache.WarmKeyEntryAtHeight("cold", 2, 101)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, next, current)
+	newRev := WarmKeyRevision(cache, "cold")
+	require.Greater(t, newRev, rev)
+	require.Zero(t, WarmKeyRevision(cache, "other"))
+	first, found, err = cache.WarmKeyEntryAtHeight("cold", 1, 101)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, old, first)
+	require.Equal(t, newRev, WarmKeyRevision(cache, "cold"))
+	require.Equal(t, 3, fetch.count())
+	cache.Reset()
+	require.Greater(t, WarmKeyRevision(cache, "cold"), newRev)
+}
+
+func TestWarmKeyPointMissRequiresAuthoritativeHeight(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		point    []string
+		full     []string
+		empty    bool
+		wantFull int
+		behind   bool
+	}{
+		{name: "not found with height", point: []string{"100"}},
+		{name: "empty response with height", point: []string{"100"}, empty: true},
+		{name: "not found without height", full: []string{"100"}, wantFull: 1},
+		{name: "stale point response", point: []string{"99"}, behind: true},
+		{name: "stale fallback", full: []string{"99"}, wantFull: 1, behind: true},
+		{name: "missing both heights", wantFull: 1, behind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &pointMissClient{point: tc.point, full: tc.full, empty: tc.empty}
+			cache := NewWarmKeyLogCopy(NewChainWarmKeyFetcher(client), time.Hour)
+			_, ok, err := cache.WarmKeyEntryAtHeight("cold", 1, 100)
+			if tc.behind {
+				require.ErrorIs(t, err, ErrWarmKeyViewBehind)
+			} else {
+				require.NoError(t, err)
+			}
+			require.False(t, ok)
+			require.Equal(t, tc.wantFull, client.fullReads)
+		})
+	}
+}
+
+type pointMissClient struct {
+	chain.InferenceClient
+	point, full []string
+	empty       bool
+	fullReads   int
+}
+
+func (q *pointMissClient) WarmKeyEntry(_ context.Context, _ *inferencetypes.QueryWarmKeyEntryRequest, opts ...grpc.CallOption) (*inferencetypes.QueryWarmKeyEntryResponse, error) {
+	setWarmHeader(opts, q.point)
+	if q.empty {
+		return &inferencetypes.QueryWarmKeyEntryResponse{}, nil
+	}
+	return nil, status.Error(codes.NotFound, "absent")
+}
+
+func (q *pointMissClient) WarmKeyLog(_ context.Context, _ *inferencetypes.QueryWarmKeyLogRequest, opts ...grpc.CallOption) (*inferencetypes.QueryWarmKeyLogResponse, error) {
+	q.fullReads++
+	setWarmHeader(opts, q.full)
+	return &inferencetypes.QueryWarmKeyLogResponse{}, nil
+}
+
+func setWarmHeader(opts []grpc.CallOption, headers []string) {
+	for _, opt := range opts {
+		if header, ok := opt.(grpc.HeaderCallOption); ok {
+			*header.HeaderAddr = metadata.MD{"x-cosmos-block-height": headers}
+		}
+	}
+}
+
+func TestWarmKeyPointSurvivesOlderFullResponse(t *testing.T) {
+	fetch := &pointWarmFetcher{}
+	fetch.height = 101
+	row := WarmKeyEntry{Granter: "cold", Grantee: "old", ID: 1, GrantedAtHeight: 95, RevokedAtHeight: 101, End: "REVOKED"}
+	fetch.set("cold", row)
+	cache := NewWarmKeyLogCopy(fetch, time.Hour)
+	_, _, err := cache.WarmKeyEntryAtHeight("cold", 1, 101)
+	require.NoError(t, err)
+	cache.ApplyWarmKeyFeedPage(1, 100, []WarmKeyFeedEvent{{Height: 101}})
+
+	fetch.height = 100
+	earlier, _ := row.atHeight(100)
+	fetch.set("cold", earlier)
+	_, err = cache.WarmKeyLogAtHeight("cold", 100)
+	require.NoError(t, err)
+	got, ok, err := cache.WarmKeyEntryAtHeight("cold", 1, 101)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, row, got)
+	require.Equal(t, 2, fetch.count())
 }

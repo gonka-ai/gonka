@@ -176,7 +176,7 @@ func (f *ChainWarmKeyFetcher) FetchWarmKeyEntryWithHeight(ctx context.Context, g
 		return WarmKeyEntry{}, false, 0, ClassifyQueryError(fmt.Errorf("WarmKeyEntry %s/%d: %w", granter, id, err))
 	}
 	if resp.GetEntry() == nil {
-		return WarmKeyEntry{}, false, 0, nil
+		return WarmKeyEntry{}, false, warmKeyResponseHeight(headers), nil
 	}
 	return warmKeyEntryFromQuery(resp.GetEntry()), true, warmKeyResponseHeight(headers), nil
 }
@@ -259,6 +259,9 @@ type granterLog struct {
 	confirmed       map[uint64]WarmKeyEntry
 	points          map[uint64]warmKeyPoint
 	coveredHeight   int64
+	revision        uint64
+	// A full query older than a known gap would trust the same broken feed again.
+	repairHeight int64
 	// attemptedAt is the start of the last reload, successful or not, so a
 	// failing chain does not turn misses into a reload per request.
 	attemptedAt time.Time
@@ -602,11 +605,22 @@ func (c *WarmKeyLogCopy) load(granter string, background bool) (result error) {
 		g = &granterLog{entries: make(map[uint64]WarmKeyEntry)}
 		c.granters[granter] = g
 	}
+	if height < g.repairHeight {
+		return ErrWarmKeyViewBehind
+	}
 	if g.complete && g.confirmedHeight > 0 && g.confirmedHeight > height {
 		// A lagging query must not replace a newer full response.
 		return nil
 	}
 	if height > 0 {
+		if g.complete || len(g.points) > 0 {
+			g.revision++
+		}
+		for id, p := range g.points {
+			if p.through <= height {
+				delete(g.points, id)
+			}
+		}
 		previous, previousHeight := g.confirmed, g.coveredHeight
 		g.confirmed = make(map[uint64]WarmKeyEntry, len(entries))
 		current := &granterLog{entries: make(map[uint64]WarmKeyEntry, len(entries))}

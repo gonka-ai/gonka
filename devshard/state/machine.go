@@ -161,6 +161,7 @@ type StateMachine struct {
 	stampWallClock     func() time.Time
 	warmConfirm        WarmKeyConfirmer // optional chain-log confirmation of binds
 	warmHeightCheck    WarmKeyHeightChecker
+	warmRevision       func(string) uint64
 	warmHeightValidity map[warmGrantKey]bool
 
 	heartbeatCfg    heightsync.HeartbeatConfig
@@ -2584,7 +2585,7 @@ func (sm *StateMachine) localActorsAt(nonce uint64, admit bool, budgets ...local
 	required := types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion)
 	cp := cloneCheckpoint(sm.state.MainnetCheckpoint)
 	latest := sm.state.LatestNonce
-	checker := sm.warmHeightCheck
+	checker, revision := sm.warmHeightCheck, sm.warmRevision
 	escrowID := sm.state.EscrowID
 	resolver := sm.warmResolver
 	if required {
@@ -2635,7 +2636,7 @@ func (sm *StateMachine) localActorsAt(nonce uint64, admit bool, budgets ...local
 		return actors
 	}
 	if required {
-		actors = sm.historicalWarmActors(actors, cp, latest, checker, escrowID, bounded)
+		actors = sm.historicalWarmActors(actors, cp, latest, checker, revision, escrowID, bounded)
 		if !admit {
 			return actors
 		}

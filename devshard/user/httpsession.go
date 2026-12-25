@@ -446,9 +446,9 @@ func appendWarmKeyChecks(options []state.SMOption, src bridge.WarmKeyGrantSource
 		state.WithWarmKeyConfirmer(func(cold, warm string, id uint64) error {
 			return bridge.ConfirmWarmKeyBind(src, cold, warm, id)
 		}),
-		state.WithWarmKeyHeightChecker(func(cold, warm string, id uint64, height int64, at time.Time) (bool, error) {
+		state.WithWarmKeyHeightSource(func(cold, warm string, id uint64, height int64, at time.Time) (bool, error) {
 			return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, at)
-		}),
+		}, func(cold string) uint64 { return bridge.WarmKeyRevision(src, cold) }),
 	)
 }
 

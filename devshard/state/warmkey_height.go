@@ -21,12 +21,23 @@ type warmGrantKey struct {
 }
 
 func WithWarmKeyHeightChecker(check WarmKeyHeightChecker) SMOption {
-	return func(sm *StateMachine) { sm.warmHeightCheck = check }
+	return WithWarmKeyHeightSource(check, nil)
 }
+
+// WithWarmKeyHeightSource pairs point checks with the revision of the underlying participant log.
+func WithWarmKeyHeightSource(check WarmKeyHeightChecker, revision func(string) uint64) SMOption {
+	return func(sm *StateMachine) { sm.warmHeightCheck, sm.warmRevision = check, revision }
+}
+
 func (sm *StateMachine) SetWarmKeyHeightChecker(check WarmKeyHeightChecker) {
+	sm.SetWarmKeyHeightSource(check, nil)
+}
+
+// SetWarmKeyHeightSource replaces both callbacks together.
+func (sm *StateMachine) SetWarmKeyHeightSource(check WarmKeyHeightChecker, revision func(string) uint64) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	sm.warmHeightCheck = check
+	sm.warmHeightCheck, sm.warmRevision = check, revision
 }
 
 // prepareWarmHeightLocked preloads decisions for the diff's bindings before
@@ -38,38 +49,23 @@ func (sm *StateMachine) prepareWarmHeightLocked(nonce uint64, txs []*types.Devsh
 	if !types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion) {
 		return nil
 	}
-	checked := make(map[warmGrantKey]bool)
-	check := func(slot uint32, warm string, id uint64) error {
-		cold := sm.slotToAddress[slot]
-		key := warmGrantKey{cold, id, warm}
-		if _, ok := checked[key]; ok {
-			return nil
-		}
-		if sm.warmHeightCheck == nil {
-			return fmt.Errorf("%w: no height-aware warm-key source", types.ErrHeaderPending)
-		}
-		cp := sm.state.MainnetCheckpoint
-		allowed, err := sm.warmHeightCheck(cold, warm, id, cp.Height, cp.Time)
-		if err != nil {
-			return fmt.Errorf("%w: warm-key grant %s/%d at height %d: %v", types.ErrHeaderPending, cold, id, cp.Height, err)
-		}
-		checked[key] = allowed
-		return nil
-	}
+	checks := warmGrantBatch{}
 	for slot, entries := range sm.state.WarmKeyHistory {
 		for _, b := range entries {
 			if bindingActive(b, nonce) {
-				if err := check(slot, b.Addr, b.GrantID); err != nil {
-					return err
-				}
+				checks.add(sm.slotToAddress[slot], b.Addr, b.GrantID)
 			}
 		}
 	}
 	for _, tx := range txs {
 		if b := tx.GetWarmKeyBind(); b != nil {
-			if err := check(b.SlotId, b.Address, b.GrantId); err != nil {
-				return err
-			}
+			checks.add(sm.slotToAddress[b.SlotId], b.Address, b.GrantId)
+		}
+	}
+	checked := make(map[warmGrantKey]bool)
+	for cold, grants := range checks {
+		if err := grants.resolve(cold, sm.state.MainnetCheckpoint, sm.warmHeightCheck, sm.warmRevision, checked, nil); err != nil {
+			return err
 		}
 	}
 	sm.warmHeightValidity = checked
@@ -101,7 +97,7 @@ func restrictWarmActors(actors signing.SlotActors, valid func(uint32, signing.Wa
 // historicalWarmActors runs after releasing sm.mu. The current checkpoint
 // covers latest and the next admission nonce. Earlier state signatures use
 // their own already verified journal prelude, never today's grant status.
-func (sm *StateMachine) historicalWarmActors(actors signing.SlotActors, cp lightproof.Checkpoint, latest uint64, checker WarmKeyHeightChecker, escrowID string, lazy bool) signing.SlotActors {
+func (sm *StateMachine) historicalWarmActors(actors signing.SlotActors, cp lightproof.Checkpoint, latest uint64, checker WarmKeyHeightChecker, revision func(string) uint64, escrowID string, lazy bool) signing.SlotActors {
 	if actors.Nonce < latest {
 		records, err := sm.inferenceStore.GetDiffs(escrowID, actors.Nonce, actors.Nonce)
 		if err != nil || len(records) != 1 {
@@ -125,36 +121,43 @@ func (sm *StateMachine) historicalWarmActors(actors signing.SlotActors, cp light
 		cp.Height = height.Height
 		cp.Time = time.Unix(0, height.TimeUnixNano).UTC()
 	}
-	lookupErrors := make(map[[2]string]error)
-	valid := make(map[warmGrantKey]bool)
-	checkBinding := func(slot uint32, b signing.WarmKeyBinding) bool {
-		key := warmGrantKey{actors.SlotKeys[slot], b.GrantID, b.Addr}
-		if ok, seen := valid[key]; seen {
-			return ok
-		}
-		ok := false
-		if checker != nil {
-			var err error
-			ok, err = checker(key.cold, b.Addr, b.GrantID, cp.Height, cp.Time)
-			if err != nil {
-				lookupErrors[[2]string{key.cold, b.Addr}] = err
-			}
-			ok = ok && err == nil
-		} else {
-			lookupErrors[[2]string{key.cold, b.Addr}] = fmt.Errorf("%w: no height-aware warm-key source", types.ErrHeaderPending)
-		}
-		valid[key] = ok
-		return ok
-	}
-	if lazy {
-		// A bounded local batch only resolves identities it actually uses.
-		// The maps remain request-scoped, like AcceptWarm/RefuseWarm below.
-		actors.BindingAllowed = checkBinding
-	} else {
-		actors = restrictWarmActors(actors, checkBinding)
-	}
 	keys := actors.SlotKeys
+	valid := make(map[warmGrantKey]bool)
+	lookupErrors := make(map[[2]string]error)
 	actors.AuthorizationError = func(slot uint32, recovered string) error { return lookupErrors[[2]string{keys[slot], recovered}] }
+	if lazy {
+		// Local admission reads only the keys it actually uses. Do not reuse
+		// an answer after another read has corrected that participant's log.
+		revisions := make(map[warmGrantKey]uint64)
+		actors.BindingAllowed = func(slot uint32, b signing.WarmKeyBinding) bool {
+			key := warmGrantKey{keys[slot], b.GrantID, b.Addr}
+			rev := grantRevision(revision, key.cold)
+			if prior, seen := revisions[key]; !seen || prior != rev {
+				lookupErrors[[2]string{key.cold, key.warm}] = checkGrant(key, cp, checker, valid)
+				revisions[key] = rev
+			}
+			return valid[key]
+		}
+		return actors
+	}
+	checks := warmGrantBatch{}
+	for slot, entries := range actors.History {
+		for _, b := range entries {
+			if bindingActive(b, actors.Nonce) {
+				checks.add(keys[slot], b.Addr, b.GrantID)
+			}
+		}
+	}
+	for cold, grants := range checks {
+		if err := grants.resolve(cold, cp, checker, revision, valid, lookupErrors); err != nil {
+			for _, key := range grants {
+				lookupErrors[[2]string{cold, key.warm}] = err
+			}
+		}
+	}
+	actors.BindingAllowed = func(slot uint32, b signing.WarmKeyBinding) bool {
+		return valid[warmGrantKey{keys[slot], b.GrantID, b.Addr}]
+	}
 	return actors
 }
 

@@ -37,6 +37,30 @@ func (e WarmKeyEntry) LiveAtHeight(height int64, blockTime time.Time) bool {
 	return e.ExpiresAtUnix == 0 || !blockTime.After(time.Unix(0, e.ExpiresAtUnix))
 }
 
+// WarmKeyRevision identifies corrections to a participant's cached history across point checks.
+func WarmKeyRevision(src WarmKeyGrantSource, granter string) uint64 {
+	if b, ok := src.(interface{ WarmKeys() *WarmKeyLogCopy }); ok {
+		return b.WarmKeys().WarmKeyRevision(granter)
+	}
+	if v, ok := src.(interface{ WarmKeyRevision(string) uint64 }); ok {
+		return v.WarmKeyRevision(granter)
+	}
+	return 0
+}
+
+// WarmKeyRevision advances on a reset, a corrected feed or a replacement of prior coverage.
+func (c *WarmKeyLogCopy) WarmKeyRevision(granter string) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g := c.granters[granter]; g != nil {
+		return c.resetGen + g.revision
+	}
+	return c.resetGen
+}
+
 func CheckWarmKeyAtHeight(src WarmKeyGrantSource, cold, warm string, id uint64, height int64, blockTime time.Time) (bool, error) {
 	historical, ok := src.(WarmKeyHeightSource)
 	if !ok {
