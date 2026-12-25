@@ -26,6 +26,7 @@ type Result struct {
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
+	ToolsCallable           bool
 }
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.
@@ -36,5 +37,6 @@ func NormalizeRequest(body []byte, options Options) (Result, error) {
 	}
 	result, err := runPipeline(document, options)
 	result.Shape = document.shape
+	result.ToolsCallable = document.toolsCallable()
 	return result, err
 }

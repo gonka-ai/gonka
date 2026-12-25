@@ -65,6 +65,8 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		return
 	}
 	attempt.recordDeadlines(attempt.outcome)
+	c.judgeStall(attempt, *attempt.outcome)
+	attempt.recordStall(attempt.outcome)
 	attempt.outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	c.countRefusal(attempt)
 	c.traceStep(RaceStep{
@@ -128,6 +130,7 @@ func (c *raceCoordinator) unreportedOutcome(attempt *liveAttempt) AttemptOutcome
 		Terminal:    TerminalUnclassified,
 	}
 	attempt.recordDeadlines(&outcome)
+	attempt.recordStall(&outcome)
 	outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	return outcome
 }

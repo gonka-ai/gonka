@@ -54,6 +54,7 @@ type EscalationPolicy struct {
 	MaxStartedAttempts    int
 	HardTimeout           time.Duration
 	HedgeFirstTokenFloor  time.Duration
+	MidAnswerStall        time.Duration
 }
 
 // E2EOverrides are the bounds a test stand may shorten; every zero keeps the production bound.
@@ -86,6 +87,7 @@ func EscalationPolicyFromConfig(engine config.Engine) EscalationPolicy {
 		MaxAttemptsPerRequest: int(engine.MaxAttemptsPerRequest),
 		MaxStartedAttempts:    int(engine.MaxStartedAttemptsPerRequest),
 		HedgeFirstTokenFloor:  time.Duration(engine.HedgeFirstTokenFloorMS) * time.Millisecond,
+		MidAnswerStall:        time.Duration(engine.MidAnswerStallMS) * time.Millisecond,
 	}
 }
 

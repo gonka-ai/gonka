@@ -109,7 +109,7 @@ func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
 	return perf.Sample{
 		ParticipantKey: a.Participant,
 		Model:          o.Model,
-		Responsive:     o.responsive(a),
+		Responsive:     o.responsive(a) && !a.StallCharged,
 		FirstContent:   a.FirstContentDelay(),
 
 		TimePerOutputToken: TimePerOutputToken(a),
@@ -121,6 +121,8 @@ func (o RaceOutcome) Verdict(a AttemptOutcome) (limits.Verdict, bool) {
 	switch {
 	case o.exemptOnBothLadders(a):
 		return limits.ModelOutcome, false
+	case a.StallCharged:
+		return limits.DecodeStalled, true
 	case a.Terminal == TerminalEmptyStream && !a.NonceFinished:
 		return limits.EmptyAnswerLeftOpen, true
 	case a.Terminal == TerminalEmptyStream:

@@ -153,6 +153,7 @@ func (c *raceCoordinator) launch(assignment scheduler.Assignment, role AttemptRo
 		participant: assignment.Host,
 		suspicious:  c.denied(assignment.Host),
 		cancel:      cancel,
+		meter:       progressMeter{generating: func() bool { return pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes) }},
 		launchTime:  c.deps.Now(),
 		inInference: !pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes),
 		// Read once: plan() runs on every event, and the quantile cannot move mid-attempt.
@@ -189,6 +190,7 @@ func (c *raceCoordinator) launch(assignment scheduler.Assignment, role AttemptRo
 		Classifier:  contentGate{streamClassifier: c.deps.Classify(attempt.participant), sink: sink},
 		Sink:        sink,
 		Now:         c.deps.Now,
+		Meter:       &attempt.meter,
 		Events:      c.events,
 		Reported:    c.done,
 	})

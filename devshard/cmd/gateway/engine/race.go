@@ -116,6 +116,7 @@ type liveAttempt struct {
 	participant string
 	suspicious  bool
 	cancel      context.CancelFunc
+	meter       progressMeter
 
 	launchTime   time.Time
 	catchUpFault time.Time
@@ -140,6 +141,9 @@ type liveAttempt struct {
 
 	receiptDeadline    deadlineJudgement
 	firstTokenDeadline deadlineJudgement
+
+	stall        StallCause
+	stallCharged bool
 
 	outcome   *AttemptOutcome
 	lifecycle Lifecycle

@@ -103,6 +103,7 @@ type Request struct {
 	OutputTokens            uint64
 	ClientStream            bool
 	EmptyAnswerCountsTokens bool
+	ToolsCallable           bool
 
 	Params any
 

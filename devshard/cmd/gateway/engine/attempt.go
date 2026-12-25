@@ -65,6 +65,8 @@ type chunkFacts struct {
 	UnreadablePayloads    int
 }
 
+func (f chunkFacts) outputTokens() int { return max(f.ContentEvents, int(f.LogprobTokens)) }
+
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.
 type streamClassifier interface {
 	Classify(chunk []byte) chunkFacts
@@ -90,6 +92,7 @@ type AttemptSpec struct {
 	Classifier  streamClassifier
 	Sink        io.Writer
 	Now         func() time.Time
+	Meter       *progressMeter
 
 	Events   chan<- AttemptEvent
 	Reported <-chan struct{}
@@ -210,6 +213,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		state.chatFrames = response.ChatFrames()
 	}
 	state.classify(ctx, spec, err)
+	spec.Meter.end(state.completed)
 
 	releaseSlot()
 	outcome := state.outcome(spec)
@@ -254,6 +258,7 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 
 	facts := w.spec.Classifier.Classify(chunk)
 	w.state.record(facts)
+	w.spec.Meter.observe(now, stepOf(facts, filters.HasSSEDone(chunk)))
 	if w.state.contentChunks == 0 {
 		w.state.keepChunkHeads(chunk)
 	}
@@ -267,7 +272,7 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 		w.state.output.origin = w.state.hostClock(now)
 	}
 	wasUnder, wasTripped := w.state.output.underFloor, w.state.output.tripped
-	w.state.noteOutputTokens(now, facts.ContentEvents)
+	w.state.noteOutputTokens(now, facts.outputTokens())
 	w.emitThroughput(now, wasUnder, wasTripped)
 	if facts.Content && !w.spec.offer(w.progress(AttemptChunk, now)) {
 		w.state.droppedEvents++
@@ -275,16 +280,20 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 
 	// Crown-claim wait is coordinator time, not client write-hold: only the sink's
 	// client-forward path (winnerWriter.forward / Flush) may charge clientHold.
+	w.spec.Meter.enter(now)
 	written, err := w.spec.Sink.Write(chunk)
 	w.state.silentSince = w.spec.Now()
+	w.spec.Meter.leave(w.state.silentSince)
 	return written, err
 }
 
 // Flush is how the transport's per-line flush reaches the client; without it a winner's bytes sit in the server's buffer.
 func (w *attemptWriter) Flush() {
 	if flusher, ok := w.spec.Sink.(http.Flusher); ok {
+		w.spec.Meter.enter(w.spec.Now())
 		flusher.Flush()
 		w.state.silentSince = w.spec.Now()
+		w.spec.Meter.leave(w.state.silentSince)
 	}
 }
 

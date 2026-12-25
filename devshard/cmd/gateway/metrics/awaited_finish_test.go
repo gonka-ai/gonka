@@ -163,3 +163,21 @@ func TestAnAwaitedWinnerLeavesALoserFailureAsTheRequestsHiddenFailure(t *testing
 		t.Fatalf("hidden-failure series = %v, want only the loser's http_503", hidden.GetMetric())
 	}
 }
+
+// Test flow:
+//  1. Record a race whose awaited winner was judged stalled mid-answer.
+//  2. Assert the stall is counted once, under the host, model and cause.
+//  3. Record the winner's awaited finish and assert the count stays at one.
+func TestAStalledAttemptIsCountedOnceThoughItsFinishLandsLater(t *testing.T) {
+	telemetry := New()
+	recorder := newTestRaceRecorder(telemetry)
+	outcome, winner := awaitedWinnerRace()
+	outcome.Attempts[0].Stall = engine.StallSilence
+	series := labels{"participant_key": "gonka1winner", "model": "qwen", "cause": "silence"}
+
+	recorder.RecordRace(outcome)
+	expectCounter(t, telemetry, "devshard_gateway_attempt_stalls_total", series, 1)
+	recorder.RecordAwaitedFinish(outcome, withNonceFinished(winner, true))
+
+	expectCounter(t, telemetry, "devshard_gateway_attempt_stalls_total", series, 1)
+}

@@ -374,6 +374,8 @@ func (c *raceCoordinator) abandonCancelled() {
 			continue
 		}
 		attempt.abandon(now, readNonceFinish(c.target, attempt.nonce))
+		attempt.meter.end(now)
+		c.judgeStall(attempt, AttemptOutcome{})
 		c.retire(attempt)
 		c.traceUnreported(attempt, ReasonAbandonedAfterCancel)
 	}

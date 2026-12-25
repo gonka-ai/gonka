@@ -58,6 +58,9 @@ const (
 	InterChunkStallMS      = "inter_chunk_stall_ms"
 	LoserGraceMS           = "loser_grace_ms"
 	HedgeFirstTokenFloorMS = "hedge_first_token_floor_ms"
+	MidAnswerStallMS       = "mid_answer_stall_ms"
+	StallCause             = "stall_cause"
+	LongestSilenceMS       = "longest_silence_ms"
 	MaxAttemptsPerRequest  = "max_attempts_per_request"
 )
 

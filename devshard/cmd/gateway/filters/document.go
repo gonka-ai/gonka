@@ -46,6 +46,12 @@ func (d *Document) countMessagesAndTools() {
 	d.shape.Tools = len(tools)
 }
 
+func (d *Document) toolsCallable() bool {
+	tools, _ := d.Array("tools")
+	choice, _ := d.Get("tool_choice")
+	return len(tools) > 0 && choice != "none"
+}
+
 func (d *Document) patternBudget(limit int) *patternBudget {
 	if d.patterns == nil {
 		d.patterns = &patternBudget{limit: limit}

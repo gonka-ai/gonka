@@ -8,7 +8,7 @@ import (
 )
 
 // attemptFinishFields is the widest a finish line gets: the fixed head, every delivery field, and every mark.
-const attemptFinishFields = 68
+const attemptFinishFields = 72
 
 // maxLoggedChatFrameTokenCounts caps chat_frame_token_counts in structured logs
 // via a head/tail sample (first 32 + last 32 entries) while chat_frames_signed
@@ -190,6 +190,12 @@ func appendAttemptDeliveryFields(fields []any, outcome *engine.AttemptOutcome) [
 			logkey.MaxGapMS, outcome.MaxChunkGap.Milliseconds(),
 			logkey.MaxGapAtChunk, outcome.MaxChunkGapAt,
 			logkey.MeanGapMS, outcome.MeanChunkGap.Milliseconds())
+	}
+	if outcome.Stall != engine.StallNone {
+		fields = append(fields, logkey.StallCause, string(outcome.Stall))
+	}
+	if outcome.LongestSilence > 0 {
+		fields = append(fields, logkey.LongestSilenceMS, outcome.LongestSilence.Milliseconds())
 	}
 	fields = append(fields, logkey.ChatFrames, outcome.ChatFrames.Frames, logkey.ChatFramesSigned, outcome.ChatFrames.Signed)
 	if len(outcome.ChatFrames.TokenCounts) > 0 {
