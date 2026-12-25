@@ -30,6 +30,7 @@ func livenessPolicy() EscalationPolicy {
 	policy.LoserGrace = livenessGrace
 	policy.MaxAttemptsPerRequest = 2
 	policy.MaxStartedAttempts = 3
+	policy.MidAnswerStall = streamingHardTimeout
 	return policy
 }
 

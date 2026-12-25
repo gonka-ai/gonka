@@ -40,6 +40,7 @@ func (g *gateway) serve(ctx context.Context) error {
 		logkey.InterChunkStallMS, engine.InterChunkStallMS,
 		logkey.LoserGraceMS, engine.LoserGraceMS,
 		logkey.HedgeFirstTokenFloorMS, engine.HedgeFirstTokenFloorMS,
+		logkey.MidAnswerStallMS, engine.MidAnswerStallMS,
 		logkey.MaxAttemptsPerRequest, engine.MaxAttemptsPerRequest)
 
 	var listenErr error

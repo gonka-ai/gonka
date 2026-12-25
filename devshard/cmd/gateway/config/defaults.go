@@ -141,6 +141,7 @@ func Defaults() Config {
 			MaxStartedAttemptsPerRequest: 3,
 			MaxConcurrentTimeoutVotes:    64,
 			HedgeFirstTokenFloorMS:       1_500,
+			MidAnswerStallMS:             0,
 		},
 		Scheduler: Scheduler{
 			MatchWaitMS:         2_000,

@@ -35,6 +35,7 @@ func TestEscalationPolicyFromConfigConvertsEveryTunable(t *testing.T) {
 		LoserGraceMS:           90_000,
 		MaxAttemptsPerRequest:  4,
 		HedgeFirstTokenFloorMS: 1_200,
+		MidAnswerStallMS:       45_000,
 	})
 	want := EscalationPolicy{
 		ReceiptTimeout:        1_500 * time.Millisecond,
@@ -44,6 +45,7 @@ func TestEscalationPolicyFromConfigConvertsEveryTunable(t *testing.T) {
 		LoserGrace:            90 * time.Second,
 		MaxAttemptsPerRequest: 4,
 		HedgeFirstTokenFloor:  1_200 * time.Millisecond,
+		MidAnswerStall:        45 * time.Second,
 	}
 	if policy != want {
 		t.Fatalf("EscalationPolicyFromConfig = %+v, want %+v", policy, want)

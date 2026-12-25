@@ -15,7 +15,7 @@ import (
 // Test flow:
 //  1. Script a one-host race that crowns on the first content token then waits (client still connected).
 //  2. Cancel the client so the attempt drains in the background.
-//  3. Advance the virtual clock through firstContent+1m+30s (silent departed under-floor trip).
+//  3. Fire the mid-answer stall arm at 30s, then advance through firstContent+1m+30s (silent departed under-floor trip).
 //  4. Assert TerminalStalled + SlowOutput + DecodeStalled, slot freed promptly (≪ HardTimeout).
 func TestDepartedCrownedWinnerStallCancelsDrainWithDecodeStalled(t *testing.T) {
 	t.Parallel()
@@ -43,8 +43,9 @@ func TestDepartedCrownedWinnerStallCancelsDrainWithDecodeStalled(t *testing.T) {
 		t.Fatalf("Run() error = %v, want context.Canceled", err)
 	}
 
+	sim.clock.fireNear(t, midAnswerStallCountingThreshold)
 	tripAfter := outputRateWindow + outputUnderFloorGrace
-	sim.clock.fireNear(t, tripAfter)
+	sim.clock.fireNear(t, tripAfter-midAnswerStallCountingThreshold)
 
 	reported := sim.reported(t)
 	attempt := attemptFor(t, reported, 10)

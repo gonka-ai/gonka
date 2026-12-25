@@ -81,10 +81,12 @@ func newHostPerf(halfLife time.Duration) *hostPerf {
 }
 
 func (h *hostPerf) recordSample(s Sample, now time.Time) {
-	if s.Responsive {
+	switch {
+	case s.Charged:
+	case s.Responsive:
 		h.success.add(now)
 		h.consecutiveFail = 0
-	} else {
+	default:
 		h.fail.add(now)
 		h.consecutiveFail++
 	}

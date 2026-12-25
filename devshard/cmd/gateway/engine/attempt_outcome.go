@@ -25,7 +25,8 @@ func (s *attemptState) classify(ctx context.Context, spec AttemptSpec, err error
 	}
 	flushed := spec.Classifier.Flush()
 	s.record(flushed)
-	s.noteFlushedTokens(spec, flushed.ContentEvents)
+	spec.Meter.observe(s.completed, stepOf(flushed, false))
+	s.noteFlushedTokens(spec, flushed.outputTokens())
 
 	switch {
 	case s.receiptTime.IsZero():

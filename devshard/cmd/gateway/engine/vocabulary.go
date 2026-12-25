@@ -56,6 +56,17 @@ const (
 	sourceStopWithTokens          = "message.empty_stop_completion_tokens"
 )
 
+// StallCause names why an attempt was judged stalled mid-answer.
+type StallCause string
+
+// The mid-answer stall causes: silence past the threshold, a tripped content-token floor, or either one on a tool request that showed no logprobs, which is never charged.
+const (
+	StallNone                 StallCause = ""
+	StallSilence              StallCause = "silence"
+	StallRate                 StallCause = "rate"
+	StallToolsWithoutLogprobs StallCause = "tools_without_logprobs"
+)
+
 // An attempt's place in its race, and why the crown fell to it.
 const (
 	RoleUnset       AttemptRole = ""

@@ -130,7 +130,7 @@ func (t *Tracker) RecordSample(s Sample) {
 	host.perf.recordSample(s, now)
 	ejectedUntilBefore := host.ejection.ejectedUntil
 	policy := newEjectionPolicyFromPerf(perf)
-	if policy.evaluate(&host.perf, &host.ejection, now) {
+	if !s.Charged && policy.evaluate(&host.perf, &host.ejection, now) {
 		t.resumeRungLocked(key, &host.ejection, policy, now)
 	}
 

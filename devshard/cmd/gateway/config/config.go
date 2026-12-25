@@ -194,6 +194,7 @@ type Engine struct {
 	MaxStartedAttemptsPerRequest int64
 	MaxConcurrentTimeoutVotes    int64
 	HedgeFirstTokenFloorMS       int64
+	MidAnswerStallMS             int64
 }
 
 // Scheduler groups nonce-holding tuning; MatchWaitMS of 0 burns an unmatched nonce immediately, MaxConsecutiveBurns of 0 never forces a send and MaxBurnsPerRequest of 0 never caps a request. See routing.md, "The forced send" and "The burn cap of a request".

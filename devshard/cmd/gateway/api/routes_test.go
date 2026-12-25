@@ -895,3 +895,33 @@ func TestChatServesABodyThatStillFitsOnceEncoded(t *testing.T) {
 		t.Fatalf("a body that fits once encoded was refused as too large: %s", recorder.Body.String())
 	}
 }
+
+// Test flow:
+//  1. POST chat completions that offer tools, offer tools under a tool choice of "none", and offer none.
+//  2. Assert the request handed to the engine is tools-callable only for the first.
+func TestChatTellsTheEngineWhetherToolsAreCallable(t *testing.T) {
+	const tools = `,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]`
+	for _, testCase := range []struct {
+		name   string
+		fields string
+		want   bool
+	}{
+		{name: "tools", fields: tools, want: true},
+		{name: "tool choice none", fields: tools + `,"tool_choice":"none"`},
+		{name: "no tools"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			live := newHarness(t)
+
+			recorder := live.request(t, http.MethodPost, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"hi"}]`+testCase.fields+`}`, nil)
+
+			raced := live.inference.raced.Load()
+			if raced == nil {
+				t.Fatalf("the request never reached the race: status %d (%s)", recorder.Code, recorder.Body.String())
+			}
+			if raced.ToolsCallable != testCase.want {
+				t.Fatalf("ToolsCallable = %t, want %t", raced.ToolsCallable, testCase.want)
+			}
+		})
+	}
+}

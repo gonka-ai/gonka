@@ -99,6 +99,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Engine.MaxAttemptsPerRequest", configuration.Engine.MaxAttemptsPerRequest, int64(2)},
 		{"Engine.MaxStartedAttemptsPerRequest", configuration.Engine.MaxStartedAttemptsPerRequest, int64(3)},
 		{"Engine.HedgeFirstTokenFloorMS", configuration.Engine.HedgeFirstTokenFloorMS, int64(1_500)},
+		{"Engine.MidAnswerStallMS", configuration.Engine.MidAnswerStallMS, int64(0)},
 		{"Engine.MaxConcurrentTimeoutVotes", configuration.Engine.MaxConcurrentTimeoutVotes, int64(64)},
 		{"TimeoutSweep.BudgetPerTick", configuration.TimeoutSweep.BudgetPerTick, int64(8)},
 		{"TimeoutSweep.GraceSeconds", configuration.TimeoutSweep.GraceSeconds, int64(120)},
@@ -236,6 +237,8 @@ func TestValidateCatchesEveryRuleBreach(t *testing.T) {
 		{"engine_first_token_floor_ms too low", func(c *Config) { c.Engine.FirstTokenFloorMS = 0 }, "engine_first_token_floor_ms"},
 		{"engine_inter_chunk_stall_ms too low", func(c *Config) { c.Engine.InterChunkStallMS = 0 }, "engine_inter_chunk_stall_ms"},
 		{"engine_loser_grace_ms below inter-chunk stall", func(c *Config) { c.Engine.LoserGraceMS = c.Engine.InterChunkStallMS - 1 }, "engine_loser_grace_ms"},
+		{"engine_mid_answer_stall_ms under twice the frame hold", func(c *Config) { c.Engine.MidAnswerStallMS = 29_999 }, "engine_mid_answer_stall_ms"},
+		{"engine_mid_answer_stall_ms negative", func(c *Config) { c.Engine.MidAnswerStallMS = -1 }, "engine_mid_answer_stall_ms"},
 		{"engine_hedge_first_token_floor_ms negative", func(c *Config) { c.Engine.HedgeFirstTokenFloorMS = -1 }, "engine_hedge_first_token_floor_ms"},
 		{"engine_max_attempts_per_request negative", func(c *Config) { c.Engine.MaxAttemptsPerRequest = -1 }, "engine_max_attempts_per_request"},
 		{"engine_max_started_attempts_per_request negative", func(c *Config) { c.Engine.MaxStartedAttemptsPerRequest = -1 }, "engine_max_started_attempts_per_request"},
@@ -334,6 +337,7 @@ func TestEngineCarriesOnlyTheLiveTunables(t *testing.T) {
 	want := []string{
 		"ReceiptTimeoutMS", "FirstTokenFloorMS", "FirstTokenCeilingMS", "InterChunkStallMS", "LoserGraceMS",
 		"MaxAttemptsPerRequest", "MaxStartedAttemptsPerRequest", "MaxConcurrentTimeoutVotes", "HedgeFirstTokenFloorMS",
+		"MidAnswerStallMS",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Engine fields = %v, want %v", got, want)
