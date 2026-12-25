@@ -259,3 +259,25 @@ func TestReceivedResponseHasherHashesTheMarshalledEnvelope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, [][32]byte{sha256.Sum256(envelope)}, hasher.Sums())
 }
+
+// Test flow:
+//  1. Feed the hasher a content line and a [DONE] line, both written without a space after data:.
+//  2. Assert the hasher marks the stream complete.
+func TestReceivedResponseHasherAcceptsDoneWithoutASpace(t *testing.T) {
+	hasher := NewReceivedResponseHasher()
+	hasher.Add(`data:{"choices":[{"delta":{"content":"hi"}}]}`)
+	hasher.Add(`data:[DONE]`)
+	require.NotEmpty(t, hasher.Sums())
+}
+
+// Test flow:
+//  1. Process a content line written without a space after data:.
+//  2. Assert the forwarded line is rewritten to the canonical data: form and carries the processor inference id.
+func TestProcessStreamedResponseRewritesADataLineWithoutASpace(t *testing.T) {
+	processor := NewExecutorResponseProcessor("dummy-id", true)
+	forwarded, err := processor.ProcessStreamedResponse(`data:{"id":"original","choices":[{"delta":{"content":"hi"}}]}`)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(forwarded, DataPrefix))
+	require.Contains(t, forwarded, `"id":"dummy-id"`)
+	require.Contains(t, forwarded, `"content":"hi"`)
+}

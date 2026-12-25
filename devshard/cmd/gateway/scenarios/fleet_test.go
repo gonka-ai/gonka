@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"common/chainoracle/blocks"
-	mockoracle "devshard/chainoracle/blocks/observer"
 
 	devshardpkg "devshard"
 	"devshard/bridge"
 	"devshard/chainoracle/blocks/headertime"
+	mockoracle "devshard/chainoracle/blocks/observer"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/registry"
 	"devshard/heightsync"
@@ -65,30 +65,47 @@ type participantBehaviour struct {
 	unlisted       bool
 }
 
-// Keep the signed proof history across gateway restarts. Advance lazily so
-// the simulated clock can stop without a background ticker keeping it alive.
 type bubbleProofs struct {
 	*mockoracle.Mock
 	mu sync.Mutex
 }
 
-func (p *bubbleProofs) Latest(ctx context.Context) (*blocks.Header, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	tip, err := p.Mock.Latest(ctx)
+func newBubbleProofs(validator *signing.Secp256k1Signer) (*bubbleProofs, error) {
+	address, err := blocks.AddressBytes(validator.CompressedPublicKeyBytes())
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	source, err := mockoracle.NewMock(mockoracle.MockConfig{
+		LightBlocks: true, ChainID: "fake-chain", InitialHeight: now,
+		Start: time.Unix(now, 0), BlockInterval: time.Second,
+		Validators: []mockoracle.MockValidator{{Signer: validator, Address: address, Power: 10}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err = source.AdvanceOne(); err != nil {
+		return nil, err
+	}
+	return &bubbleProofs{Mock: source}, nil
+}
+
+func (proofs *bubbleProofs) Latest(ctx context.Context) (*blocks.Header, error) {
+	proofs.mu.Lock()
+	defer proofs.mu.Unlock()
+	tip, err := proofs.Mock.Latest(ctx)
 	for err == nil && tip.Height < time.Now().Unix() {
-		tip, err = p.AdvanceOne()
+		tip, err = proofs.AdvanceOne()
 	}
 	return tip, err
 }
 
-func (p *bubbleProofs) CanonicalHeaderForProof(ctx context.Context, height int64) (*blocks.Header, error) {
-	return p.At(ctx, height)
+func (proofs *bubbleProofs) CanonicalHeaderForProof(ctx context.Context, height int64) (*blocks.Header, error) {
+	return proofs.At(ctx, height)
 }
 
 // fleetEscrow keeps the user side in its own storage, so every session recovers from it as production does.
 type fleetEscrow struct {
-	proofs      *bubbleProofs
 	group       []types.SlotAssignment
 	store       *storage.Memory
 	machine     *state.StateMachine
@@ -215,6 +232,7 @@ type hostFleet struct {
 	behavioursMu sync.Mutex
 	behaviours   map[string]*participantBehaviour
 
+	proofs    *bubbleProofs
 	escrowsMu sync.Mutex
 	escrows   map[string]*fleetEscrow
 
@@ -355,7 +373,7 @@ func (f *hostFleet) open(escrowID string, withCadence bool) (registry.EscrowSess
 		sessionClient.exited = exited
 		clients = append(clients, &sessionClient)
 	}
-	session, machine, err := user.RecoverSession(built.store, f.creator, signing.NewSecp256k1Verifier(), escrowID, "", built.group, clients, state.WithMainnetHeights(built.proofs))
+	session, machine, err := user.RecoverSession(built.store, f.creator, signing.NewSecp256k1Verifier(), escrowID, "", built.group, clients, state.WithMainnetHeights(f.proofs))
 	if err != nil {
 		return nil, fmt.Errorf("opening the fleet session of %s: %w", escrowID, err)
 	}
@@ -496,23 +514,20 @@ func (f *hostFleet) escrowFor(escrowID string) (*fleetEscrow, error) {
 	group := testutil.MakeGroup(signers)
 	configuration := f.sessionConfig(len(group))
 	verifier := signing.NewSecp256k1Verifier()
-	address, err := blocks.AddressBytes(signers[0].CompressedPublicKeyBytes())
-	if err != nil {
-		return nil, err
+	if f.proofs == nil {
+		f.proofs, err = newBubbleProofs(f.creator)
+		if err != nil {
+			return nil, err
+		}
 	}
-	now := time.Now().Unix()
-	source, err := mockoracle.NewMock(mockoracle.MockConfig{LightBlocks: true, ChainID: "fake-chain", InitialHeight: now, Start: time.Unix(now, 0), BlockInterval: time.Second, Validators: []mockoracle.MockValidator{{Signer: signers[0], Address: address, Power: 10}}})
-	if err != nil {
-		return nil, err
-	}
-	anchor, err := source.AdvanceOne()
+	anchor, err := f.proofs.Latest(f.t.Context())
 	if err != nil {
 		return nil, err
 	}
 	configuration.MainnetAnchorHeight, configuration.MainnetAnchorHash = anchor.Height, anchor.BlockHash
-	built := &fleetEscrow{proofs: &bubbleProofs{Mock: source}, group: group, store: testutil.MustMemoryStore(f.t, escrowID, f.creator.Address(), configuration, group, record.amount)}
+	built := &fleetEscrow{group: group, store: testutil.MustMemoryStore(f.t, escrowID, f.creator.Address(), configuration, group, record.amount)}
 	for _, signer := range signers {
-		hostMachine := statetest.MustStateMachine(f.t, escrowID, configuration, group, record.amount, f.creator.Address(), verifier, state.WithStateRootAndProtocolVersion(testutil.SessionVersion()), state.WithMainnetHeights(built.proofs))
+		hostMachine := statetest.MustStateMachine(f.t, escrowID, configuration, group, record.amount, f.creator.Address(), verifier, state.WithStateRootAndProtocolVersion(testutil.SessionVersion()), state.WithMainnetHeights(f.proofs))
 		var validator devshardpkg.ValidationEngine = stub.NewValidationEngine()
 		if behaviour := f.behaviourOf(signer.Address()); behaviour.votesInvalid {
 			validator = invalidVerdicts{}

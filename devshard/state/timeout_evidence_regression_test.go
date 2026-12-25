@@ -238,3 +238,59 @@ func TestBestEffortRejectedWarmVotesMatchAdvertisedDiff(t *testing.T) {
 	require.Equal(t, root, vd.Root, "signed root must replay from exactly the advertised transactions")
 	require.Empty(t, sm.WarmKeyHistory())
 }
+
+func TestPreviewUnavailableLogOnlyDefersUnboundSigners(t *testing.T) {
+	sm, keys, warm := auditSetup(t)
+	auditRaise(t, sm, keys, 100)
+	id := sm.LatestNonce() + 1
+	auditStart(t, sm, id)
+	require.Equal(t, uint64(3), id)
+	pending := state.WithUnavailableWarmKeyLogs(map[uint32]error{0: types.ErrHeaderPending})
+	reason := types.TimeoutReason_TIMEOUT_REASON_REFUSED
+	var votes []*types.TimeoutVote
+	for slot, key := range keys {
+		v := testutil.SignTimeoutVote(t, key, "escrow-1", id, reason, true)
+		v.VoterSlot = uint32(slot)
+		votes = append(votes, v)
+	}
+	timeout := &types.DevshardTx{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{InferenceId: id, Reason: reason, Votes: votes}}}
+	malformed := auditCS(&types.MsgConfirmStart{InferenceId: id, ExecutorSig: []byte{0}})
+	vd, err := sm.PreviewLocalBestEffort(id+1, []*types.DevshardTx{malformed, timeout}, pending)
+	require.NoError(t, err)
+	require.Empty(t, vd.Deferred)
+	require.Equal(t, []*types.DevshardTx{timeout}, vd.Applied)
+	confirm := auditCS(auditConfirm(t, sm, id, warm, 100))
+	finish := auditFI(auditFinish(t, id, warm))
+	txs := []*types.DevshardTx{confirm, finish, timeout}
+	vd, _, err = sm.PreviewPendingBestEffort(id+1, txs, 1024*1024, map[*types.DevshardTx]struct{}{timeout: {}}, pending)
+	require.NoError(t, err)
+	require.Empty(t, vd.Applied)
+	require.Equal(t, txs, vd.Deferred)
+	require.Equal(t, id, sm.LatestNonce())
+	votes[0] = testutil.SignTimeoutVote(t, warm, "escrow-1", id, reason, true)
+	vd, err = sm.PreviewLocalBestEffort(id+1, []*types.DevshardTx{timeout}, pending)
+	require.NoError(t, err)
+	require.Empty(t, vd.Applied)
+	require.Equal(t, []*types.DevshardTx{timeout}, vd.Deferred)
+}
+
+func TestPreviewWarmHeightAckWaitsForBindingAtL2(t *testing.T) {
+	sm, keys, warm := auditSetup(t)
+	auditApply(t, sm, &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{SlotsNum: 3, Reason: string(heightsync.ReasonQuietSession)}}})
+	ack := &types.MsgHeightAck{RefNonce: 1, SlotId: 1, ObservedHeight: 100, ObservedBlockHash: []byte("block"), ObservedTimeMs: 100 * testutil.HeightClockBlockMs, SyncState: types.SyncState_SYNCED, PeerSeen: []byte{7}}
+	tx := &types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: ack}}
+	pending := state.WithUnavailableWarmKeyLogs(map[uint32]error{1: types.ErrHeaderPending})
+	require.NoError(t, heightsync.SignAck(warm, ack))
+	vd, err := sm.PreviewLocalBestEffort(2, []*types.DevshardTx{tx}, pending)
+	require.NoError(t, err)
+	require.Empty(t, vd.Applied)
+	require.Equal(t, []*types.DevshardTx{tx}, vd.Deferred)
+	require.ErrorIs(t, vd.DeferredReason, types.ErrHeaderPending)
+	_, err = sm.ApplyLocal(2, []*types.DevshardTx{tx})
+	require.ErrorIs(t, err, heightsync.ErrAckSigInvalid)
+	require.NoError(t, heightsync.SignAck(keys[1], ack))
+	vd, err = sm.PreviewLocalBestEffort(2, []*types.DevshardTx{tx}, pending)
+	require.NoError(t, err)
+	require.Empty(t, vd.Deferred)
+	require.Equal(t, []*types.DevshardTx{tx}, vd.Applied)
+}

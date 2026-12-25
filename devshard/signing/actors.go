@@ -88,3 +88,12 @@ func (a SlotActors) Allows(slotID uint32, recovered string) bool {
 	}
 	return a.AcceptWarm(slotID, recovered, key)
 }
+
+// SignerMismatch identifies a recovered signer that the slot does not currently authorize.
+type SignerMismatch struct {
+	SlotID uint32
+	Err    error
+}
+
+func (e *SignerMismatch) Error() string { return e.Err.Error() }
+func (e *SignerMismatch) Unwrap() error { return e.Err }

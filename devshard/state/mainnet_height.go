@@ -133,6 +133,7 @@ func (sm *StateMachine) CheckMainnetHeightFreshness(ctx context.Context, now tim
 // CheckMainnetHeightFreshnessWithTip can reuse a tip from this request. The
 // supplier returns it only while the original observation remains usable.
 func (sm *StateMachine) CheckMainnetHeightFreshnessWithTip(ctx context.Context, now time.Time, requestTip func() *blocks.Header) error {
+	started := time.Now()
 	sm.mu.RLock()
 	required := types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion)
 	cp := cloneCheckpoint(sm.state.MainnetCheckpoint)
@@ -191,12 +192,21 @@ func (sm *StateMachine) CheckMainnetHeightFreshnessWithTip(ctx context.Context, 
 			return err
 		}
 	}
-	if !validUntil.IsZero() && !time.Now().Before(validUntil) {
-		return fmt.Errorf("%w: live mainnet tip expired", types.ErrHeaderPending)
-	}
 	tipHeight := latest.Height
 	if hasRecentTip {
 		tipHeight = max(tipHeight, known.RecentProofTipHeight())
+	}
+	// A source can return a cached header even after cancellation. Check the
+	// entire signing window again after the last potentially blocking read.
+	finished := time.Now()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: mainnet freshness check: %w", types.ErrHeaderPending, err)
+	}
+	if !validUntil.IsZero() && !finished.Before(validUntil) {
+		return fmt.Errorf("%w: live mainnet tip expired", types.ErrHeaderPending)
+	}
+	if err := checkCheckpointAge(cp, now.Add(finished.Sub(started))); err != nil {
+		return err
 	}
 	return checkCheckpointTipLag(cp, tipHeight)
 }

@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -129,25 +128,7 @@ func (p *rpch2ClientPool) get(h2URL *url.URL, serverName string, dial func(conte
 	return tr
 }
 
-func (p *rpch2ClientPool) reset() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, tr := range p.m {
-		tr.CloseIdleConnections()
-	}
-	p.m = make(map[string]*http2.Transport)
-}
-
 var rpch2Clients = newRPCH2ClientPool()
-
-// ResetRPCH2ClientPoolForTest drops pooled h2 clients. Tests that pin
-// transport identity or timeouts must call this first.
-func ResetRPCH2ClientPoolForTest() {
-	rpch2Clients.reset()
-}
 
 func newRPCH2Transport(dial func(context.Context, string, string) (net.Conn, error), h2c bool, serverName string, readIdle, ping, probe time.Duration) *http2.Transport {
 	if dial == nil {
@@ -236,19 +217,6 @@ func rpch2RequireALPN(state tls.ConnectionState) error {
 		return fmt.Errorf("http2: unexpected ALPN protocol %q; want %q", p, PeerRPCALPN)
 	}
 	return nil
-}
-
-// SetH2TLSRootCAsForTest installs RootCAs on the h2 TLS client so tests can
-// handshake a httptest TLS origin. Production uses the system pool.
-func (p *PeerConn) SetH2TLSRootCAsForTest(pool *x509.CertPool) {
-	if p == nil || p.origin == nil || p.origin.h2 == nil {
-		return
-	}
-	h2, ok := p.origin.h2.(*http2.Transport)
-	if !ok || h2.TLSClientConfig == nil {
-		return
-	}
-	h2.TLSClientConfig.RootCAs = pool
 }
 
 func parseH2Origin(raw string) *url.URL {

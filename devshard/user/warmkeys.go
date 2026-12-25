@@ -1,6 +1,7 @@
 package user
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -30,38 +31,40 @@ func (s *Session) SetWarmKeyGrantSource(src bridge.WarmKeyGrantSource) {
 	installWarmHeightChecker(s.sm, src)
 }
 
-// warmKeyProposalsLocked returns the bind and revoke entries the next diff
-// should carry, for nonce. The entries name chain-log ids; the hosts confirm
-// them against the same log, so the gateway proposes only what its source
-// has. A source error for one cold key skips that key for this diff: the
-// next compose tries again. Caller must hold s.mu.
-func (s *Session) warmKeyProposalsLocked(nonce uint64) []*types.DevshardTx {
-	return s.warmKeyProposalsAtLocked(nonce, nil)
+func (s *Session) warmKeyProposalsAtLocked(nonce uint64, checkpoint *types.MsgMainnetHeight) ([]*types.DevshardTx, map[uint32]error, error) {
+	if checkpoint == nil {
+		return s.warmKeyProposalsLocked(nonce), nil, nil
+	}
+	if s.warmKeySource == nil {
+		return nil, nil, nil
+	}
+	src, ok := s.warmKeySource.(bridge.WarmKeyLogHeightSource)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: warm-key source cannot read grant history", types.ErrHeaderPending)
+	}
+	changes, failures, err := warmkeys.PlanAt(src, s.escrowID, s.group, nonce, checkpoint.Height, time.Unix(0, checkpoint.TimeUnixNano), s.sm.WarmKeyHistory())
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: plan warm-key rotation at height %d: %w", types.ErrHeaderPending, checkpoint.Height, err)
+	}
+	if len(failures) == 0 {
+		return changes, nil, nil
+	}
+	unavailable := make(map[uint32]error)
+	for cold, failure := range failures {
+		slog.Warn("warm keys: deferring participant rotation", "escrow_id", s.escrowID, "height", checkpoint.Height, "cold", cold, "error", failure)
+		for _, slot := range s.addrToSlots[cold] {
+			unavailable[slot] = fmt.Errorf("%w: warm-key log for %s at height %d: %w", types.ErrHeaderPending, cold, checkpoint.Height, failure)
+		}
+	}
+	return changes, unavailable, nil
 }
 
-func (s *Session) warmKeyProposalsAtLocked(nonce uint64, checkpoint *types.MsgMainnetHeight) []*types.DevshardTx {
+// Legacy sessions use the live view and skip individual unavailable keys.
+func (s *Session) warmKeyProposalsLocked(nonce uint64) []*types.DevshardTx {
 	if s.warmKeySource == nil || s.sm == nil {
 		return nil
 	}
 	history := s.sm.WarmKeyHistory()
-	if checkpoint != nil {
-		src, ok := s.warmKeySource.(bridge.WarmKeyLogHeightSource)
-		if !ok {
-			return nil
-		}
-		view, err := warmkeys.At(src, s.escrowID, s.group, nonce, checkpoint.Height, time.Unix(0, checkpoint.TimeUnixNano))
-		if err == nil {
-			var changes []*types.DevshardTx
-			changes, err = view.Plan(history)
-			if err == nil {
-				return changes
-			}
-		}
-		// Missing evidence cannot authorize a bind or manufacture a revoke.
-		// The state machine independently checks existing grants during apply.
-		slog.Warn("warm keys: cannot plan rotation", "escrow_id", s.escrowID, "height", checkpoint.Height, "error", err)
-		return nil
-	}
 	var out []*types.DevshardTx
 	liveByCold := make(map[string][]bridge.WarmKeyEntry, len(s.addrToSlots))
 	failed := make(map[string]bool)
@@ -144,7 +147,7 @@ func installWarmHeightChecker(sm *state.StateMachine, src bridge.WarmKeyGrantSou
 	if sm == nil || src == nil {
 		return
 	}
-	sm.SetWarmKeyHeightChecker(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
+	sm.SetWarmKeyHeightSource(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
 		return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, t)
-	})
+	}, func(cold string) uint64 { return bridge.WarmKeyRevision(src, cold) })
 }

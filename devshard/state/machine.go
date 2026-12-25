@@ -141,7 +141,6 @@ type StateMachine struct {
 	mainnetHeights MainnetHeightSource
 	warmResolver   WarmKeyResolver // optional, nil = no warm key support
 	headerTimes    HeaderTimeSource
-	deferred       []*types.DevshardTx
 	// headerWait bounds the settlement wait when floor TimeMs is still 0
 	// (waitFloorTimeIfMissing). Zero uses headertime.AnswerWait. Replay and
 	// TimeoutDue do not use this field.
@@ -162,6 +161,7 @@ type StateMachine struct {
 	stampWallClock     func() time.Time
 	warmConfirm        WarmKeyConfirmer // optional chain-log confirmation of binds
 	warmHeightCheck    WarmKeyHeightChecker
+	warmRevision       func(string) uint64
 	warmHeightValidity map[warmGrantKey]bool
 
 	heartbeatCfg    heightsync.HeartbeatConfig
@@ -214,13 +214,14 @@ type deferredObsWrite struct {
 // redoing it is equivalent to re-applying (minus the obs writes, which are
 // buffered in obs and flushed on commit).
 type ValidatedDiff struct {
-	Deferred []*types.DevshardTx
-	Root     []byte
-	Applied  []*types.DevshardTx // populated for the best-effort (gateway) path
-	nonce    uint64
-	journal  *mutationJournal
-	obs      []deferredObsWrite
-	marks    []heightsync.AttributableMark
+	Deferred       []*types.DevshardTx
+	DeferredReason error
+	Root           []byte
+	Applied        []*types.DevshardTx // populated for the best-effort (gateway) path
+	nonce          uint64
+	journal        *mutationJournal
+	obs            []deferredObsWrite
+	marks          []heightsync.AttributableMark
 }
 
 // Nonce reports the nonce this validated diff will commit.
@@ -653,11 +654,11 @@ func (sm *StateMachine) ApplyLocalBestEffort(nonce uint64, txs []*types.Devshard
 // subset, warm keys and the detached journal, then undoes the apply so the live
 // SM is unchanged. Used for persist-first compose: preview →
 // persist → CommitValidated (which installs the post-state without recompute).
-func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.DevshardTx) (*ValidatedDiff, error) {
-	return sm.previewLocalBestEffort(nonce, txs, nil)
+func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.DevshardTx, opts ...PreviewOption) (*ValidatedDiff, error) {
+	return sm.previewLocalBestEffort(nonce, txs, nil, opts)
 }
 
-func (sm *StateMachine) PreviewPendingBestEffort(nonce uint64, txs []*types.DevshardTx, maxBytes int, required map[*types.DevshardTx]struct{}) (*ValidatedDiff, []*types.DevshardTx, error) {
+func (sm *StateMachine) PreviewPendingBestEffort(nonce uint64, txs []*types.DevshardTx, maxBytes int, required map[*types.DevshardTx]struct{}, opts ...PreviewOption) (*ValidatedDiff, []*types.DevshardTx, error) {
 	budget := pendingApplyBudget{remaining: maxBytes, required: required}
 	if len(required) != 0 {
 		for _, tx := range txs {
@@ -669,7 +670,7 @@ func (sm *StateMachine) PreviewPendingBestEffort(nonce uint64, txs []*types.Devs
 	if budget.remaining < 0 {
 		return nil, nil, fmt.Errorf("mandatory diff transactions exceed %d bytes", maxBytes)
 	}
-	vd, err := sm.previewLocalBestEffort(nonce, txs, &budget)
+	vd, err := sm.previewLocalBestEffort(nonce, txs, &budget, opts)
 	return vd, budget.held, err
 }
 
@@ -679,7 +680,7 @@ type pendingApplyBudget struct {
 	held      []*types.DevshardTx
 }
 
-func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) (*ValidatedDiff, error) {
+func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget, opts []PreviewOption) (*ValidatedDiff, error) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
@@ -687,7 +688,11 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	var marks []heightsync.AttributableMark
 	sm.obsDeferred = &obs
 	sm.marksDeferred = &marks
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget)
+	var deferred previewDeferrals
+	for _, opt := range opts {
+		opt(&deferred)
+	}
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, budget, &deferred)
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
 	if err != nil {
@@ -695,10 +700,10 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 		return nil, err
 	}
 	if j == nil {
-		return &ValidatedDiff{Deferred: sm.takeDeferredLocked(), nonce: nonce}, nil
+		return &ValidatedDiff{Deferred: deferred.txs, DeferredReason: deferred.reason, nonce: nonce}, nil
 	}
 	sm.detachJournalLocked(j)
-	return &ValidatedDiff{Root: root, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
+	return &ValidatedDiff{Root: root, Applied: applied, Deferred: deferred.txs, DeferredReason: deferred.reason, nonce: nonce, journal: j, obs: obs, marks: marks}, nil
 }
 
 // CommitValidated installs a previously validated diff's post-state and flushes
@@ -763,19 +768,6 @@ func logDroppedTx(nonce uint64, tx *types.DevshardTx, err error) {
 	logging.Debug("dropped tx", "subsystem", "state", "nonce", nonce, "error", err)
 }
 
-func (sm *StateMachine) dropOrDeferLocked(nonce uint64, tx *types.DevshardTx, err error) {
-	logDroppedTx(nonce, tx, err)
-	if errors.Is(err, types.ErrHeaderPending) {
-		sm.deferred = append(sm.deferred, tx)
-	}
-}
-
-func (sm *StateMachine) takeDeferredLocked() []*types.DevshardTx {
-	out := sm.deferred
-	sm.deferred = nil
-	return out
-}
-
 func heightSyncTraffic(tx *types.DevshardTx) bool {
 	return tx != nil && (tx.GetHeartbeat() != nil || tx.GetHeightAck() != nil)
 }
@@ -787,15 +779,14 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 // preview/undo-on-success and warm-key capture that persist-first needs are
 // handled by the PreviewLocalBestEffort wrapper.
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
-	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
+	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil, &previewDeferrals{})
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
 // localBestEffortJournaled is localBestEffortLocked that also returns the
 // closed journal of a successful apply.
-func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
-	sm.deferred = nil
+func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget, deferred *previewDeferrals) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
 	expectedNonce := sm.state.LatestNonce + 1
 	if nonce != expectedNonce {
 		return nil, nil, nil, fmt.Errorf("%w: expected %d, got %d", types.ErrInvalidNonce, expectedNonce, nonce)
@@ -835,8 +826,7 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	if err := sm.stageMainnetHeightLocked(txs); err != nil {
 		return nil, nil, nil, err
 	}
-	_, err = sm.prepareWarmHeightLocked(nonce, txs)
-	if err != nil {
+	if err := sm.prepareWarmHeightLocked(nonce, txs); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -874,7 +864,10 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			}
 		}
 		if sm.state.Phase == types.PhaseFinalizing && heightSyncTraffic(tx) {
-			sm.dropOrDeferLocked(nonce, tx, types.ErrSessionFinalizing)
+			deferred.dropOrDefer(nonce, tx, types.ErrSessionFinalizing)
+			continue
+		}
+		if deferred.holdDependent(tx) {
 			continue
 		}
 		trial := logPlaneTxs
@@ -884,6 +877,9 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		if len(trial) != len(logPlaneTxs) {
 			reason, err := sm.logPlaneErrLocked(nonce, trial)
 			if err != nil {
+				if deferred.dropOrDefer(nonce, tx, err) {
+					continue
+				}
 				// Counted once here, where the tx is actually dropped: the same
 				// prefix is re-checked for every later tx in the set.
 				heightsync.ObserveLogPlaneReject(reason)
@@ -895,28 +891,28 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 			}
 		}
 		if err := sm.ackHashMismatchLocked(tx.GetHeightAck()); err != nil {
-			sm.dropOrDeferLocked(nonce, tx, err)
+			deferred.dropOrDefer(nonce, tx, err)
 			continue
 		}
 		if ack := tx.GetHeightAck(); ack != nil {
 			if err := sm.checkStampNotFutureLocked("compose", "ack", ack.GetObservedHeight(), ack.GetObservedTimeMs()); err != nil {
-				sm.dropOrDeferLocked(nonce, tx, err)
+				deferred.dropOrDefer(nonce, tx, err)
 				continue
 			}
 		}
 		if err := sm.checkTxExecutorStampClockLocked("compose", tx); err != nil {
-			sm.dropOrDeferLocked(nonce, tx, err)
+			deferred.dropOrDefer(nonce, tx, err)
 			continue
 		}
 		if err := sm.checkHostRaiseWithinTipLocked(tx); err != nil {
-			sm.dropOrDeferLocked(nonce, tx, err)
+			deferred.dropOrDefer(nonce, tx, err)
 			continue
 		}
 		if err := sm.applyTxAtomicLocked(tx, nonce); err != nil {
 			if tx.GetStartInference() != nil {
 				return nil, nil, nil, fmt.Errorf("mandatory start inference: %w", err)
 			}
-			sm.dropOrDeferLocked(nonce, tx, err)
+			deferred.dropOrDefer(nonce, tx, err)
 			continue
 		}
 		if budget != nil {
@@ -1128,8 +1124,7 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	if err := sm.stageMainnetHeightLocked(txs); err != nil {
 		return nil, nil, err
 	}
-	_, err = sm.prepareWarmHeightLocked(nonce, txs)
-	if err != nil {
+	if err := sm.prepareWarmHeightLocked(nonce, txs); err != nil {
 		return nil, nil, err
 	}
 
@@ -1377,7 +1372,7 @@ func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *h
 	defer sm.mu.Unlock()
 	previous := sm.state
 	sm.state = restored
-	if _, err := sm.prepareWarmHeightLocked(restored.LatestNonce, nil); err != nil {
+	if err := sm.prepareWarmHeightLocked(restored.LatestNonce, nil); err != nil {
 		sm.state = previous
 		return err
 	}
@@ -1828,8 +1823,8 @@ func (sm *StateMachine) checkReceiptLocked(rec *types.InferenceRecord, msg *type
 	}
 
 	if !allowed(rec.ExecutorSlot, recovered) {
-		return fmt.Errorf("%w: expected executor %s (slot %d), got %s",
-			types.ErrInvalidExecutorSig, sm.slotToAddress[rec.ExecutorSlot], rec.ExecutorSlot, recovered)
+		return &signing.SignerMismatch{SlotID: rec.ExecutorSlot, Err: fmt.Errorf("%w: expected executor %s (slot %d), got %s",
+			types.ErrInvalidExecutorSig, sm.slotToAddress[rec.ExecutorSlot], rec.ExecutorSlot, recovered)}
 	}
 	return nil
 }
@@ -2011,7 +2006,7 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 		return 0, err
 	}
 	if !allowed(msg.ExecutorSlot, recovered) {
-		return 0, fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expected, recovered)
+		return 0, &signing.SignerMismatch{SlotID: msg.ExecutorSlot, Err: fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expected, recovered)}
 	}
 	// Cross-session replay protection.
 	if msg.EscrowId != sm.state.EscrowID {
@@ -2270,8 +2265,8 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 		}
 
 		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
-			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
+			return &signing.SignerMismatch{SlotID: vote.VoterSlot, Err: fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
+				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)}
 		}
 
 		if vote.Accept {
@@ -2336,8 +2331,8 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 			return fmt.Errorf("%w: vote from slot %d: %v", types.ErrInvalidVoteSig, vote.VoterSlot, err)
 		}
 		if !sm.hostSignerAllowedLocked(vote.VoterSlot, recovered) {
-			return fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
-				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)
+			return &signing.SignerMismatch{SlotID: vote.VoterSlot, Err: fmt.Errorf("%w: vote from slot %d: expected %s, got %s",
+				types.ErrInvalidVoteSig, vote.VoterSlot, voterAddr, recovered)}
 		}
 		if vote.Accept {
 			acceptCount += sm.addressToSlotCount[voterAddr]
@@ -2548,7 +2543,7 @@ func (sm *StateMachine) verifyProposerSig(msgWithoutSig proto.Message, sig []byt
 	if sm.hostSignerAllowedLocked(slotID, recovered) {
 		return nil
 	}
-	return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expectedAddress, recovered)
+	return &signing.SignerMismatch{SlotID: slotID, Err: fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expectedAddress, recovered)}
 }
 
 // consensusActorsLocked is the identity set apply decides host signatures
@@ -2590,7 +2585,7 @@ func (sm *StateMachine) localActorsAt(nonce uint64, admit bool, budgets ...local
 	required := types.RequiresMainnetHeightProof(sm.state.StateRootAndProtocolVersion)
 	cp := cloneCheckpoint(sm.state.MainnetCheckpoint)
 	latest := sm.state.LatestNonce
-	checker := sm.warmHeightCheck
+	checker, revision := sm.warmHeightCheck, sm.warmRevision
 	escrowID := sm.state.EscrowID
 	resolver := sm.warmResolver
 	if required {
@@ -2641,7 +2636,7 @@ func (sm *StateMachine) localActorsAt(nonce uint64, admit bool, budgets ...local
 		return actors
 	}
 	if required {
-		actors = sm.historicalWarmActors(actors, cp, latest, checker, escrowID, bounded)
+		actors = sm.historicalWarmActors(actors, cp, latest, checker, revision, escrowID, bounded)
 		if !admit {
 			return actors
 		}
@@ -2811,10 +2806,7 @@ func (sm *StateMachine) HostSignerBoundAddr(expected, recovered string) bool {
 // grant from coldAddr. It never writes state: a grant becomes a binding only
 // through MsgWarmKeyBind.
 func (sm *StateMachine) CheckWarmKey(warmAddr, coldAddr string) bool {
-	if sm.warmResolver == nil {
-		return false
-	}
-	ok, err := sm.warmResolver(warmAddr, coldAddr)
+	ok, err := sm.CheckWarmKeyResult(warmAddr, coldAddr)
 	return err == nil && ok
 }
 
@@ -2829,6 +2821,15 @@ func (sm *StateMachine) WarmKeyGrantEnded(warmAddr, coldAddr string) bool {
 	}
 	ok, err := sm.warmResolver(warmAddr, coldAddr)
 	return err == nil && !ok
+}
+
+// CheckWarmKeyResult is CheckWarmKey with a failed lookup reported as an
+// error rather than a denial.
+func (sm *StateMachine) CheckWarmKeyResult(warmAddr, coldAddr string) (bool, error) {
+	if sm.warmResolver == nil {
+		return false, nil
+	}
+	return sm.warmResolver(warmAddr, coldAddr)
 }
 
 func (sm *StateMachine) TotalSlots() uint32 {

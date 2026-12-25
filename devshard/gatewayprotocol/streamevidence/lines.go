@@ -17,7 +17,7 @@ func DataLines(events []byte) []string {
 	var lines []string
 	for raw := range bytes.SplitSeq(events, []byte(lineSeparator)) {
 		line := strings.TrimRight(string(raw), carriageReturn)
-		if !strings.HasPrefix(line, completionapi.DataPrefix) || isEnvelopeLine(line) {
+		if _, isData := completionapi.CutDataPayload(line); !isData || isEnvelopeLine(line) {
 			continue
 		}
 		lines = append(lines, line)
@@ -27,11 +27,15 @@ func DataLines(events []byte) []string {
 
 // IsDoneLine reports whether line is the data line that ends a stream.
 func IsDoneLine(line string) bool {
-	return strings.TrimSpace(strings.TrimPrefix(line, completionapi.DataPrefix)) == doneMarker
+	payload, isData := completionapi.CutDataPayload(line)
+	return isData && completionapi.IsExactDonePayload(payload)
 }
 
 func isEnvelopeLine(line string) bool {
-	data := strings.TrimPrefix(line, completionapi.DataPrefix)
+	data, isData := completionapi.CutDataPayload(line)
+	if !isData {
+		return false
+	}
 	if !strings.Contains(data, envelopeKeyPrefix) && !strings.Contains(data, `\u`) {
 		return false
 	}

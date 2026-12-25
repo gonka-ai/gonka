@@ -310,7 +310,7 @@ func checkL2(nonce uint64, acks []ackRef, st LogPlaneState) error {
 			return fmt.Errorf("%w: %v", ErrAckSigInvalid, err)
 		}
 		if !actors.Allows(ref.ack.SlotId, recovered) {
-			return fmt.Errorf("%w: signer %q != slot key %q", ErrAckSigInvalid, recovered, key)
+			return &signing.SignerMismatch{SlotID: ref.ack.SlotId, Err: fmt.Errorf("%w: signer %q != slot key %q", ErrAckSigInvalid, recovered, key)}
 		}
 	}
 	return nil

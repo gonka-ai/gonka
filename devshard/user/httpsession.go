@@ -190,14 +190,7 @@ func NewLocalSession(cfg LocalSessionConfig) (*Session, *state.StateMachine, err
 		smOpts = append(smOpts, state.WithHeaderTimes(cfg.HeaderTimes))
 	}
 	smOpts = append(smOpts, state.WithStampWallClock(time.Now))
-	if cfg.WarmKeys != nil {
-		smOpts = append(smOpts, state.WithWarmKeyConfirmer(func(cold, warm string, id uint64) error {
-			return bridge.ConfirmWarmKeyBind(cfg.WarmKeys, cold, warm, id)
-		}))
-		smOpts = append(smOpts, state.WithWarmKeyHeightChecker(func(cold, warm string, id uint64, height int64, at time.Time) (bool, error) {
-			return bridge.CheckWarmKeyAtHeight(cfg.WarmKeys, cold, warm, id, height, at)
-		}))
-	}
+	smOpts = appendWarmKeyChecks(smOpts, cfg.WarmKeys)
 	session, sm, err := RecoverSession(store, signer, verifier, cfg.EscrowID, "", meta.Group, clients, smOpts...)
 	if err != nil {
 		store.Close()
@@ -445,14 +438,22 @@ func hostClientsFromCache(cache map[string]HostClient) []HostClient {
 	return out
 }
 
-func httpSessionSMOpts(cfg HTTPSessionConfig, extra ...state.SMOption) []state.SMOption {
-	if src := cfg.warmKeySource(); src != nil {
-		extra = append(extra, state.WithWarmKeyConfirmer(func(cold, warm string, id uint64) error { return bridge.ConfirmWarmKeyBind(src, cold, warm, id) }))
-		extra = append(extra, state.WithWarmKeyHeightChecker(func(cold, warm string, id uint64, height int64, t time.Time) (bool, error) {
-			return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, t)
-		}))
+func appendWarmKeyChecks(options []state.SMOption, src bridge.WarmKeyGrantSource) []state.SMOption {
+	if src == nil {
+		return options
 	}
+	return append(options,
+		state.WithWarmKeyConfirmer(func(cold, warm string, id uint64) error {
+			return bridge.ConfirmWarmKeyBind(src, cold, warm, id)
+		}),
+		state.WithWarmKeyHeightSource(func(cold, warm string, id uint64, height int64, at time.Time) (bool, error) {
+			return bridge.CheckWarmKeyAtHeight(src, cold, warm, id, height, at)
+		}, func(cold string) uint64 { return bridge.WarmKeyRevision(src, cold) }),
+	)
+}
 
+func httpSessionSMOpts(cfg HTTPSessionConfig, extra ...state.SMOption) []state.SMOption {
+	extra = appendWarmKeyChecks(extra, cfg.warmKeySource())
 	if cfg.Heartbeat != nil {
 		extra = append(extra, state.WithHeartbeatConfig(*cfg.Heartbeat))
 	}

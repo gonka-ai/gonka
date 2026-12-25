@@ -120,7 +120,7 @@ type Engine struct {
 	crown          *crownStrikes
 	lookups        *lookupRefusals
 	settles        *settleQueue
-	heldWinners    *heldWinners
+	heldFinishes   *heldFinishes
 	stopping       context.Context
 	cancelStopping context.CancelFunc
 
@@ -158,7 +158,7 @@ func NewEngine(deps Deps) (*Engine, error) {
 		crown:          newCrownStrikes(deps.Journal),
 		lookups:        newLookupRefusals(),
 		settles:        newSettleQueue(clock),
-		heldWinners:    newHeldWinners(),
+		heldFinishes:   newHeldFinishes(),
 		stopping:       stopping,
 		cancelStopping: cancelStopping,
 	}, nil

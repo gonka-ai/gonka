@@ -136,3 +136,5 @@ func (r hostReply) ConfirmedAt() int64 { return r.reply.ConfirmedAt }
 func (r hostReply) ReleaseFinish() { r.releaseFinish() }
 
 func (r hostReply) FinishTx() []byte { return user.MarshalFinishTx(r.reply.Mempool, r.nonce) }
+
+func (r hostReply) ChatFrames() host.ChatFrameCheck { return r.reply.ChatFrames }

@@ -3,6 +3,7 @@ package state
 import (
 	"testing"
 
+	"devshard/heightsync"
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/types"
@@ -51,4 +52,39 @@ func TestRestoreRejectsInvalidWarmHistoryBeforeInstallingSnapshot(t *testing.T) 
 	require.ErrorIs(t, target.RestoreState(&st), types.ErrHeaderPending)
 	require.Zero(t, target.LatestNonce())
 	require.Empty(t, target.WarmKeyHistory())
+}
+
+// Test flow:
+//  1. Authenticate a checkpoint in an escrow without warm-key history.
+//  2. Change a participant, a slot number or the group size in a snapshot with an available floor.
+//  3. Require restoration to reject the roster change.
+func TestRestoreRejectsRosterChangesEvenWithoutWarmHistory(t *testing.T) {
+	machine, _, _, fresh := heightFixture(t)
+	tx, err := machine.BuildMainnetHeightTx(t.Context())
+	require.NoError(t, err)
+	_, err = machine.ApplyLocal(1, []*types.DevshardTx{tx})
+	require.NoError(t, err)
+	floor := heightsync.NewFloorIndexWith(heightsync.FloorConfig{})
+	original := machine.SnapshotState()
+	require.NoError(t, fresh().RestoreStateWithFloor(&original, floor))
+	for _, change := range []string{"participant", "slot number", "missing slot", "extra slot"} {
+		t.Run(change, func(t *testing.T) {
+			snapshot := machine.SnapshotState()
+			switch change {
+			case "participant":
+				snapshot.Group[0].ValidatorAddress = testutil.MustGenerateKey(t).Address()
+			case "slot number":
+				snapshot.Group[0].SlotID = 1
+			case "missing slot":
+				snapshot.Group = snapshot.Group[:1]
+			case "extra slot":
+				snapshot.HostStats[2] = &types.HostStats{}
+				snapshot.Group = append(snapshot.Group, types.SlotAssignment{SlotID: 2, ValidatorAddress: snapshot.Group[0].ValidatorAddress})
+			}
+			target := fresh()
+			require.ErrorIs(t, target.RestoreStateWithFloor(&snapshot, floor), types.ErrInvalidGroup)
+			require.Equal(t, original.Group, target.SnapshotState().Group)
+			require.Zero(t, target.LatestNonce())
+		})
+	}
 }

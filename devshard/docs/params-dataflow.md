@@ -33,11 +33,22 @@ HTTP/storage key is the id. First bind calls **`GetEscrow(escrowID)`** once per 
 | **`validation_rate`** | Consensus-sensitive; snapshotted at escrow create (default **5000** bps when unset) |
 | **`vote_threshold_factor`** → `VoteThreshold` | Snapshotted at escrow create; derived at bind: `floor(groupSize * factor / 100)`; `factor == 0` → `groupSize / 2` |
 | **`refusal_timeout`**, **`execution_timeout`** | Snapshotted at escrow create; `0` → compiled default (60 / 1920). `execution_timeout` is folded into the auto-seal Finished clock gate and both gate host timeout votes, so host and gateway must map them identically |
-| `settled`, `model_id`, `amount` | Operational / display; gateway wires `model_id` into runtime routing at bind |
+| `model_id` | Frozen into `SessionConfig.Model` at bind. A `MsgStartInference` whose model differs from `SessionConfig.Model` is rejected. The check runs only when `SessionConfig.Model` is non-empty. The gateway also routes by `model_id`. |
+| `settled`, `amount` | Operational / display |
 
 The bridge (`ChainBridge`, `RESTBridge`) is a **pure escrow query** — it does **not** call `QueryParams` or attach governance defaults to `EscrowInfo`. `bridge.SessionConfigAtBind` maps the escrow row into `SessionConfig`.
 
-**Open sessions do not hot-reload** lane A fields after governance changes (same rule as `token_price` and escrow fees). Mid-flight governance updates only affect **new** escrows at create and **new** binds on escrows that were backfilled. Recovered sessions load frozen `SessionConfig` from SQLite unchanged.
+**Open sessions do not hot-reload** lane A fields after governance changes (same rule as `token_price` and escrow fees). Mid-flight governance updates only affect **new** escrows at create and **new** binds on escrows that were backfilled.
+
+A host recovers only sessions whose stored version equals its protocol name.
+
+Every bind copies the escrow `model_id` into `SessionConfig.Model`. Every snapshot writes that same `SessionConfig.Model` into `SessionConfigProto.model`.
+
+When recovery finds a snapshot, restore installs the snapshot state, including `SessionConfig`. Restart, HA failover, and a same-name binary roll restore a snapshot this host wrote, so `Model` is present and the start-model check still runs.
+
+If `GetEscrow` falls back to `escrow_cache`, bind copies that row’s `model_id` into `SessionConfig.Model`. A cache row is not a stored session and is not recovered as one.
+
+`SessionConfig`, including `Model`, is not part of the state root. The root check covers the hashed session fields. Other frozen bind fields (`token_price`, fees, timeouts) are restored from the same snapshot Config.
 
 #### Lane C — from dapi runtime cache (**live**, not frozen in consensus)
 

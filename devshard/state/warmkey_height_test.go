@@ -116,3 +116,48 @@ func TestExpiredOwnGrantDoesNotOpenSiblingSlot(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, sm.HostSignerAllowedAt(0, b.Address(), 3), "explicit nonce-revoke releases the slot for sibling fallback")
 }
+
+func TestWarmKeyCorrectionRechecksEarlierBindingAtSameCheckpoint(t *testing.T) {
+	sm, _, _, _ := heightFixture(t)
+	cold := sm.SlotAddress(0)
+	oldKey, newKey := testutil.MustGenerateKey(t).Address(), testutil.MustGenerateKey(t).Address()
+	height, err := sm.BuildMainnetHeightTx(t.Context())
+	require.NoError(t, err)
+	var revision uint64
+	var reads int
+	sm.SetWarmKeyHeightSource(func(_, _ string, id uint64, _ int64, _ time.Time) (bool, error) {
+		if id == 2 {
+			// Discovering the replacement also invalidates the first point lookup.
+			revision = 1
+			return true, nil
+		}
+		reads++
+		return revision == 0, nil
+	}, func(c string) uint64 { require.Equal(t, cold, c); return revision })
+	txs := []*types.DevshardTx{height, testutil.WarmKeyBindTx(0, oldKey, 1), testutil.WarmKeyBindTx(0, newKey, 2)}
+	vd, err := sm.PreviewLocalBestEffort(1, txs)
+	require.NoError(t, err)
+	require.Equal(t, 2, reads)
+	require.Len(t, vd.Applied, 2)
+	require.Equal(t, newKey, vd.Applied[1].GetWarmKeyBind().Address)
+	require.Empty(t, sm.WarmKeyHistory())
+	_, err = sm.ApplyLocal(1, txs)
+	require.ErrorIs(t, err, types.ErrWarmKeyUnconfirmed)
+	require.Zero(t, sm.LatestNonce())
+}
+
+func TestWarmKeyRepeatedCorrectionWaitsWithoutCommitting(t *testing.T) {
+	sm, _, _, _ := heightFixture(t)
+	height, err := sm.BuildMainnetHeightTx(t.Context())
+	require.NoError(t, err)
+	var revision uint64
+	sm.SetWarmKeyHeightSource(func(_, _ string, _ uint64, _ int64, _ time.Time) (bool, error) {
+		revision++
+		return true, nil
+	}, func(string) uint64 { return revision })
+	_, err = sm.ApplyLocal(1, []*types.DevshardTx{height, testutil.WarmKeyBindTx(0, testutil.MustGenerateKey(t).Address(), 1)})
+	require.ErrorIs(t, err, types.ErrHeaderPending)
+	require.Equal(t, uint64(2), revision)
+	require.Zero(t, sm.LatestNonce())
+	require.Empty(t, sm.WarmKeyHistory())
+}

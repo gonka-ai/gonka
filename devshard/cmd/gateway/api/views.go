@@ -10,6 +10,7 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/gatewayprotocol/chatframe"
 	"devshard/types"
 )
 
@@ -233,6 +234,8 @@ type statusSessionConfig struct {
 	InferenceSealGraceSeconds uint32 `json:"inference_seal_grace_seconds"`
 	AutoSealEveryNNonces      uint32 `json:"auto_seal_every_n_nonces"`
 	HeightsyncTimeoutClock    bool   `json:"heightsync_timeout_clock"`
+	ChatFrameJoin             uint32 `json:"chat_frame_join"`
+	ChatFrameSignEvery        uint32 `json:"chat_frame_sign_every"`
 }
 
 type sessionConfigReader interface {
@@ -245,6 +248,7 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		return nil
 	}
 	frozen := reader.SessionConfig()
+	chatFrames := chatframe.Schedule(frozen.ChatFrameJoin, frozen.ChatFrameSignEvery)
 	return &statusSessionConfig{
 		RefusalTimeout:            frozen.RefusalTimeout,
 		ExecutionTimeout:          frozen.ExecutionTimeout,
@@ -257,6 +261,8 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		InferenceSealGraceSeconds: frozen.InferenceSealGraceSeconds,
 		AutoSealEveryNNonces:      frozen.AutoSealEveryNNonces,
 		HeightsyncTimeoutClock:    frozen.HeightsyncTimeoutClock,
+		ChatFrameJoin:             chatFrames.Join,
+		ChatFrameSignEvery:        chatFrames.SignEvery,
 	}
 }
 

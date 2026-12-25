@@ -5,10 +5,16 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/cmd/gateway/escrow"
 	"devshard/gatewayprotocol/settlement"
+	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
 )
 
@@ -463,7 +469,7 @@ func TestTheLedgerReadsAnEscrowAfterItsFinalize(t *testing.T) {
 // Test flow:
 //  1. Build a registry around a settleable session whose settlement signatures, checked and spread over each validator's slots, differ from its raw signature map; then one whose signatures fall short of quorum.
 //  2. Call `BuildSettlement` for each.
-//  3. Assert the payload carries the checked signatures, and short of a checked quorum it carries every signature held: a read-only session cannot resolve a warm key the chain still accepts.
+//  3. Check that the payload uses the checked quorum when available and the held quorum otherwise.
 //  4. Assert a payload short of quorum is narrated unverifiable once, however many checks found it short.
 func TestBuildSettlementSignsWithTheCheckedSettlementSignatures(t *testing.T) {
 	t.Parallel()
@@ -623,4 +629,37 @@ func TestAFailedCloseLetsTheNextHoldsReleaseTryAgain(t *testing.T) {
 	if got := session.closeCalls.Load(); got != 2 {
 		t.Fatalf("Close calls = %d, want 2", got)
 	}
+}
+
+// Test flow:
+//  1. Bind a warm key to one slot and revoke it at the next nonce.
+//  2. Sign each settlement root with that key using the same snapshot history.
+//  3. Check that only the signature before revocation passes the local check.
+func TestSettlementUsesTheBindingAtTheSignedNonce(t *testing.T) {
+	const (
+		boundNonce   = 4
+		revokedNonce = 5
+	)
+	warm, err := signing.SignerFromHex(strings.Repeat("12", 32))
+	require.NoError(t, err)
+	snapshot := types.EscrowState{
+		StateRootAndProtocolVersion: "v7",
+		Group:                       []types.SlotAssignment{{SlotID: 0, ValidatorAddress: "participant"}},
+		WarmKeyHistory:              signing.WarmKeyHistory{0: {{Addr: warm.Address(), GrantID: 1, FromNonce: boundNonce, RevokedAtNonce: revokedNonce}}},
+	}
+	check := func(nonce uint64) error {
+		t.Helper()
+		signatures := make(map[uint32][]byte)
+		payload, err := state.BuildSettlement("5", snapshot, signatures, nonce)
+		require.NoError(t, err)
+		root, err := settlement.Root(*payload)
+		require.NoError(t, err)
+		content, err := proto.Marshal(&types.StateSignatureContent{StateRoot: root, EscrowId: payload.EscrowID, Nonce: nonce})
+		require.NoError(t, err)
+		signatures[0], err = warm.Sign(content)
+		require.NoError(t, err)
+		return settlementUnverifiable(*payload, snapshot)
+	}
+	require.NoError(t, check(boundNonce))
+	require.ErrorContains(t, check(revokedNonce), "not in group")
 }

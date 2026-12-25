@@ -20,7 +20,7 @@ func foldChunked(t *testing.T, body []byte, intent LogprobIntent, size int) []by
 // Test flow:
 //  1. Compute the expected body by assembling the case's raw SSE body whole and stripping it per the case's LogprobIntent.
 //  2. Fold the same body through `foldChunked` at several chunk sizes: 1, 7, 64 bytes and the whole body at once.
-//  3. Assert every chunk size arrives at the same body as the whole-body assembly, across deltas merging into one completion, an already-whole completion, an empty stream, a non-SSE body, internal fields hidden from the client, and logprobs the client asked to keep.
+//  3. Assert every chunk size arrives at the same body as the whole-body assembly, across deltas merging into one completion, an already-whole completion, an empty stream, content before a padded marker, a non-SSE body, internal fields hidden from the client, and logprobs the client asked to keep.
 func TestFoldingArrivesAtWhatTheWholeBodyWouldHaveAssembled(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -40,6 +40,10 @@ func TestFoldingArrivesAtWhatTheWholeBodyWouldHaveAssembled(t *testing.T) {
 		{
 			name: "a stream that carried no payload",
 			body: "\n\n",
+		},
+		{
+			name: "content before a padded marker",
+			body: "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata:  [DONE]\n\n",
 		},
 		{
 			name: "a body that is not SSE at all",
