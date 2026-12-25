@@ -2,8 +2,6 @@ package poc
 
 import (
 	"context"
-	"fmt"
-	"sort"
 	"sync"
 	"time"
 
@@ -13,365 +11,272 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// VerdictTracker follows the validation jobs DAPI hands to its ML nodes until
-// their /validated callback arrives. An ML node that fails a job sends no
-// callback, and DAPI used to forget a job as soon as the node accepted it, so
-// a lost verdict left no trace and was never sent again.
-type VerdictTracker struct {
-	mu     sync.Mutex
-	stages map[int64]*verdictStage
-}
+const verdictCheckInterval = 15 * time.Second
 
-// Verdicts is shared by the validator, which records dispatches, and the
-// /validated callback handler, which records answers.
+// Verdicts is shared by the validator, which records dispatched jobs, and the /validated callback handler, which records answers.
 var Verdicts = NewVerdictTracker()
 
-func NewVerdictTracker() *VerdictTracker {
-	return &VerdictTracker{stages: make(map[int64]*verdictStage)}
+// VerdictKey names one validation job of a stage.
+type VerdictKey struct {
+	ParticipantAddress string
+	ModelID            string
 }
 
-type verdictKey struct {
-	address string
-	modelID string
+// VerdictTracker follows the validation jobs of a stage until their /validated callbacks arrive. An ML node only logs a job it fails, so a missing callback is the one sign of a lost verdict. A nil tracker tracks nothing.
+type VerdictTracker struct {
+	mutex  sync.Mutex
+	stages map[int64]map[VerdictKey]*verdictJob
 }
 
-// dispatchContext is what dispatchToMLNode needs to send a job again. Each job
-// keeps its own: a challenge validates with its own seed, frozen recipe and node
-// list, and its start height can equal a regular stage's.
-type dispatchContext struct {
-	nodes     []broker.NodeResponse
-	startHash string
-	params    *types.PocParams
-}
-
+// verdictJob has a payload only while it waits for its answer.
 type verdictJob struct {
-	work           participantWork
-	dc             dispatchContext
-	nodeNum        uint64 // node holding the job now
-	sentAt         time.Time
-	redispatched   bool // sent to a second node
-	retryTried     bool // a re-dispatch was attempted, sent or not
+	payload        *verdictPayload
+	nodeID         string
+	dispatchHeight int64
+	dispatched     bool
+	redispatched   bool
 	answered       bool
-	answeredAt     time.Time
-	awaitingNodeID bool // a callback without a node ID arrived before Sent
 }
 
-// Stage statistics outlive the proof vectors and node list needed for a retry.
-func (j *verdictJob) releaseRetryPayload() {
-	j.work = participantWork{}
-	j.dc = dispatchContext{}
+// verdictPayload keeps the seed, parameters and nodes of the pass that dispatched the job: a challenge has its own and can share its start height with a regular stage.
+type verdictPayload struct {
+	work      participantWork
+	startHash string
+	pocParams *types.PocParams
+	nodes     []broker.NodeResponse
 }
 
-type nodeVerdicts struct {
-	host        string
-	waiting     int
-	hasAnswered bool
-	jobs        map[verdictKey]bool // true once this node has answered the job
+// VerdictSummary counts the jobs of a stage. LostByNode counts the unanswered ones by the node that held them last.
+type VerdictSummary struct {
+	Dispatched   int
+	Redispatched int
+	Answered     int
+	LostByNode   map[string]int
 }
 
-type verdictStage struct {
-	jobs  map[verdictKey]*verdictJob
-	nodes map[uint64]*nodeVerdicts
+// NewVerdictTracker returns a tracker without stages.
+func NewVerdictTracker() *VerdictTracker {
+	return &VerdictTracker{stages: make(map[int64]map[VerdictKey]*verdictJob)}
 }
 
-func (s *verdictStage) node(nodeNum uint64) *nodeVerdicts {
-	n := s.nodes[nodeNum]
-	if n == nil {
-		n = &nodeVerdicts{jobs: make(map[verdictKey]bool)}
-		s.nodes[nodeNum] = n
+func (work participantWork) verdictKey() VerdictKey {
+	return VerdictKey{ParticipantAddress: work.address, ModelID: work.modelId}
+}
+
+func verdictKeys(workItems []participantWork) []VerdictKey {
+	keys := make([]VerdictKey, 0, len(workItems))
+	for _, work := range workItems {
+		keys = append(keys, work.verdictKey())
 	}
-	return n
+	return keys
 }
 
-// VerdictStats summarizes one stage.
-type VerdictStats struct {
-	Dispatched         int
-	Answered           int
-	Redispatched       int
-	AnsweredRedispatch int
-	Lost               int
-	AnswerTimeP50      time.Duration
-	AnswerTimeMax      time.Duration
-	LostByNode         map[string]int // "host (node N)" -> jobs still without a verdict
-}
-
-// BeginStage starts tracking a stage and reports whether this call started it,
-// so a stage validated by several passes gets one watcher. Sent and Answered
-// for a stage that was not begun are ignored.
-func (t *VerdictTracker) BeginStage(height int64) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, ok := t.stages[height]; ok {
+// BeginStage adds the jobs of a validation pass and reports whether the stage is new, so passes that share a start height share one watcher.
+func (tracker *VerdictTracker) BeginStage(stageHeight int64, keys []VerdictKey) bool {
+	if tracker == nil {
 		return false
 	}
-	t.stages[height] = &verdictStage{
-		jobs:  make(map[verdictKey]*verdictJob),
-		nodes: make(map[uint64]*nodeVerdicts),
-	}
-	return true
-}
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
 
-// EndStage drops a stage.
-func (t *VerdictTracker) EndStage(height int64) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.stages, height)
-}
-
-// Sent records that a node accepted a job. A second send of the same job is a re-dispatch.
-func (t *VerdictTracker) Sent(height int64, work participantWork, dc dispatchContext, nodeNum uint64, host string, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stage, ok := t.stages[height]
-	if !ok {
-		return
+	stage, exists := tracker.stages[stageHeight]
+	if !exists {
+		stage = make(map[VerdictKey]*verdictJob, len(keys))
+		tracker.stages[stageHeight] = stage
 	}
-	key := verdictKey{address: work.address, modelID: work.modelId}
-	job, ok := stage.jobs[key]
-	switch {
-	case !ok:
-		job = &verdictJob{}
-		stage.jobs[key] = job
-	case !job.sentAt.IsZero():
-		job.redispatched = true
-	}
-	if !job.answered && !job.retryTried {
-		job.work = work
-		job.dc = dc
-	}
-	job.nodeNum = nodeNum
-	job.sentAt = now
-	n := stage.node(nodeNum)
-	n.host = host
-	if job.awaitingNodeID {
-		n.recordAnswer(key)
-		job.awaitingNodeID = false
-	} else if _, seen := n.jobs[key]; !seen {
-		n.jobs[key] = false
-		n.waiting++
-	}
-}
-
-// A node can deliver the same callback again after an HTTP timeout. The
-// original node and a retry node can also both answer the same job.
-func (n *nodeVerdicts) recordAnswer(key verdictKey) {
-	if answered, seen := n.jobs[key]; seen && !answered {
-		n.waiting--
-	}
-	n.jobs[key] = true
-	n.hasAnswered = true
-}
-
-// Answered records a /validated callback. nodeNum is the node_id the ML node
-// echoes back; 0 means unknown, and the answer is credited to the job's node.
-func (t *VerdictTracker) Answered(height int64, address, modelID string, nodeNum uint64, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stage, ok := t.stages[height]
-	if !ok {
-		return
-	}
-	key := verdictKey{address: address, modelID: modelID}
-	job, ok := stage.jobs[key]
-	if !ok {
-		// The callback can beat Sent, which runs after the node's HTTP reply.
-		job = &verdictJob{}
-		stage.jobs[key] = job
-	}
-	if nodeNum == 0 {
-		nodeNum = job.nodeNum
-	}
-	if nodeNum != 0 {
-		stage.node(nodeNum).recordAnswer(key)
-	} else {
-		job.awaitingNodeID = true
-	}
-	if !job.answered {
-		job.answered = true
-		job.answeredAt = now
-		job.releaseRetryPayload()
-	}
-}
-
-// overdue snapshots jobs that have waited at least timeout for a verdict.
-// They remain eligible until an answering node is available for the retry.
-func (t *VerdictTracker) overdue(height int64, now time.Time, timeout time.Duration) []verdictJob {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stage, ok := t.stages[height]
-	if !ok || timeout <= 0 {
-		return nil
-	}
-	var out []verdictJob
-	for _, job := range stage.jobs {
-		if job.answered || job.retryTried || job.sentAt.IsZero() || now.Sub(job.sentAt) < timeout {
-			continue
+	for _, key := range keys {
+		if stage[key] == nil {
+			stage[key] = &verdictJob{}
 		}
-		out = append(out, *job)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].sentAt.Before(out[j].sentAt) })
-	return out
+	return !exists
 }
 
-// claimRetry rechecks the snapshot just before dispatch. Callbacks can arrive
-// while the watcher is sending other jobs from the same batch.
-func (t *VerdictTracker) claimRetry(height int64, snapshot verdictJob) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stage := t.stages[height]
-	if stage == nil {
-		return false
+// EndStage stops tracking a stage and returns its counts.
+func (tracker *VerdictTracker) EndStage(stageHeight int64) VerdictSummary {
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+
+	summary := VerdictSummary{LostByNode: make(map[string]int)}
+	for _, job := range tracker.stages[stageHeight] {
+		if job.answered {
+			summary.Answered++
+		}
+		if job.redispatched {
+			summary.Redispatched++
+		}
+		if job.dispatched {
+			summary.Dispatched++
+			if !job.answered {
+				summary.LostByNode[job.nodeID]++
+			}
+		}
 	}
-	job := stage.jobs[verdictKey{address: snapshot.work.address, modelID: snapshot.work.modelId}]
-	if job == nil || job.answered || job.retryTried || !job.sentAt.Equal(snapshot.sentAt) {
-		return false
-	}
-	job.retryTried = true
-	job.releaseRetryPayload()
-	return true
+	delete(tracker.stages, stageHeight)
+	return summary
 }
 
-// pickNode returns the index in modelNodes of the node to re-dispatch to: not
-// the node that lost the job, one that has answered in this stage, and the one
-// with the fewest jobs still waiting.
-func (t *VerdictTracker) pickNode(height int64, modelNodes []broker.NodeResponse, exclude uint64) (int, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stage, ok := t.stages[height]
-	if !ok {
+// Dispatched records that a node accepted a job, the second time as its re-dispatch. The answer can be there already: a callback can overtake the node's reply to the request.
+func (tracker *VerdictTracker) Dispatched(stageHeight, currentHeight int64, nodeID string, payload verdictPayload) {
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+
+	job := tracker.stages[stageHeight][payload.work.verdictKey()]
+	if job == nil {
+		return
+	}
+	job.redispatched = job.dispatched
+	job.dispatched = true
+	job.nodeID = nodeID
+	job.dispatchHeight = currentHeight
+	if !job.answered {
+		job.payload = &payload
+	}
+}
+
+// Answered records the /validated callback of a job; an abstention is an answer too.
+func (tracker *VerdictTracker) Answered(stageHeight int64, key VerdictKey) {
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+
+	if job := tracker.stages[stageHeight][key]; job != nil {
+		job.answered = true
+		job.payload = nil
+	}
+}
+
+func (tracker *VerdictTracker) unansweredSince(stageHeight, dispatchHeight int64) []verdictJob {
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+
+	var lostJobs []verdictJob
+	for _, job := range tracker.stages[stageHeight] {
+		if job.payload != nil && job.dispatchHeight <= dispatchHeight {
+			lostJobs = append(lostJobs, *job)
+		}
+	}
+	return lostJobs
+}
+
+// redispatchNode returns the index in modelNodes of the node most likely to answer a lost job: one that has answered in this stage goes first, the one that lost the job after its equals, and fewer waiting jobs decide the rest. It reports false when the job is answered or every node is in refusedNodes.
+func (tracker *VerdictTracker) redispatchNode(stageHeight int64, key VerdictKey, modelNodes []broker.NodeResponse, refusedNodes map[string]bool) (int, bool) {
+	tracker.mutex.Lock()
+	defer tracker.mutex.Unlock()
+
+	stage := tracker.stages[stageHeight]
+	lostJob := stage[key]
+	if lostJob == nil || lostJob.payload == nil {
 		return 0, false
 	}
-	best, bestWaiting := -1, 0
-	for i, nr := range modelNodes {
-		num := nr.Node.NodeNum
-		n := stage.nodes[num]
-		if num == exclude || n == nil || !n.hasAnswered {
-			continue
-		}
-		if best < 0 || n.waiting < bestWaiting {
-			best, bestWaiting = i, n.waiting
-		}
-	}
-	return best, best >= 0
-}
-
-// Stats summarizes a stage.
-func (t *VerdictTracker) Stats(height int64) VerdictStats {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	stats := VerdictStats{LostByNode: make(map[string]int)}
-	stage, ok := t.stages[height]
-	if !ok {
-		return stats
-	}
-	var times []time.Duration
-	for _, job := range stage.jobs {
+	hasAnswered := make(map[string]bool)
+	waitingJobs := make(map[string]int)
+	for _, job := range stage {
 		if job.answered {
-			stats.Answered++
-			if job.redispatched {
-				stats.AnsweredRedispatch++
-			}
-			if !job.sentAt.IsZero() && job.answeredAt.After(job.sentAt) {
-				times = append(times, job.answeredAt.Sub(job.sentAt))
-			}
+			hasAnswered[job.nodeID] = true
+		} else {
+			waitingJobs[job.nodeID]++
 		}
-		if job.sentAt.IsZero() {
+	}
+
+	// Each addition exceeds any number of waiting jobs, so the three criteria never mix.
+	rank := func(node broker.NodeResponse) int {
+		place := waitingJobs[node.Node.Id]
+		if node.Node.Id == lostJob.nodeID {
+			place += len(stage)
+		}
+		if !hasAnswered[node.Node.Id] {
+			place += 2 * len(stage)
+		}
+		return place
+	}
+	bestIndex, found := 0, false
+	for index, node := range modelNodes {
+		if refusedNodes[node.Node.Id] {
 			continue
 		}
-		stats.Dispatched++
-		if job.redispatched {
-			stats.Redispatched++
-		}
-		if !job.answered {
-			stats.Lost++
-			name := fmt.Sprintf("node %d", job.nodeNum)
-			if n := stage.nodes[job.nodeNum]; n != nil && n.host != "" {
-				name = fmt.Sprintf("%s (node %d)", n.host, job.nodeNum)
-			}
-			stats.LostByNode[name]++
+		if !found || rank(node) < rank(modelNodes[bestIndex]) {
+			bestIndex, found = index, true
 		}
 	}
-	if len(times) > 0 {
-		sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-		stats.AnswerTimeP50 = times[len(times)/2]
-		stats.AnswerTimeMax = times[len(times)-1]
-	}
-	return stats
+	return bestIndex, found
 }
 
-// watchVerdicts runs for one stage until its validation window closes. It sends
-// a job with no verdict after VerdictTimeout once to another node, then logs
-// how many jobs got a verdict and which nodes lost the rest.
-func (v *OffChainValidator) watchVerdicts(pocHeight int64, challenge bool) {
+func (v *OffChainValidator) recordDispatch(stageHeight int64, nodeID string, payload verdictPayload) {
+	if v.verdicts == nil {
+		return
+	}
+	if epochState := v.phaseTracker.GetCurrentEpochState(); epochState != nil {
+		v.verdicts.Dispatched(stageHeight, epochState.CurrentBlock.Height, nodeID, payload)
+	}
+}
+
+// watchVerdicts re-dispatches the lost jobs of a stage until its validation window closes, then logs how many jobs got a verdict and which nodes lost the rest.
+func (v *OffChainValidator) watchVerdicts(stageHeight int64, challenge bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	v.cancelWhenValidationPhaseEnds(ctx, cancel, pocHeight, challenge)
+	v.cancelWhenValidationPhaseEnds(ctx, cancel, stageHeight, challenge)
 
-	interval := v.config.VerdictCheckInterval
-	if interval <= 0 {
-		interval = DefaultValidationConfig().VerdictCheckInterval
-	}
-	ticker := time.NewTicker(interval)
+	ticker := time.NewTicker(verdictCheckInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			v.logVerdicts(pocHeight)
-			v.verdicts.EndStage(pocHeight)
+			logVerdictSummary(stageHeight, v.verdicts.EndStage(stageHeight))
 			return
-		case now := <-ticker.C:
-			v.redispatchOverdue(ctx, pocHeight, now)
+		case <-ticker.C:
+			v.redispatchLostJobs(ctx, stageHeight)
 		}
 	}
 }
 
-// redispatchOverdue sends every job that has waited VerdictTimeout without a
-// verdict to another node of its model that has answered in this stage. A job
-// is re-dispatched at most once, with the seed, recipe and nodes it was first
-// sent with. If no node answers before the window ends, the summary records the loss.
-func (v *OffChainValidator) redispatchOverdue(ctx context.Context, pocHeight int64, now time.Time) {
-	for _, job := range v.verdicts.overdue(pocHeight, now, v.config.VerdictTimeout) {
-		if ctx.Err() != nil {
+// redispatchLostJobs dispatches again every job without a verdict for half of the validation window, so the window has room for one repeat. A node runs its jobs in order: a job repeated on the same node waits behind those it already has.
+func (v *OffChainValidator) redispatchLostJobs(ctx context.Context, stageHeight int64) {
+	epochState := v.phaseTracker.GetCurrentEpochState()
+	if epochState.IsNilOrNotSynced() {
+		return
+	}
+	waitBlocks := epochState.LatestEpoch.EpochParams.PocValidationDuration / 2
+	refusedNodes := make(map[string]bool)
+	for _, lostJob := range v.verdicts.unansweredSince(stageHeight, epochState.CurrentBlock.Height-waitBlocks) {
+		v.redispatchLostJob(ctx, stageHeight, lostJob, refusedNodes)
+	}
+}
+
+// redispatchLostJob offers a job to the nodes of its model, the best one first, until one accepts it. A node that refuses or does not reply in time joins refusedNodes, so a check spends one request on it; a job no node accepts stays for the next check.
+func (v *OffChainValidator) redispatchLostJob(ctx context.Context, stageHeight int64, lostJob verdictJob, refusedNodes map[string]bool) {
+	payload := lostJob.payload
+	work := payload.work
+	modelNodes := filterValidationNodesForModel(payload.nodes, work.modelId)
+	for ctx.Err() == nil {
+		nodeIndex, found := v.verdicts.redispatchNode(stageHeight, work.verdictKey(), modelNodes, refusedNodes)
+		if !found {
 			return
 		}
-		work := job.work
-		modelNodes := filterValidationNodesForModel(job.dc.nodes, work.modelId)
-		idx, ok := v.verdicts.pickNode(pocHeight, modelNodes, job.nodeNum)
-		if !ok || !v.verdicts.claimRetry(pocHeight, job) {
-			continue
-		}
+		nodeID := modelNodes[nodeIndex].Node.Id
 		logging.Warn("OffChainValidator: no verdict from ML node, re-dispatching", types.PoC,
-			"participant", work.address, "modelId", work.modelId, "nodeNum", job.nodeNum,
-			"to", modelNodes[idx].Node.Host, "waited", now.Sub(job.sentAt).Round(time.Second))
-		// dispatchToMLNode picks modelNodes[counter % len], so the counter selects the node.
-		counter := idx
-		if result := v.dispatchToMLNode(ctx, &work, job.dc.nodes, &counter, pocHeight, job.dc.startHash, job.dc.params); result != validateDispatched {
-			logging.Warn("OffChainValidator: re-dispatch failed", types.PoC,
-				"participant", work.address, "modelId", work.modelId, "to", modelNodes[idx].Node.Host)
+			"participant", work.address, "modelId", work.modelId, "lostByNode", lostJob.nodeID, "node", nodeID)
+		requestContext, cancelRequest := context.WithTimeout(ctx, v.config.RequestTimeout)
+		result := v.dispatchToMLNode(requestContext, &work, payload.nodes, &nodeIndex, stageHeight, payload.startHash, payload.pocParams)
+		cancelRequest()
+		if result == validateDispatched {
+			return
 		}
+		refusedNodes[nodeID] = true
 	}
 }
 
-func (v *OffChainValidator) logVerdicts(pocHeight int64) {
-	stats := v.verdicts.Stats(pocHeight)
-	if stats.Dispatched == 0 {
+func logVerdictSummary(stageHeight int64, summary VerdictSummary) {
+	fields := []any{
+		"pocStageStartBlockHeight", stageHeight,
+		"dispatched", summary.Dispatched,
+		"redispatched", summary.Redispatched,
+		"answered", summary.Answered,
+		"lostByNode", summary.LostByNode,
+	}
+	if len(summary.LostByNode) > 0 {
+		logging.Warn("OffChainValidator: ML node verdicts, some jobs got none", types.PoC, fields...)
 		return
 	}
-	args := []interface{}{
-		"pocStageStartBlockHeight", pocHeight,
-		"dispatched", stats.Dispatched,
-		"answered", stats.Answered,
-		"redispatched", stats.Redispatched,
-		"answeredAfterRedispatch", stats.AnsweredRedispatch,
-		"lost", stats.Lost,
-		"answerTimeP50", stats.AnswerTimeP50.Round(time.Second),
-		"answerTimeMax", stats.AnswerTimeMax.Round(time.Second),
-	}
-	if stats.Lost == 0 {
-		logging.Info("OffChainValidator: ML node verdicts", types.PoC, args...)
-		return
-	}
-	args = append(args, "lostByNode", stats.LostByNode)
-	logging.Warn("OffChainValidator: ML node verdicts, some jobs got no verdict", types.PoC, args...)
+	logging.Info("OffChainValidator: ML node verdicts", types.PoC, fields...)
 }
