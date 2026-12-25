@@ -30,7 +30,7 @@ func raiseFloorTimed(t *testing.T, h *Host, user *signing.Secp256k1Signer, hosts
 		d := stampedHeartbeatDiff(t, user, n, 1, height, slots, hash)
 		if timeMs > 0 {
 			d.Txs[0].GetHeartbeat().ObservedTimeMs = timeMs
-			d = testutil.SignDiff(t, user, "escrow-1", n, d.Txs)
+			d = signFloorDiff(t, h, user, n, d.Txs)
 		}
 		diffs = append(diffs, d)
 	}
@@ -42,7 +42,7 @@ func raiseFloorTimed(t *testing.T, h *Host, user *signing.Secp256k1Signer, hosts
 	for _, ack := range acks {
 		ackTxs = append(ackTxs, &types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: ack}})
 	}
-	ackDiff := testutil.SignDiff(t, user, "escrow-1", slots+1, ackTxs)
+	ackDiff := signFloorDiff(t, h, user, slots+1, ackTxs)
 	_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{ackDiff}})
 	require.NoError(t, err)
 	floor, got, known := h.sm.HeightSyncFloorAsOf(h.sm.LatestNonce() + 1)
@@ -74,13 +74,13 @@ func TestConfirmStart_ComposeFillsTimeFromMap(t *testing.T) {
 	nonce := h.sm.LatestNonce() + 1
 	// Pick a nonce whose executor is host 1.
 	for nonce%uint64(len(hosts)) != 1 {
-		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
+		pad := signFloorDiff(t, h, user, nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
 		require.NoError(t, err)
 		nonce = h.sm.LatestNonce() + 1
 	}
 
-	start := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{
+	start := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -132,13 +132,13 @@ func TestConfirmStart_ComposeMapMissUsesTipTime(t *testing.T) {
 
 	nonce := h.sm.LatestNonce() + 1
 	for nonce%uint64(len(hosts)) != 1 {
-		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
+		pad := signFloorDiff(t, h, user, nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
 		require.NoError(t, err)
 		nonce = h.sm.LatestNonce() + 1
 	}
 
-	start := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{
+	start := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -180,13 +180,13 @@ func TestConfirmStart_ComposeMapDisagreeRejects(t *testing.T) {
 
 	nonce := h.sm.LatestNonce() + 1
 	for nonce%uint64(len(hosts)) != 1 {
-		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
+		pad := signFloorDiff(t, h, user, nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
 		require.NoError(t, err)
 		nonce = h.sm.LatestNonce() + 1
 	}
 
-	start := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{
+	start := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -263,13 +263,13 @@ func TestConfirmStart_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 
 	nonce := h.sm.LatestNonce() + 1
 	for nonce%uint64(len(hosts)) != 1 {
-		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
+		pad := signFloorDiff(t, h, user, nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
 		require.NoError(t, err)
 		nonce = h.sm.LatestNonce() + 1
 	}
 
-	start := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{
+	start := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -306,7 +306,7 @@ func TestHeightAck_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	h.sm.SetHeaderTimes(headertime.New())
 
 	d1 := stampedHeartbeatDiff(t, user, 1, 1, 100, slots, hash)
-	d2 := testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{
+	d2 := signFloorDiff(t, h, user, 2, []*types.DevshardTx{
 		signedAckTx(t, hosts[1], 1, 1, 1, 100, hash, wantTime),
 		stampedHeartbeatDiff(t, user, 2, 2, 100, slots, hash).Txs[0],
 	})
@@ -350,13 +350,13 @@ func TestFinish_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 
 	nonce := h.sm.LatestNonce() + 1
 	for nonce%uint64(len(hosts)) != 1 {
-		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
+		pad := signFloorDiff(t, h, user, nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
 		require.NoError(t, err)
 		nonce = h.sm.LatestNonce() + 1
 	}
 
-	start := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{
+	start := signFloorDiff(t, h, user, nonce, []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -378,4 +378,9 @@ func TestFinish_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	fin := finishTx.GetFinishInference()
 	require.Equal(t, uint64(100), fin.ObservedHeight)
 	require.Equal(t, wantTime, fin.ObservedTimeMs, "floor lift with empty map carries floor TimeMs on finish")
+}
+
+func signFloorDiff(t *testing.T, h *Host, user signing.Signer, nonce uint64, txs []*types.DevshardTx) types.Diff {
+	t.Helper()
+	return testutil.SignDiff(t, user, "escrow-1", nonce, testutil.WithHeight(t, h.sm.ProtocolVersion(), nonce, txs))
 }

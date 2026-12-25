@@ -164,7 +164,7 @@ func (r *Registry) observeFinalized(escrowID string, session EscrowSession) {
 	}
 }
 
-// BuildSettlement rehydrates a non-resident escrow read-only: the payload comes entirely from local storage.
+// BuildSettlement opens a read-only session to recover a non-resident escrow.
 func (r *Registry) BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error) {
 	if session, release, held := r.HoldSettlement(escrowID); held {
 		defer release()
@@ -233,11 +233,10 @@ func (r *Registry) buildSettlement(escrowID string, session EscrowSession) (sett
 	}, nil
 }
 
-// settlementUnverifiable reports what the chain would refuse. See README.md, "Settlement and inspection".
 func settlementUnverifiable(payload state.SettlementPayload, snapshot types.EscrowState) error {
 	if len(snapshot.Group) == 0 {
 		return nil
 	}
-	_, err := state.VerifySettlement(payload, snapshot.Group, signing.NewSecp256k1Verifier(), snapshot.WarmKeys)
+	_, err := state.VerifySettlement(payload, snapshot.Group, signing.NewSecp256k1Verifier(), snapshot.WarmKeyHistory)
 	return err
 }

@@ -43,6 +43,9 @@ func floorGateSession(t *testing.T, version string) (*user.Session, *state.State
 	headers := headertime.New()
 	headers.Observe(header, headertime.OriginChain, true)
 	options := []state.SMOption{state.WithStateRootAndProtocolVersion(version), state.WithHeaderTimes(headers)}
+	if types.RequiresMainnetHeightProof(version) {
+		options = append(options, state.WithMainnetHeights(testutil.PinMainnet(t, &configuration)))
+	}
 	clients := make([]user.HostClient, len(signers))
 	for index, signer := range signers {
 		hostMachine := statetest.MustStateMachine(t, floorGateEscrowID, configuration, group, 1_000_000, creator.Address(), verifier, options...)

@@ -14,11 +14,9 @@ func verifyMigratedDiff(escrowID string, expected, actual types.DiffRecord) erro
 		!bytes.Equal(expected.UserSig, actual.UserSig) ||
 		!bytes.Equal(expected.PostStateRoot, actual.PostStateRoot) ||
 		!bytes.Equal(expected.StateHash, actual.StateHash) ||
+		!sameLegacyWarmKeys(expected.LegacyWarmKeysJSON, actual.LegacyWarmKeysJSON) ||
 		expected.CreatedAt != actual.CreatedAt {
 		return fmt.Errorf("migrated diff conflict for %s nonce %d", escrowID, expected.Nonce)
-	}
-	if !equalWarmKeyDelta(expected.WarmKeyDelta, actual.WarmKeyDelta) {
-		return fmt.Errorf("migrated warm-key conflict for %s nonce %d", escrowID, expected.Nonce)
 	}
 	if !equalTxs(expected.Txs, actual.Txs) {
 		return fmt.Errorf("migrated tx conflict for %s nonce %d", escrowID, expected.Nonce)
@@ -29,18 +27,6 @@ func verifyMigratedDiff(escrowID string, expected, actual types.DiffRecord) erro
 		}
 	}
 	return nil
-}
-
-func equalWarmKeyDelta(a, b map[uint32]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, av := range a {
-		if b[k] != av {
-			return false
-		}
-	}
-	return true
 }
 
 func equalTxs(a, b []*types.DevshardTx) bool {
