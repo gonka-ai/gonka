@@ -18,7 +18,7 @@
 set -Eeuo pipefail
 
 self=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/$(basename -- "${BASH_SOURCE[0]}")
-script_dir=$(dirname -- "$self")
+script_dir=$(dirname -- "$(dirname -- "$self")")
 fleet_script=$script_dir/versiond-router-fleet.sh
 
 scenarios=(

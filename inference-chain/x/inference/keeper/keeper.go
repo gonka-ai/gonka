@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"cosmossdk.io/collections"
+	collcodec "cosmossdk.io/collections/codec"
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log/v2"
 	sdkmath "cosmossdk.io/math"
@@ -164,6 +165,7 @@ type (
 		// See warm_key_log.go.
 		WarmKeyLogEntriesMap collections.Map[collections.Pair[sdk.AccAddress, uint64], types.WarmKeyLogEntry]
 		WarmKeyLogNextID     collections.Map[sdk.AccAddress, uint64]
+		WarmKeyUsage         collections.Map[sdk.AccAddress, collections.Pair[uint64, uint64]] // effective epoch, grants
 		WarmKeyLive          collections.Map[collections.Pair[sdk.AccAddress, sdk.AccAddress], uint64]
 	}
 )
@@ -793,6 +795,10 @@ func NewKeeper(
 			"warm_key_log_next_id",
 			sdk.AccAddressKey,
 			collections.Uint64Value,
+		),
+		WarmKeyUsage: collections.NewMap(
+			sb, types.WarmKeyUsagePrefix, "warm_key_usage", sdk.AccAddressKey,
+			collcodec.KeyToValueCodec(collections.PairKeyCodec(collections.Uint64Key, collections.Uint64Key)),
 		),
 		WarmKeyLive: collections.NewMap(
 			sb,
