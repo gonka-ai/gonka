@@ -52,7 +52,7 @@ func (s *Server) postClaimRewardRecover(ctx echo.Context) error {
 			}
 			seedValue = generatedSeed
 			logging.Info("Generated seed for custom epoch", types.Validation,
-				"epochIndex", epochIndex, "seed", seedValue)
+				"epochIndex", epochIndex)
 		}
 		isUsingPreviousSeed = false
 	} else {
@@ -69,7 +69,7 @@ func (s *Server) postClaimRewardRecover(ctx echo.Context) error {
 				}
 				seedValue = generatedSeed
 				logging.Info("Generated seed for previous epoch", types.Validation,
-					"epochIndex", epochIndex, "seed", seedValue)
+					"epochIndex", epochIndex)
 			}
 		}
 		isUsingPreviousSeed = true
@@ -90,7 +90,6 @@ func (s *Server) postClaimRewardRecover(ctx echo.Context) error {
 
 	logging.Info("Starting manual reward recovery", types.Claims,
 		"epochIndex", epochIndex,
-		"seed", seedValue,
 		"alreadyClaimed", alreadyClaimed,
 		"forceClaim", req.ForceClaim)
 
