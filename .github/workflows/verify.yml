@@ -44,7 +44,9 @@ jobs:
             .github/scripts/devshard-release-upsert-notes.sh \
             .github/scripts/devshard-release-upsert-notes_test.sh \
             .github/scripts/devshard-ghcr-tag-exists.sh \
-            .github/scripts/devshard-ghcr-tag-exists_test.sh
+            .github/scripts/devshard-ghcr-tag-exists_test.sh \
+            .github/scripts/assign-qa-to-upgrade-prs.sh \
+            .github/scripts/assign-qa-to-upgrade-prs_test.sh
           shellcheck -x .github/scripts/devshard-release-meta.sh \
             .github/scripts/devshard-release-meta_test.sh \
             .github/scripts/devshard-release-publish.sh \
@@ -54,12 +56,15 @@ jobs:
             .github/scripts/devshard-release-upsert-notes.sh \
             .github/scripts/devshard-release-upsert-notes_test.sh \
             .github/scripts/devshard-ghcr-tag-exists.sh \
-            .github/scripts/devshard-ghcr-tag-exists_test.sh
+            .github/scripts/devshard-ghcr-tag-exists_test.sh \
+            .github/scripts/assign-qa-to-upgrade-prs.sh \
+            .github/scripts/assign-qa-to-upgrade-prs_test.sh
           .github/scripts/devshard-release-meta_test.sh
           .github/scripts/devshard-release-publish_test.sh
           .github/scripts/devshard-release-skip-duplicate_test.sh
           .github/scripts/devshard-release-upsert-notes_test.sh
           .github/scripts/devshard-ghcr-tag-exists_test.sh
+          .github/scripts/assign-qa-to-upgrade-prs_test.sh
 
   build-and-test:
     runs-on: ubuntu-latest
