@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -35,9 +36,9 @@ func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (Artifact
 	opening.mu.Lock()
 	defer opening.mu.Unlock()
 
-	lookup, register := m.getCachedStore, m.putStoreIfAbsent
+	lookup := m.getCachedStore
 	if forServing {
-		lookup, register = m.getServableStore, m.putServingIfAbsent
+		lookup = m.getServableStore
 	} else if err := m.requireActiveStage(key.stage); err != nil {
 		return nil, err
 	}
@@ -57,10 +58,28 @@ func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (Artifact
 		}
 		return nil, err
 	}
+	return m.registerStore(key, opening, store, forServing)
+}
 
-	registered, loaded, err := register(key, store)
-	if err != nil || loaded {
+// registerStore adds an opened store to the active stage, or to the serving stores when a proof request opened it.
+// It closes the store when nothing may use it: the stage was switched or pruned.
+func (m *ManagedArtifactStore) registerStore(key storeKey, opening *storeOpening, store ArtifactStore, forServing bool) (ArtifactStore, error) {
+	var err error
+	m.withWriteLock(func() {
+		switch {
+		case m.openings[key] != opening:
+			err = fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, key.stage, key.modelID)
+		case m.activeStage == key.stage:
+			m.stores[key] = store
+		case forServing:
+			m.serving[key] = store
+		default:
+			err = fmt.Errorf("%w: requested %d active %d", ErrStageNotActive, key.stage, m.activeStage)
+		}
+	})
+	if err != nil {
 		_ = store.Close()
+		return nil, err
 	}
-	return registered, err
+	return store, nil
 }

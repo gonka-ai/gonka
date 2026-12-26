@@ -136,7 +136,8 @@ func (m *ManagedArtifactStore) ActiveStage() int64 {
 }
 
 // ActivateStage pins stage as the only PoC height allowed in RAM and closes any
-// open stores for other heights. Disk data is kept. Safe to call every block.
+// open stores for other heights. A store of the stage that is open for serving
+// stays open. Disk data is kept. Safe to call every block.
 func (m *ManagedArtifactStore) ActivateStage(stage int64) {
 	if stage <= 0 {
 		m.DeactivateStage()
@@ -152,9 +153,14 @@ func (m *ManagedArtifactStore) ActivateStage(stage int64) {
 	m.withWriteLock(func() {
 		prev = m.activeStage
 		m.activeStage = stage
+		for key, store := range m.serving {
+			if key.stage == stage {
+				m.stores[key] = store
+				delete(m.serving, key)
+			}
+		}
 	})
 	m.unloadRAMExcept(stage)
-	m.closeServingForStage(stage)
 	if prev != stage {
 		logging.Info("Activated PoC artifact stage", types.PoC, "stage", stage, "previous", prev)
 	}
@@ -195,26 +201,6 @@ func (m *ManagedArtifactStore) unloadRAMExcept(keep int64) {
 			logging.Warn("Failed to close artifact store on unload", types.PoC, "error", err)
 		}
 	}
-}
-
-func (m *ManagedArtifactStore) putStoreIfAbsent(key storeKey, store ArtifactStore) (ArtifactStore, bool, error) {
-	var (
-		existing ArtifactStore
-		loaded   bool
-		err      error
-	)
-	m.withWriteLock(func() {
-		if m.activeStage == 0 || m.activeStage != key.stage {
-			err = fmt.Errorf("%w: requested %d active %d", ErrStageNotActive, key.stage, m.activeStage)
-			return
-		}
-		existing, loaded = m.stores[key]
-		if !loaded {
-			m.stores[key] = store
-			existing = store
-		}
-	})
-	return existing, loaded, err
 }
 
 func (m *ManagedArtifactStore) snapshotStores() []ArtifactStore {
@@ -442,29 +428,6 @@ func (m *ManagedArtifactStore) getServingStore(key storeKey) (ArtifactStore, boo
 		store, ok = m.serving[key]
 	})
 	return store, ok
-}
-
-func (m *ManagedArtifactStore) putServingIfAbsent(key storeKey, store ArtifactStore) (ArtifactStore, bool, error) {
-	var (
-		existing ArtifactStore
-		loaded   bool
-	)
-	m.withWriteLock(func() {
-		if m.serving == nil {
-			m.serving = make(map[storeKey]ArtifactStore)
-		}
-		if cached, ok := m.stores[key]; ok {
-			existing = cached
-			loaded = true
-			return
-		}
-		existing, loaded = m.serving[key]
-		if !loaded {
-			m.serving[key] = store
-			existing = store
-		}
-	})
-	return existing, loaded, nil
 }
 
 func (m *ManagedArtifactStore) closeServingForStage(stage int64) {

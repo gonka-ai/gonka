@@ -158,6 +158,55 @@ func TestManagedArtifactStore_RestoredStoreOpensAfterRetryInterval(t *testing.T)
 }
 
 // Test flow:
+// 1. Open a store for a proof request and activate its stage during that open or after it.
+// 2. Expect one open and the same store for ML node batches, the stage list and proof requests.
+// 3. Add an artifact to it, deactivate the stage and expect the store closed.
+func TestManagedArtifactStore_ActivationKeepsServingStore(t *testing.T) {
+	for name, activatesDuringOpen := range map[string]bool{"during the open": true, "after the open": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeStageStore(t, dir, "model-a")
+			m := NewManagedArtifactStore(dir, 3)
+			t.Cleanup(func() { _ = m.Close() })
+
+			opens := 0
+			m.openStore = func(dir string) (*SMSTArtifactStore, error) {
+				opens++
+				if activatesDuringOpen {
+					m.ActivateStage(openingStage)
+				}
+				return OpenSMST(dir)
+			}
+			served, err := m.GetStoreForServing(openingStage, "model-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.ActivateStage(openingStage)
+
+			stores, err := m.GetStoresForStage(openingStage)
+			if err != nil || len(stores) != 1 {
+				t.Fatalf("stage list: %v, %v; want one store", stores, err)
+			}
+			if opens != 1 {
+				t.Fatalf("store opened %d times, want 1", opens)
+			}
+			for getter, get := range map[string]func(int64, string) (ArtifactStore, error){"GetOrCreateStore": m.GetOrCreateStore, "GetStoreForServing": m.GetStoreForServing} {
+				if store, err := get(openingStage, "model-a"); err != nil || store != served || store != stores[0].Store {
+					t.Fatalf("%s: store %p, error %v; want %p", getter, store, err, served)
+				}
+			}
+			if err := served.AddWithNode(openingArtifacts, pagedTestVector(openingArtifacts), "n"); err != nil {
+				t.Fatalf("AddWithNode on the active stage: %v", err)
+			}
+			m.DeactivateStage()
+			if err := served.Flush(); !errors.Is(err, ErrStoreClosed) {
+				t.Fatalf("Flush after deactivation: %v, want ErrStoreClosed", err)
+			}
+		})
+	}
+}
+
+// Test flow:
 // 1. Switch the active stage while the first caller replays a store of the old stage.
 // 2. Expect the stage error for it and for the caller that was next in line.
 // 3. Expect no second replay.
