@@ -240,6 +240,7 @@ if [ "${DISABLE_DEVSHARD_PROXY}" != "true" ]; then
     export VERSIOND_UPSTREAM="upstream versiond_backend {
         zone versiond_backend 64k;
         server ${FINAL_VERSIOND_SERVICE}:${VERSIOND_PORT} resolve;
+        keepalive 128;
     }"
 else
     export VERSIOND_UPSTREAM="# devshard proxy disabled"
@@ -1168,6 +1169,8 @@ append_edge_api_route_locations() {
             ${LIMIT_CONN_RULE_GONKA_API}
             ${API_STATUS}
             proxy_pass http://api_backend;
+            proxy_http_version 1.1;
+            proxy_set_header Connection \"\";
             proxy_set_header Host \$\$host;
             proxy_set_header X-Real-IP \$\$remote_addr;
             proxy_set_header X-Forwarded-For \$\$proxy_add_x_forwarded_for;

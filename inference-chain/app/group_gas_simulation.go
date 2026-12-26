@@ -2,7 +2,7 @@ package app
 
 import (
 	errorsmod "cosmossdk.io/errors"
-	storetypes "cosmossdk.io/store/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
@@ -45,9 +45,9 @@ func (d SimulationGroupGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simu
 
 	var fp *inferencetypes.FeeParams
 	if d.InferenceKeeper != nil {
-		// Read on a separate meter. The fee checker's read of the params is
-		// not part of a simulated transaction's gas today, and this must not
-		// change the estimate of a transaction that keeps its meter.
+		// Read on a separate meter. FeeDeductSimGasDecorator already charges a
+		// simulated transaction for the fee checker's read of the params, and
+		// this must not charge for it twice.
 		params, err := d.InferenceKeeper.GetParams(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()))
 		if err != nil {
 			return ctx, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())

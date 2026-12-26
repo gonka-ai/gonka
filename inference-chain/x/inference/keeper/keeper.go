@@ -4,8 +4,10 @@ import (
 	"fmt"
 
 	"cosmossdk.io/collections"
+	collcodec "cosmossdk.io/collections/codec"
 	"cosmossdk.io/core/store"
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
+	sdkmath "cosmossdk.io/math"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -121,9 +123,12 @@ type (
 		DevshardEscrows             collections.Map[uint64, types.DevshardEscrow]
 		DevshardEscrowCounter       collections.Item[uint64]
 		DevshardEscrowEpochCount    collections.Map[uint64, uint64]
+		AdditionalWork              collections.Map[workKey, sdkmath.Int]
+		WorkOpenEpoch               collections.Item[uint64]
 		DevshardHostEpochStatsMap   collections.Map[collections.Pair[uint64, sdk.AccAddress], types.DevshardHostEpochStats]
 		DevshardEscrowsByEpoch      collections.Map[collections.Pair[uint64, uint64], collections.NoValue]
 		DevshardApprovedVersionsMap collections.Map[string, types.DevshardApprovedVersion]
+		DevshardVersionPoliciesMap  collections.Map[string, types.DevshardVersionPolicy]
 		// Maintenance window collections
 		MaintenanceReservations       collections.Map[uint64, types.MaintenanceReservation]
 		MaintenanceReservationCounter collections.Item[uint64]
@@ -156,6 +161,12 @@ type (
 		PoCChallenges           collections.Map[sdk.AccAddress, types.PoCChallenge]
 		PoCChallengeCommits     collections.Map[collections.Pair[sdk.AccAddress, string], types.PoCV2StoreCommit]
 		PoCChallengeValidations collections.Map[collections.Triple[sdk.AccAddress, string, sdk.AccAddress], types.PoCValidationV2]
+		// Warm-key log: append-only record of warm-key grants per granter.
+		// See warm_key_log.go.
+		WarmKeyLogEntriesMap collections.Map[collections.Pair[sdk.AccAddress, uint64], types.WarmKeyLogEntry]
+		WarmKeyLogNextID     collections.Map[sdk.AccAddress, uint64]
+		WarmKeyUsage         collections.Map[sdk.AccAddress, collections.Pair[uint64, uint64]] // effective epoch, grants
+		WarmKeyLive          collections.Map[collections.Pair[sdk.AccAddress, sdk.AccAddress], uint64]
 	}
 )
 
@@ -629,6 +640,8 @@ func NewKeeper(
 			collections.Uint64Key,
 			collections.Uint64Value,
 		),
+		AdditionalWork: collections.NewMap(sb, types.AdditionalWorkPrefix, "additional_work", collections.TripleKeyCodec(collections.Uint64Key, collections.StringKey, collections.StringKey), sdk.IntValue),
+		WorkOpenEpoch:  collections.NewItem(sb, types.WorkOpenEpochPrefix, "work_open_epoch", collections.Uint64Value),
 		DevshardHostEpochStatsMap: collections.NewMap(
 			sb,
 			types.DevshardHostEpochStatsPrefix,
@@ -649,6 +662,13 @@ func NewKeeper(
 			"devshard_approved_versions",
 			collections.StringKey,
 			codec.CollValue[types.DevshardApprovedVersion](cdc),
+		),
+		DevshardVersionPoliciesMap: collections.NewMap(
+			sb,
+			types.DevshardVersionPoliciesPrefix,
+			"devshard_version_policies",
+			collections.StringKey,
+			codec.CollValue[types.DevshardVersionPolicy](cdc),
 		),
 		// Maintenance window collections
 		MaintenanceReservations: collections.NewMap(
@@ -761,6 +781,31 @@ func NewKeeper(
 			"poc_challenge_validation",
 			collections.TripleKeyCodec(sdk.AccAddressKey, collections.StringKey, sdk.AccAddressKey),
 			codec.CollValue[types.PoCValidationV2](cdc),
+		),
+		WarmKeyLogEntriesMap: collections.NewMap(
+			sb,
+			types.WarmKeyLogPrefix,
+			"warm_key_log",
+			collections.PairKeyCodec(sdk.AccAddressKey, collections.Uint64Key),
+			codec.CollValue[types.WarmKeyLogEntry](cdc),
+		),
+		WarmKeyLogNextID: collections.NewMap(
+			sb,
+			types.WarmKeyLogNextIDPrefix,
+			"warm_key_log_next_id",
+			sdk.AccAddressKey,
+			collections.Uint64Value,
+		),
+		WarmKeyUsage: collections.NewMap(
+			sb, types.WarmKeyUsagePrefix, "warm_key_usage", sdk.AccAddressKey,
+			collcodec.KeyToValueCodec(collections.PairKeyCodec(collections.Uint64Key, collections.Uint64Key)),
+		),
+		WarmKeyLive: collections.NewMap(
+			sb,
+			types.WarmKeyLivePrefix,
+			"warm_key_live",
+			collections.PairKeyCodec(sdk.AccAddressKey, sdk.AccAddressKey),
+			collections.Uint64Value,
 		),
 	}
 

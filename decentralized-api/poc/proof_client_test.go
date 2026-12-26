@@ -442,7 +442,8 @@ func TestFetchAndVerifyProofsByNonce_Success(t *testing.T) {
 	vector := make([]byte, DefaultKDim*2)
 	require.NoError(t, store.AddWithNode(42, vector, ""))
 	require.NoError(t, store.Flush())
-	count, rootHash := store.GetFlushedRoot()
+	count, rootHash, treeDepth, err := store.GetFlushedSnapshot()
+	require.NoError(t, err)
 	denseIndex, vector, proof, err := store.GetArtifactAndProofByNonce(42, count)
 	require.NoError(t, err)
 
@@ -481,7 +482,7 @@ func TestFetchAndVerifyProofsByNonce_Success(t *testing.T) {
 		ModelId:                  "model-a",
 		RootHash:                 rootHash,
 		Count:                    count,
-		TreeDepth:                store.FlushedDepth(),
+		TreeDepth:                treeDepth,
 		Nonces:                   []int32{42},
 		ParticipantAddress:       "participant",
 	})

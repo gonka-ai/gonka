@@ -5,8 +5,11 @@ import (
 	"errors"
 	"testing"
 
-	wasmvmtypes "github.com/CosmWasm/wasmvm/v2/types"
+	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
+	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
+	"github.com/cosmos/cosmos-sdk/baseapp"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
@@ -188,6 +191,64 @@ func TestContractMessageFilter_SeesThroughNestedMsgExec(t *testing.T) {
 	require.False(t, dispatched)
 }
 
+// The message limit is one budget for the whole MsgExec tree.
+func TestContractMessageFilter_BoundsMsgExecBeforeDecode(t *testing.T) {
+	// The outer MsgExec takes one sub-call.
+	limit := codectypes.MaxUnpackAnySubCalls - 1
+	const innerExecs = 3
+	sendsPerInnerExec := (limit - innerExecs) / innerExecs
+	require.Equal(t, limit, innerExecs+innerExecs*sendsPerInnerExec)
+
+	execOf := func(inner sdk.Msg, count int) *authz.MsgExec {
+		exec := wrapExec(t, "grantee", inner)
+		for len(exec.Msgs) < count {
+			exec.Msgs = append(exec.Msgs, exec.Msgs[0])
+		}
+		return exec
+	}
+	send := &banktypes.MsgSend{FromAddress: "from", ToAddress: "to"}
+	execMsg := func(exec *authz.MsgExec) wasmvmtypes.CosmosMsg {
+		return anyCosmosMsg(t, exec)
+	}
+
+	atLimitNested := execOf(execOf(send, sendsPerInnerExec), innerExecs)
+	// One send over budget, with no single level over it.
+	overLimitNested := execOf(execOf(send, sendsPerInnerExec), innerExecs)
+	overLimitNested.Msgs[innerExecs-1] = wrapExec(t, "grantee", execOf(send, sendsPerInnerExec+1)).Msgs[0]
+
+	testCases := []struct {
+		name    string
+		msg     wasmvmtypes.CosmosMsg
+		refused string
+	}{
+		{name: "flat MsgExec at the limit", msg: execMsg(execOf(send, limit))},
+		{name: "flat MsgExec over the limit", msg: execMsg(execOf(send, limit+1)), refused: "messages, more than"},
+		{name: "nested MsgExec with the total at the limit", msg: execMsg(atLimitNested)},
+		{name: "nested MsgExec with every level under the limit and the total over it", msg: execMsg(overLimitNested), refused: "messages, more than"},
+		{
+			name: "value over the size limit",
+			msg: wasmvmtypes.CosmosMsg{Any: &wasmvmtypes.AnyMsg{
+				TypeURL: sdk.MsgTypeURL(&authz.MsgExec{}),
+				Value:   make([]byte, wasmkeeper.MaxAnyMsgValueSize+1),
+			}},
+			refused: "bytes, more than",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dispatched, err := dispatchThroughDutyFilter(t, tc.msg)
+			if tc.refused != "" {
+				require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+				require.ErrorContains(t, err, tc.refused)
+				require.False(t, dispatched)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, dispatched)
+		})
+	}
+}
+
 func TestContractMessageFilter_PassesNonChainMessages(t *testing.T) {
 	passes := map[string]wasmvmtypes.CosmosMsg{
 		"bank send":              {Bank: &wasmvmtypes.BankMsg{Send: &wasmvmtypes.SendMsg{ToAddress: "gonka1recipient"}}},
@@ -202,4 +263,34 @@ func TestContractMessageFilter_PassesNonChainMessages(t *testing.T) {
 			require.True(t, dispatched)
 		})
 	}
+}
+
+type fundingRouter struct{ called bool }
+
+func (r *fundingRouter) Handler(msg sdk.Msg) baseapp.MsgServiceHandler {
+	if _, ok := msg.(*inferencetypes.MsgFundAdditionalWorkCoins); !ok {
+		return nil
+	}
+	return func(sdk.Context, sdk.Msg) (*sdk.Result, error) {
+		r.called = true
+		return &sdk.Result{}, nil
+	}
+}
+
+func TestContractFundsOnlyItsOwnWorkCoins(t *testing.T) {
+	cdc := testMsgCodec(t)
+	router := new(fundingRouter)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	handler := wasmkeeper.NewSDKMessageHandler(cdc, router, wasmkeeper.DefaultEncoders(cdc, nil))
+	filter := NewContractMessageFilter(cdc, fixedParams{})(handler)
+	contract := sdk.AccAddress(make([]byte, 32))
+	sender, err := sdk.Bech32ifyAddressBytes("gonka", contract)
+	require.NoError(t, err)
+	msg := anyCosmosMsg(t, &inferencetypes.MsgFundAdditionalWorkCoins{Sender: sender, ModelId: "M", ProtocolVersion: "v6", Epoch: 42, Amount: 1000})
+	_, _, _, err = filter.DispatchMsg(ctx, sdk.AccAddress(make([]byte, 20)), "", msg)
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	require.False(t, router.called)
+	_, _, _, err = filter.DispatchMsg(ctx, contract, "", msg)
+	require.NoError(t, err)
+	require.True(t, router.called)
 }

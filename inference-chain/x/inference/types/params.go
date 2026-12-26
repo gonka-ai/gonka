@@ -5,8 +5,8 @@ import (
 	"math"
 
 	sdkmath "cosmossdk.io/math"
-	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	"github.com/pkg/errors"
+	"github.com/productscience/inference/devshardfees"
 	"github.com/shopspring/decimal"
 )
 
@@ -38,13 +38,6 @@ var (
 	KeyGracePeriodEndEpochDP     = []byte("GracePeriodEndEpochDP")
 	KeyGracePeriodPerTokenPrice  = []byte("GracePeriodPerTokenPrice")
 )
-
-var _ paramtypes.ParamSet = (*Params)(nil)
-
-// ParamKeyTable the param key table for inference module
-func ParamKeyTable() paramtypes.KeyTable {
-	return paramtypes.NewKeyTable().RegisterParamSet(&Params{})
-}
 
 // NewParams creates a new Params instance
 func NewParams() Params {
@@ -102,12 +95,20 @@ const (
 	DefaultDevshardTokenPrice          uint64 = 1
 	DefaultDevshardMaxNonce            uint32 = 1_000_000
 	DefaultDevshardRequestsEnabled     bool   = true
-	DefaultDevshardCreateDevshardFee   uint64 = 10_000
-	DefaultDevshardFeePerNonce         uint64 = 1_000
+	DefaultDevshardCreateDevshardFee   uint64 = devshardfees.DefaultCreateFee
+	DefaultDevshardFeePerNonce         uint64 = devshardfees.DefaultFeePerNonce
 	DefaultDevshardRefusalTimeout      int64  = 60
 	DefaultDevshardExecutionTimeout    int64  = 32 * 60
 	DefaultDevshardValidationRate      uint32 = 1000
 	DefaultDevshardVoteThresholdFactor uint32 = 50
+	// Must match devshard/types.DefaultChatFrameJoin / SignEvery.
+	// SignEvery is content tokens between signatures. 61 is the old
+	// "every 13 chunks at Join 5" cadence (1 + 12×5), stored as tokens.
+	DefaultDevshardChatFrameJoin      uint32 = 5
+	DefaultDevshardChatFrameSignEvery uint32 = 61
+	// Caps must match devshard/transport MaxChatFrameJoin / SignEvery.
+	MaxDevshardChatFrameJoin      uint32 = 64
+	MaxDevshardChatFrameSignEvery uint32 = 4096
 
 	DefaultMaintenanceEnabled                         = false
 	DefaultMaintenanceMinScheduleLeadBlocks    uint64 = 100
@@ -238,9 +239,7 @@ func (p *TxAdmissionParams) SignerAccountBytesLimit() uint64 {
 	return p.MaxSignerAccountBytes
 }
 
-// BlockedContractMsgPrefixes is the governed list of message type URL
-// prefixes a contract may not send. Missing params use the default list. An
-// empty list on stored params blocks nothing: that is a governance choice.
+// BlockedContractMsgPrefixes is the governed list of Any type URL prefixes a contract may not send; typed CosmWasm variants are outside it. Missing params use the default list. An empty stored list blocks nothing.
 func (p *TxAdmissionParams) BlockedContractMsgPrefixes() []string {
 	if p == nil {
 		return []string{defaultContractBlockedMsgPrefix}
@@ -575,6 +574,10 @@ func DefaultDevshardEscrowParams() *DevshardEscrowParams {
 		ExecutionTimeout:                 DefaultDevshardExecutionTimeout,
 		ValidationRate:                   DefaultDevshardValidationRate,
 		VoteThresholdFactor:              DefaultDevshardVoteThresholdFactor,
+		ApplySampledPassCount:            false,
+		HeightsyncTimeoutClock:           false,
+		ChatFrameJoin:                    DefaultDevshardChatFrameJoin,
+		ChatFrameSignEvery:               DefaultDevshardChatFrameSignEvery,
 	}
 }
 
@@ -696,6 +699,12 @@ func (p *DevshardEscrowParams) Validate() error {
 	}
 	if p.VoteThresholdFactor == 0 || p.VoteThresholdFactor > 100 {
 		return fmt.Errorf("devshard escrow vote_threshold_factor (%d) must be in (0, 100]", p.VoteThresholdFactor)
+	}
+	if p.ChatFrameJoin > MaxDevshardChatFrameJoin {
+		return fmt.Errorf("devshard escrow chat_frame_join (%d) must be <= %d", p.ChatFrameJoin, MaxDevshardChatFrameJoin)
+	}
+	if p.ChatFrameSignEvery > MaxDevshardChatFrameSignEvery {
+		return fmt.Errorf("devshard escrow chat_frame_sign_every (%d) must be <= %d", p.ChatFrameSignEvery, MaxDevshardChatFrameSignEvery)
 	}
 	return nil
 }
@@ -890,58 +899,6 @@ func validateParamDecimalExponents(p Params) error {
 	}
 	return nil
 }
-
-func (p *Params) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{}
-}
-
-// ParamSetPairs gets the params for the slashing section
-func (p *CollateralParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeySlashFractionInvalid, &p.SlashFractionInvalid, validateSlashFraction),
-		paramtypes.NewParamSetPair(KeySlashFractionDowntime, &p.SlashFractionDowntime, validateSlashFraction),
-		paramtypes.NewParamSetPair(KeyDowntimeMissedPercentageThreshold, &p.DowntimeMissedPercentageThreshold, validatePercentage),
-		paramtypes.NewParamSetPair(KeyGracePeriodEndEpoch, &p.GracePeriodEndEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyBaseWeightRatio, &p.BaseWeightRatio, validateBaseWeightRatio),
-		paramtypes.NewParamSetPair(KeyCollateralPerWeightUnit, &p.CollateralPerWeightUnit, validateCollateralPerWeightUnit),
-	}
-}
-
-// ParamSetPairs gets the params for the tokenomics vesting parameters
-func (p *TokenomicsParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyWorkVestingPeriod, &p.WorkVestingPeriod, validateVestingPeriod),
-		paramtypes.NewParamSetPair(KeyRewardVestingPeriod, &p.RewardVestingPeriod, validateVestingPeriod),
-	}
-}
-
-// ParamSetPairs gets the params for the Bitcoin reward system
-func (p *BitcoinRewardParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyUseBitcoinRewards, &p.UseBitcoinRewards, validateUseBitcoinRewards),
-		paramtypes.NewParamSetPair(KeyInitialEpochReward, &p.InitialEpochReward, validateInitialEpochReward),
-		paramtypes.NewParamSetPair(KeyDecayRate, &p.DecayRate, validateDecayRate),
-		paramtypes.NewParamSetPair(KeyGenesisEpoch, &p.GenesisEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyUtilizationBonusFactor, &p.UtilizationBonusFactor, validateBonusFactor),
-		paramtypes.NewParamSetPair(KeyFullCoverageBonusFactor, &p.FullCoverageBonusFactor, validateBonusFactor),
-		paramtypes.NewParamSetPair(KeyPartialCoverageBonusFactor, &p.PartialCoverageBonusFactor, validateBonusFactor),
-	}
-}
-
-// ParamSetPairs gets the params for the dynamic pricing system
-func (p *DynamicPricingParams) ParamSetPairs() paramtypes.ParamSetPairs {
-	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(KeyStabilityZoneLowerBound, &p.StabilityZoneLowerBound, validateStabilityZoneBound),
-		paramtypes.NewParamSetPair(KeyStabilityZoneUpperBound, &p.StabilityZoneUpperBound, validateStabilityZoneBound),
-		paramtypes.NewParamSetPair(KeyPriceElasticity, &p.PriceElasticity, validatePriceElasticity),
-		paramtypes.NewParamSetPair(KeyUtilizationWindowDuration, &p.UtilizationWindowDuration, validateUtilizationWindowDuration),
-		paramtypes.NewParamSetPair(KeyMinPerTokenPrice, &p.MinPerTokenPrice, validatePerTokenPrice),
-		paramtypes.NewParamSetPair(KeyBasePerTokenPrice, &p.BasePerTokenPrice, validatePerTokenPrice),
-		paramtypes.NewParamSetPair(KeyGracePeriodEndEpochDP, &p.GracePeriodEndEpoch, validateEpoch),
-		paramtypes.NewParamSetPair(KeyGracePeriodPerTokenPrice, &p.GracePeriodPerTokenPrice, validateGracePeriodPerTokenPrice),
-	}
-}
-
 func validateEpochParams(i interface{}) error {
 	return nil
 }
@@ -984,6 +941,28 @@ func (p *EpochParams) Validate() error {
 	}
 	if p.ConfirmationPocSafetyWindow < 0 {
 		return fmt.Errorf("safety window cannot be negative")
+	}
+	return nil
+}
+
+const ModelWeightShareBpsScale = 10_000
+
+func (m *PoCModelConfig) HasWeightLimit() bool {
+	bps := m.GetMaxWeightShareBps()
+	return bps > 0 && bps < ModelWeightShareBpsScale
+}
+
+func (d *DelegationParams) ValidateModelLimits(models []*PoCModelConfig) error {
+	for _, m := range models {
+		if !m.HasWeightLimit() {
+			continue
+		}
+		if d.GetVMin() <= 0 {
+			return fmt.Errorf("model limits require positive v_min")
+		}
+		if d.GetInitialModelId() == "" || d.InitialModelId == m.ModelId {
+			return fmt.Errorf("initial model must remain uncapped and have a model_id")
+		}
 	}
 	return nil
 }
@@ -1072,6 +1051,9 @@ func (p Params) Validate() error {
 		}
 	}
 
+	if err := p.DelegationParams.ValidateModelLimits(p.PocParams.GetModelConfigs()); err != nil {
+		return err
+	}
 	if p.DelegationParams != nil {
 		if p.DelegationParams.DeployWindow < 0 {
 			return fmt.Errorf("delegation deploy_window cannot be negative")
@@ -1155,10 +1137,21 @@ func (p *PocParams) Validate() error {
 	if err != nil {
 		return err
 	}
+	var hasBase, hasLimits bool
 	seen := make(map[string]bool)
 	for _, model := range p.GetModelConfigs() {
 		if model == nil {
 			return fmt.Errorf("poc_params.models cannot contain nil entries")
+		}
+		if model.MaxWeightShareBps > ModelWeightShareBpsScale {
+			return fmt.Errorf("model %q max_weight_share_bps exceeds %d", model.ModelId, ModelWeightShareBpsScale)
+		}
+		if !model.HasWeightLimit() {
+			hasBase = hasBase || model.ModelId != ""
+		} else if model.ModelId == "" {
+			return fmt.Errorf("a limited model requires a model_id")
+		} else {
+			hasLimits = true
 		}
 		if model.ModelId != "" {
 			if seen[model.ModelId] {
@@ -1169,6 +1162,9 @@ func (p *PocParams) Validate() error {
 		if err := model.validateSchemeBlocks(requiredSchemes); err != nil {
 			return err
 		}
+	}
+	if hasLimits && !hasBase {
+		return fmt.Errorf("at least one PoC model must remain uncapped")
 	}
 	if _, needDecode := requiredSchemes[PocScheme_POC_SCHEME_DECODE]; needDecode && p.PocScheme == PocScheme_POC_SCHEME_DECODE && len(p.GetModelConfigs()) == 0 {
 		return fmt.Errorf("DECODE requires at least one model with a DECODE scheme block")
@@ -1385,7 +1381,13 @@ func (p *ValidationParams) Validate() error {
 	return nil
 }
 
+const WorkCoinsBpsScale = 10_000
+
 func (p *TokenomicsParams) Validate() error {
+	if p.WorkCoinsBurnRateBps > WorkCoinsBpsScale {
+		return fmt.Errorf("work_coins_burn_rate_bps cannot exceed %d", WorkCoinsBpsScale)
+	}
+
 	// Check for nil Decimal fields first
 	if p.SubsidyReductionInterval == nil {
 		return fmt.Errorf("subsidy reduction interval cannot be nil")

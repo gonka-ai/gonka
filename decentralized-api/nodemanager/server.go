@@ -24,7 +24,7 @@ import (
 // brokerAcquirer is the subset of broker.Broker used by this server.
 // broker.Broker satisfies this interface directly.
 type brokerAcquirer interface {
-	AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string) (lockID, endpoint, nodeID string, err error)
+	AcquireMLNode(ctx context.Context, model string, skipNodeIDs []string, sessionKey string, prefixHashes []uint64) (lockID, endpoint, nodeID string, err error)
 	ReleaseMLNode(lockID string, outcome broker.InferenceResult) (nodeID string, err error)
 	TriggerStatusQuery(bypassDebounce bool)
 	GetNodes() ([]broker.NodeResponse, error)
@@ -38,8 +38,32 @@ type Server struct {
 	phaseTracker  *chainphase.ChainPhaseTracker
 	runtimeConfig *runtimeconfig.Server
 	hostEvents    *apiconfig.HostEventRing
+	hostLog       HostEventLog
+	hostStatus    HostEventStatus
 	escrowLoad    *broker.EscrowLoadTracker
 	blockOracle   blocks.BlockOracle
+}
+
+// HostEventLog is the durable catch-up window behind the ring.
+// Reads do not take the writer lock.
+type HostEventLog interface {
+	Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.HostEventKind, limit int) (rows []apiconfig.HostEvent, generation uint64, err error)
+	ResolveBlock(ctx context.Context, height int64) (seq uint64, found bool, generation uint64, err error)
+	Oldest(ctx context.Context) (seq uint64, empty bool, generation uint64, err error)
+	// FeedHead is the last committed sequence and the store generation.
+	// empty is true when this writer has no rows; seq is then 0.
+	// GetHostEvents uses it while the ring has not been restored.
+	FeedHead(ctx context.Context) (seq, generation uint64, empty bool, err error)
+}
+
+// HostEventStatus is the feed cursor. EmittedHeight 0 means nothing has been committed.
+// TipHeight is the node height. Stalled is the feed's stall flag.
+// RingRestored is false while boot has not loaded the ring from the store.
+type HostEventStatus interface {
+	Stalled() bool
+	EmittedHeight() int64
+	TipHeight() int64
+	RingRestored() bool
 }
 
 // ServerOption configures optional Server dependencies.
@@ -48,6 +72,16 @@ type ServerOption func(*Server)
 // WithHostEventRing enables GetHostEvents. Without it the RPC returns FailedPrecondition.
 func WithHostEventRing(ring *apiconfig.HostEventRing) ServerOption {
 	return func(s *Server) { s.hostEvents = ring }
+}
+
+// WithHostEventLog reads catch-up pages from the store when the cursor is older than the ring.
+func WithHostEventLog(log HostEventLog) ServerOption {
+	return func(s *Server) { s.hostLog = log }
+}
+
+// WithHostEventStatus supplies emitted height, chain tip, and the stall flag.
+func WithHostEventStatus(st HostEventStatus) ServerOption {
+	return func(s *Server) { s.hostStatus = st }
 }
 
 // WithEscrowLoadTracker attaches the per-escrow acquire rate tracker used to
@@ -80,8 +114,26 @@ func NewServer(b brokerAcquirer, configManager *apiconfig.ConfigManager, phaseTr
 	return s
 }
 
+// validSessionKey reports whether key is exactly 64 lowercase hex characters, the digest a gateway sends.
+// It must match the mlnode proxy's _SESSION_KEY_RE.
+func validSessionKey(key string) bool {
+	if len(key) != 64 {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if c := key[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) AcquireMLNode(ctx context.Context, req *gen.AcquireMLNodeRequest) (*gen.AcquireMLNodeResponse, error) {
-	lockID, endpoint, nodeID, err := s.broker.AcquireMLNode(ctx, req.Model, req.ExcludedNodes)
+	sessionKey := req.GetSessionKey()
+	if !validSessionKey(sessionKey) {
+		sessionKey = ""
+	}
+	lockID, endpoint, nodeID, err := s.broker.AcquireMLNode(ctx, req.Model, req.ExcludedNodes, sessionKey, req.GetPrefixBlockHashes())
 	if err == nil {
 		if s.escrowLoad != nil {
 			s.escrowLoad.Record(req.GetEscrowId())
