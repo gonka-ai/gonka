@@ -166,13 +166,21 @@ func TestOnEndOfPoCValidationStage_ConcentrationCapsFinalTrustWeight(t *testing.
 	stored, found := k.GetActiveParticipants(ctx, upcomingEpoch)
 	require.True(t, found)
 	require.True(t, stored.CapWeightApplied)
+	require.True(t, stored.PreCollateralWeightRecorded)
 
 	realWeights := make(map[string]int64, len(stored.Participants))
 	trustWeights := make(map[string]int64, len(stored.Participants))
+	preCollateralWeights := make(map[string]int64, len(stored.Participants))
 	for _, participant := range stored.Participants {
 		realWeights[participant.Index] = participant.Weight
 		trustWeights[participant.Index] = participant.CapWeight
+		preCollateralWeights[participant.Index] = participant.PreCollateralWeight
 	}
+	require.Equal(t, map[string]int64{
+		testutil.Validator:  400,
+		testutil.Validator2: 350,
+		testutil.Executor:   250,
+	}, preCollateralWeights)
 
 	require.Equal(t, map[string]int64{
 		testutil.Validator:  400,

@@ -991,6 +991,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	commitAttempt()
 	activeParticipants = pipeline.participants
 	participationState := pipeline.participationState
+	recordPreCollateralWeights(activeParticipants, pipeline.beforeCollateral)
 
 	// Write per-model voting powers to ActiveParticipant for visibility.
 	// Pass the governance-controlled per-model concentration cap, which
@@ -1029,9 +1030,10 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		EpochId:             upcomingEpoch.Index,
 		PocStartBlockHeight: measurementHeight,
 		// TODO [PRTODO]: not sure EffectiveBlockHeight is set by now
-		EffectiveBlockHeight: blockHeight + 2, // FIXME: verify it's +2, I'm not sure
-		CreatedAtBlockHeight: blockHeight,
-		CapWeightApplied:     true,
+		EffectiveBlockHeight:        blockHeight + 2, // FIXME: verify it's +2, I'm not sure
+		CreatedAtBlockHeight:        blockHeight,
+		CapWeightApplied:            true,
+		PreCollateralWeightRecorded: true,
 	})
 	if err != nil {
 		am.LogError("onEndOfPoCValidationStage: Unable to set active participants", types.EpochGroup, "error", err.Error())
