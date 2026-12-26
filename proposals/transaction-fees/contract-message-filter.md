@@ -4,17 +4,18 @@ Code: `inference-chain/app/wasm_contract_message_filter.go`.
 
 ## Why the filter exists
 
-`contractMessageFilter` keeps contracts from sending network-duty messages, and messages whose type governance has blocked.
+`contractMessageFilter` keeps contracts from sending network-duty messages, and `Any` messages whose type governance has blocked.
 
 The ante handler runs on the messages of a transaction. A message a contract sends is created while the contract runs and goes straight to its handler, so the ante checks on a network duty are skipped for it: the PoC period checks, the `MsgExec` grant check, and the per-epoch cap on `MsgSubmitDealerPart`. A participant could grant a contract authz for a duty message and have the contract replay it without those checks.
 
 The blocked set is `inferencetypes.IsNetworkDuty`, the same list that exempts a message from fees. There is no second list: a message is a network duty or it is not. A contract therefore cannot claim a host's rewards either.
 
-Fee rules also run in ante, so they do not price a message a contract sends. The filter therefore also refuses a message whose type URL starts with a prefix in `tx_admission_params.contract_blocked_msg_prefixes`. That list is a governance param, unlike the network-duty set.
+Fee rules also run in ante, so they do not price a message a contract sends. The filter therefore also refuses an `Any` message whose type URL starts with a prefix in `tx_admission_params.contract_blocked_msg_prefixes`. That list is a governance param, unlike the network-duty set. CosmWasm typed variants are outside the list.
 
 ## Details the code relies on
 
-- A chain message reaches a contract's output only as `Any`. wasmvm decodes the older "stargate" spelling into the same field, so checking `msg.Any` covers both.
+- A network-duty message reaches a contract's output only as `Any`. wasmvm decodes the older "stargate" spelling into the same field, so checking `msg.Any` covers both for the duty check and for the governed prefix list.
+- A typed CosmWasm variant (`Bank`, `Staking`, `Distribution`, `Gov`, `Wasm`, `IBC`, `IBC2`) is not an `Any`. wasmd encodes the chain message after the filter, and the governed prefix list does not apply to that variant. No typed variant is a network-duty type, so the duty check stays complete.
 - `NewContractMessageFilter` returns the decorator for `wasmkeeper.WithMessageHandlerDecorator`. `params` may be nil, which leaves only the network-duty check.
 - The read of the governed prefix list is not gas-metered, so the gas of a contract message that passes is the same as without the filter.
 - `isNetworkDuty` resolves the type URL to its registered message type and asks `IsNetworkDuty`. A type the chain does not know is not a duty; wasmd rejects it when it decodes the message.
@@ -32,7 +33,7 @@ The filter applies the same two limits before `Unmarshal`, so it refuses only wh
 
 ## What is checked, in order
 
-For each message, `rejectBlocked` does:
+`DispatchMsg` runs the checks below only when `msg.Any` is set. A typed variant is passed to wasmd without them. For each `Any` message, `rejectBlocked` does:
 
 1. Refuse a network-duty message.
 2. Refuse a message whose type URL starts with a governed blocked prefix.
