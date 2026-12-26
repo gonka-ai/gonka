@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -88,6 +89,43 @@ func TestManagedArtifactStore_ConcurrentCallersShareOneOpen(t *testing.T) {
 	if got := opens.Load(); got != 1 {
 		t.Fatalf("store opened %d times, want 1", got)
 	}
+}
+
+// Test flow:
+// 1. Let the first open of a new store fail and ask for that store from twelve callers at the same moment.
+// 2. Expect one open and its error for every caller.
+// 3. Ask again a moment later and expect the store from a second open.
+func TestManagedArtifactStore_WaitingCallersShareFailedOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := manageStage(t, t.TempDir())
+		var opens atomic.Int32
+		m.openStore = func(dir string) (*SMSTArtifactStore, error) {
+			if opens.Add(1) == 1 {
+				return nil, syscall.ENOSPC
+			}
+			return OpenSMST(dir)
+		}
+
+		errs := make([]error, 12)
+		var callers sync.WaitGroup
+		for i := range errs {
+			callers.Go(func() { _, errs[i] = m.GetOrCreateStore(openingStage, "model-a") })
+		}
+		callers.Wait()
+		for i, err := range errs {
+			if !errors.Is(err, syscall.ENOSPC) {
+				t.Fatalf("caller %d got error %v, want the one of the failed open", i, err)
+			}
+		}
+		if got := opens.Load(); got != 1 {
+			t.Fatalf("store opened %d times, want 1", got)
+		}
+
+		time.Sleep(time.Nanosecond)
+		if _, err := m.GetOrCreateStore(openingStage, "model-a"); err != nil {
+			t.Fatalf("GetOrCreateStore after the failure: %v, want a second open", err)
+		}
+	})
 }
 
 // Test flow:

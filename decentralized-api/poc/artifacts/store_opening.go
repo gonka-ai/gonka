@@ -10,9 +10,12 @@ import (
 // refusedStoreRetryInterval spaces the replays of a store that recovery refuses.
 const refusedStoreRetryInterval = time.Minute
 
-// storeOpening admits one open of a store at a time and keeps a refusal until a background retry succeeds.
+// storeOpening admits one open of a store at a time.
+// It keeps a failure for the callers that waited for it and a refusal until a background retry succeeds.
 type storeOpening struct {
 	mu         sync.Mutex
+	failure    error
+	failedAt   time.Time
 	refusal    error
 	retryAt    time.Time
 	isRetrying bool
@@ -34,6 +37,7 @@ func (m *ManagedArtifactStore) openingFor(key storeKey) *storeOpening {
 // Callers of a refused store get the refusal at once, and its retry runs in the background.
 // See proposals/poc/commitment-depth-growth.md.
 func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (ArtifactStore, error) {
+	askedAt := time.Now()
 	opening := m.openingFor(key)
 	opening.mu.Lock()
 	defer opening.mu.Unlock()
@@ -54,11 +58,15 @@ func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (Artifact
 		}
 		return nil, opening.refusal
 	}
+	if !askedAt.After(opening.failedAt) {
+		return nil, opening.failure
+	}
 
 	store, err := m.openStore(m.modelDir(key.stage, key.modelID))
 	if err != nil {
+		opening.failure, opening.failedAt = err, time.Now()
 		if errors.Is(err, errStoreRefused) {
-			opening.refusal, opening.retryAt = err, time.Now().Add(refusedStoreRetryInterval)
+			opening.refusal, opening.retryAt = err, opening.failedAt.Add(refusedStoreRetryInterval)
 		}
 		return nil, err
 	}
