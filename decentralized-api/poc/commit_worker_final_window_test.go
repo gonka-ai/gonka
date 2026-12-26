@@ -140,6 +140,29 @@ func TestCommitWorker_FinalWindowFailuresDoNotBlockOtherModels(t *testing.T) {
 	}
 }
 
+// Test flow:
+// 1. Enter the final window and reject model-a's commit with a transient CheckTx error while its count stays the same.
+// 2. Accept commits again and advance one block at a time to the last block before the deadline.
+// 3. Expect the same count of model-a to be sent again in every block with a new timeout height.
+func TestCommitWorker_FinalWindowResendsSameCountAfterTransientRejection(t *testing.T) {
+	w, r, _ := newFinalWindowWorker(t, 247)
+	r.failures["model-a"] = tx_manager.ErrTxCheckTxRetry
+	w.tick()
+	r.failures["model-a"] = nil
+	for height := int64(248); height <= 249; height++ {
+		setFinalWindowHeight(w.tracker, height)
+		w.tick()
+	}
+	var timeoutHeights []uint64
+	for _, submission := range r.submissions {
+		if submission.entries[0].ModelId == "model-a" {
+			require.Equal(t, uint32(1), submission.entries[0].Count)
+			timeoutHeights = append(timeoutHeights, submission.timeout)
+		}
+	}
+	require.Equal(t, []uint64{248, 249, 250}, timeoutHeights)
+}
+
 func TestCommitWorker_FinalWindowOlderConfirmationKeepsNewerPending(t *testing.T) {
 	w, r, q := newFinalWindowWorker(t, 247)
 	w.tick()
