@@ -339,7 +339,7 @@ class DevshardVersiondAdvancedTests : DevshardVersiondTestBase() {
 
         val user = genesis.createFundedDevshardUser("devshardd-challenged-user")
 
-        genesis.waitForNextInferenceWindow()
+        genesis.waitForNextInferenceWindow(windowSizeInBlocks = 10)
 
         val escrowAmount = 7_000_000_000L
         val escrowId = genesis.createDevshardEscrowForUser(escrowAmount, user.keyName, modelId = devshardEscrowModel)
