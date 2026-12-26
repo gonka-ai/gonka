@@ -612,7 +612,10 @@ GLOBAL_BURST=${GLOBAL_BURST:-5000}
 
 # Gonka API (Standard/Punisher)
 # Default: 10r/m + 600 burst = 1 hr recovery
-GONKA_API_RATE_LIMIT_VAL=${GONKA_API_RATE_LIMIT_RPM:-10}
+GONKA_API_RATE_LIMIT_VAL=${GONKA_API_RATE_LIMIT_RPM:-${GONKA_API_RATE_LIMIT_RPS:-10}}
+if [ -n "${GONKA_API_RATE_LIMIT_RPS:-}" ]; then
+    echo "WARNING: GONKA_API_RATE_LIMIT_RPS is deprecated, use GONKA_API_RATE_LIMIT_RPM, which wins when both are set"
+fi
 # Dedicated budget for the public mlnode metrics federation endpoint:
 # separated from api_zone so scraping consumers (Prometheus/Grafana) do not
 # compete with inference/API clients for the same bucket.

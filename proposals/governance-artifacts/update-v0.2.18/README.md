@@ -7,6 +7,7 @@
 - Cosmovisor updates the chain and API binaries automatically. Hosts using the standard deployment do not need to rebuild their containers.
 - After the upgrade, include a fee when voting. A vote with `--gas-prices 1ngonka --gas 2000000` costs 0.002 GNK.
 - If you use a custom proxy, make sure it sets `X-Real-IP` to the client's IP address. The bundled proxy already does this.
+- If you set `GONKA_API_RATE_LIMIT_RPS` on the bundled proxy, rename it to `GONKA_API_RATE_LIMIT_RPM`. The value and `GONKA_API_RATE_UNIT` keep their meaning, and the old name still works with a warning.
 - If your MLNode image is older than `4.0.0-sigma5`, upgrade to that image. For NVIDIA drivers older than 580, use `4.0.0-sigma5-cu12`.
 
 ## Cosmos stack upgrade
