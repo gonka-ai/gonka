@@ -6,12 +6,11 @@ import (
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
 	"decentralized-api/internal/seed"
-	"math"
-	"math/bits"
 	"sync/atomic"
 	"time"
 
 	"common/logging"
+	"common/safemath"
 	"github.com/productscience/inference/api/inference/inference"
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -135,11 +134,7 @@ func (c *RewardRecoveryChecker) AutoRewardRecovery() {
 	}
 
 	settleAmount := settleAmountResp.SettleAmount
-	sum, carry := bits.Add64(settleAmount.RewardCoins, settleAmount.WorkCoins, 0)
-	totalAmount := sum
-	if carry != 0 {
-		totalAmount = math.MaxUint64
-	}
+	totalAmount := safemath.AddSaturatingUint64(settleAmount.RewardCoins, settleAmount.WorkCoins)
 	logging.Info("[AutoRewardRecovery] Found settle amount for participant", types.Claims,
 		"address", address,
 		"rewardCoins", settleAmount.RewardCoins,

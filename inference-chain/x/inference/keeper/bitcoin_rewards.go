@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"math/bits"
 
+	"common/safemath"
 	"cosmossdk.io/log"
 	mathsdk "cosmossdk.io/math"
 	"github.com/productscience/inference/x/inference/types"
@@ -160,14 +161,6 @@ func positiveUint64(v int64) uint64 {
 	return uint64(v)
 }
 
-func addUint64Saturating(a, b uint64) uint64 {
-	sum, carry := bits.Add64(a, b, 0)
-	if carry != 0 {
-		return math.MaxUint64
-	}
-	return sum
-}
-
 func delegationShareOfWeight(share *types.Decimal, weight uint64) uint64 {
 	if share == nil || weight == 0 || weight > math.MaxInt64 {
 		return 0
@@ -252,7 +245,7 @@ func applyDelegationRewardTransfers(
 		}
 		participantWeights[transfer.From] -= amount
 		if transfer.To != "" && participantWeights[transfer.To] > 0 {
-			participantWeights[transfer.To] = addUint64Saturating(participantWeights[transfer.To], amount)
+			participantWeights[transfer.To] = safemath.AddSaturatingUint64(participantWeights[transfer.To], amount)
 		}
 		logger.Info("Bitcoin Rewards: applied reward-only delegation transfer",
 			"from", transfer.From,
@@ -647,25 +640,13 @@ func getDynamicP0(participants []types.Participant, validationParams *types.Vali
 		}
 		inferenceCount := participant.CurrentEpochStats.InferenceCount
 		missed := participant.CurrentEpochStats.MissedRequests
-		total, carry := bits.Add64(inferenceCount, missed, 0)
-		if carry != 0 {
-			total = ^uint64(0)
-		}
+		total := safemath.AddSaturatingUint64(inferenceCount, missed)
 		if total == 0 {
 			continue
 		}
 
-		sumTotal, carry := bits.Add64(totalRequests, total, 0)
-		if carry != 0 {
-			sumTotal = ^uint64(0)
-		}
-		totalRequests = sumTotal
-
-		sumMissed, carry := bits.Add64(missedRequests, missed, 0)
-		if carry != 0 {
-			sumMissed = ^uint64(0)
-		}
-		missedRequests = sumMissed
+		totalRequests = safemath.AddSaturatingUint64(totalRequests, total)
+		missedRequests = safemath.AddSaturatingUint64(missedRequests, missed)
 		participantsUsed++
 	}
 

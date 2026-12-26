@@ -2531,3 +2531,42 @@ func TestApplyPowerCappingForWeights_SinglePositiveAmongZeros(t *testing.T) {
 	require.False(t, wasCapped)
 	require.Equal(t, int64(12345), capped[2].Weight)
 }
+
+// Test flow:
+//  1. Transfer a whole 100 weight to a delegatee one short of the uint64 bound.
+//  2. Assert the delegatee holds at the bound instead of wrapping.
+func TestDelegationRewardTransferSaturatesAtTheUint64Bound(t *testing.T) {
+	weights := map[string]uint64{"alice": 100, "bob": math.MaxUint64 - 1}
+	transfers := []*types.DelegationRewardTransfer{{ModelId: "model1", From: "alice", To: "bob", Share: types.DecimalFromFloat(1)}}
+
+	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+
+	require.Equal(t, uint64(0), weights["alice"])
+	require.Equal(t, uint64(math.MaxUint64), weights["bob"])
+}
+
+// Test flow:
+//  1. Build epochs where one participant's own counts, or the sums across participants, pass the uint64 bound.
+//  2. Select the dynamic p0.
+//  3. Assert the fully missed epoch selects the 0.5 ceiling and skips punishment, which a wrapped count would not.
+func TestDynamicP0CountsSaturateAtTheUint64Bound(t *testing.T) {
+	for _, testCase := range []struct {
+		name               string
+		participants       int
+		inferences, missed uint64
+	}{
+		{"one participant's counts", 5, 1, math.MaxUint64},
+		{"the sums across participants", 6, 0, 1 << 63},
+	} {
+		participants := make([]types.Participant, testCase.participants)
+		for index := range participants {
+			participants[index].CurrentEpochStats = &types.CurrentEpochStats{InferenceCount: testCase.inferences, MissedRequests: testCase.missed}
+		}
+
+		p0, skipPunishment := getDynamicP0(participants, nil, 1, createTestLogger(t))
+
+		require.True(t, skipPunishment, testCase.name)
+		require.Equal(t, int64(500), p0.Value, testCase.name)
+		require.Equal(t, int32(-3), p0.Exponent, testCase.name)
+	}
+}
