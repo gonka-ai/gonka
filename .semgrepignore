@@ -1,0 +1,29 @@
+# Paths Semgrep does not scan. See docs/security-ci.md.
+
+# Generated code
+*.pb.go
+*.pb.gw.go
+*.pulsar.go
+**/api/**/*.pulsar.go
+
+# Tests and test fixtures
+*_test.go
+**/tests/
+**/testutil/
+devshard/testenv/baselines/
+
+# Third-party code vendored into the repository
+**/third_party/
+node_modules/
+
+# Compiled contract and benchmark output. Listed by path:
+# decentralized-api/poc/artifacts/ is PoC verification source and must be scanned.
+/inference-chain/contracts/*/artifacts/
+/proposals/ethereum-bridge-contact/artifacts/
+/mlnode/packages/benchmarks/scripts/poc_validation/artifacts/
+
+# Build output. Top level only:
+# mlnode/packages/train/src/zeroband/dist/ is source code.
+/build/
+/dist/
+*.min.js
