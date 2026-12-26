@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"common/chainoracle/blocks"
+	"common/safemath"
 	"devshard/logging"
 	"devshard/signing"
 	"devshard/types"
@@ -552,7 +553,7 @@ func newTurnIndex(hbs []heartbeatRef, st LogPlaneState) turnIndex {
 		if slots == 0 {
 			slots = 1
 		}
-		openStart, openEnd = ref.nonce, addSat(ref.nonce, slots-1)
+		openStart, openEnd = ref.nonce, safemath.AddSaturatingUint64(ref.nonce, slots-1)
 		idx.byHeartbeat[ref.nonce] = openStart
 	}
 	return idx

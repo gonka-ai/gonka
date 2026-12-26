@@ -1,6 +1,7 @@
 package state
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -600,4 +601,21 @@ func TestFoldInferenceRecords_LateValidationOnChallengedMatchesLive(t *testing.T
 	require.Equal(t, live.VotesValid, rebuilt.VotesValid)
 	require.Equal(t, live.VotesInvalid, rebuilt.VotesInvalid)
 	require.Equal(t, live.ValidatedBy, rebuilt.ValidatedBy)
+}
+
+// Test flow:
+//  1. Call FinishedClockRequiredSeconds with negative, ordinary and near-bound operands.
+//  2. Assert negatives count as zero and the sum holds at the int64 bound.
+func TestFinishedClockRequiredSecondsSaturates(t *testing.T) {
+	for _, testCase := range []struct{ grace, execution, want int64 }{
+		{10, 20, 30},
+		{-1, 20, 20},
+		{10, -1, 10},
+		{math.MinInt64, math.MinInt64, 0},
+		{math.MaxInt64 - 1, 1, math.MaxInt64},
+		{math.MaxInt64, 1, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt64, math.MaxInt64},
+	} {
+		require.Equal(t, testCase.want, FinishedClockRequiredSeconds(testCase.grace, testCase.execution), "(%d, %d)", testCase.grace, testCase.execution)
+	}
 }

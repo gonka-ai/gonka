@@ -16,6 +16,7 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
+	"common/safemath"
 	"devshard/host"
 	"devshard/transport/rpcpb"
 	"devshard/transport/rpcpb/rpcpbconnect"
@@ -268,16 +269,6 @@ func chatFrameWireMeta(sig []byte, counts int) int64 {
 	return meta + int64(counts)*8
 }
 
-func saturatingAdd(used, extra int64) int64 {
-	if extra <= 0 {
-		return used
-	}
-	if used > math.MaxInt64-extra {
-		return math.MaxInt64
-	}
-	return used + extra
-}
-
 var chatGzipReaderPool sync.Pool
 
 // emptyGzipHeader is a minimal valid RFC 1952 header used to detach the
@@ -393,7 +384,7 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 		if r.effects != nil {
 			r.effects.frames++
 		}
-		r.compressedBytes = saturatingAdd(r.compressedBytes, saturatingAdd(int64(len(chunk)), chatFrameWireMeta(msg.GetSig(), len(msg.GetEventTokenCounts()))))
+		r.compressedBytes = safemath.AddSaturatingInt64(r.compressedBytes, safemath.AddSaturatingInt64(int64(len(chunk)), chatFrameWireMeta(msg.GetSig(), len(msg.GetEventTokenCounts()))))
 		maxCompressed := r.maxCompressedBytes
 		if maxCompressed <= 0 {
 			maxCompressed = DefaultMaxSSEStreamBytes + chatCompressedSlackBytes

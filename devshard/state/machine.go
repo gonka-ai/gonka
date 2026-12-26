@@ -15,6 +15,7 @@ import (
 	"github.com/productscience/inference/devshardversion"
 	"google.golang.org/protobuf/proto"
 
+	"common/safemath"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/signing"
@@ -22,32 +23,13 @@ import (
 	"devshard/types"
 )
 
-func safeMul(a, b uint64) (uint64, bool) {
-	if a == 0 || b == 0 {
-		return 0, true
-	}
-	result := a * b
-	if result/a != b {
-		return 0, false
-	}
-	return result, true
-}
-
-func safeAdd(a, b uint64) (uint64, bool) {
-	result := a + b
-	if result < a {
-		return 0, false
-	}
-	return result, true
-}
-
 // tokenCost computes (a + b) * price with overflow checks.
 func tokenCost(a, b, price uint64) (uint64, error) {
-	sum, ok := safeAdd(a, b)
+	sum, ok := safemath.AddCheckedUint64(a, b)
 	if !ok {
 		return 0, types.ErrCostOverflow
 	}
-	cost, ok := safeMul(sum, price)
+	cost, ok := safemath.MulCheckedUint64(sum, price)
 	if !ok {
 		return 0, types.ErrCostOverflow
 	}
@@ -1525,7 +1507,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	}
 	if devshardversion.UsesAssignedCount(sm.state.StateRootAndProtocolVersion) {
 		hs := sm.hostStatsForWriteLocked(executorSlot)
-		next, ok := safeAdd(hs.Assigned, 1)
+		next, ok := safemath.AddCheckedUint64(hs.Assigned, 1)
 		if !ok {
 			return fmt.Errorf("assigned inference count overflow for slot %d", executorSlot)
 		}

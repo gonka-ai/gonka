@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"common/safemath"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/types"
@@ -267,10 +268,7 @@ func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reaso
 	if err != nil {
 		return 0, err
 	}
-	if anchorMs > math.MaxInt64-windowMs {
-		return math.MaxInt64, nil
-	}
-	return anchorMs + windowMs, nil
+	return safemath.AddSaturatingInt64(anchorMs, windowMs), nil
 }
 
 // TimeoutFloorMs is the block time of the floor the next diff is judged at.
@@ -422,10 +420,7 @@ func RefusalProofMarkMs(rec *types.InferenceRecord, config types.SessionConfig) 
 		return 0, err
 	}
 	window := secondsToMs(types.RefusalProofWindowSeconds)
-	if mark > math.MaxInt64-window {
-		return math.MaxInt64, nil
-	}
-	return mark + window, nil
+	return safemath.AddSaturatingInt64(mark, window), nil
 }
 
 // RefusalProofClosed reports that a pending inference is past its refusal deadline plus RefusalProofWindowSeconds at the next diff's height floor. It is a function of journaled state only, so every verifier that has the journal agrees.
