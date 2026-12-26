@@ -306,6 +306,7 @@ type HostEventFeed struct {
 	results        *blockResultsCache
 	epochs         *epochBook
 	escrow         escrowQuerier
+	escrowSlots    escrowSlotMemo
 	localAddr      func() string
 	notify         chan struct{}
 	sem            chan struct{}
@@ -986,9 +987,13 @@ func (f *HostEventFeed) addr() string {
 func (f *HostEventFeed) filterEscrow(ctx context.Context, pending []pendingEvent) {
 	ids := make([]string, 0)
 	seen := map[string]struct{}{}
+	settled := map[string]bool{}
 	for _, p := range pending {
 		if p.escrowID == "" {
 			continue
+		}
+		if p.ev.Kind == apiconfig.HostEventKindEscrowSettled {
+			settled[p.escrowID] = true
 		}
 		if _, ok := seen[p.escrowID]; ok {
 			continue
@@ -1016,11 +1021,21 @@ func (f *HostEventFeed) filterEscrow(ctx context.Context, pending []pendingEvent
 			}
 			idx, id := i, ids[i]
 			i++
+			if settled[id] {
+				if h, ok := f.escrowSlots.take(id); ok {
+					holds[idx], resolved[idx] = h, true
+					<-f.sem
+					continue
+				}
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				defer func() { <-f.sem }()
 				holds[idx], resolved[idx] = escrowMembership(lookupCtx, f.escrow, f.addr(), id)
+				if resolved[idx] && !settled[id] {
+					f.escrowSlots.put(id, holds[idx])
+				}
 			}()
 		}
 	}
