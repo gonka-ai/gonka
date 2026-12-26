@@ -3,7 +3,7 @@ package limits
 import (
 	"math"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
 )
 
 type bound struct {
@@ -103,7 +103,7 @@ func capOf(b bound) Cap {
 
 func (a admission) queueTooDeep(queued int64, waiting TokenCost, perSlot int64) bool {
 	reached := func(held int64, limit bound) bool {
-		return limit.isLimited && limit.limit > 0 && held >= safemath.MulSaturating(limit.limit, perSlot)
+		return limit.isLimited && limit.limit > 0 && held >= safemath.MulSaturatingInt64(limit.limit, perSlot)
 	}
 	return reached(queued, a.concurrency) || reached(waiting.Input, a.weightedInput) || reached(waiting.Output, a.weightedOutput)
 }

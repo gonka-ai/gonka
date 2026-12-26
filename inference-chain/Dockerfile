@@ -41,6 +41,7 @@ COPY inference-chain/contracts/wrapped-token/artifacts/wrapped_token.wasm /root/
 WORKDIR /app/inference-chain
 
 COPY inference-chain/go.mod inference-chain/go.sum ./
+COPY common/safemath/ /app/common/safemath/
 
 RUN --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
     --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \

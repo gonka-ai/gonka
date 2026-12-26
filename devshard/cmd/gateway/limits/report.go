@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
 )
 
 // ModelRoom is the input and output tokens the windows of one model's hosts can hold between them right now, "What a host's weight buys".
@@ -22,8 +22,8 @@ func (l *ParticipantLimiter) ModelRoom(model string) TokenCost {
 		if tracked.model != model || cutoffState(state, now) == CutoffOpen {
 			continue
 		}
-		room.Input = safemath.AddSaturating(room.Input, int64(state.input.tokens))
-		room.Output = safemath.AddSaturating(room.Output, int64(state.output.tokens))
+		room.Input = safemath.AddSaturatingInt64(room.Input, int64(state.input.tokens))
+		room.Output = safemath.AddSaturatingInt64(room.Output, int64(state.output.tokens))
 	}
 	return room
 }

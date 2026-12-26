@@ -3,6 +3,7 @@ module github.com/productscience/inference
 go 1.24.2
 
 replace (
+	common/safemath => ../common/safemath
 	cosmossdk.io/store => github.com/gonka-ai/cosmos-sdk/store v1.1.2-ps1
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps19-observability
 	// fix upstream GHSA-h395-qcrw-5vmq vulnerability.
@@ -12,6 +13,7 @@ replace (
 )
 
 require (
+	common/safemath v0.0.0-00010101000000-000000000000
 	cosmossdk.io/api v0.9.2
 	cosmossdk.io/client/v2 v2.0.0-beta.3
 	cosmossdk.io/collections v1.2.1

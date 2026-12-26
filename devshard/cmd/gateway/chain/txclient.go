@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
+
 	"devshard/gatewayprotocol/settlement"
 	"devshard/signing"
 )

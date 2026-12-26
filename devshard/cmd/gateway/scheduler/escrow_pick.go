@@ -7,8 +7,9 @@ import (
 	"math"
 	"sync"
 
+	"common/safemath"
+
 	"devshard/cmd/gateway/chain"
-	"devshard/cmd/gateway/internal/safemath"
 	"devshard/types"
 )
 

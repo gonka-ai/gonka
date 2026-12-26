@@ -6,11 +6,12 @@ import (
 	"strings"
 	"time"
 
+	"common/safemath"
+
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/funding"
-	"devshard/cmd/gateway/internal/safemath"
 	"devshard/cmd/gateway/liquidity"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"

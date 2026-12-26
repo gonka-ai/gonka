@@ -8,9 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"common/safemath"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
-
-	"devshard/cmd/gateway/internal/safemath"
 )
 
 // holdMargin keeps a hold past the signed tx TTL, because the chain judges that TTL by block time, which a stalled chain leaves far behind this process's clock. See README.md, "Funds reservation".

@@ -4,7 +4,8 @@ package liquidity
 import (
 	"time"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
+
 	"devshard/types"
 )
 

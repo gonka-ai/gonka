@@ -1,10 +1,10 @@
-// Package safemath keeps a counter inside int64 or uint64 instead of wrapping it. See rules.md, "10. Counters saturate".
+// Package safemath is the shared overflow-safe integer arithmetic. It imports only the standard library, so every module can use it.
 package safemath
 
 import "math"
 
-// AddSaturating stops at the int64 bound instead of wrapping past it.
-func AddSaturating(first, second int64) int64 {
+// AddSaturatingInt64 stops at the int64 bound instead of wrapping past it.
+func AddSaturatingInt64(first, second int64) int64 {
 	switch {
 	case second > 0 && first > math.MaxInt64-second:
 		return math.MaxInt64
@@ -33,8 +33,8 @@ func MulSaturatingUint64(first, second uint64) uint64 {
 	return math.MaxUint64
 }
 
-// MulSaturating stops at the int64 bound instead of wrapping past it.
-func MulSaturating(first, second int64) int64 {
+// MulSaturatingInt64 stops at the int64 bound instead of wrapping past it.
+func MulSaturatingInt64(first, second int64) int64 {
 	if first == 0 || second == 0 {
 		return 0
 	}

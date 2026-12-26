@@ -88,6 +88,11 @@ jobs:
       - name: Build
         run: go build -o ./build/inferenced ./cmd/inferenced/main.go
 
+      # A nested module: `go test ./...` in common/ does not reach it.
+      - name: Test common/safemath
+        working-directory: ./common/safemath
+        run: go test -race ./... -v
+
       # ---------------- Fork PRs: console output only ----------------
       - name: Run Tests (fork PRs)
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork

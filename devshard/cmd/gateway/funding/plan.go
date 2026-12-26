@@ -5,7 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
+
 	"devshard/cmd/gateway/liquidity"
 )
 

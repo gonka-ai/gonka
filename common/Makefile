@@ -10,9 +10,11 @@ generate-queryapi:
 
 build:
 	go build ./...
+	cd safemath && go build ./...
 
 test:
 	go test ./... -v
+	cd safemath && go test ./... -v
 
 # Phase 11 — runtimeconfig server + client unit tests (testenv CI).
 ci-testenv-runtimeconfig:
