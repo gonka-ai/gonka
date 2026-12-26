@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strconv"
@@ -74,22 +75,11 @@ func (s *Server) getEpochFeeBudget(c echo.Context) error {
 	cp := params.ConfirmationPocParams
 
 	if countSource == countSourceNone && modelsSource == countSourceNone {
-		stage := epochInfo.GetLatestEpoch().PocStartBlockHeight
-		if stage > 0 {
-			commits, err := queryClient.AllPoCV2StoreCommitsForStage(ctx, &types.QueryAllPoCV2StoreCommitsForStageRequest{
-				PocStageStartBlockHeight: stage,
-			})
-			if err != nil {
-				return echo.NewHTTPError(http.StatusBadGateway, "query StoreCommits: "+err.Error())
-			}
-			base, rate, perNew := storeCommitRates(fp)
-			if topCount, models, ok := topParticipantStats(commits.GetCommits(), base, rate, perNew); ok {
-				count = topCount
-				servingModels = models
-				countSource = countSourceTopParticipant
-				modelsSource = countSourceTopParticipant
-			}
+		count, servingModels, countSource, err = observedStoreCommitStats(ctx, queryClient, epochInfo)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadGateway, "query StoreCommits: "+err.Error())
 		}
+		modelsSource = countSource
 	}
 
 	budget := epochFeeBudgetNgonka(fp, ep, cp, count, servingModels)
@@ -120,6 +110,28 @@ func (s *Server) getEpochFeeBudget(c echo.Context) error {
 		BudgetKnown:           budgetKnown,
 		SpendableCoversBudget: budgetKnown && spendable.GTE(budget),
 	})
+}
+
+// observedStoreCommitStats gives both admin endpoints the same workload
+// when there are no overrides. Count and model count come from the same
+// participant. A missing observation is distinct from an explicit zero.
+func observedStoreCommitStats(ctx context.Context, client types.QueryClient, info *types.QueryEpochInfoResponse) (count, models uint64, source string, err error) {
+	stage := info.GetLatestEpoch().PocStartBlockHeight
+	if stage <= 0 {
+		return 0, 0, countSourceNone, nil
+	}
+	commits, err := client.AllPoCV2StoreCommitsForStage(ctx, &types.QueryAllPoCV2StoreCommitsForStageRequest{
+		PocStageStartBlockHeight: stage,
+	})
+	if err != nil {
+		return 0, 0, countSourceNone, err
+	}
+	base, rate, perNew := storeCommitRates(info.GetParams().FeeParams)
+	count, models, ok := topParticipantStats(commits.GetCommits(), base, rate, perNew)
+	if !ok {
+		return 0, 0, countSourceNone, nil
+	}
+	return count, models, countSourceTopParticipant, nil
 }
 
 // topParticipantStats picks the participant whose repeat of this stage costs
