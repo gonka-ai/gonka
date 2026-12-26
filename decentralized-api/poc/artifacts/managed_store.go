@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,8 @@ type ManagedArtifactStore struct {
 	baseDir     string
 	stores      map[storeKey]ArtifactStore
 	serving     map[storeKey]ArtifactStore
+	openings    map[storeKey]*storeOpening
+	openStore   func(dir string) (*SMSTArtifactStore, error)
 	retainCount int
 	// activeStage is the only stage height allowed in RAM. 0 means inactive:
 	// no store may be opened until ActivateStage.
@@ -133,7 +136,8 @@ func (m *ManagedArtifactStore) ActiveStage() int64 {
 }
 
 // ActivateStage pins stage as the only PoC height allowed in RAM and closes any
-// open stores for other heights. Disk data is kept. Safe to call every block.
+// open stores for other heights. A store of the stage that is open for serving
+// stays open. Disk data is kept. Safe to call every block.
 func (m *ManagedArtifactStore) ActivateStage(stage int64) {
 	if stage <= 0 {
 		m.DeactivateStage()
@@ -149,9 +153,14 @@ func (m *ManagedArtifactStore) ActivateStage(stage int64) {
 	m.withWriteLock(func() {
 		prev = m.activeStage
 		m.activeStage = stage
+		for key, store := range m.serving {
+			if key.stage == stage {
+				m.stores[key] = store
+				delete(m.serving, key)
+			}
+		}
 	})
 	m.unloadRAMExcept(stage)
-	m.closeServingForStage(stage)
 	if prev != stage {
 		logging.Info("Activated PoC artifact stage", types.PoC, "stage", stage, "previous", prev)
 	}
@@ -194,26 +203,6 @@ func (m *ManagedArtifactStore) unloadRAMExcept(keep int64) {
 	}
 }
 
-func (m *ManagedArtifactStore) putStoreIfAbsent(key storeKey, store ArtifactStore) (ArtifactStore, bool, error) {
-	var (
-		existing ArtifactStore
-		loaded   bool
-		err      error
-	)
-	m.withWriteLock(func() {
-		if m.activeStage == 0 || m.activeStage != key.stage {
-			err = fmt.Errorf("%w: requested %d active %d", ErrStageNotActive, key.stage, m.activeStage)
-			return
-		}
-		existing, loaded = m.stores[key]
-		if !loaded {
-			m.stores[key] = store
-			existing = store
-		}
-	})
-	return existing, loaded, err
-}
-
 func (m *ManagedArtifactStore) snapshotStores() []ArtifactStore {
 	var stores []ArtifactStore
 	m.withReadLock(func() {
@@ -252,6 +241,9 @@ func (m *ManagedArtifactStore) removeStageStores(pocStageStartHeight int64) []Ar
 			stores = append(stores, store)
 			delete(m.stores, key)
 		}
+		maps.DeleteFunc(m.openings, func(key storeKey, _ *storeOpening) bool {
+			return key.stage == pocStageStartHeight
+		})
 	})
 	return stores
 }
@@ -283,6 +275,7 @@ func (m *ManagedArtifactStore) drainStores() []struct {
 			}{key: key, store: store})
 		}
 		m.serving = make(map[storeKey]ArtifactStore)
+		clear(m.openings)
 	})
 	return stores
 }
@@ -295,6 +288,8 @@ func NewManagedArtifactStore(baseDir string, retainCount int) *ManagedArtifactSt
 		baseDir:     baseDir,
 		stores:      make(map[storeKey]ArtifactStore),
 		serving:     make(map[storeKey]ArtifactStore),
+		openings:    make(map[storeKey]*storeOpening),
+		openStore:   OpenSMST,
 		retainCount: retainCount,
 		cancel:      cancel,
 	}
@@ -349,23 +344,11 @@ func (m *ManagedArtifactStore) GetOrCreateStore(pocStageStartHeight int64, model
 		return store, nil
 	}
 
-	storeDir := m.modelDir(pocStageStartHeight, modelID)
-	store, err := OpenSMST(storeDir)
+	store, err := m.openOnce(key, false)
 	if err != nil {
 		return nil, fmt.Errorf("open store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
-
-	existing, loaded, err := m.putStoreIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-
-	return existing, nil
+	return store, nil
 }
 
 // GetStore returns the store for the given PoC stage/model, or an error if it doesn't exist.
@@ -390,21 +373,11 @@ func (m *ManagedArtifactStore) GetStore(pocStageStartHeight int64, modelID strin
 		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
-	store, err = OpenSMST(storeDir)
+	store, err = m.openOnce(key, false)
 	if err != nil {
 		return nil, fmt.Errorf("open store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
-
-	existing, loaded, err := m.putStoreIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-	return existing, nil
+	return store, nil
 }
 
 // GetStoreForServing opens a store from disk without changing activeStage and
@@ -430,21 +403,18 @@ func (m *ManagedArtifactStore) GetStoreForServing(pocStageStartHeight int64, mod
 		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
-	store, err := OpenSMST(storeDir)
+	store, err := m.openOnce(key, true)
 	if err != nil {
 		return nil, fmt.Errorf("open serving store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
+	return store, nil
+}
 
-	existing, loaded, err := m.putServingIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
+func (m *ManagedArtifactStore) getServableStore(key storeKey) (ArtifactStore, bool) {
+	if store, ok := m.getCachedStore(key); ok {
+		return store, true
 	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-	return existing, nil
+	return m.getServingStore(key)
 }
 
 func (m *ManagedArtifactStore) getServingStore(key storeKey) (ArtifactStore, bool) {
@@ -459,29 +429,6 @@ func (m *ManagedArtifactStore) getServingStore(key storeKey) (ArtifactStore, boo
 		store, ok = m.serving[key]
 	})
 	return store, ok
-}
-
-func (m *ManagedArtifactStore) putServingIfAbsent(key storeKey, store ArtifactStore) (ArtifactStore, bool, error) {
-	var (
-		existing ArtifactStore
-		loaded   bool
-	)
-	m.withWriteLock(func() {
-		if m.serving == nil {
-			m.serving = make(map[storeKey]ArtifactStore)
-		}
-		if cached, ok := m.stores[key]; ok {
-			existing = cached
-			loaded = true
-			return
-		}
-		existing, loaded = m.serving[key]
-		if !loaded {
-			m.serving[key] = store
-			existing = store
-		}
-	})
-	return existing, loaded, nil
 }
 
 func (m *ManagedArtifactStore) closeServingForStage(stage int64) {

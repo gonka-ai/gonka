@@ -15,7 +15,7 @@ import tempfile
 import unittest
 import uuid
 
-SOURCE = Path(__file__).resolve().parent
+SOURCE = Path(__file__).resolve().parent.parent
 DOCKER = shutil.which("docker")
 
 

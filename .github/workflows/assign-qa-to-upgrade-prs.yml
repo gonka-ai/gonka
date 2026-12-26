@@ -1,0 +1,45 @@
+name: Assign QA to upgrade PRs
+
+# Scheduled instead of pull_request_target: that event is blocked by default in
+# public repositories, and a schedule on main also covers PRs from forks.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list the PRs that would get QA assigned
+        type: boolean
+        default: true
+
+concurrency:
+  group: assign-qa-to-upgrade-prs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  assign:
+    # Mirrors and forks that sync main have no QA variable and no upgrade PRs.
+    if: github.repository == 'gonka-ai/gonka'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Assign QA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_ASSIGNEES: ${{ vars.UPGRADE_QA_ASSIGNEES }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --assignees "$QA_ASSIGNEES")
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          bash .github/scripts/assign-qa-to-upgrade-prs.sh "${args[@]}"

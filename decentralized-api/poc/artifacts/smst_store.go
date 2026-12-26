@@ -28,6 +28,7 @@ var (
 	ErrStoreClosed         = errors.New("store is closed")
 	ErrCapacityExceeded    = errors.New("store capacity exceeded")
 	errSealedCut           = errors.New("smst sealed suffix cut")
+	errStoreRefused        = errors.New("poc artifact store refused")
 )
 
 type bufferedArtifact struct {
@@ -178,7 +179,7 @@ func OpenSMST(dir string) (*SMSTArtifactStore, error) {
 		s.dataFile.Close()
 		s.distFile.Close()
 		s.rootsFile.Close()
-		return nil, fmt.Errorf("recover: %w; check stage file access and restore a consistent stage backup if artifact data or snapshot metadata is missing or inconsistent", err)
+		return nil, fmt.Errorf("%w: recover: %w; check stage file access and restore a consistent stage backup if artifact data or snapshot metadata is missing or inconsistent", errStoreRefused, err)
 	}
 
 	return s, nil

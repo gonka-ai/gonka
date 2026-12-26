@@ -219,6 +219,19 @@ func (am AppModule) fallbackActiveParticipantsFromCurrentEpoch(ctx context.Conte
 		return nil
 	}
 
+	// Exclude delisted nodes before seating so another carry cannot restore them.
+	recipe, err := am.formationRecipe(ctx, upcomingEpoch)
+	if err != nil {
+		am.LogError("cannot load fallback recipe", types.PoC, "error", err)
+		return nil
+	}
+	limitsConfigured := slices.ContainsFunc(recipe.Models, (*types.PoCModelConfig).HasWeightLimit)
+	if hasCreditScales(rootData.ConfirmationWeightScales) || limitsConfigured {
+		rootData.SubGroupModels = slices.DeleteFunc(slices.Clone(rootData.SubGroupModels), func(id string) bool {
+			_, listed := recipe.GetModelConfig(id)
+			return !listed || !am.keeper.IsValidGovernanceModel(ctx, id)
+		})
+	}
 	modelNodesByParticipant := am.currentEpochModelNodes(ctx, rootData)
 
 	participantsByAddr := make(map[string]*types.ActiveParticipant)
@@ -307,6 +320,9 @@ func (am AppModule) fallbackActiveParticipantsFromCurrentEpoch(ctx context.Conte
 		result = append(result, participantsByAddr[addr])
 	}
 
+	if limitsConfigured {
+		result = eligibleLimitParticipants(result)
+	}
 	am.LogInfo("EpochFallback: summary", types.PoC,
 		"upcomingEpoch.Index", upcomingEpoch.Index,
 		"candidates", len(rootData.ValidationWeights),

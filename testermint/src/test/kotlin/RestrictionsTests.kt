@@ -1,4 +1,5 @@
 import com.productscience.*
+import com.productscience.assertions.assertThat
 import com.productscience.data.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -358,33 +359,15 @@ class RestrictionsTests : TestermintTest() {
                     // Test that user-to-user transfers now work
                     logHighlight("Testing user-to-user transfers work after restriction lifting")
                     
-                    val initialFromBalance = genesis.getBalance(fromAddress)
-                    val initialToBalance = genesis.getBalance(toAddress)
-                    
-                    val transferResult = genesis.submitTransaction(
-                        listOf(
-                            "bank",
-                            "send", 
-                            fromAddress,
-                            toAddress,
-                            "500ngonka"
-                        )
+                    // Epoch rewards can change both balances in the transfer block.
+                    val transfer = genesis.submitTransaction(
+                        listOf("bank", "send", fromAddress, toAddress, "500ngonka")
                     )
-                    
-                    if (transferResult.code == 0) {
-                        genesis.node.waitForNextBlock(2)
-                        
-                        val finalFromBalance = genesis.getBalance(fromAddress)
-                        val finalToBalance = genesis.getBalance(toAddress)
-                        
-                        logHighlight("✅ User-to-user transfer successful after restriction lifting:")
-                        logHighlight("  • From: $initialFromBalance → $finalFromBalance ngonka")
-                        logHighlight("  • To: $initialToBalance → $finalToBalance ngonka")
-                        
-                        assertThat(finalFromBalance).isLessThan(initialFromBalance)
-                        assertThat(finalToBalance).isGreaterThan(initialToBalance)
-                    } else {
-                        logHighlight("ℹ️  Transfer failed after restriction lifting: ${transferResult.rawLog}")
+                    assertThat(transfer).isSuccess()
+                    assertThat(transfer.events).anyMatch { event ->
+                        val attributes = event.attributes.associate { it.key to it.value }
+                        event.type == "transfer" && attributes["sender"] == fromAddress &&
+                            attributes["recipient"] == toAddress && attributes["amount"] == "500ngonka"
                     }
                 } else {
                     logHighlight("ℹ️  Restrictions still active (deadline simulation may need more time)")
