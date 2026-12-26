@@ -59,6 +59,10 @@ func CreateUpgradeHandler(
 			return fromVM, err
 		}
 
+		if err := migrateLegacyPruningLimits(ctx, k); err != nil {
+			return fromVM, err
+		}
+
 		// v0.2.16 already moved approved names into the store and then ran, so
 		// it cannot stamp policy rows. Names approved before pass_count
 		// (mainnet v4.1 / v4.2) stay DERIVED.
@@ -115,4 +119,33 @@ func stampUnpoliciedApprovedVersionsDerived(ctx context.Context, k keeper.Keeper
 	}
 	k.LogInfo("stamped unpolicied approved devshard versions as derived", types.Upgrades, "count", n)
 	return nil
+}
+
+// migrateLegacyPruningLimits replaces legacy non-positive limits before
+// parameter validation. Positive custom limits are preserved.
+func migrateLegacyPruningLimits(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+
+	defaults := types.DefaultEpochParams()
+	if params.EpochParams == nil {
+		params.EpochParams = defaults
+		return k.SetParams(ctx, params)
+	}
+
+	changed := false
+	if params.EpochParams.InferencePruningMax <= 0 {
+		params.EpochParams.InferencePruningMax = defaults.InferencePruningMax
+		changed = true
+	}
+	if params.EpochParams.PocPruningMax <= 0 {
+		params.EpochParams.PocPruningMax = defaults.PocPruningMax
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return k.SetParams(ctx, params)
 }
