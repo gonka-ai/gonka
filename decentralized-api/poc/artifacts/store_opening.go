@@ -10,11 +10,12 @@ import (
 // refusedStoreRetryInterval spaces the replays of a store that recovery refuses.
 const refusedStoreRetryInterval = time.Minute
 
-// storeOpening admits one open of a store at a time and keeps a refusal until retryAt.
+// storeOpening admits one open of a store at a time and keeps a refusal until a background retry succeeds.
 type storeOpening struct {
-	mu      sync.Mutex
-	refusal error
-	retryAt time.Time
+	mu         sync.Mutex
+	refusal    error
+	retryAt    time.Time
+	isRetrying bool
 }
 
 func (m *ManagedArtifactStore) openingFor(key storeKey) *storeOpening {
@@ -30,6 +31,7 @@ func (m *ManagedArtifactStore) openingFor(key storeKey) *storeOpening {
 }
 
 // openOnce replays the files of a store for one caller while the others wait for its result.
+// Callers of a refused store get the refusal at once, and its retry runs in the background.
 // See proposals/poc/commitment-depth-growth.md.
 func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (ArtifactStore, error) {
 	opening := m.openingFor(key)
@@ -45,24 +47,39 @@ func (m *ManagedArtifactStore) openOnce(key storeKey, forServing bool) (Artifact
 	if store, ok := lookup(key); ok {
 		return store, nil
 	}
-	if opening.refusal != nil && time.Now().Before(opening.retryAt) {
+	if opening.refusal != nil {
+		if !opening.isRetrying && !time.Now().Before(opening.retryAt) {
+			opening.isRetrying = true
+			go m.retryRefusedStore(key, opening, forServing)
+		}
 		return nil, opening.refusal
 	}
 
-	opening.refusal = nil
 	store, err := m.openStore(m.modelDir(key.stage, key.modelID))
 	if err != nil {
 		if errors.Is(err, errStoreRefused) {
-			opening.refusal = err
-			opening.retryAt = time.Now().Add(refusedStoreRetryInterval)
+			opening.refusal, opening.retryAt = err, time.Now().Add(refusedStoreRetryInterval)
 		}
 		return nil, err
 	}
 	return m.registerStore(key, opening, store, forServing)
 }
 
+// retryRefusedStore replays a refused store. Any error of the open keeps it refused for another interval.
+func (m *ManagedArtifactStore) retryRefusedStore(key storeKey, opening *storeOpening, forServing bool) {
+	store, err := m.openStore(m.modelDir(key.stage, key.modelID))
+	if err == nil {
+		_, _ = m.registerStore(key, opening, store, forServing)
+	}
+
+	opening.mu.Lock()
+	defer opening.mu.Unlock()
+	opening.isRetrying = false
+	opening.refusal, opening.retryAt = err, time.Now().Add(refusedStoreRetryInterval)
+}
+
 // registerStore adds an opened store to the active stage, or to the serving stores when a proof request opened it.
-// It closes the store when nothing may use it: the stage was switched or pruned.
+// It closes the store when nothing may use it: the stage was switched or pruned, or the manager was closed.
 func (m *ManagedArtifactStore) registerStore(key storeKey, opening *storeOpening, store ArtifactStore, forServing bool) (ArtifactStore, error) {
 	var err error
 	m.withWriteLock(func() {

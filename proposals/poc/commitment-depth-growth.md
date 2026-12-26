@@ -10,7 +10,7 @@ DAPI workers and the state endpoint read count, root, and depth together through
 
 A flushed-root journal line whose `depth` does not parse keeps its count and root. Replay verifies the root and recomputes the depth. Recover refuses to open when the count or root on that line is unusable, when the root does not match the artifacts, when a parsed depth is outside `[1, 32]`, or when the artifact data is missing or shorter than a committed count. The same rules apply to the in-memory store and the spilled store. A partial last line with no trailing newline is discarded as an unfinished write.
 
-DAPI replays the files of a store for one caller at a time. ML node batches, commit ticks and proof requests that need the same store wait for that open and share its result. A store that a proof request opened stays open when its stage becomes active. A refused store keeps its error for one minute, and the next caller after that replays the files again, so a restored backup or a freed disk is picked up without a restart. The other models of the stage keep their stores.
+DAPI replays the files of a store for one caller at a time. ML node batches, commit ticks and proof requests that need the same store wait for that open and share its result. A store that a proof request opened stays open when its stage becomes active. A refused store keeps its error and every caller gets it without waiting. At most once a minute a call starts a retry in the background, so a restored backup or a freed disk is picked up without a restart. The other models of the stage keep their stores.
 
 Legacy journal lines without depth recover the depth at the existing flush boundaries. Historical proofs still rebuild from the original starting depth and prefix.
 

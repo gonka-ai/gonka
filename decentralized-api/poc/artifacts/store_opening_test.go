@@ -127,8 +127,8 @@ func TestManagedArtifactStore_RefusedStoreIsReplayedOnce(t *testing.T) {
 
 // Test flow:
 // 1. Cut the data of a store, get the refusal and put the complete data back.
-// 2. Expect the same refusal until the retry interval ends.
-// 3. Move the clock to its end and expect the store with every artifact.
+// 2. Expect the same refusal until the retry interval ends and from the call that starts the retry.
+// 3. Let the retry finish and expect the store with every artifact.
 func TestManagedArtifactStore_RestoredStoreOpensAfterRetryInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
@@ -136,25 +136,129 @@ func TestManagedArtifactStore_RestoredStoreOpensAfterRetryInterval(t *testing.T)
 		complete := cutArtifactData(t, path)
 		m := manageStage(t, dir)
 
-		if _, err := m.GetStore(openingStage, "model-a"); !errors.Is(err, errStoreRefused) {
-			t.Fatalf("GetStore: %v, want a refusal", err)
+		expectRefusal := func(call string) {
+			t.Helper()
+			if _, err := m.GetStore(openingStage, "model-a"); !errors.Is(err, errStoreRefused) {
+				t.Fatalf("GetStore %s: %v, want a refusal", call, err)
+			}
+			synctest.Wait()
 		}
+
+		expectRefusal("on cut data")
 		if err := os.WriteFile(path, complete, 0644); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(refusedStoreRetryInterval - time.Nanosecond)
-		if _, err := m.GetStore(openingStage, "model-a"); !errors.Is(err, errStoreRefused) {
-			t.Fatalf("GetStore before the retry interval ends: %v, want a refusal", err)
-		}
+		expectRefusal("before the retry interval ends")
 		time.Sleep(time.Nanosecond)
+		expectRefusal("that starts the retry")
 		store, err := m.GetStore(openingStage, "model-a")
 		if err != nil {
-			t.Fatalf("GetStore after the retry interval: %v", err)
+			t.Fatalf("GetStore after the retry: %v", err)
 		}
 		if count := store.Count(); count != openingArtifacts {
 			t.Fatalf("restored store has %d artifacts, want %d", count, openingArtifacts)
 		}
 	})
+}
+
+// Test flow:
+// 1. Damage one of two stores of a stage and make every replay of it take ten seconds.
+// 2. After the retry interval ask for the stage and for the damaged store in every way, three times.
+// 3. Expect every answer without waiting, the healthy store in every list and a single retry.
+func TestManagedArtifactStore_RefusedStoreRetryDoesNotBlockCallers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		cutArtifactData(t, writeStageStore(t, dir, "damaged"))
+		writeStageStore(t, dir, "healthy")
+		m := manageStage(t, dir)
+
+		const replayTime = 10 * time.Second
+		var replays atomic.Int32
+		m.openStore = func(dir string) (*SMSTArtifactStore, error) {
+			if filepath.Base(dir) == "damaged" {
+				replays.Add(1)
+				time.Sleep(replayTime)
+			}
+			return OpenSMST(dir)
+		}
+		if _, err := m.GetStoresForStage(openingStage); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(refusedStoreRetryInterval)
+
+		asked := time.Now()
+		for range 3 {
+			for name, list := range map[string]func(int64) ([]StageModelStore, error){"stage": m.GetStoresForStage, "serving": m.GetStoresForServing} {
+				stores, err := list(openingStage)
+				if err != nil || len(stores) != 1 || stores[0].ModelID != "healthy" {
+					t.Fatalf("%s list: %v, %v; want only the healthy store", name, stores, err)
+				}
+			}
+			for name, get := range map[string]func(int64, string) (ArtifactStore, error){"GetOrCreateStore": m.GetOrCreateStore, "GetStoreForServing": m.GetStoreForServing} {
+				if _, err := get(openingStage, "damaged"); !errors.Is(err, errStoreRefused) {
+					t.Fatalf("%s: %v, want a refusal", name, err)
+				}
+			}
+		}
+		if waited := time.Since(asked); waited != 0 {
+			t.Fatalf("callers waited %v for the retry, want no wait", waited)
+		}
+		time.Sleep(replayTime)
+		synctest.Wait()
+		if got := replays.Load(); got != 2 {
+			t.Fatalf("damaged store replayed %d times, want the first open and one retry", got)
+		}
+	})
+}
+
+// Test flow:
+// 1. Get the refusal of a damaged store, restore its data and start the retry.
+// 2. Prune the stage, switch it or close the manager once the retry has opened the store.
+// 3. Expect that store closed and none left in the manager.
+func TestManagedArtifactStore_LateRetryLeavesNoStore(t *testing.T) {
+	for name, interrupt := range map[string]func(*ManagedArtifactStore) error{
+		"stage pruned":   func(m *ManagedArtifactStore) error { return m.PruneStore(openingStage) },
+		"stage switched": func(m *ManagedArtifactStore) error { m.ActivateStage(openingStage + 1); return nil },
+		"manager closed": func(m *ManagedArtifactStore) error { return m.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				path := writeStageStore(t, dir, "model-a")
+				complete := cutArtifactData(t, path)
+				m := manageStage(t, dir)
+				if _, err := m.GetStore(openingStage, "model-a"); !errors.Is(err, errStoreRefused) {
+					t.Fatalf("GetStore: %v, want a refusal", err)
+				}
+				if err := os.WriteFile(path, complete, 0644); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(refusedStoreRetryInterval)
+
+				var retried *SMSTArtifactStore
+				var interruptErr error
+				m.openStore = func(dir string) (*SMSTArtifactStore, error) {
+					var err error
+					retried, err = OpenSMST(dir)
+					interruptErr = interrupt(m)
+					return retried, err
+				}
+				_, _ = m.GetStore(openingStage, "model-a")
+				synctest.Wait()
+
+				if retried == nil || interruptErr != nil {
+					t.Fatalf("retry opened %v, interruption failed with %v", retried, interruptErr)
+				}
+				if left := len(m.stores) + len(m.serving); left != 0 {
+					t.Fatalf("manager holds %d stores, want none", left)
+				}
+				if err := retried.Flush(); !errors.Is(err, ErrStoreClosed) {
+					t.Fatalf("Flush of the retried store: %v, want ErrStoreClosed", err)
+				}
+			})
+		})
+	}
 }
 
 // Test flow:

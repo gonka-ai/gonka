@@ -275,6 +275,7 @@ func (m *ManagedArtifactStore) drainStores() []struct {
 			}{key: key, store: store})
 		}
 		m.serving = make(map[storeKey]ArtifactStore)
+		clear(m.openings)
 	})
 	return stores
 }
