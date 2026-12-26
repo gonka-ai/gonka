@@ -2,6 +2,7 @@ package inference
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mlnodeclient "common/nodemanager"
@@ -786,4 +788,68 @@ func TestFallback_HoldsLocalSlotUntilBodyClosed(t *testing.T) {
 	_ = resp.Body.Close()
 	_ = resp.Body.Close()
 	assert.Equal(t, 1, capacity.AvailableSlots("node-1"), "closing the body frees the slot once")
+}
+
+// inProcessNM calls the mock without a network, so a test can run in a synctest bubble.
+type inProcessNM struct {
+	nmgen.NodeManagerClient
+	srv *engineMockNM
+}
+
+func (c inProcessNM) AcquireMLNode(ctx context.Context, req *nmgen.AcquireMLNodeRequest, _ ...grpc.CallOption) (*nmgen.AcquireMLNodeResponse, error) {
+	return c.srv.AcquireMLNode(ctx, req)
+}
+
+func (c inProcessNM) ReleaseMLNode(ctx context.Context, req *nmgen.ReleaseMLNodeRequest, _ ...grpc.CallOption) (*nmgen.ReleaseMLNodeResponse, error) {
+	return c.srv.ReleaseMLNode(ctx, req)
+}
+
+// Test flow:
+//  1. dapi is down. Running streams take the whole fallback budget of one node, the other node fails.
+//  2. A request fails on the second node and finds no local slot on the first.
+//  3. dapi comes back with free locks while the streams go on.
+//  4. The request asks dapi again, excludes the failed node and runs under a dapi lock.
+func TestFallback_FullAsksDapiAgain(t *testing.T) {
+	const (
+		model    = "model-a"
+		busyNode = "node-busy"
+		badNode  = "node-bad"
+		outage   = 10 * time.Second
+	)
+	synctest.Test(t, func(t *testing.T) {
+		backAt := time.Now().Add(outage)
+		var excluded []string
+		dapi := &engineMockNM{
+			acquireFunc: func(_ context.Context, req *nmgen.AcquireMLNodeRequest) (*nmgen.AcquireMLNodeResponse, error) {
+				if time.Now().Before(backAt) {
+					return nil, status.Error(codes.Unavailable, "dapi down")
+				}
+				excluded = req.ExcludedNodes
+				return &nmgen.AcquireMLNodeResponse{LockId: "lock-1", NodeId: busyNode, Endpoint: busyNode}, nil
+			},
+		}
+		mgr := mlnodeclient.NewManager(time.Hour)
+		mgr.Observe(model, busyNode, busyNode)
+		mgr.Observe(model, badNode, badNode)
+		capacity := mlnodeclient.NewCache(nil, mlnodeclient.CacheOptions{})
+		capacity.ApplyPollForTest([]*nmgen.NodeCapacityEntry{
+			{NodeId: busyNode, Model: model, MaxConcurrent: 16, LockCount: 4},
+			{NodeId: badNode, Model: model, MaxConcurrent: 16},
+		})
+		require.Zero(t, capacity.AvailableSlots(busyNode))
+		eng := newTestEngine(mlnodeclient.ClientForTest(inProcessNM{srv: dapi}), mgr, capacity)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		resp, err := eng.doWithLockedNode(ctx, observability.PathExecute, model, "", func(endpoint string) (*http.Response, error) {
+			if endpoint == badNode {
+				return nil, errors.New("connection refused")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, []string{badNode}, excluded)
+		assert.LessOrEqual(t, time.Since(backAt), fallbackReacquireAfter+fallbackSlotWait)
+	})
 }

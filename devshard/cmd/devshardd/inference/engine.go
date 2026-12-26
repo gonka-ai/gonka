@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +35,13 @@ const maxAcquireAttempts = 10
 // fallbackSlotWait is how long fallback waits when every known node is at its
 // local capacity bound before retrying PickNode.
 const fallbackSlotWait = 100 * time.Millisecond
+
+// fallbackReacquireAfter is how long a request looks for a free local slot in
+// fallback before it asks dapi again.
+const fallbackReacquireAfter = 2 * time.Second
+
+// errFallbackFull means that every known node stayed at its local capacity bound.
+var errFallbackFull = errors.New("mlnode fallback: every known node is at its local bound")
 
 // releaseTimeout bounds a Release RPC. The release runs detached from the
 // request's cancellation, so a client that left mid-stream still frees the
@@ -178,7 +187,8 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, b
 // node in the passive cache (Observe) and POSTs. A 2xx or 4xx answer keeps the
 // lock until its body ends (see holdSlot); a failed attempt Releases at once
 // and rotates. The caller must close the body. If dapi is unreachable it falls
-// back to mgr.PickNode round-robin without lock/release.
+// back to mgr.PickNode round-robin without lock/release. Streams hold the local
+// slots until they end, so a request that finds none asks dapi again.
 // ResourceExhausted (dapi up, no free nodes) stays on the gRPC retry path.
 // escrowID is forwarded on Acquire so dapi can attribute per-escrow load.
 // A validation reserves one credit for the whole call, across node rotation.
@@ -215,7 +225,14 @@ func (e *Engine) doWithLockedNode(
 				return nil, observability.Classify(lastReason, observability.WhereEngineMLNodeCall, ctx.Err())
 			}
 			if shouldFallback(err) {
-				return e.doWithFallbackNodes(ctx, path, model, excludedSet, fn, err, credit)
+				resp, fallbackErr := e.doWithFallbackNodes(ctx, path, model, excludedSet, fn, err, credit)
+				if !errors.Is(fallbackErr, errFallbackFull) {
+					return resp, fallbackErr
+				}
+				excluded = slices.Collect(maps.Keys(excludedSet))
+				// Waiting for a local slot is not a failed attempt: dapi may be down for longer than all of them.
+				attempt--
+				continue
 			}
 
 			// dapi up but no nodes (ResourceExhausted) or other transient
@@ -334,7 +351,8 @@ func (e *Engine) releaseNode(
 // unreachable. No lock/release — degraded mode. Rotates on transport/5xx.
 // When capacity has been observed, each attempt takes a local in-flight slot
 // for (nodeID, model), held until the body of a returned response ends (see
-// holdSlot); old DAPI / never-observed capacity is unbounded.
+// holdSlot); old DAPI / never-observed capacity is unbounded. Returns
+// errFallbackFull when no slot is free after fallbackReacquireAfter.
 func (e *Engine) doWithFallbackNodes(
 	ctx context.Context,
 	path observability.Path,
@@ -357,6 +375,7 @@ func (e *Engine) doWithFallbackNodes(
 
 	lastErr := fmt.Errorf("acquire: %w", acquireErr)
 	lastReason := observability.ReasonAcquireErr
+	reacquireAt := time.Now().Add(fallbackReacquireAfter)
 
 	for {
 		if ctx.Err() != nil {
@@ -373,6 +392,9 @@ func (e *Engine) doWithFallbackNodes(
 		if !ok {
 			if limit && len(capacityExcluded) > 0 {
 				// Every known node is at its local bound — wait and retry.
+				if !time.Now().Before(reacquireAt) {
+					return nil, errFallbackFull
+				}
 				clear(capacityExcluded)
 				select {
 				case <-ctx.Done():
