@@ -4,11 +4,11 @@ import (
 	"strings"
 
 	errorsmod "cosmossdk.io/errors"
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
@@ -38,7 +38,7 @@ func (f contractMessageFilter) DispatchMsg(
 	contractIBCPortID string,
 	msg wasmvmtypes.CosmosMsg,
 ) ([]sdk.Event, [][]byte, [][]*codectypes.Any, error) {
-	// A chain message reaches a contract's output only as Any.
+	// Duty and prefix checks run on Any. Typed CosmWasm variants skip them; see proposals/transaction-fees/contract-message-filter.md.
 	if msg.Any != nil {
 		blocked, err := f.blockedPrefixes(ctx)
 		if err != nil {

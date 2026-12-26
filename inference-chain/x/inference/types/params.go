@@ -239,9 +239,7 @@ func (p *TxAdmissionParams) SignerAccountBytesLimit() uint64 {
 	return p.MaxSignerAccountBytes
 }
 
-// BlockedContractMsgPrefixes is the governed list of message type URL
-// prefixes a contract may not send. Missing params use the default list. An
-// empty list on stored params blocks nothing: that is a governance choice.
+// BlockedContractMsgPrefixes is the governed list of Any type URL prefixes a contract may not send; typed CosmWasm variants are outside it. Missing params use the default list. An empty stored list blocks nothing.
 func (p *TxAdmissionParams) BlockedContractMsgPrefixes() []string {
 	if p == nil {
 		return []string{defaultContractBlockedMsgPrefix}

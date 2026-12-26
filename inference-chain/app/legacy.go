@@ -116,8 +116,8 @@ func (app *App) registerLegacyModules(appOpts servertypes.AppOptions, wasmOpts [
 		})
 	wasmOpts = append(wasmOpts, querierOpts)
 	// Queries are limited by the accept lists above. Messages are limited
-	// here: a contract cannot send a network-duty message, or one that
-	// tx_admission_params.contract_blocked_msg_prefixes names.
+	// here: a contract cannot send a network-duty message, or an Any
+	// message that tx_admission_params.contract_blocked_msg_prefixes names.
 	wasmOpts = append(wasmOpts, wasmkeeper.WithMessageHandlerDecorator(NewContractMessageFilter(app.AppCodec(), &app.InferenceKeeper)))
 
 	app.WasmKeeper = wasmkeeper.NewKeeper(
