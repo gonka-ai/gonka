@@ -50,6 +50,6 @@ The calculation evaluates at most three allocations per stage. If adding limited
 
 ### Recovery
 
-If fresh PoC cannot produce positive real and trusted weight, retry once with eligible measurements from the previous epoch. Apply the same limits. If both attempts fail, the chain can halt. A model with a 15% limit cannot form an epoch alone.
+If fresh PoC cannot produce positive real and trusted weight, retry once with eligible measurements from the previous epoch. Apply the same limits. If both attempts fail, the chain can halt. A model with a 15% limit cannot form an epoch alone. An uncapped model that is configured but ineligible, because its members hold under `w_threshold` or it has under `v_min` established hosts, counts as none. `MsgUpdateParams` refuses a limit when no uncapped eligible model carries confirmed weight for the current epoch.
 
 The chain applies limits only at epoch formation. Membership changes and staking filters can raise a model's share of validator power above its limit. Host removal, exclusion and guardian rules stay the same.

@@ -73,6 +73,9 @@ func (k msgServer) UpdateParams(goCtx context.Context, req *types.MsgUpdateParam
 		if _, found := k.GetGovernanceModel(ctx, next.InitialModelId); !found {
 			return nil, errorsmod.Wrap(types.ErrInvalidModel, "initial model must exist before enabling model limits")
 		}
+		if err := k.requireUncappedConfirmedWeight(ctx, req.Params); err != nil {
+			return nil, err
+		}
 	}
 	if err := k.SetParams(ctx, req.Params); err != nil {
 		return nil, err
