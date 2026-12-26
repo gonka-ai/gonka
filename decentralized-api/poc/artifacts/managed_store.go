@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,8 @@ type ManagedArtifactStore struct {
 	baseDir     string
 	stores      map[storeKey]ArtifactStore
 	serving     map[storeKey]ArtifactStore
+	openings    map[storeKey]*storeOpening
+	openStore   func(dir string) (*SMSTArtifactStore, error)
 	retainCount int
 	// activeStage is the only stage height allowed in RAM. 0 means inactive:
 	// no store may be opened until ActivateStage.
@@ -252,6 +255,9 @@ func (m *ManagedArtifactStore) removeStageStores(pocStageStartHeight int64) []Ar
 			stores = append(stores, store)
 			delete(m.stores, key)
 		}
+		maps.DeleteFunc(m.openings, func(key storeKey, _ *storeOpening) bool {
+			return key.stage == pocStageStartHeight
+		})
 	})
 	return stores
 }
@@ -295,6 +301,8 @@ func NewManagedArtifactStore(baseDir string, retainCount int) *ManagedArtifactSt
 		baseDir:     baseDir,
 		stores:      make(map[storeKey]ArtifactStore),
 		serving:     make(map[storeKey]ArtifactStore),
+		openings:    make(map[storeKey]*storeOpening),
+		openStore:   OpenSMST,
 		retainCount: retainCount,
 		cancel:      cancel,
 	}
@@ -349,23 +357,11 @@ func (m *ManagedArtifactStore) GetOrCreateStore(pocStageStartHeight int64, model
 		return store, nil
 	}
 
-	storeDir := m.modelDir(pocStageStartHeight, modelID)
-	store, err := OpenSMST(storeDir)
+	store, err := m.openOnce(key, false)
 	if err != nil {
 		return nil, fmt.Errorf("open store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
-
-	existing, loaded, err := m.putStoreIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-
-	return existing, nil
+	return store, nil
 }
 
 // GetStore returns the store for the given PoC stage/model, or an error if it doesn't exist.
@@ -390,21 +386,11 @@ func (m *ManagedArtifactStore) GetStore(pocStageStartHeight int64, modelID strin
 		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
-	store, err = OpenSMST(storeDir)
+	store, err = m.openOnce(key, false)
 	if err != nil {
 		return nil, fmt.Errorf("open store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
-
-	existing, loaded, err := m.putStoreIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-	return existing, nil
+	return store, nil
 }
 
 // GetStoreForServing opens a store from disk without changing activeStage and
@@ -430,21 +416,18 @@ func (m *ManagedArtifactStore) GetStoreForServing(pocStageStartHeight int64, mod
 		return nil, fmt.Errorf("%w: stage %d model %q", ErrStoreNotFound, pocStageStartHeight, modelID)
 	}
 
-	store, err := OpenSMST(storeDir)
+	store, err := m.openOnce(key, true)
 	if err != nil {
 		return nil, fmt.Errorf("open serving store for stage %d model %q: %w", pocStageStartHeight, modelID, err)
 	}
+	return store, nil
+}
 
-	existing, loaded, err := m.putServingIfAbsent(key, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, err
+func (m *ManagedArtifactStore) getServableStore(key storeKey) (ArtifactStore, bool) {
+	if store, ok := m.getCachedStore(key); ok {
+		return store, true
 	}
-	if loaded {
-		_ = store.Close()
-		return existing, nil
-	}
-	return existing, nil
+	return m.getServingStore(key)
 }
 
 func (m *ManagedArtifactStore) getServingStore(key storeKey) (ArtifactStore, bool) {
