@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -340,13 +341,61 @@ func TestRegisterReplacesAndCancelDrops(t *testing.T) {
 }
 
 // Test flow:
-//  1. Register five due actions with a posting limit of two.
-//  2. Raise the limit to four while two run, then let one return.
+//  1. Queue three blocking votes on one escrow and a later vote on another.
+//  2. Check which votes start before release at even, odd, unlimited and single-vote limits.
+//  3. Release the votes and verify that the schedule runs every held vote.
+func TestEachEscrowGetsAtMostHalfThePostingLimit(t *testing.T) {
+	t.Parallel()
+
+	const firstVotes = 3
+	for _, testCase := range []struct {
+		name       string
+		limit      int
+		wantFirst  int
+		wantSecond int
+	}{
+		{name: "one slot each", limit: 2, wantFirst: 1, wantSecond: 1},
+		{name: "even", limit: 4, wantFirst: 2, wantSecond: 1},
+		{name: "odd", limit: 5, wantFirst: 2, wantSecond: 1},
+		{name: "unlimited", limit: noPostLimit, wantFirst: firstVotes, wantSecond: 1},
+		{name: "single", limit: 1, wantFirst: 1, wantSecond: 0},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				schedule, _ := newTestSchedule(t, testCase.limit)
+				first, second := newRuns(), newRuns()
+				schedule.Open("first", Lane{})
+				schedule.Open("second", Lane{})
+				for nonce := uint64(1); nonce <= firstVotes; nonce++ {
+					schedule.Register(gated("first", nonce, execution, unknownMarkMs, first.blocking(nonce)))
+				}
+				const secondNonce = firstVotes + 1
+				schedule.Register(gated("second", secondNonce, execution, unknownMarkMs, second.blocking(secondNonce)))
+				synctest.Wait()
+				startedFirst, startedSecond := len(first.started), len(second.started)
+
+				for nonce := uint64(1); nonce <= firstVotes; nonce++ {
+					first.result(nonce) <- Result{Outcome: Done}
+				}
+				second.result(secondNonce) <- Result{Outcome: Done}
+				synctest.Wait()
+				require.Equal(t, testCase.wantFirst, startedFirst)
+				require.Equal(t, testCase.wantSecond, startedSecond)
+				require.Len(t, first.started, firstVotes)
+				require.Len(t, second.started, 1)
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. Register five due actions of one escrow with a posting limit of four, which gives the escrow two.
+//  2. Raise the limit to eight while two run, then let one return.
 //  3. Assert two ran at first, four ran after the change, and a limit of zero is no limit.
 func TestThePostingLimitIsLive(t *testing.T) {
 	clock := &fakeClock{now: start}
 	var limit atomic.Int64
-	limit.Store(2)
+	limit.Store(4)
 	schedule := New(Config{Limit: func() int { return int(limit.Load()) }, Now: clock.Now, After: clock.After})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -362,7 +411,7 @@ func TestThePostingLimitIsLive(t *testing.T) {
 	require.ElementsMatch(t, []uint64{1, 2}, []uint64{r.next(t), r.next(t)}, "the oldest two")
 	r.none(t)
 
-	limit.Store(4)
+	limit.Store(8)
 	r.result(1) <- Result{Outcome: Done}
 	require.ElementsMatch(t, []uint64{3, 4, 5}, []uint64{r.next(t), r.next(t), r.next(t)})
 	require.Equal(t, 4, r.Peak())
@@ -516,11 +565,11 @@ func TestCancelAndRegisterWhileRunning(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start two Runs for the escrow with a posting limit of two, so a later due action waits; then Flush from another goroutine.
+//  1. Start two Runs for the escrow with a posting limit of four, which gives the escrow two, so a later due action waits; then Flush from another goroutine.
 //  2. Release the running ones; the escrow also holds a retry, an action whose wall gate is ahead, and one its floor has not reached; another escrow holds one more.
 //  3. Assert Flush waited, ran the due first attempt then the retry on its own context, honoured the gates, and counted the outcomes.
 func TestFlushRunsOneEscrowAfterItsRunningVotes(t *testing.T) {
-	schedule, _ := newTestSchedule(t, 2)
+	schedule, _ := newTestSchedule(t, 4)
 	r := newRuns()
 	schedule.Open("a", Lane{})
 	schedule.Open("b", Lane{})

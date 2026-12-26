@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"devshard/cmd/gateway/quorum"
 	"devshard/cmd/gateway/scheduler"
@@ -14,6 +18,11 @@ import (
 	"devshard/state"
 	"devshard/types"
 	"devshard/user"
+)
+
+const (
+	finalizeLockWeight = math.MaxInt64
+	voteWeight         = 1
 )
 
 // See README.md, "Nonces and ghost burns".
@@ -107,36 +116,33 @@ func (h sessionHandle) Finalize(ctx context.Context) error {
 	return h.Session.Finalize(ctx)
 }
 
-type finalizeLock chan struct{}
-
-func newFinalizeLock() finalizeLock { return make(finalizeLock, 1) }
-
-func (l finalizeLock) Lock() { l <- struct{}{} }
-
-func (l finalizeLock) Unlock() {
-	select {
-	case <-l:
-	default:
-	}
+type finalizeLock struct {
+	weight    *semaphore.Weighted
+	heldWhole *atomic.Bool
 }
 
-func (l finalizeLock) TryLock() bool {
-	select {
-	case l <- struct{}{}:
-		return true
-	default:
-		return false
+func newFinalizeLock() finalizeLock {
+	return finalizeLock{weight: semaphore.NewWeighted(finalizeLockWeight), heldWhole: new(atomic.Bool)}
+}
+
+func (l finalizeLock) Unlock() {
+	if l.heldWhole.CompareAndSwap(true, false) {
+		l.weight.Release(finalizeLockWeight)
 	}
 }
 
 func (l finalizeLock) LockContext(ctx context.Context) error {
-	select {
-	case l <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := l.weight.Acquire(ctx, finalizeLockWeight); err != nil {
+		return err
 	}
+	l.heldWhole.Store(true)
+	return nil
 }
+
+// TryShare admits a vote unless a finalize or sweep holds or awaits the whole lock.
+func (l finalizeLock) TryShare() bool { return l.weight.TryAcquire(voteWeight) }
+
+func (l finalizeLock) Unshare() { l.weight.Release(voteWeight) }
 
 func (h sessionHandle) Phase() types.SessionPhase        { return h.machine.Phase() }
 func (h sessionHandle) SnapshotState() types.EscrowState { return h.machine.SnapshotState() }

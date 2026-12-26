@@ -52,6 +52,11 @@ type servedBindingObserver func(escrowID, model, participant string, nonce uint6
 
 type escrowObserver func(escrowID string, session EscrowSession)
 
+type ephemeralSession struct {
+	session EscrowSession
+	users   sync.WaitGroup
+}
+
 // Registry owns the live escrow set: live is written only under mu and read without it. See routing.md, "The escrow registry".
 type Registry struct {
 	servingSessions  SessionFactory
@@ -71,7 +76,7 @@ type Registry struct {
 	schedule         *timeouts.Schedule
 	driveEvery       time.Duration
 	timeoutSink      user.TimeoutSink
-	ephemeral        map[string]EscrowSession
+	ephemeral        map[string]*ephemeralSession
 
 	live          atomic.Pointer[liveSet]
 	drainingView  atomic.Pointer[[]*escrowEntry]
@@ -112,7 +117,7 @@ func New(deps Deps) *Registry {
 		driveEvery:       deps.DriveEvery,
 		draining:         map[*escrowEntry]struct{}{},
 		listings:         map[*Listing]struct{}{},
-		ephemeral:        map[string]EscrowSession{},
+		ephemeral:        map[string]*ephemeralSession{},
 	}
 	if deps.Timeouts != nil {
 		registry.timeoutSink = &timeoutLane{schedule: deps.Timeouts, registry: registry}
