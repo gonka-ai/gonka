@@ -628,6 +628,32 @@ func TestV2ValidatedCallback_AbstainsOnNanSteps(t *testing.T) {
 	mockRecorder.AssertNotCalled(t, "SubmitPocValidationsV2", mock.Anything)
 }
 
+// Test flow:
+//  1. Start tracking the validation job of one participant.
+//  2. Post a /validated callback the API node abstains on.
+//  3. The job counts as answered, and no vote is submitted.
+func TestV2ValidatedCallback_AbstentionAnswersTheValidationJob(t *testing.T) {
+	const stageHeight = 100
+	const participantPublicKey = "02b463f7f42e5f4f1d2d0bb1c4b9f8d2c3b1a09c72fbc5d0b8d4c53b37f6f2a540"
+	participantAddress, err := utils.PubKeyHexToAddress(participantPublicKey)
+	require.NoError(t, err)
+	require.True(t, poc.Verdicts.BeginStage(stageHeight, []poc.VerdictKey{{ParticipantAddress: participantAddress, ModelID: testModelA}}))
+	t.Cleanup(func() { poc.Verdicts.EndStage(stageHeight) })
+
+	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
+	server := NewServer(mockRecorder, newMLNodeTestBroker(t, types.PoCValidatePhase, testModelA))
+	body, err := json.Marshal(mlnodeclient.ValidatedResultV2{BlockHeight: stageHeight, PublicKey: participantPublicKey, NTotal: 5, NNanSteps: 2})
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, "/v2/poc-batches/model-a/validated", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	server.e.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, 1, poc.Verdicts.EndStage(stageHeight).Answered)
+	mockRecorder.AssertNotCalled(t, "SubmitPocValidationsV2", mock.Anything)
+}
+
 func TestV3ValidatedCallbackUsesPathModelID(t *testing.T) {
 	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
 	mockRecorder.
