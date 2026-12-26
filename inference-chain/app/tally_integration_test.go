@@ -192,6 +192,13 @@ func TestTallyBugReproduction(t *testing.T) {
 // and maxValidators=100 (standard setting).
 func createTestApp(t *testing.T) *app.App {
 	t.Helper()
+	return createTestAppOnDB(t, dbm.NewMemDB())
+}
+
+// createTestAppOnDB is createTestApp over a given db, so that a test can open
+// the committed state again with a second app.
+func createTestAppOnDB(t *testing.T, db dbm.DB) *app.App {
+	t.Helper()
 
 	// Allow multiple createTestApp calls in one `go test` process (global denom registry).
 	inferencemodule.IgnoreDuplicateDenomRegistration = true
@@ -202,7 +209,6 @@ func createTestApp(t *testing.T) *app.App {
 	config.SetBech32PrefixForValidator("gonkavaloper", "gonkavaloperpub")
 	config.SetBech32PrefixForConsensusNode("gonkavalcons", "gonkavalconspub")
 
-	db := dbm.NewMemDB()
 	logger := log.NewNopLogger()
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
