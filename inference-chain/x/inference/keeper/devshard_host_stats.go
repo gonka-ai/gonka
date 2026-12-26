@@ -3,7 +3,6 @@ package keeper
 import (
 	"context"
 	"fmt"
-	"math"
 	"math/bits"
 
 	"cosmossdk.io/collections"
@@ -53,22 +52,6 @@ func (k Keeper) UpdateDevshardHostEpochStats(
 		existing.EscrowCount = saturatingAddUint32(existing.EscrowCount, 1)
 	}
 	return k.DevshardHostEpochStatsMap.Set(ctx, key, existing)
-}
-
-// saturatingAddUint32 adds two unsigned 32-bit counters and keeps MaxUint32 when the sum would overflow.
-func saturatingAddUint32(current, add uint32) uint32 {
-	if current > math.MaxUint32-add {
-		return math.MaxUint32
-	}
-	return current + add
-}
-
-// saturatingAddUint64 adds two unsigned 64-bit counters and keeps MaxUint64 when the sum would overflow.
-func saturatingAddUint64(current, add uint64) uint64 {
-	if current > math.MaxUint64-add {
-		return math.MaxUint64
-	}
-	return current + add
 }
 
 const DevshardSprtPassSlack = 2
