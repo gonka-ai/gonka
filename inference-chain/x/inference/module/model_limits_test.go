@@ -10,6 +10,7 @@ import (
 	mathsdk "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
+	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 )
@@ -90,6 +91,69 @@ func TestSoleLimitedModelRetriesPreviousMeasurement(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test flow:
+// 1. Enable a limit while the uncapped model has a live confirmed host.
+// 2. Freeze the recipe, then remove that host's confirmed weight.
+// 3. Run formation and verify neither the fresh round nor recovery seats a group.
+func TestAcceptedModelLimitStillAppliesAfterConfirmationLoss(t *testing.T) {
+	fixture := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 1, 2)
+	params, err := fixture.keeper.GetParams(fixture.ctx)
+	require.NoError(t, err)
+	const lightModel = "light"
+	base := types.DefaultPoCModelConfig()
+	base.ModelId = fixture.modelID
+	base.Schemes[0].DynamicCoefficient.TargetShareBps = 8500
+	light := types.DefaultPoCModelConfig()
+	light.ModelId = lightModel
+	light.Schemes[0].DynamicCoefficient.TargetShareBps = 1500
+	light.MaxWeightShareBps = 1500
+	params.PocParams.Models = []*types.PoCModelConfig{base, light}
+	fixture.keeper.SetModel(fixture.ctx, &types.Model{Id: lightModel, ProposedBy: "genesis"})
+	root, found := fixture.keeper.GetEpochGroupData(fixture.ctx, fixture.currentEpoch.Index, "")
+	require.True(t, found)
+	root.SubGroupModels = append(root.SubGroupModels, lightModel)
+	root.ConfirmationWeightScales = append(root.ConfirmationWeightScales, &types.ConfirmationWeightScale{ModelId: lightModel})
+	fixture.keeper.SetEpochGroupData(fixture.ctx, root)
+	fixture.keeper.SetEpochGroupData(fixture.ctx, types.EpochGroupData{
+		EpochIndex: fixture.currentEpoch.Index,
+		ModelId:    lightModel,
+		ValidationWeights: []*types.ValidationWeight{{
+			MemberAddress: fixture.delegator,
+			MlNodes:       []*types.MLNodeInfo{{NodeId: fixture.delegator + "-node", PocWeight: 49}},
+		}},
+	})
+	_, err = keeper.NewMsgServerImpl(fixture.keeper).UpdateParams(fixture.ctx, &types.MsgUpdateParams{
+		Authority: fixture.keeper.GetAuthority(),
+		Params:    params,
+	})
+	require.NoError(t, err)
+	setFrozenCoefficientConfig(t, fixture.keeper, fixture.ctx, fixture.upcomingEpoch.Index, params.PocParams)
+	require.NoError(t, fixture.keeper.LatestPocStageRecipe.Set(fixture.ctx, types.PocStageRecipe{
+		StageHeight: fixture.upcomingEpoch.PocStartBlockHeight,
+		Models:      params.PocParams.Models,
+	}))
+
+	for _, weight := range root.ValidationWeights {
+		if weight.MemberAddress == fixture.veteran {
+			weight.ConfirmationWeight = 0
+		}
+	}
+	fixture.keeper.SetEpochGroupData(fixture.ctx, root)
+	fixture.modelID = lightModel
+	require.NoError(t, fixture.keeper.SetHardwareNodes(fixture.ctx, &types.HardwareNodes{
+		Participant: fixture.newcomer,
+		HardwareNodes: []*types.HardwareNode{{
+			LocalId: fixture.newcomer + "-node",
+			Models:  []string{lightModel},
+		}},
+	}))
+	fixture.addFreshPoC(t, 100)
+
+	err = fixture.module.onEndOfPoCValidationStage(fixture.ctx, 250, 1000)
+	require.ErrorContains(t, err, "fallback participants have no positive final weight")
+	requireNoFormationOutput(t, fixture)
 }
 
 func TestModelLimitRejectsUncappedCarry(t *testing.T) {

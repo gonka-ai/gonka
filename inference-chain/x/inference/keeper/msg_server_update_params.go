@@ -7,7 +7,6 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
-	"github.com/shopspring/decimal"
 
 	"github.com/productscience/inference/x/inference/types"
 )
@@ -64,8 +63,7 @@ func (k msgServer) UpdateParams(goCtx context.Context, req *types.MsgUpdateParam
 		if next.InitialModelId != prev.GetInitialModelId() {
 			return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "cannot change initial model during limited PoC")
 		}
-		threshold := func(d *types.Decimal) decimal.Decimal { return decimal.New(d.GetValue(), d.GetExponent()) }
-		if next.VMin != prev.GetVMin() || !threshold(next.WThreshold).Equal(threshold(prev.GetWThreshold())) {
+		if next.VMin != prev.GetVMin() || !equalWeightThresholds(next.WThreshold, prev.GetWThreshold()) {
 			return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "cannot change eligibility thresholds during limited PoC")
 		}
 	}
@@ -73,8 +71,10 @@ func (k msgServer) UpdateParams(goCtx context.Context, req *types.MsgUpdateParam
 		if _, found := k.GetGovernanceModel(ctx, next.InitialModelId); !found {
 			return nil, errorsmod.Wrap(types.ErrInvalidModel, "initial model must exist before enabling model limits")
 		}
-		if err := k.requireUncappedConfirmedWeight(ctx, req.Params); err != nil {
-			return nil, err
+		if modelLimitInputsChanged(stored, req.Params) {
+			if err := k.requireUncappedConfirmedWeight(ctx, req.Params); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := k.SetParams(ctx, req.Params); err != nil {

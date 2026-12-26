@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/bits"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/log/v2"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
@@ -145,29 +146,47 @@ func CheckAndPunishForDowntime(total, missed, reward uint64, p0 *types.Decimal) 
 // per-model MLNodes by collecting MLNode data from all model-specific subgroups.
 // Model identity is preserved so callers can apply per-model coefficients.
 func (k *Keeper) AggregateMLNodesFromModelSubgroups(ctx context.Context, epochIndex uint64, validationWeights []*types.ValidationWeight) map[string]map[string][]*types.MLNodeInfo {
-	participantMLNodes := make(map[string]map[string][]*types.MLNodeInfo)
-	allEpochGroups := k.GetAllEpochGroupData(ctx)
+	nodes, err := k.aggregateEpochModelNodes(ctx, epochIndex, validationWeights)
+	if err != nil {
+		for _, models := range nodes {
+			clear(models)
+		}
+	}
+	for _, weight := range validationWeights {
+		if weight != nil {
+			k.LogInfo("Settlement: Aggregated MLNodes for participant", types.Settle,
+				"participant", weight.MemberAddress,
+				"numModels", len(nodes[weight.MemberAddress]))
+		}
+	}
+	return nodes
+}
 
-	for _, vw := range validationWeights {
-		modelNodes := make(map[string][]*types.MLNodeInfo)
-		for _, subgroup := range allEpochGroups {
-			if subgroup.EpochIndex != epochIndex || subgroup.ModelId == "" {
-				continue // Skip wrong epoch or parent group
+func (k Keeper) aggregateEpochModelNodes(ctx context.Context, epochIndex uint64, weights []*types.ValidationWeight) (map[string]map[string][]*types.MLNodeInfo, error) {
+	nodes := make(map[string]map[string][]*types.MLNodeInfo, len(weights))
+	for _, weight := range weights {
+		if weight != nil {
+			nodes[weight.MemberAddress] = make(map[string][]*types.MLNodeInfo)
+		}
+	}
+	err := k.EpochGroupDataMap.Walk(ctx, collections.NewPrefixedPairRange[uint64, string](epochIndex),
+		func(_ collections.Pair[uint64, string], subgroup types.EpochGroupData) (bool, error) {
+			if subgroup.ModelId == "" {
+				return false, nil
 			}
-			for _, subVw := range subgroup.ValidationWeights {
-				if subVw.MemberAddress == vw.MemberAddress {
-					modelNodes[subgroup.ModelId] = subVw.MlNodes
-					break
+			for _, member := range subgroup.ValidationWeights {
+				if member == nil {
+					continue
+				}
+				if models, found := nodes[member.MemberAddress]; found {
+					if _, seen := models[subgroup.ModelId]; !seen {
+						models[subgroup.ModelId] = member.MlNodes
+					}
 				}
 			}
-		}
-		participantMLNodes[vw.MemberAddress] = modelNodes
-		k.LogInfo("Settlement: Aggregated MLNodes for participant", types.Settle,
-			"participant", vw.MemberAddress,
-			"numModels", len(modelNodes))
-	}
-
-	return participantMLNodes
+			return false, nil
+		})
+	return nodes, err
 }
 
 func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, previousEpochIndex uint64) (map[string]struct{}, error) {

@@ -2,161 +2,88 @@ package keeper
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	errorsmod "cosmossdk.io/errors"
 	mathsdk "cosmossdk.io/math"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	"github.com/shopspring/decimal"
 
 	"github.com/productscience/inference/x/inference/types"
 )
 
 // requireUncappedConfirmedWeight refuses a weight limit when no uncapped model is eligible and carries confirmed weight.
 func (k Keeper) requireUncappedConfirmedWeight(ctx context.Context, params types.Params) error {
-	models := params.GetPocParams().GetModelConfigs()
-	if !hasWeightLimit(models) {
-		return nil
-	}
-	epochIndex, found := k.GetEffectiveEpochIndex(ctx)
-	if !found {
-		return nil
-	}
-	root, found, err := k.GetEpochGroupDataWithError(ctx, epochIndex, "")
-	if err != nil {
-		return err
-	}
-	if !found {
-		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "model limits require an eligible uncapped model with confirmed weight")
-	}
-	weights := confirmedWeights(root.ValidationWeights)
-	members, err := k.hardwareMembersByModel(ctx)
-	if err != nil {
+	epoch, err := k.GetLiveConfirmedEpoch(ctx)
+	if err != nil || epoch == nil {
 		return err
 	}
 	delegation := params.GetDelegationParams()
-	threshold, err := weightThreshold(delegation.GetWThreshold())
-	if err != nil {
-		return errorsmod.Wrap(err, "invalid params")
-	}
-	totalWeight := int64(0)
-	confirmedHosts := int64(0)
-	for _, weight := range weights {
-		totalWeight += weight
-		if weight > 0 {
-			confirmedHosts++
+	threshold := mathsdk.LegacyZeroDec()
+	if configured := delegation.GetWThreshold(); configured != nil {
+		threshold, err = configured.ToLegacyDec()
+		if err != nil {
+			return errorsmod.Wrap(err, "invalid params")
 		}
 	}
-	for _, model := range models {
-		if model == nil || model.HasWeightLimit() || model.ModelId == "" {
+	for _, model := range params.GetPocParams().GetModelConfigs() {
+		if model == nil || model.HasWeightLimit() || !slices.Contains(epoch.Models, model.ModelId) ||
+			!k.IsValidGovernanceModel(ctx, model.ModelId) {
 			continue
 		}
-		if uncappedModelCarriesConfirmedWeight(k, ctx, model.ModelId, delegation, threshold, members[model.ModelId], weights, totalWeight, confirmedHosts) {
+		memberWeight, established := provenModelWeight(epoch, model.ModelId)
+		if established > 0 &&
+			types.MeetsModelWeightThreshold(memberWeight, epoch.TotalWeight, threshold) &&
+			types.MeetsEstablishedModelHosts(established, delegation.GetVMin(), model.ModelId == delegation.GetInitialModelId(), epoch.Weights) {
 			return nil
 		}
 	}
 	return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "model limits require an eligible uncapped model with confirmed weight")
 }
 
-func hasWeightLimit(models []*types.PoCModelConfig) bool {
-	for _, model := range models {
-		if model.HasWeightLimit() {
-			return true
-		}
-	}
-	return false
-}
-
-func confirmedWeights(validationWeights []*types.ValidationWeight) map[string]int64 {
-	weights := make(map[string]int64, len(validationWeights))
-	useConfirmation := false
-	for _, weight := range validationWeights {
-		if weight != nil && weight.ConfirmationWeight > 0 {
-			useConfirmation = true
-			break
-		}
-	}
-	for _, weight := range validationWeights {
-		if weight == nil || weight.MemberAddress == "" {
+func provenModelWeight(epoch *LiveConfirmedEpoch, modelID string) (memberWeight, established int64) {
+	for address, weight := range epoch.Weights {
+		if weight <= 0 {
 			continue
 		}
-		value := weight.Weight
-		if useConfirmation {
-			value = weight.ConfirmationWeight
-		}
-		if value < 0 {
-			value = 0
-		}
-		weights[weight.MemberAddress] = value
-	}
-	return weights
-}
-
-func (k Keeper) hardwareMembersByModel(ctx context.Context) (map[string]map[string]bool, error) {
-	nodes, err := k.GetAllHardwareNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	members := map[string]map[string]bool{}
-	for _, participant := range nodes {
-		if participant == nil {
-			continue
-		}
-		for _, node := range participant.HardwareNodes {
-			if node == nil {
-				continue
-			}
-			for _, modelID := range node.Models {
-				if modelID == "" {
-					continue
-				}
-				if members[modelID] == nil {
-					members[modelID] = map[string]bool{}
-				}
-				members[modelID][participant.Participant] = true
-			}
-		}
-	}
-	return members, nil
-}
-
-func weightThreshold(value *types.Decimal) (mathsdk.LegacyDec, error) {
-	if value == nil || (value.Value == 0 && value.Exponent == 0) {
-		return mathsdk.LegacyZeroDec(), nil
-	}
-	return value.ToLegacyDec()
-}
-
-func uncappedModelCarriesConfirmedWeight(
-	k Keeper,
-	ctx context.Context,
-	modelID string,
-	delegation *types.DelegationParams,
-	threshold mathsdk.LegacyDec,
-	members map[string]bool,
-	weights map[string]int64,
-	totalWeight int64,
-	confirmedHosts int64,
-) bool {
-	if _, found := k.GetGovernanceModel(ctx, modelID); !found {
-		return false
-	}
-	memberWeight := int64(0)
-	established := int64(0)
-	for address := range members {
-		weight := weights[address]
-		memberWeight += weight
-		if weight > 0 {
+		nodes := epoch.NodesByAddress[address][modelID]
+		if slices.ContainsFunc(nodes, func(node *types.MLNodeInfo) bool {
+			return node != nil && node.NodeId != "" && node.PocWeight > 0
+		}) {
+			memberWeight += weight
 			established++
 		}
 	}
-	if !threshold.IsZero() && memberWeight < threshold.MulInt64(totalWeight).TruncateInt64() {
-		return false
+	return memberWeight, established
+}
+
+func modelLimitInputsChanged(stored, proposed types.Params) bool {
+	previous := stored.GetDelegationParams()
+	next := proposed.GetDelegationParams()
+	if previous.GetInitialModelId() != next.GetInitialModelId() || previous.GetVMin() != next.GetVMin() ||
+		!equalWeightThresholds(previous.GetWThreshold(), next.GetWThreshold()) {
+		return true
 	}
-	vMin := delegation.GetVMin()
-	if vMin > 0 && established < vMin {
-		initial := modelID == delegation.GetInitialModelId()
-		if !initial || confirmedHosts >= vMin {
-			return false
+	return !maps.Equal(configuredModelLimits(stored.GetPocParams()), configuredModelLimits(proposed.GetPocParams()))
+}
+
+func configuredModelLimits(params *types.PocParams) map[string]uint32 {
+	const unlimited = 0
+	models := params.GetModelConfigs()
+	limits := make(map[string]uint32, len(models))
+	for _, model := range models {
+		if model != nil {
+			limit := uint32(unlimited)
+			if model.HasWeightLimit() {
+				limit = model.MaxWeightShareBps
+			}
+			limits[model.ModelId] = limit
 		}
 	}
-	return established > 0
+	return limits
+}
+
+func equalWeightThresholds(previous, next *types.Decimal) bool {
+	return decimal.New(previous.GetValue(), previous.GetExponent()).Equal(decimal.New(next.GetValue(), next.GetExponent()))
 }
