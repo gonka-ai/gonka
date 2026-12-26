@@ -12,13 +12,26 @@ func hasCreditScales(scales []*types.ConfirmationWeightScale) bool {
 	return slices.ContainsFunc(scales, func(s *types.ConfirmationWeightScale) bool { return s.GetCreditScale() != nil })
 }
 
+// confirmationTally is the credit per participant that decides whether the event is void.
+// preserved is the full credit of the preserved nodes, measured is what the accepted reading adds to it, expected is the credit of all nodes.
+type confirmationTally struct {
+	measured  map[string]int64
+	preserved map[string]int64
+	expected  map[string]int64
+}
+
 // Confirmation events and individual challenges must use the same model weights.
 // Epochs without frozen scales retain the legacy sum and rounding order.
-func foldConfirmation(group *types.EpochGroupData, active, measured []*types.ActiveParticipant, preserved *types.PreservedNodesSnapshot, covered []*types.ConfirmationWeightScale, skip map[string]struct{}) (bool, map[string]*types.Decimal) {
+func foldConfirmation(group *types.EpochGroupData, active, measured []*types.ActiveParticipant, preserved *types.PreservedNodesSnapshot, covered []*types.ConfirmationWeightScale, skip map[string]struct{}) (bool, map[string]*types.Decimal, confirmationTally) {
 	if !hasCreditScales(group.ConfirmationWeightScales) {
 		measured = restrictToEpochModels(measured, active)
-		expected := weightByParticipant(active, covered)
-		return foldEventReadings(group, weightByParticipant(measured, covered), preservedWeightByParticipant(active, preserved, covered), expected, nil, skip)
+		tally := confirmationTally{
+			measured:  weightByParticipant(measured, covered),
+			preserved: preservedWeightByParticipant(active, preserved, covered),
+			expected:  weightByParticipant(active, covered),
+		}
+		updated, ratios := foldEventReadings(group, tally.measured, tally.preserved, tally.expected, nil, skip)
+		return updated, ratios, tally
 	}
 	scales := types.ConfirmationWeightCoefficients(covered)
 	all := types.ConfirmationWeightCoefficients(group.ConfirmationWeightScales)
@@ -36,6 +49,7 @@ func foldConfirmation(group *types.EpochGroupData, active, measured []*types.Act
 		}
 	}
 	expected, confirmed, untested := map[string]int64{}, map[string]int64{}, map[string]int64{}
+	measuredOnly, preservedCredit := map[string]int64{}, map[string]int64{}
 	for _, p := range active {
 		if p == nil {
 			continue
@@ -60,9 +74,12 @@ func foldConfirmation(group *types.EpochGroupData, active, measured []*types.Act
 			v += min(raw-v, kept[id])
 			expected[p.Index] += c.Credit(raw)
 			confirmed[p.Index] += c.Credit(v)
+			measuredOnly[p.Index] += c.Credit(v) - c.Credit(kept[id])
+			preservedCredit[p.Index] += c.Credit(kept[id])
 		}
 	}
-	return foldEventReadings(group, confirmed, nil, expected, untested, skip)
+	updated, ratios := foldEventReadings(group, confirmed, nil, expected, untested, skip)
+	return updated, ratios, confirmationTally{measured: measuredOnly, preserved: preservedCredit, expected: expected}
 }
 
 func rawByModel(p *types.ActiveParticipant, preserved map[string]map[string]map[string]struct{}) map[string]int64 {

@@ -190,7 +190,7 @@ func (am AppModule) evaluatePunishableChallengeSegment(
 		return calcErr
 	}
 	target := findParticipantByAddress(participants.Participants, ch.Target)
-	updated, ratios := foldConfirmation(&epochGroupData, []*types.ActiveParticipant{target}, calculatorResult, nil, presentScales, nil)
+	updated, ratios, _ := foldConfirmation(&epochGroupData, []*types.ActiveParticipant{target}, calculatorResult, nil, presentScales, nil)
 	if updated {
 		am.keeper.SetEpochGroupData(ctx, epochGroupData)
 	}

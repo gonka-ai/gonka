@@ -498,7 +498,15 @@ func (am AppModule) evaluateConfirmation(
 		skipAddrs[addr] = struct{}{}
 	}
 
-	updated, ratios := foldConfirmation(epochGroupData, activeParticipants, measured, &preservedSnapshot, presentScales, skipAddrs)
+	updated, ratios, tally := foldConfirmation(epochGroupData, activeParticipants, measured, &preservedSnapshot, presentScales, skipAddrs)
+	voidReason, err := am.confirmationVoidReason(ctx, tally.measured, tally.preserved, tally.expected, skipAddrs)
+	if err != nil {
+		return fmt.Errorf("evaluateConfirmation: failed to check whether the event is void: %w", err)
+	}
+	if voidReason != confirmationNotVoid {
+		am.reportVoidConfirmation(ctx, event, voidReason)
+		return nil
+	}
 	if updated {
 		am.LogInfo("evaluateConfirmation: confirmation weights lowered", types.PoC,
 			"epochIndex", event.EpochIndex,

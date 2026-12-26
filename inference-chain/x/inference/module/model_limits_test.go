@@ -251,7 +251,7 @@ func TestScaledConfirmation(t *testing.T) {
 		observed := []*types.ActiveParticipant{participant(tt.base, tt.light)}
 		foldConfirmation(group, active, observed, nil, scales[:tt.covered], nil)
 		require.Equal(t, tt.want, types.EffectiveConfirmedWeight(80, vw.ConfirmationWeight, expected))
-		updated, _ := foldConfirmation(group, active, active, nil, scales, nil)
+		updated, _, _ := foldConfirmation(group, active, active, nil, scales, nil)
 		require.False(t, updated)
 	}
 	scales[1].EffectiveCoefficient = dec(1, 0)
@@ -261,7 +261,7 @@ func TestScaledConfirmation(t *testing.T) {
 	kept := &types.PreservedNodesSnapshot{ModelPreservedNodes: []*types.ModelPreservedNodes{{ModelId: "light", Participants: []*types.ParticipantPreservedNodes{{ParticipantId: "host", NodeIds: []string{"b"}}}}}}
 	vw := &types.ValidationWeight{MemberAddress: "host", Weight: 1, ConfirmationWeight: 1}
 	group := &types.EpochGroupData{ConfirmationWeightScales: scales, ValidationWeights: []*types.ValidationWeight{vw}}
-	changed, ratios := foldConfirmation(group, []*types.ActiveParticipant{p}, []*types.ActiveParticipant{participant(0, 1)}, kept, scales, nil)
+	changed, ratios, _ := foldConfirmation(group, []*types.ActiveParticipant{p}, []*types.ActiveParticipant{participant(0, 1)}, kept, scales, nil)
 	require.False(t, changed)
 	requireRatioEqual(t, ratios["host"], 1, 1)
 	scales[1].CreditScale = dec(0, 0)
