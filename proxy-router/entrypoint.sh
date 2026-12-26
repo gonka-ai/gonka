@@ -359,7 +359,14 @@ if [ "$NGINX_MODE" = https ]; then
     PUBLIC_HTTP_RPC_GUARD='tcp-request connection reject'
 fi
 
-case "$NGINX_MODE" in
+# The policy workers request the first certificate and repair a broken one, but only after they resolve this container's network alias, so a pair that does not render must not stop the start. See README.md, "Peer RPC compatibility and admission".
+RPC_TLS_MODE=$NGINX_MODE
+if [ "$NGINX_MODE" != http ] && [ -z "$RENDER_ONLY" ] && ! PROXY_ROUTER_RENDER_ONLY=true "$0"; then
+    echo "proxy-router: no usable certificate pair in $RPC_H2_CERT_DIR yet; starting without peer RPC on :443" >&2
+    RPC_TLS_MODE=pending
+fi
+
+case "$RPC_TLS_MODE" in
     https | both)
         cert="$RPC_H2_CERT_DIR/cert.pem"
         key="$RPC_H2_CERT_DIR/private.key"
@@ -380,9 +387,9 @@ case "$NGINX_MODE" in
     tcp-request content reject if peer_rpc_tls { sc_conn_rate(0) gt 200 }"
         ;;
     *)
-        PUBLIC_HTTPS_RPC_LIMITS='# No TLS RPC accounting in HTTP-only mode.'
-        RPC_TLS_BIND='# HTTP InferenceUrl: peer RPC is h2c on :80; :443 carries no peer RPC.'
-        PUBLIC_HTTPS_RPC_ROUTE='# No TLS peer-RPC listener in NGINX_MODE=http.'
+        PUBLIC_HTTPS_RPC_LIMITS='# No TLS RPC accounting without a peer-RPC TLS listener.'
+        RPC_TLS_BIND='# NGINX_MODE=http, or no usable certificate yet: :443 carries no peer RPC.'
+        PUBLIC_HTTPS_RPC_ROUTE='# No TLS peer-RPC listener.'
         ;;
 esac
 
@@ -783,6 +790,8 @@ case "$NGINX_MODE" in
                 exit 1
                 ;;
         esac
+        # The watcher takes the socket as the sign that HAProxy is up; one left by the previous run would let it render over the config HAProxy is still reading.
+        rm -f "${PROXY_ROUTER_ADMIN_SOCKET:-/var/run/haproxy/reconciler.sock}"
         watch_rpc_h2_cert &
         ;;
 esac

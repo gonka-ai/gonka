@@ -1,4 +1,4 @@
-.PHONY: all build-docker release test-render test-route-status test-h2-upstream-check test-rpc-h2-cert test-compose test-routing
+.PHONY: all build-docker release test-render test-route-status test-h2-upstream-check test-rpc-h2-cert test-catalog-reconciler test-compose test-routing
 
 include ../scripts/blst-portable.mk
 
@@ -13,7 +13,10 @@ test-h2-upstream-check:
 test-rpc-h2-cert:
 	@./rpc-h2-cert_test.sh
 
-test-render: test-route-status test-rpc-h2-cert
+test-catalog-reconciler:
+	@../router-runtime/catalog-reconciler_test.sh
+
+test-render: test-route-status test-rpc-h2-cert test-catalog-reconciler
 	@set -eu; \
 	tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \

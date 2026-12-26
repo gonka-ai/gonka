@@ -319,6 +319,8 @@ successful TLS connection is required. H2 backends start unavailable until their
 checks pass. versiond rejects H2 RPC to a child without h2c with 503 rather than
 expanding the mux into unbounded H1 connections; such a child serves no peer RPC.
 
+In `NGINX_MODE=https` or `both` the TLS peer-RPC listener uses the `cert.pem` and `private.key` that nginx serves. When the listener cannot be rendered with the pair at start, for example because a file is missing, empty, unreadable or does not match the other, proxy-router starts without it, because the policy workers can request or repair the certificate only after proxy-router is on the network. It checks for the pair every `DEVSHARD_RPC_H2_CERT_POLL_SECONDS` (default `30`), then renders the configuration with the listener and reloads HAProxy; a pair that HAProxy rejects is retried at the next check. The container user (`haproxy`) must be able to read `private.key`.
+
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
 | `PROXY_ROUTER_RPC_FALLBACK_MAXCONN` | `512` | Global active H1 fallback requests across versions, including long streams |
