@@ -128,13 +128,14 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	// A channel with an upgrade that governance only proposed.
 	setV8Channel("transfer", "channel-15", v10.OPEN, "ics20-1", 2)
 
-	// The mainnet traces, and the three kinds a counterparty can store through
-	// a transfer: received denominations "uatom/channel-1" (empty base),
-	// "!!/07-tendermint-0/uatom" (a hop v11 rejects) and "foo/07-tendermint-0"
-	// (a base that v11 reads as a hop).
+	// The mainnet traces, and the kinds a counterparty can store through a
+	// transfer: received denominations "uatom/channel-1" (empty base),
+	// "!!/07-tendermint-0/uatom" and "ab/pool-1/uatom" (a hop v11 rejects) and
+	// "foo/07-tendermint-0" (a base that v11 reads as a hop).
 	plantedDenomTraces := [][2]string{
 		{"transfer/channel-10/uatom/channel-1", ""},
 		{"transfer/channel-10", "!!/07-tendermint-0/uatom"},
+		{"transfer/channel-10", "ab/pool-1/uatom"},
 		{"transfer/channel-10", "foo/07-tendermint-0"},
 	}
 	for _, tr := range append(plantedDenomTraces, mainnetDenomTraces...) {
@@ -273,17 +274,38 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	defer iter.Close()
 	require.False(t, iter.Valid(), "legacy denom traces left after the upgrade")
 
-	// v11 cannot send the voucher of a client-id base over IBC, with or without
-	// a denom record: it parses the denom path again before it sends.
+	// v11 cannot send the voucher of a dropped trace over IBC, with or without
+	// a denom record: it parses the denom path again before it sends. It still
+	// accepts a new token whose denomination is a single pair, because on
+	// receipt it parses the denomination without this chain's own hop. A
+	// denomination with an invalid hop is rejected, which refunds the sender.
 	testApp.TransferKeeper.SetParams(ctx, transfertypes.DefaultParams())
-	clientIDBase := transfertypes.NewDenom("foo/07-tendermint-0", transfertypes.NewHop("transfer", "channel-10"))
-	transfer := transfertypes.NewMsgTransfer("transfer", "channel-10", sdk.NewInt64Coin(clientIDBase.IBCDenom(), 1),
-		sdk.AccAddress(make([]byte, 20)).String(), "receiver", clienttypes.ZeroHeight(), 1, "")
-	_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
-	require.ErrorIs(t, err, transfertypes.ErrDenomNotFound)
-	testApp.TransferKeeper.SetDenom(ctx, clientIDBase)
-	_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
-	require.ErrorContains(t, err, "base denomination cannot be blank")
+	transferModule, found := testApp.IBCKeeper.PortKeeper.Route(transfertypes.ModuleName)
+	require.True(t, found)
+	holder := sdk.AccAddress(make([]byte, 20)).String()
+	for _, dropped := range []struct {
+		denom      string
+		sendError  string
+		isAccepted bool
+	}{
+		{"foo/07-tendermint-0", "base denomination cannot be blank", true},
+		{"ab/pool-1/uatom", "invalid hop source channel ID pool-1", false},
+	} {
+		voucher := transfertypes.NewDenom(dropped.denom, transfertypes.NewHop("transfer", "channel-10"))
+		transfer := transfertypes.NewMsgTransfer("transfer", "channel-10", sdk.NewInt64Coin(voucher.IBCDenom(), 1),
+			holder, "receiver", clienttypes.ZeroHeight(), 1, "")
+		_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
+		require.ErrorIs(t, err, transfertypes.ErrDenomNotFound, dropped.denom)
+
+		received := transfertypes.NewFungibleTokenPacketData(dropped.denom, "1", "sender", holder, "")
+		packet := channeltypes.NewPacket(received.GetBytes(), 1, "transfer", "channel-0", "transfer", "channel-10", clienttypes.ZeroHeight(), 1)
+		ack := transferModule.OnRecvPacket(ctx, transfertypes.V1, packet, nil)
+		require.Equal(t, dropped.isAccepted, ack.Success(), dropped.denom)
+
+		testApp.TransferKeeper.SetDenom(ctx, voucher)
+		_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
+		require.ErrorContains(t, err, dropped.sendError)
+	}
 }
 
 // newGuardsTestApp builds the app on an empty in-memory store, the same way

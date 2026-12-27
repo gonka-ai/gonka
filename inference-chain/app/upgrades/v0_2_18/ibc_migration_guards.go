@@ -90,8 +90,10 @@ func isUpgradeFlushState(state channeltypes.State) bool {
 // port/channel pairs (for example "uatom/channel-1") leaves an empty base
 // denomination. v11 also accepts client ids in hops, which v8 does not, and
 // "pool-1" has the format of a client id. So it finds no base in
-// "foo/07-tendermint-0" or "lp/pool-1", which v8 stored as the base, and in
-// "!!/07-tendermint-0/uatom" it reads a hop with the invalid port "!!".
+// "foo/07-tendermint-0" or "lp/pool-1", which v8 stored as the base. With a
+// name left after the pair it reads a hop that must be valid. It is not in
+// "!!/07-tendermint-0/uatom" (port) and "ab/pool-1/uatom" (a channel id has at
+// least 8 characters).
 //
 // Removing such a trace lets the upgrade proceed. Vouchers minted for it stay
 // in their accounts, but v11 cannot send them over IBC. Keeping a denom record

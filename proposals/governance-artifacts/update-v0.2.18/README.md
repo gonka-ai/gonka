@@ -13,7 +13,27 @@
 
 Gonka upgrades Cosmos SDK, CometBFT, ibc-go and CosmWasm together. The chain migrates existing state, including IBC channels, automatically at the upgrade height. [#2496](https://github.com/gonka-ai/gonka/pull/2496), [#2506](https://github.com/gonka-ai/gonka/pull/2506)
 
-> **Note:** ibc-go v11 cannot send or refund an IBC token whose original denomination has the form `name/client-id`, for example `foo/07-tendermint-0`. An ordinary name can have this form too: in `lp/pool-1`, v11 reads `pool-1` as a client ID. The upgrade removes the stored trace of such a token and keeps the balances. Before the upgrade height, send the token back and wait until the transfer completes. On 2026-12-27, mainnet stored no trace that the upgrade removes.
+> **Note:** ibc-go v11 cannot send or refund an IBC token if its original denomination:
+>
+> - has the form `name/client-id`, as in `foo/07-tendermint-0` or `lp/pool-1` (v11 reads `pool-1` as a client ID), or
+> - starts with `name/client-id/` and the pair is not a valid port and channel, as in `ab/pool-1/uatom` (a channel ID has at least 8 characters).
+>
+> The upgrade removes the stored trace of such a token and keeps the balances. Before the upgrade height, send the token back and wait until the transfer completes. Do not send such a token to Gonka after the upgrade: v0.2.18 accepts the first form but cannot send it back, and it rejects the second. On 2026-12-27, mainnet stored no trace that the upgrade removes.
+
+### API changes for explorers, wallets and indexers
+
+| v0.2.17 | v0.2.18 |
+| --- | --- |
+| `/ibc/apps/transfer/v1/denom_traces` | `/ibc/apps/transfer/v1/denoms` |
+| `/ibc/apps/transfer/v1/denom_traces/{hash}` | `/ibc/apps/transfer/v1/denoms/{hash}` |
+| `/ibc/apps/transfer/v1/denoms/{denom}/total_escrow` | `/ibc/apps/transfer/v1/total_escrow/{denom}` |
+| `/cosmwasm/wasm/v1/contract/build_address` | `/cosmwasm/wasm/v1/build_address` |
+| `denom` in the `ibc_transfer` event is `ibc/{hash}` | `denom` is the full path, such as `transfer/channel-0/uusdc` |
+| `denomination_trace` event with `trace_hash` | `denomination` event with `denom_hash`; its `denom` is JSON |
+| `packet_data` and `packet_ack` in IBC packet events | `packet_data_hex` and `packet_ack_hex`, which v0.2.17 also emits |
+| `refund_receiver`, `refund_denom` and `refund_amount` in the `timeout` event | `receiver` and `refund_tokens` (JSON) |
+
+The `denoms` endpoints return `base` and a list of `trace` hops instead of `base_denom` and `path`. The `/cosmos/nft`, `/cosmos/params` and `/ibc/apps/fee` endpoints and the IBC channel upgrade queries are removed.
 
 ## On-chain primitives for Devshard v7
 
