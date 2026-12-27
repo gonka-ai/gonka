@@ -211,6 +211,16 @@ jobs:
           echo "=== Images immediately after build ==="
           docker images | head -20
 
+      # local-test-net also runs these. Docker Hub answers 429 when about 50 run-tests jobs pull them at once.
+      # If this step fails, those jobs pull the images themselves.
+      - name: Save Docker Hub Images
+        continue-on-error: true
+        run: |
+          IMAGES="postgres:18.1-bookworm coredns/coredns:1.11.1 python:3.12-alpine alpine:3.19"
+          for image in $IMAGES; do docker pull "$image"; done
+          mkdir -p docker-images
+          docker save -o docker-images/docker-hub.tar $IMAGES
+
       - name: Save Docker Images
         run: |
           mkdir -p docker-images
@@ -219,6 +229,7 @@ jobs:
           docker save -o docker-images/inference-mock-server.tar inference-mock-server:latest
           docker save -o docker-images/proxy.tar ghcr.io/gonka-ai/proxy:latest
           docker save -o docker-images/versiond.tar versiond:latest
+          docker save -o docker-images/versiond-router.tar ghcr.io/gonka-ai/versiond-router:latest
           docker save -o docker-images/testapp-server.tar testapp-server:latest
           docker save -o docker-images/edge-api.tar edge-api:latest
           docker save -o docker-images/edge-api-router.tar edge-api-router:latest
@@ -296,9 +307,11 @@ jobs:
           sudo docker load -i docker-images/inference-mock-server.tar || true
           sudo docker load -i docker-images/proxy.tar || true
           sudo docker load -i docker-images/versiond.tar || true
+          sudo docker load -i docker-images/versiond-router.tar || true
           sudo docker load -i docker-images/testapp-server.tar || true
           sudo docker load -i docker-images/edge-api.tar || true
           sudo docker load -i docker-images/edge-api-router.tar || true
+          sudo docker load -i docker-images/docker-hub.tar || true
           rm -rf docker-images/
 
       - name: Prepare Devshard Host Binaries
