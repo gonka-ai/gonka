@@ -96,6 +96,7 @@ type Result struct {
     Outcome Outcome
     Applied bool
     RetryAt time.Time
+    Next    *Action // a successor that takes this action's place
 }
 
 type Action struct {
@@ -146,7 +147,8 @@ func Flushing(ctx context.Context) bool
 
 **Outcomes.**
 
-- `Done` drops the action and calls `Tried` and `Settled`.
+- `Done` with no `Next` drops the action and calls `Tried` and `Settled`.
+- A result with `Next` puts the successor, with its own `Run`, in the action's place: `Tried` fires unless the outcome is `Wait`, and `Settled` stays on the entry until the successor leaves. A replacement registered while the action ran takes the place instead, and the successor is ignored. A run that must end with a callback carries it into the successor it builds (`registry/timeout_lane.go`, `RefusalRun`).
 - `Retry` calls `Tried` and runs it again at `RetryAt`, or `DriveEvery` from now.
 - `Wait` keeps it untried. With a `RetryAt` it runs again then. Without one it runs after the floor moves past what the schedule last saw.
 
@@ -190,7 +192,7 @@ A schedule `Run` is built by the registry, which owns the session and the escrow
 | Refusal judged and not applied, wall clock | `Done`. The book is paid |
 | Refusal short of weight, header clock | `Retry` at 30s, then 60s. A feed that has not caught up is not the group's answer |
 | Recovery closed the nonce, no error | `Done`, reported skipped. The book is paid |
-| Refusal whose verifiers returned errors, escrow present | `Retry` at 30s, then 60s. The third failure chains a successor at `RefusalProofMarkMs` when the schedule floor is still below it, and the hold stays. The successor votes once the proof window closes. If the floor is already at that mark, the third failure is `Done`, reports the give-up and pays the book |
+| Refusal whose verifiers returned errors, escrow present | `Retry` at 30s, then 60s. The third failure chains a successor at `RefusalProofMarkMs` when the schedule floor is still below it, and the hold stays. The successor votes once the proof window closes, and the book is paid when the last action of the chain returns `Done` (`registry/timeout_lane.go`, `RefusalRun`). If the floor is already at that mark, the third failure is `Done`, reports the give-up and pays the book |
 | Refusal, escrow gone | `Done` |
 
 The retry counter lives in the `Run` closure. A restart forgets it, so a vote resumed by the next process gets `voteRoundLimit` rounds again.

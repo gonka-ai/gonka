@@ -30,7 +30,7 @@ func TestAVoteRunBeforeItsDeadlinePublishesNothing(t *testing.T) {
 	composed := escrow.session.Nonce()
 
 	for name, run := range map[string]func(context.Context) timeouts.Result{
-		"refusal":   escrow.registry.RefusalRun(longResponseEscrowID, prepared.Nonce(), nil, false),
+		"refusal":   escrow.registry.RefusalRun(longResponseEscrowID, prepared.Nonce(), nil, false, nil),
 		"execution": escrow.registry.ExecutionRun(longResponseEscrowID, prepared.Nonce(), nil),
 	} {
 		result := run(context.Background())
