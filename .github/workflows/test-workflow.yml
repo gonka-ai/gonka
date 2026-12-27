@@ -276,11 +276,6 @@ jobs:
           ref: ${{ inputs.is_pr_comment && format('refs/pull/{0}/head', inputs.pr_number) || github.ref }}
           persist-credentials: false
 
-      - name: Set up Docker (Latest Version)
-        uses: docker/setup-docker-action@v4
-        with:
-          version: '28.5.2'
-
       - name: Download Docker Images
         uses: actions/download-artifact@v4
         with:
