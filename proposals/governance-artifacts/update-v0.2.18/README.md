@@ -13,6 +13,8 @@
 
 Gonka upgrades Cosmos SDK, CometBFT, ibc-go and CosmWasm together. The chain migrates existing state, including IBC channels, automatically at the upgrade height. [#2496](https://github.com/gonka-ai/gonka/pull/2496), [#2506](https://github.com/gonka-ai/gonka/pull/2506)
 
+> **Note:** ibc-go v11 cannot send or refund an IBC token whose original denomination has the form `name/client-id`, for example `foo/07-tendermint-0`. An ordinary name can have this form too: in `lp/pool-1`, v11 reads `pool-1` as a client ID. The upgrade removes the stored trace of such a token and keeps the balances. Before the upgrade height, send the token back and wait until the transfer completes. On 2026-12-27, mainnet stored no trace that the upgrade removes.
+
 ## On-chain primitives for Devshard v7
 
 [Devshard v7](https://github.com/gonka-ai/gonka/pull/2092) needs the chain to track which keys a host authorized, how much work each host received and how to settle payments. The gateway and host binaries ship separately.

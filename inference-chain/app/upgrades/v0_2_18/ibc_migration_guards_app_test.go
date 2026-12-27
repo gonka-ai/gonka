@@ -23,6 +23,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
+	clienttypes "github.com/cosmos/ibc-go/v11/modules/core/02-client/types"
 	v10 "github.com/cosmos/ibc-go/v11/modules/core/04-channel/migrations/v10"
 	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
 	host "github.com/cosmos/ibc-go/v11/modules/core/24-host"
@@ -127,13 +128,16 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	// A channel with an upgrade that governance only proposed.
 	setV8Channel("transfer", "channel-15", v10.OPEN, "ics20-1", 2)
 
-	// The mainnet traces, and the two kinds a counterparty can store through
-	// a transfer: received denominations "uatom/channel-1" (empty base) and
-	// "!!/07-tendermint-0/uatom" (a hop v11 rejects).
-	for _, tr := range append([][2]string{
+	// The mainnet traces, and the three kinds a counterparty can store through
+	// a transfer: received denominations "uatom/channel-1" (empty base),
+	// "!!/07-tendermint-0/uatom" (a hop v11 rejects) and "foo/07-tendermint-0"
+	// (a base that v11 reads as a hop).
+	plantedDenomTraces := [][2]string{
 		{"transfer/channel-10/uatom/channel-1", ""},
 		{"transfer/channel-10", "!!/07-tendermint-0/uatom"},
-	}, mainnetDenomTraces...) {
+		{"transfer/channel-10", "foo/07-tendermint-0"},
+	}
+	for _, tr := range append(plantedDenomTraces, mainnetDenomTraces...) {
 		key := sha256.Sum256([]byte(tr[0] + "/" + tr[1]))
 		legacyTraces.Set(key[:], legacyDenomTraceBytes(tr[0], tr[1]))
 	}
@@ -268,6 +272,18 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	iter := legacyTraces.Iterator(nil, nil)
 	defer iter.Close()
 	require.False(t, iter.Valid(), "legacy denom traces left after the upgrade")
+
+	// v11 cannot send the voucher of a client-id base over IBC, with or without
+	// a denom record: it parses the denom path again before it sends.
+	testApp.TransferKeeper.SetParams(ctx, transfertypes.DefaultParams())
+	clientIDBase := transfertypes.NewDenom("foo/07-tendermint-0", transfertypes.NewHop("transfer", "channel-10"))
+	transfer := transfertypes.NewMsgTransfer("transfer", "channel-10", sdk.NewInt64Coin(clientIDBase.IBCDenom(), 1),
+		sdk.AccAddress(make([]byte, 20)).String(), "receiver", clienttypes.ZeroHeight(), 1, "")
+	_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
+	require.ErrorIs(t, err, transfertypes.ErrDenomNotFound)
+	testApp.TransferKeeper.SetDenom(ctx, clientIDBase)
+	_, err = testApp.TransferKeeper.Transfer(ctx, transfer)
+	require.ErrorContains(t, err, "base denomination cannot be blank")
 }
 
 // newGuardsTestApp builds the app on an empty in-memory store, the same way
