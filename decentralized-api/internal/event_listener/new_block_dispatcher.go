@@ -94,6 +94,8 @@ type OnNewBlockDispatcher struct {
 	seedConfirmedEpoch uint64
 	seedEnsureInFlight atomic.Bool
 
+	validationStarts validationStarts
+
 	applyFeeTree func(*types.FeeParams)
 }
 
@@ -489,20 +491,20 @@ func (d *OnNewBlockDispatcher) handlePhaseTransitions(ctx context.Context, epoch
 		}
 	}
 
-	if epochContext.IsStartOfPoCValidationStage(blockHeight) {
-		logging.Info("DapiStage:IsStartOfPoCValidationStage", types.Stages, "blockHeight", blockHeight, "blockHash", blockHash, "pocStartBlockHeight", epochContext.PocStartBlockHeight)
-		pocStartBlockHeight := epochContext.PocStartBlockHeight
+	pocStartBlockHeight := epochContext.PocStartBlockHeight
+	if d.validationStarts.claim(pocStartBlockHeight, blockHeight, epochContext.StartOfPoCValidation(), epochContext.EndOfPoCValidation()-1) {
+		logging.Info("DapiStage:IsStartOfPoCValidationStage", types.Stages, "blockHeight", blockHeight, "blockHash", blockHash,
+			"pocStartBlockHeight", pocStartBlockHeight, "validationStart", epochContext.StartOfPoCValidation())
 		go func() {
+			pocStartBlockHash, err := d.nodeBroker.GetChainBridge().GetBlockHash(pocStartBlockHeight)
+			if err != nil {
+				logging.Error("Failed to get PoC start block hash, validation starts on a later block", types.PoC,
+					"pocStartBlockHeight", pocStartBlockHeight, "error", err)
+				d.validationStarts.release(pocStartBlockHeight)
+				return
+			}
 			d.offChainValidator.PrepareValidationNodes()
-			go func() {
-				pocStartBlockHash, err := d.nodeBroker.GetChainBridge().GetBlockHash(pocStartBlockHeight)
-				if err != nil {
-					logging.Error("Failed to get PoC start block hash", types.PoC,
-						"pocStartBlockHeight", pocStartBlockHeight, "error", err)
-					return
-				}
-				d.offChainValidator.ValidateAll(pocStartBlockHeight, pocStartBlockHash)
-			}()
+			go d.offChainValidator.ValidateAll(pocStartBlockHeight, pocStartBlockHash)
 			go d.offChainValidator.ValidateOpenChallenges()
 		}()
 	}
@@ -595,7 +597,7 @@ func (d *OnNewBlockDispatcher) handlePhaseTransitions(ctx context.Context, epoch
 		}
 
 		// Start validation (now has proper gap from InitValidateCommand)
-		if event.ShouldStartValidation(blockHeight, epochParams) {
+		if d.validationStarts.claim(event.TriggerHeight, blockHeight, event.GetValidationStart(epochParams), event.GetValidationEnd(epochParams)) {
 			logging.Info("Confirmation PoC validation starting", types.PoC,
 				"trigger_height", event.TriggerHeight,
 				"poc_seed_block_hash", event.PocSeedBlockHash)

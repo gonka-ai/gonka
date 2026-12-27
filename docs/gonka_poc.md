@@ -86,6 +86,8 @@ When the validation stage begins (determined by `IsStartOfPoCValidationStage`):
 - API node queries all submitted PoC batches from the chain
 - Validation sampling is applied using deterministic nonce selection
 - ML nodes are switched to validation mode via InitValidateNodeCommand
+- `OnNewBlockDispatcher` starts the validation once per stage, on the first block of the validation window that it processes. If the block that opens the window is not processed or its start fails, a later block of the window starts it. After a restart inside the window the stage is not started again, because the ML nodes may still be running jobs dispatched before the restart
+- `OffChainValidator.ValidateAll` repeats the chain reads it needs before dispatching (params, stage recipe, store commits) until they succeed or the window ends
 
 **ML Node Validation (mlnode/packages/pow/src/pow/compute/compute.py)**:
 - ML nodes receive batches to validate through the ValidateBatch API

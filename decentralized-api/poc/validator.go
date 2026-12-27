@@ -301,13 +301,19 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 		"pocStartBlockHash", pocStartBlockHash)
 
 	queryClient := v.recorder.NewInferenceQueryClient()
-	paramsResp, err := queryClient.Params(context.Background(), &types.QueryParamsRequest{})
+	paramsResp, err := readBeforeValidation(v, pocStageStartBlockHeight, "params",
+		func(ctx context.Context) (*types.QueryParamsResponse, error) {
+			return queryClient.Params(ctx, &types.QueryParamsRequest{})
+		})
 	if err != nil {
 		logging.Error("OffChainValidator: failed to get params", types.PoC, "error", err)
 		return
 	}
 	pocParams := paramsResp.Params.PocParams
-	recipe, recipeErr := loadStageRecipe(queryClient, epochState, pocStageStartBlockHeight)
+	recipe, recipeErr := readBeforeValidation(v, pocStageStartBlockHeight, "stage recipe",
+		func(ctx context.Context) (*types.PocStageRecipe, error) {
+			return loadStageRecipe(ctx, queryClient, epochState, pocStageStartBlockHeight)
+		})
 	if recipeErr != nil || recipe == nil {
 		logging.Error("OffChainValidator: missing PocStageRecipe, fail closed", types.PoC,
 			"pocStageStartBlockHeight", pocStageStartBlockHeight, "error", recipeErr)
@@ -332,9 +338,11 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 
 	v.stopGenerationOnAllNodes(nodes)
 
-	commitsResp, err := queryClient.AllPoCV2StoreCommitsForStage(context.Background(),
-		&types.QueryAllPoCV2StoreCommitsForStageRequest{
-			PocStageStartBlockHeight: pocStageStartBlockHeight,
+	commitsResp, err := readBeforeValidation(v, pocStageStartBlockHeight, "store commits",
+		func(ctx context.Context) (*types.QueryAllPoCV2StoreCommitsForStageResponse, error) {
+			return queryClient.AllPoCV2StoreCommitsForStage(ctx, &types.QueryAllPoCV2StoreCommitsForStageRequest{
+				PocStageStartBlockHeight: pocStageStartBlockHeight,
+			})
 		})
 	if err != nil {
 		logging.Error("OffChainValidator: failed to query commits", types.PoC, "error", err)
@@ -1115,6 +1123,7 @@ func sampleLeafIndices(validatorPubKey string, blockHash string, blockHeight int
 }
 
 func loadStageRecipe(
+	ctx context.Context,
 	queryClient types.QueryClient,
 	epochState *chainphase.EpochState,
 	stageHeight int64,
@@ -1127,7 +1136,7 @@ func loadStageRecipe(
 	if queryClient == nil {
 		return nil, fmt.Errorf("no query client")
 	}
-	resp, err := queryClient.PocStageRecipe(context.Background(), &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_StageHeight{StageHeight: stageHeight}})
+	resp, err := queryClient.PocStageRecipe(ctx, &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_StageHeight{StageHeight: stageHeight}})
 	if err != nil {
 		return nil, err
 	}
