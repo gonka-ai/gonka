@@ -163,6 +163,9 @@ var (
 	// An ordinary name can have this shape too: "pool-1" has the format of a
 	// client id.
 	ordinaryNameTrace = traceKV{"transfer/channel-7", "lp/pool-1"}
+	// Received denomination "foo/client-1/bar/client-2": v11 reads both pairs as
+	// hops, and again no base is left.
+	twoPairsTrace = traceKV{"transfer/channel-7", "foo/client-1/bar/client-2"}
 )
 
 func TestDecodeLegacyDenomTrace(t *testing.T) {
@@ -211,7 +214,7 @@ func TestCheckDenomTraceConverts(t *testing.T) {
 
 	// For the crafted traces the migration's own predicate fails, and the
 	// guard reports them.
-	for _, c := range []traceKV{emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace} {
+	for _, c := range []traceKV{emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace, twoPairsTrace} {
 		full := legacyFullDenomPath(c.path, c.base)
 		require.Errorf(t, transfertypes.ExtractDenomFromPath(full).Validate(), "migration must reject %q", full)
 		require.Errorf(t, checkDenomTraceConverts(c.path, c.base), "guard must drop %q", full)
