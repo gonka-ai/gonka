@@ -3,7 +3,6 @@ package keeper
 import (
 	"fmt"
 	"math"
-	"math/big"
 	"math/bits"
 
 	"common/safemath"
@@ -903,21 +902,11 @@ func CalculateParticipantBitcoinRewardsWithTransfers(
 		if participant.Status == types.ParticipantStatus_ACTIVE && totalPoCWeightBeforeDowntime > 0 {
 			participantWeight := participantWeights[participant.Address]
 			if participantWeight > 0 {
-				// Use big.Int to prevent overflow with large numbers
 				// Proportional distribution: (participant_weight / total_full_weight) × fixed_epoch_reward
 				// Using totalFullWeight as denominator ensures unclaimed shares (from invalid participants
 				// and CPoC reductions) become remainder and go to governance, not redistributed
-				participantBig := new(big.Int).SetUint64(participantWeight)
-				rewardBig := new(big.Int).SetUint64(fixedEpochReward)
-				totalWeightBig := new(big.Int).SetUint64(totalPoCWeightBeforeDowntime)
-
-				// Calculate: (participantWeight * fixedEpochReward) / totalFullWeight
-				result := new(big.Int).Mul(participantBig, rewardBig)
-				result = result.Div(result, totalWeightBig)
-
-				// Convert back to uint64 (should be safe after division)
-				if result.IsUint64() {
-					rewardCoins = result.Uint64()
+				if quotient, ok := safemath.MulDivCheckedUint64(participantWeight, fixedEpochReward, totalPoCWeightBeforeDowntime); ok {
+					rewardCoins = quotient
 				} else {
 					// cap to MaxInt64 — MaxUint64 sentinel would wrap to 0 when summed with WorkCoins downstream
 					logger.Error("bitcoin reward division exceeded uint64; capping to MaxInt64",

@@ -112,6 +112,12 @@ func TestUint64ArithmeticStopsAtTheBound(t *testing.T) {
 		{"a product in range", MulSaturatingUint64(2, 3), 6},
 		{"a product with zero", MulSaturatingUint64(0, math.MaxUint64), 0},
 		{"a product past the bound", MulSaturatingUint64(math.MaxUint64, 2), math.MaxUint64},
+		{"a sum of zeros", AddSaturatingUint64(0, 0), 0},
+		{"the bound added to zero", AddSaturatingUint64(0, math.MaxUint64), math.MaxUint64},
+		{"the bound added to itself", AddSaturatingUint64(math.MaxUint64, math.MaxUint64), math.MaxUint64},
+		{"zero as the second factor", MulSaturatingUint64(math.MaxUint64, 0), 0},
+		{"a product at the bound", MulSaturatingUint64(1<<32-1, 1<<32+1), math.MaxUint64},
+		{"the bound squared", MulSaturatingUint64(math.MaxUint64, math.MaxUint64), math.MaxUint64},
 	} {
 		if testCase.got != testCase.want {
 			t.Errorf("%s = %d, want %d", testCase.name, testCase.got, testCase.want)
@@ -139,10 +145,44 @@ func TestCheckedUint64ArithmeticReportsAWrap(t *testing.T) {
 		{"a product at the bound", MulCheckedUint64, math.MaxUint64, 1, math.MaxUint64, true},
 		{"a product past the bound", MulCheckedUint64, math.MaxUint64, 2, 0, false},
 		{"a product of two halves past the bound", MulCheckedUint64, 1 << 32, 1 << 32, 0, false},
+		{"a sum of zeros", AddCheckedUint64, 0, 0, 0, true},
+		{"the bound added to itself", AddCheckedUint64, math.MaxUint64, math.MaxUint64, 0, false},
+		{"zero as the second factor", MulCheckedUint64, math.MaxUint64, 0, 0, true},
+		{"two factors reaching the bound", MulCheckedUint64, 1<<32 - 1, 1<<32 + 1, math.MaxUint64, true},
+		{"the bound squared", MulCheckedUint64, math.MaxUint64, math.MaxUint64, 0, false},
 	} {
 		if got, ok := testCase.operation(testCase.first, testCase.second); got != testCase.want || ok != testCase.wantOK {
 			t.Errorf("%s: (%d, %d) = %d, %t, want %d, %t: a wrapped price must not read as a small one",
 				testCase.name, testCase.first, testCase.second, got, ok, testCase.want, testCase.wantOK)
+		}
+	}
+}
+
+// Test flow:
+//  1. Table-driven: quotients whose product fits and exceeds 64 bits, at and past the uint64 bound, and zero divisors.
+//  2. Assert each reports its rounded down quotient when it fits, and 0, false when it does not or the divisor is zero.
+func TestMulDivCheckedUint64ReportsAQuotientThatDoesNotFit(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name                   string
+		first, second, divisor uint64
+		want                   uint64
+		wantOK                 bool
+	}{
+		{"rounded down", 7, 3, 2, 10, true},
+		{"a zero factor", 0, math.MaxUint64, 1, 0, true},
+		{"a product past 64 bits", math.MaxUint64, 1000, 1000, math.MaxUint64, true},
+		{"both factors and the divisor at the bound", math.MaxUint64, math.MaxUint64, math.MaxUint64, math.MaxUint64, true},
+		{"a quotient just past the bound", 1 << 32, 1 << 32, 1, 0, false},
+		{"the high word one under the divisor", 1 << 63, 4, 3, 12297829382473034410, true},
+		{"the high word equal to the divisor", 1 << 63, 4, 2, 0, false},
+		{"the bound squared over one", math.MaxUint64, math.MaxUint64, 1, 0, false},
+		{"a zero divisor", 2, 3, 0, 0, false},
+		{"a zero divisor under a zero product", 0, 0, 0, 0, false},
+	} {
+		if got, ok := MulDivCheckedUint64(testCase.first, testCase.second, testCase.divisor); got != testCase.want || ok != testCase.wantOK {
+			t.Errorf("%s: (%d, %d, %d) = %d, %t, want %d, %t", testCase.name, testCase.first, testCase.second, testCase.divisor, got, ok, testCase.want, testCase.wantOK)
 		}
 	}
 }
@@ -178,6 +218,18 @@ func TestEveryFunctionMatchesBigIntAtTheBoundaries(t *testing.T) {
 				}
 				if got := operation.saturating(first, second); got != saturated {
 					t.Errorf("saturating %s(%d, %d) = %d, want %d", operation.name, first, second, got, saturated)
+				}
+			}
+			for _, divisor := range unsigned {
+				want, fits := uint64(0), false
+				if divisor != 0 {
+					exact := new(big.Int).Quo(new(big.Int).Mul(left, right), new(big.Int).SetUint64(divisor))
+					if fits = exact.Cmp(maxUint64) <= 0; fits {
+						want = exact.Uint64()
+					}
+				}
+				if got, ok := MulDivCheckedUint64(first, second, divisor); got != want || ok != fits {
+					t.Errorf("checked muldiv(%d, %d, %d) = %d, %v, want %d, %v", first, second, divisor, got, ok, want, fits)
 				}
 			}
 		}

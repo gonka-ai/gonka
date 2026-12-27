@@ -1845,6 +1845,47 @@ func TestCalculateParticipantBitcoinRewards_UsesFullModelDenominator(t *testing.
 	require.Equal(t, uint64(10), results[0].Settle.RewardCoins)
 }
 
+// Test flow:
+//  1. Build an epoch whose participant weight times the fixed epoch reward does not fit uint64, and one whose int64 weights sum past uint64 so the denominator wraps to 1.
+//  2. Calculate the Bitcoin rewards for each.
+//  3. Assert the first pays the exact proportional share and the second caps each reward at math.MaxInt64.
+func TestCalculateParticipantBitcoinRewards_WideIntermediate(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		reward  uint64
+		weights []int64
+		want    []uint64
+	}{
+		{"the product needs 128 bits", 1_000_000_000_000, []int64{1 << 60, 1 << 60, 1 << 60, 1 << 60}, []uint64{250_000_000_000, 250_000_000_000, 250_000_000_000, 250_000_000_000}},
+		{"the quotient does not fit", math.MaxInt64, []int64{math.MaxInt64, math.MaxInt64, 3}, []uint64{math.MaxInt64, math.MaxInt64, math.MaxInt64}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			epochGroupData := &types.EpochGroupData{EpochIndex: 1}
+			participants := make([]types.Participant, len(testCase.weights))
+			for i, weight := range testCase.weights {
+				address := fmt.Sprintf("participant%d", i)
+				participants[i] = types.Participant{Address: address, Status: types.ParticipantStatus_ACTIVE, CurrentEpochStats: &types.CurrentEpochStats{}}
+				epochGroupData.ValidationWeights = append(epochGroupData.ValidationWeights,
+					&types.ValidationWeight{MemberAddress: address, Weight: weight, ConfirmationWeight: weight})
+			}
+
+			results, _, err := CalculateParticipantBitcoinRewards(
+				participants,
+				epochGroupData,
+				&types.BitcoinRewardParams{GenesisEpoch: 1, InitialEpochReward: testCase.reward, DecayRate: types.DecimalFromFloat(0)},
+				nil,
+				nil,
+				createTestLogger(t),
+			)
+			require.NoError(t, err)
+			require.Len(t, results, len(testCase.want))
+			for i, want := range testCase.want {
+				require.Equal(t, want, results[i].Settle.RewardCoins, "participant%d", i)
+			}
+		})
+	}
+}
+
 // Test confirmation capping WITH power capping
 func TestCalculateParticipantBitcoinRewards_ConfirmationAndPowerCapping(t *testing.T) {
 	t.Run("Power capping applies after confirmation capping", func(t *testing.T) {

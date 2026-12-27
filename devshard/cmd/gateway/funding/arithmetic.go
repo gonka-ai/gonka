@@ -2,7 +2,8 @@ package funding
 
 import (
 	"math"
-	"math/bits"
+
+	"common/safemath"
 )
 
 func subtractFloor(left, right uint64) uint64 {
@@ -22,10 +23,8 @@ func ceilDivide(dividend, divisor uint64) uint64 {
 
 // scaledBy is amount × numerator / denominator, saturating instead of wrapping.
 func scaledBy(amount, numerator, denominator uint64) uint64 {
-	high, low := bits.Mul64(amount, numerator)
-	if high >= denominator {
-		return math.MaxUint64
+	if quotient, ok := safemath.MulDivCheckedUint64(amount, numerator, denominator); ok {
+		return quotient
 	}
-	quotient, _ := bits.Div64(high, low, denominator)
-	return quotient
+	return math.MaxUint64
 }

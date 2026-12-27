@@ -1,7 +1,10 @@
 // Package safemath is the shared overflow-safe integer arithmetic. It imports only the standard library, so every module can use it.
 package safemath
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // AddSaturatingInt64 stops at the int64 bound instead of wrapping past it.
 func AddSaturatingInt64(first, second int64) int64 {
@@ -16,7 +19,7 @@ func AddSaturatingInt64(first, second int64) int64 {
 
 // AddSaturatingUint64 stops at the uint64 bound instead of wrapping past it.
 func AddSaturatingUint64(first, second uint64) uint64 {
-	if sum := first + second; sum >= first {
+	if sum, ok := AddCheckedUint64(first, second); ok {
 		return sum
 	}
 	return math.MaxUint64
@@ -24,10 +27,7 @@ func AddSaturatingUint64(first, second uint64) uint64 {
 
 // MulSaturatingUint64 stops at the uint64 bound instead of wrapping past it.
 func MulSaturatingUint64(first, second uint64) uint64 {
-	if first == 0 || second == 0 {
-		return 0
-	}
-	if product := first * second; product/first == second {
+	if product, ok := MulCheckedUint64(first, second); ok {
 		return product
 	}
 	return math.MaxUint64
@@ -53,19 +53,28 @@ func MulSaturatingInt64(first, second int64) int64 {
 
 // AddCheckedUint64 reports the sum only when it did not wrap past the uint64 bound; 0, false when it did.
 func AddCheckedUint64(first, second uint64) (uint64, bool) {
-	if sum := first + second; sum >= first {
-		return sum, true
+	sum, carry := bits.Add64(first, second, 0)
+	if carry != 0 {
+		return 0, false
 	}
-	return 0, false
+	return sum, true
 }
 
 // MulCheckedUint64 reports the product only when it did not wrap past the uint64 bound; 0, false when it did.
 func MulCheckedUint64(first, second uint64) (uint64, bool) {
-	if first == 0 || second == 0 {
-		return 0, true
+	high, low := bits.Mul64(first, second)
+	if high != 0 {
+		return 0, false
 	}
-	if product := first * second; product/first == second {
-		return product, true
+	return low, true
+}
+
+// MulDivCheckedUint64 reports first × second / divisor, rounded down, over a 128-bit product; 0, false when divisor is zero or the quotient does not fit uint64.
+func MulDivCheckedUint64(first, second, divisor uint64) (uint64, bool) {
+	high, low := bits.Mul64(first, second)
+	if high >= divisor {
+		return 0, false
 	}
-	return 0, false
+	quotient, _ := bits.Div64(high, low, divisor)
+	return quotient, true
 }
