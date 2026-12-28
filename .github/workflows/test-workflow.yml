@@ -36,6 +36,19 @@ on:
       GCP_PROJECT_ID:
         required: false
 
+env:
+  # Each line pairs the artifact name with the tag built by make build-docker.
+  TEST_IMAGES: |-
+    inference-chain ghcr.io/gonka-ai/inferenced:latest
+    decentralized-api ghcr.io/gonka-ai/api:latest
+    inference-mock-server inference-mock-server:latest
+    proxy ghcr.io/gonka-ai/proxy:latest
+    versiond versiond:latest
+    versiond-router ghcr.io/gonka-ai/versiond-router:latest
+    testapp-server testapp-server:latest
+    edge-api edge-api:latest
+    edge-api-router edge-api-router:latest
+
 jobs:
   # This job dynamically scans for test classes and sets up the matrix for parallel test execution
   # It replaces the previous hardcoded matrix with a dynamically generated one based on the actual test classes
@@ -224,25 +237,25 @@ jobs:
       # local-test-net also runs these. Docker Hub answers 429 when about 50 run-tests jobs pull them at once.
       # If this step fails, those jobs pull the images themselves.
       - name: Save Docker Hub Images
+        id: save-docker-hub
         continue-on-error: true
         run: |
-          IMAGES="postgres:18.1-bookworm coredns/coredns:1.11.1 python:3.12-alpine alpine:3.19"
-          for image in $IMAGES; do docker pull "$image"; done
+          images=(postgres:18.1-bookworm coredns/coredns:1.11.1 python:3.12-alpine alpine:3.19)
+          for image in "${images[@]}"; do docker pull "$image"; done
           mkdir -p docker-images
-          docker save -o docker-images/docker-hub.tar $IMAGES
+          docker save -o "$RUNNER_TEMP/docker-hub.tar" "${images[@]}"
+          mv "$RUNNER_TEMP/docker-hub.tar" docker-images/
+
+      - name: Report Docker Hub fallback
+        if: steps.save-docker-hub.outcome == 'failure'
+        run: echo "::warning::Could not save the shared Docker Hub images. Test jobs will pull them directly."
 
       - name: Save Docker Images
         run: |
           mkdir -p docker-images
-          docker save -o docker-images/inference-chain.tar ghcr.io/gonka-ai/inferenced:latest
-          docker save -o docker-images/decentralized-api.tar ghcr.io/gonka-ai/api:latest
-          docker save -o docker-images/inference-mock-server.tar inference-mock-server:latest
-          docker save -o docker-images/proxy.tar ghcr.io/gonka-ai/proxy:latest
-          docker save -o docker-images/versiond.tar versiond:latest
-          docker save -o docker-images/versiond-router.tar ghcr.io/gonka-ai/versiond-router:latest
-          docker save -o docker-images/testapp-server.tar testapp-server:latest
-          docker save -o docker-images/edge-api.tar edge-api:latest
-          docker save -o docker-images/edge-api-router.tar edge-api-router:latest
+          while read -r archive image; do
+            docker save -o "docker-images/$archive.tar" "$image"
+          done <<< "$TEST_IMAGES"
           gzip docker-images/*.tar
           echo "=== Created files ==="
           ls -la docker-images/
@@ -311,17 +324,14 @@ jobs:
 
       - name: Load Docker Images
         run: |
-          gunzip docker-images/*.tar.gz || true
-          sudo docker load -i docker-images/inference-chain.tar || true
-          sudo docker load -i docker-images/decentralized-api.tar || true
-          sudo docker load -i docker-images/inference-mock-server.tar || true
-          sudo docker load -i docker-images/proxy.tar || true
-          sudo docker load -i docker-images/versiond.tar || true
-          sudo docker load -i docker-images/versiond-router.tar || true
-          sudo docker load -i docker-images/testapp-server.tar || true
-          sudo docker load -i docker-images/edge-api.tar || true
-          sudo docker load -i docker-images/edge-api-router.tar || true
-          sudo docker load -i docker-images/docker-hub.tar || true
+          while read -r archive image; do
+            if ! sudo docker load -i "docker-images/$archive.tar.gz" || ! sudo docker image inspect "$image" > /dev/null; then
+              echo "::warning::Could not restore $image from $archive.tar.gz."
+            fi
+          done <<< "$TEST_IMAGES"
+          if [[ ! -f docker-images/docker-hub.tar.gz ]] || ! sudo docker load -i docker-images/docker-hub.tar.gz; then
+            echo "::warning::Shared Docker Hub images missing or unreadable. This job will pull them directly."
+          fi
           rm -rf docker-images/
 
       - name: Prepare Devshard Host Binaries
