@@ -102,6 +102,8 @@ Follow `SECURITY.md`.
   trivy, golangci-lint) are pinned by version and SHA-256 in
   `.github/scripts/install-security-tool.sh`. To upgrade, change both values;
   take the checksum from the release's checksums file.
+  The golangci-lint version is also set in `.github/workflows/dont_panic.yml`:
+  change it there too.
 * `govulncheck`, `gosec`, Semgrep, zizmor and Slither versions are set in the
   `env` block of `security.yml`.
 * Actions used by the workflow are pinned to commit SHAs.
