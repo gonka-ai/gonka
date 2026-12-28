@@ -1,0 +1,32 @@
+# Custom rule for a bug class found in the Gonka security audit:
+# service ports published on every host interface.
+rules:
+  - id: gonka-compose-port-all-interfaces
+    languages: [yaml]
+    severity: WARNING
+    message: >-
+      Port '$PORT' is published without a bind address, so Docker exposes it
+      on every host interface and bypasses the host firewall. Bind internal
+      and unauthenticated ports to 127.0.0.1 or a private address
+      ("127.0.0.1:9100:9100"). Keep this form only for ports that are meant
+      to be public (p2p, the public API behind the proxy).
+    metadata:
+      category: security
+      audit-class: exposed-unauthenticated-port
+    paths:
+      include:
+        - "/deploy/**/docker-compose*.yml"
+        - "/deploy/**/docker-compose*.yaml"
+    patterns:
+      - pattern-inside: |
+          services:
+            ...
+      - pattern-inside: |
+          ports:
+            - ...
+      - pattern: |
+          - "$PORT"
+      # HOST:CONTAINER with no IP in front (optionally ${VAR:-default} parts).
+      - metavariable-regex:
+          metavariable: $PORT
+          regex: ^(\$\{[A-Za-z_][A-Za-z0-9_]*(:-[0-9]+)?\}|[0-9]+)(-[0-9]+)?:(\$\{[A-Za-z_][A-Za-z0-9_]*(:-[0-9]+)?\}|[0-9]+)(-[0-9]+)?(/(tcp|udp))?$
