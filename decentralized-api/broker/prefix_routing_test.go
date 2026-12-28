@@ -186,11 +186,7 @@ func TestPrefixRouting_ExpiredLockRecordsNothing(t *testing.T) {
 	ranked := rankedNodeIDs(b, "conversation")
 	lockID, _ := acquireWithPrefix(t, b, "conversation", hashRange(1, 4), ranked[0])
 
-	b.lockMapMu.Lock()
-	entry := b.lockMap[lockID]
-	entry.createdAt = time.Now().Add(-25 * time.Minute)
-	b.lockMap[lockID] = entry
-	b.lockMapMu.Unlock()
+	backdateLock(b, lockID, lockTTL(0, 0)+time.Second)
 	b.evictExpiredLocks()
 	_, err := b.GetNodes()
 	require.NoError(t, err)
