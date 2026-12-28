@@ -234,7 +234,7 @@ func TestDropUnconvertibleDenomTraces(t *testing.T) {
 	denomStore := prefix.NewStore(runtime.KVStoreAdapter(svc.OpenKVStore(ctx)), transfertypes.DenomTraceKey)
 
 	good := traceKV{"transfer/channel-0", "uatom"}
-	for _, tr := range []traceKV{good, emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace} {
+	for _, tr := range []traceKV{good, emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace, twoPairsTrace} {
 		denomStore.Set(denomTraceHash(tr.path, tr.base), encodeDenomTrace(tr.path, tr.base))
 	}
 	// A value that does not decode must also be removed: the migration's
@@ -249,6 +249,7 @@ func TestDropUnconvertibleDenomTraces(t *testing.T) {
 	require.False(t, denomStore.Has(denomTraceHash(shortChannelTrace.path, shortChannelTrace.base)))
 	require.False(t, denomStore.Has(denomTraceHash(clientIDBaseTrace.path, clientIDBaseTrace.base)))
 	require.False(t, denomStore.Has(denomTraceHash(ordinaryNameTrace.path, ordinaryNameTrace.base)))
+	require.False(t, denomStore.Has(denomTraceHash(twoPairsTrace.path, twoPairsTrace.base)))
 	require.False(t, denomStore.Has(sha256sum("garbage")))
 
 	// Every trace left behind passes the migration's checks.

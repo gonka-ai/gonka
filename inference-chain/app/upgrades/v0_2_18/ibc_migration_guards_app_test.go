@@ -128,15 +128,15 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	// A channel with an upgrade that governance only proposed.
 	setV8Channel("transfer", "channel-15", v10.OPEN, "ics20-1", 2)
 
-	// The mainnet traces, and the kinds a counterparty can store through a
-	// transfer: received denominations "uatom/channel-1" (empty base),
-	// "!!/07-tendermint-0/uatom" and "ab/pool-1/uatom" (a hop v11 rejects) and
-	// "foo/07-tendermint-0" (a base that v11 reads as a hop).
+	// The mainnet traces and denominations that v11 reads as an invalid
+	// hop or as one or more hops with no base left.
 	plantedDenomTraces := [][2]string{
 		{"transfer/channel-10/uatom/channel-1", ""},
 		{"transfer/channel-10", "!!/07-tendermint-0/uatom"},
 		{"transfer/channel-10", "ab/pool-1/uatom"},
 		{"transfer/channel-10", "foo/07-tendermint-0"},
+		{"transfer/channel-10", "lp/pool-1"},
+		{"transfer/channel-10", "foo/client-1/bar/client-2"},
 	}
 	for _, tr := range append(plantedDenomTraces, mainnetDenomTraces...) {
 		key := sha256.Sum256([]byte(tr[0] + "/" + tr[1]))
@@ -274,11 +274,9 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 	defer iter.Close()
 	require.False(t, iter.Valid(), "legacy denom traces left after the upgrade")
 
-	// v11 cannot send the voucher of a dropped trace over IBC, with or without
-	// a denom record: it parses the denom path again before it sends. It still
-	// accepts a new token whose denomination is a single pair, because on
-	// receipt it parses the denomination without this chain's own hop. A
-	// denomination with an invalid hop is rejected, which refunds the sender.
+	// On receipt v11 parses the denomination alone and accepts a single
+	// pair as the base. On send it parses the full path with the local hop
+	// and rejects all these vouchers even with a denom record.
 	testApp.TransferKeeper.SetParams(ctx, transfertypes.DefaultParams())
 	transferModule, found := testApp.IBCKeeper.PortKeeper.Route(transfertypes.ModuleName)
 	require.True(t, found)
@@ -289,6 +287,10 @@ func TestUpgradeHandlerOnPlantedIBCState(t *testing.T) {
 		isAccepted bool
 	}{
 		{"foo/07-tendermint-0", "base denomination cannot be blank", true},
+		{"uatom/channel-1", "base denomination cannot be blank", true},
+		{"lp/pool-1", "base denomination cannot be blank", true},
+		{"foo/client-1/bar/client-2", "base denomination cannot be blank", false},
+		{"!!/07-tendermint-0/uatom", "invalid hop source port ID !!", false},
 		{"ab/pool-1/uatom", "invalid hop source channel ID pool-1", false},
 	} {
 		voucher := transfertypes.NewDenom(dropped.denom, transfertypes.NewHop("transfer", "channel-10"))
