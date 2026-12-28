@@ -13,7 +13,7 @@ const (
 	RaceStepNonceStranded
 	RaceStepHostBlocked
 	RaceStepHostRewound
-	RaceStepWinnerFinishLanded
+	RaceStepFinishLanded
 )
 
 // RaceStep is one lifecycle step copied at emit on the coordinator goroutine. See README, "Boundaries".

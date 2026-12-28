@@ -22,7 +22,6 @@ type BodyFolder struct {
 	sinceMeasure int64
 }
 
-// Re-measure interval, in merged bytes rather than events. See README.md, "Folding a stream into one body".
 const foldMeasureBytes = 256 << 10
 
 func NewBodyFolder(intent LogprobIntent, promptTokens uint64) *BodyFolder {
@@ -62,16 +61,15 @@ func (f *BodyFolder) fold(event []byte) {
 		f.truncated = true
 		return
 	}
-	_, payload, held := eventPayload(event)
-	if !held {
+	eventFramed, payload, heldPayload := framedDecodedEvent(event)
+	if !eventFramed {
 		if !f.framed {
 			f.unframed = append(f.unframed, event...)
 		}
 		return
 	}
 	f.framed, f.unframed = true, nil
-	payload = bytes.TrimSpace(payload)
-	if len(payload) == 0 || bytes.Equal(payload, sseDoneMarker) {
+	if !heldPayload {
 		return
 	}
 	if f.template != nil && f.template.appendChunk(payload) {
@@ -109,7 +107,6 @@ func (f *BodyFolder) countAssembled(payload []byte) {
 	}
 }
 
-// measure re-encodes without finalising: finalising rewrites the deltas the fold is still appending to.
 func (f *BodyFolder) measure() {
 	f.sinceMeasure = 0
 	if f.merged == nil {

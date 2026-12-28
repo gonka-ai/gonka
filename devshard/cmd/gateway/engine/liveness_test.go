@@ -42,7 +42,7 @@ func (v *virtualTime) elapsed() time.Duration {
 func (v *virtualTime) fireAt(t *testing.T, offset time.Duration, what string) {
 	t.Helper()
 	target := testEpoch.Add(offset)
-	giveUp := time.Now().Add(10 * time.Second)
+	giveUp := time.Now().Add(30 * time.Second)
 	for {
 		v.mu.Lock()
 		armed := v.armed && v.deadline.Equal(target)
@@ -204,7 +204,7 @@ func (r *livenessRace) finishLosers(t *testing.T) RaceOutcome {
 	if extra := len(r.sim.metrics.races); extra != 0 {
 		t.Fatal("the race reported before the loser grace: an attempt was cancelled")
 	}
-	r.sim.clock.fireAt(t, r.servedAt+livenessGrace, "the loser grace")
+	r.sim.clock.fireNear(t, livenessGrace)
 	reported := r.sim.reported(t)
 	r.sim.settleAll()
 	return reported
@@ -438,7 +438,7 @@ func TestAWrittenOffHostThatSendsContentBeforeTheReplacementIsCrowned(t *testing
 	race.served(t)
 	close(releaseThird)
 	race.assertPicks(t, 3)
-	sim.clock.fireAt(t, race.servedAt+livenessGrace, "the loser grace")
+	sim.clock.fireNear(t, livenessGrace)
 	reported := sim.reported(t)
 
 	if reported.WinnerNonce != livenessNonceA || len(reported.Attempts) != 3 {

@@ -66,8 +66,9 @@ func awaitTimedOutInference(t *testing.T, client *http.Client, escrowURL string,
 	return found
 }
 
-// awaitTimeoutTransaction polls the hosts' stored diffs until one carries a MsgTimeoutInference.
-func awaitTimeoutTransaction(t *testing.T, client *http.Client, env *e2eEnv, skippedSlot int) testutil.TimeoutInferenceTransaction {
+// awaitTimeoutTransaction polls the hosts' stored diffs until one carries a
+// MsgTimeoutInference for inferenceID (failover traffic can leave several).
+func awaitTimeoutTransaction(t *testing.T, client *http.Client, env *e2eEnv, skippedSlot int, inferenceID uint64) testutil.TimeoutInferenceTransaction {
 	t.Helper()
 	var timeoutTx testutil.TimeoutInferenceTransaction
 	applied := assert.Eventually(t, func() bool {
@@ -77,7 +78,7 @@ func awaitTimeoutTransaction(t *testing.T, client *http.Client, env *e2eEnv, ski
 				continue
 			}
 			transaction, found := testutil.FindTimeoutInferenceTransaction(
-				t, client, hostURL, e2eHostRoutePrefix, defaultEscrowID, latestNonce,
+				t, client, hostURL, e2eHostRoutePrefix, defaultEscrowID, latestNonce, inferenceID,
 			)
 			if found {
 				timeoutTx = transaction
@@ -85,8 +86,8 @@ func awaitTimeoutTransaction(t *testing.T, client *http.Client, env *e2eEnv, ski
 			}
 		}
 		return false
-	}, 10*time.Second, 250*time.Millisecond, "host storage should include MsgTimeoutInference")
-	require.True(t, applied, "host storage should include MsgTimeoutInference")
+	}, 10*time.Second, 250*time.Millisecond, "host storage should include MsgTimeoutInference for inference %d", inferenceID)
+	require.True(t, applied, "host storage should include MsgTimeoutInference for inference %d", inferenceID)
 	return timeoutTx
 }
 
@@ -144,9 +145,10 @@ func runE2ETimeoutProtocol(t *testing.T, header bool) {
 	}
 
 	timedOut := awaitTimedOutInference(t, client, env.escrowURL(), unavailableSlot, refusalTimeoutLandsWithin)
-	timeoutTx := awaitTimeoutTransaction(t, client, env, unavailableSlot)
+	timedOutNonce := testutil.NumericField(t, timedOut, "nonce")
+	timeoutTx := awaitTimeoutTransaction(t, client, env, unavailableSlot, timedOutNonce)
 	testutil.RequireTimeoutInferenceTransaction(
-		t, timeoutTx, testutil.NumericField(t, timedOut, "nonce"), types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		t, timeoutTx, timedOutNonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED,
 		testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "VoteThreshold"), unavailableSlot,
 	)
 	require.GreaterOrEqual(t, slotMisses(t, client, env.escrowURL(), unavailableSlot), uint64(1),
@@ -203,9 +205,10 @@ func runE2EExecutionTimeoutProtocol(t *testing.T, header bool) {
 	require.NotZero(t, testutil.NumericField(t, record, "confirmed_at_time_ms"),
 		"execution timeout should be anchored to the executor receipt")
 
-	timeoutTx := awaitTimeoutTransaction(t, client, env, noSkippedSlot)
+	timedOutNonce := testutil.NumericField(t, timedOut, "nonce")
+	timeoutTx := awaitTimeoutTransaction(t, client, env, noSkippedSlot, timedOutNonce)
 	testutil.RequireTimeoutInferenceTransaction(
-		t, timeoutTx, testutil.NumericField(t, timedOut, "nonce"), types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
+		t, timeoutTx, timedOutNonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION,
 		testutil.NumericField(t, escrowConfig(t, client, env.escrowURL()), "VoteThreshold"), executorSlot,
 	)
 	require.GreaterOrEqual(t, slotMisses(t, client, env.escrowURL(), executorSlot), uint64(1),

@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS accounting_response (
 	total_milliseconds INTEGER NOT NULL,
 	attempts           INTEGER NOT NULL,
 	output_tokens      INTEGER NOT NULL,
+	first_content_total_milliseconds INTEGER NOT NULL DEFAULT 0,
+	first_content_attempts           INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (escrow_id, slot_id)
 );
 CREATE TABLE IF NOT EXISTS accounting_response_distribution (
@@ -166,6 +168,8 @@ var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
+		{"accounting_response", "first_content_total_milliseconds", "INTEGER NOT NULL DEFAULT 0", "0"},
+		{"accounting_response", "first_content_attempts", "INTEGER NOT NULL DEFAULT 0", "0"},
 	}
 	escrowTables = []string{
 		"accounting_input_counts",

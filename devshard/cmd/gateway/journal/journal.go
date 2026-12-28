@@ -217,8 +217,8 @@ func raceStepKind(kind engine.RaceStepKind) Kind {
 		return KindAttemptFinished
 	case engine.RaceStepNonceStranded:
 		return KindNonceStranded
-	case engine.RaceStepWinnerFinishLanded:
-		return KindWinnerFinishLanded
+	case engine.RaceStepFinishLanded:
+		return KindFinishLanded
 	case engine.RaceStepHostBlocked, engine.RaceStepHostRewound:
 		return KindHostDiverged
 	default:
@@ -346,7 +346,7 @@ func (j *Journal) deliver(entry *queuedEvent) {
 			}
 		}
 	case KindNonceCommitted, KindEscalationUnfilled, KindAttemptCrowned, KindAttemptFinished,
-		KindNonceStranded, KindHostDiverged, KindWinnerFinishLanded, KindRaceStepUnnamed:
+		KindNonceStranded, KindHostDiverged, KindFinishLanded, KindRaceStepUnnamed:
 		renderRaceStep(j.lines, entry.raceStep)
 	case KindRequestFinished:
 		renderRequestFinished(j.lines, entry.request)

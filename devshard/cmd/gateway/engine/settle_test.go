@@ -112,12 +112,12 @@ func TestTimeoutLadderSkipConditions(t *testing.T) {
 	longResponse := unsettledAttempt()
 	longResponse.ContentChunks = 3
 	longResponse.ContentSource = "delta.content"
-	longResponse.Completed = testEpoch.Add(longResponseExemption)
+	longResponse.Completed = testEpoch.Add(5 * time.Minute)
 
 	justUnderLongResponse := unsettledAttempt()
 	justUnderLongResponse.ContentChunks = 3
 	justUnderLongResponse.ContentSource = "delta.content"
-	justUnderLongResponse.Completed = testEpoch.Add(longResponseExemption - time.Nanosecond)
+	justUnderLongResponse.Completed = testEpoch.Add(5*time.Minute - time.Nanosecond)
 
 	stateDivergent := unsettledAttempt()
 	stateDivergent.StateDivergent = true
@@ -339,7 +339,7 @@ func TestAnErrorOnlyStreamStillVotesItsTimeout(t *testing.T) {
 	attempt := failedAttempt(TerminalErrorStream)
 	attempt.ContentChunks = 1
 	attempt.ContentSource = ""
-	attempt.Completed = attempt.StartedAt.Add(longResponseExemption)
+	attempt.Completed = attempt.StartedAt.Add(5 * time.Minute)
 	outcome := RaceOutcome{Attempts: []AttemptOutcome{attempt}}
 
 	plan := outcome.TimeoutPlan()
@@ -360,7 +360,7 @@ func TestALongRunningContentStreamStillPostsItsTimeout(t *testing.T) {
 	attempt := failedAttempt(TerminalStreamTruncated)
 	attempt.ContentChunks = 40
 	attempt.ContentSource = "delta.content"
-	attempt.Completed = attempt.StartedAt.Add(longResponseExemption)
+	attempt.Completed = attempt.StartedAt.Add(5 * time.Minute)
 	outcome := RaceOutcome{Attempts: []AttemptOutcome{attempt}}
 
 	plan := outcome.TimeoutPlan()

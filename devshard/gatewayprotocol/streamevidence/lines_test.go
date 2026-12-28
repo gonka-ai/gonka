@@ -15,6 +15,7 @@ import (
 //  3. Assert only the error line and `[DONE]` are kept, in order.
 func TestDataLinesSkipTheDevshardEnvelopes(t *testing.T) {
 	events := []byte("data: {\"devshard_receipt\":{}}\n\n" +
+		"data:{\"devshard_meta\":{}}\n\n" +
 		"data: {\"error\":{\"code\":500,\"message\":\"x\",\"type\":\"InternalServerError\"}}\n\n" +
 		"data: {\"devshard_meta\":{}}\n\n" +
 		"data: [DONE]\n\n")
@@ -28,9 +29,9 @@ func TestDataLinesSkipTheDevshardEnvelopes(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a read with carriage-return line ends, a comment line, an event line, a line that names `data` without its space, and a data line with no final newline.
+//  1. Build a read with carriage-return line ends, a comment line, an event line, a data line without a space after the colon, and a data line with no final newline.
 //  2. Call `DataLines` on it.
-//  3. Assert the two data lines are kept with their carriage returns trimmed and every other line is dropped.
+//  3. Assert the three data lines are kept with their carriage returns trimmed and every other line is dropped.
 func TestDataLinesKeepOnlyDataLinesWithoutCarriageReturns(t *testing.T) {
 	events := []byte(": keep-alive\r\n" +
 		"event: message\r\n" +
@@ -40,7 +41,7 @@ func TestDataLinesKeepOnlyDataLinesWithoutCarriageReturns(t *testing.T) {
 
 	lines := DataLines(events)
 
-	want := []string{`data: {"choices":[]}`, `data: {"error":{"message":"boom"}}`}
+	want := []string{`data: {"choices":[]}`, `data:{"choices":[]}`, `data: {"error":{"message":"boom"}}`}
 	if !reflect.DeepEqual(lines, want) {
 		t.Fatalf("DataLines = %q, want %q", lines, want)
 	}
@@ -58,15 +59,17 @@ func TestDataLinesOfAReadWithoutDataAreNil(t *testing.T) {
 }
 
 // Test flow:
-//  1. For each line in the table (the terminator, the terminator with surrounding spaces, a content line, and a line naming `[DONE]` inside its JSON), call `IsDoneLine`.
-//  2. Assert only the two terminator forms report true.
+//  1. For each line in the table (the terminator, the terminator without a space, the terminator with surrounding spaces, a content line, and a line naming `[DONE]` inside its JSON), call `IsDoneLine`.
+//  2. Assert only the exact terminator forms report true.
 func TestIsDoneLineRecognisesTheTerminator(t *testing.T) {
 	for _, testCase := range []struct {
 		line       string
 		wantIsDone bool
 	}{
 		{line: "data: [DONE]", wantIsDone: true},
-		{line: "data:  [DONE] ", wantIsDone: true},
+		{line: "data:[DONE]", wantIsDone: true},
+		{line: "data:  [DONE] ", wantIsDone: false},
+		{line: "data:\t[DONE]", wantIsDone: false},
 		{line: `data: {"choices":[{"delta":{"content":"hi"}}]}`, wantIsDone: false},
 		{line: `data: {"choices":[{"delta":{"content":"[DONE]"}}]}`, wantIsDone: false},
 	} {

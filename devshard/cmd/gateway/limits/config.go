@@ -44,10 +44,12 @@ func ParticipantConfigFromLimits(l config.Limits) ParticipantConfig {
 
 func windowPricingOf(limitsConfig config.Limits) WindowPricing {
 	return WindowPricing{
-		InputTokensPer10000Weight:  limitsConfig.Concurrency.Budget.InputTokensPer10000Weight,
-		OutputTokensPer10000Weight: limitsConfig.Concurrency.Budget.OutputTokensPer10000Weight,
-		FallbackContextTokens:      limitsConfig.FallbackMaxModelLen,
-		FallbackOutputTokens:       max(limitsConfig.MaxTokensCap, limitsConfig.DefaultMaxTokens),
+		InputTokensPer10000Weight:     limitsConfig.Concurrency.Budget.InputTokensPer10000Weight,
+		OutputTokensPer10000Weight:    limitsConfig.Concurrency.Budget.OutputTokensPer10000Weight,
+		PoCInputTokensPer10000Weight:  limitsConfig.Concurrency.PoCBudget.InputTokensPer10000Weight,
+		PoCOutputTokensPer10000Weight: limitsConfig.Concurrency.PoCBudget.OutputTokensPer10000Weight,
+		FallbackContextTokens:         limitsConfig.FallbackMaxModelLen,
+		FallbackOutputTokens:          max(limitsConfig.MaxTokensCap, limitsConfig.DefaultMaxTokens),
 	}
 }
 

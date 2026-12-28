@@ -624,7 +624,7 @@ func TestPhaseObserver_CarriesEveryParticipantDerivedFieldForward(t *testing.T) 
 	carriedAcrossFailure := []string{"LastHealthyAt"}
 	participantDerived := []string{
 		"CurrentWeights", "FullWeights", "CurrentWeightsByModel", "FullWeightsByModel",
-		"Preserved", "PreservedByModel", "InferenceURLs",
+		"Preserved", "PreservedByModel", "InferenceURLs", "Preservation",
 	}
 	phaseDerived := []string{
 		"BlockHeight", "EpochSwitchBlockHeight", "EpochIndex", "EffectiveEpochIndex", "EpochPhase", "ConfirmationPoCPhase",
@@ -640,6 +640,7 @@ func TestPhaseObserver_CarriesEveryParticipantDerivedFieldForward(t *testing.T) 
 		Preserved:             []string{"participant-a"},
 		PreservedByModel:      map[string][]string{"model-a": {"participant-a"}},
 		InferenceURLs:         map[string]string{"participant-a": "http://host.invalid"},
+		Preservation:          PreservationSnapshot,
 	}
 	observer := &PhaseObserver{}
 	observer.publishWithPreviousParticipants(PhaseSnapshot{BlockHeight: 9}, previous, "fetch failed")

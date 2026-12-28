@@ -30,8 +30,9 @@ const (
 		 VALUES (?, ?, ?, ?)`
 	insertFirstContentBucket = `INSERT INTO accounting_first_content_distribution (escrow_id, bucket, attempts)
 		 VALUES (?, ?, ?)`
-	insertResponse = `INSERT INTO accounting_response (escrow_id, slot_id, total_milliseconds, attempts, output_tokens)
-		 VALUES (?, ?, ?, ?, ?)`
+	insertResponse = `INSERT INTO accounting_response
+		 (escrow_id, slot_id, total_milliseconds, attempts, output_tokens, first_content_total_milliseconds, first_content_attempts)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`
 	insertResponseBucket = `INSERT INTO accounting_response_distribution (escrow_id, bucket, attempts)
 		 VALUES (?, ?, ?)`
 	insertCounter = `INSERT INTO accounting_counters
@@ -237,6 +238,7 @@ func writeEscrow(ctx context.Context, writers rowWriters, escrow EscrowSnapshot)
 		timing := escrow.Response[slotID]
 		if _, err := writers.response.ExecContext(ctx,
 			identity, slotID, timing.ResponseMillisecondsTotal, timing.ResponseAttempts, timing.ResponseOutputTokens,
+			timing.ResponseFirstContentMillisecondsTotal, timing.ResponseFirstContentAttempts,
 		); err != nil {
 			return fmt.Errorf("writing response timing for slot %d of %s: %w", slotID, identity, err)
 		}

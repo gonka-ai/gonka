@@ -2,11 +2,11 @@
 
 ## What it owns
 
-- `DataLines`: which lines of a read of SSE events are evidence. A line is kept when it starts with `data: `, after a trailing carriage return is trimmed, and is not a devshard envelope: a data line whose JSON object has a top-level `devshard_receipt` or `devshard_meta` key is the host's own receipt or Finish tail, not part of the executor's response, so it is dropped. Comment, event and blank lines are dropped too.
-- `IsDoneLine`: whether a data line is the `[DONE]` terminator, after the `data: ` prefix and surrounding spaces are stripped. A retained stream that holds it is complete.
+- `DataLines`: which lines of a read of SSE events are evidence. A line is kept when it starts with `data:`, after a trailing carriage return is trimmed, and is not a devshard envelope: a data line whose JSON object has a top-level `devshard_receipt` or `devshard_meta` key is the host's own receipt or Finish tail, not part of the executor's response, so it is dropped. Comment, event and blank lines are dropped too.
+- `IsDoneLine`: whether a data line is the `[DONE]` terminator, after `data:` and one optional space, with no further trim. A retained stream that holds it is complete.
 - `Payload`: the response payload of an error-miss claim, the JSON of `completionapi.SerializedStreamedResponse` with the evidence lines as its events. A verifier hashes these bytes and compares them with the response hash or the served hash of the Finish transaction, so the lines kept and their serialization must not change.
 - `ProvesErrorMiss`: whether a payload proves the error a miss claim asserts. It is the check a verifier runs on the claim's response payload (`completionapi.IsTerminalErrorResponse` in `host.VerifyErrorMiss`), which an empty payload never passes. A claim whose payload fails it is rejected by every honest verifier, after a verification round that cannot succeed and in place of the timeout vote or skip the nonce would otherwise get, so the gateway attempts a claim only when it passes. It judges the payload alone: whether `sha256` of the payload matches the Finish is left to the verifier, whose reject the gateway labels by how complete the retained stream was.
-- The envelope keys and the terminator marker, in `vocabulary.go`.
+- The envelope keys, in `vocabulary.go`.
 
 ## How the gateway uses it
 
@@ -26,7 +26,7 @@ The tests build it in code with `testutil.LongErrorStream` (`devshard/internal/t
 
 ## The error stream shapes
 
-The `testdata/*.sse` files are error stream shapes: an error envelope with and without `[DONE]`, an error after content, a vLLM-style `"object":"error"` event, an error written `data:` without the space (`DataLines` drops it, so its payload proves nothing), and an error given as a string (not an `error` object). `TestProvesErrorMissOnlyForEvidenceThatCarriesAnError` pins the rule's verdict on each and on the long error stream, whose error lies past the bound so its verdict is that no claim is made. `TestAnErrorStreamIsClaimedExactlyWhenTheSharedEvidenceRuleProvesIt` in `devshard/cmd/gateway/engine` streams every fixture and the long error stream through the gateway and asserts it claims exactly when `ProvesErrorMiss` passes on the leading lines that fit in its bound.
+The `testdata/*.sse` files are error stream shapes: an error envelope with and without `[DONE]`, an error after content, a vLLM-style `"object":"error"` event, an error written `data:` without the space, and an error given as a string (not an `error` object). `TestProvesErrorMissOnlyForEvidenceThatCarriesAnError` pins the rule's verdict on each and on the long error stream, whose error lies past the bound so its verdict is that no claim is made. `TestAnErrorStreamIsClaimedExactlyWhenTheSharedEvidenceRuleProvesIt` in `devshard/cmd/gateway/engine` streams every fixture and the long error stream through the gateway and asserts it claims exactly when `ProvesErrorMiss` passes on the leading lines that fit in its bound.
 
 ## Imports
 

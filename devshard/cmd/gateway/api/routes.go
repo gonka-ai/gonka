@@ -18,7 +18,6 @@ import (
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/transport"
-	"devshard/user"
 )
 
 // otherRouteLabel is the single label every unmatched path folds into. See observability.md, "Cardinality rules".
@@ -402,6 +401,8 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, identity credentia
 	if session.issued != affinity.NoSession {
 		client.Header().Set(SessionKeyHeader, session.issued)
 	}
+	params := s.chatInferenceParams(r, normalized, prompt, outputTokens, logprobsOptimization)
+	params.SessionKey = session.digest.Hex()
 	outcome, err := s.inference.Run(r.Context(), engine.Request{
 		RequestID:               requestID,
 		Model:                   normalized.Model,
@@ -420,15 +421,7 @@ func (s *Server) race(w http.ResponseWriter, r *http.Request, identity credentia
 		OnOutcome:               relay.report,
 		OnFinished:              slot.share(),
 
-		Params: user.InferenceParams{
-			Model:                        normalized.Model,
-			Prompt:                       normalized.Body,
-			InputLength:                  uint64(len(normalized.Body)),
-			MaxTokens:                    outputTokens,
-			StartedAt:                    s.now().Unix(),
-			LogprobsOptimizationOverride: logprobsOptimization,
-			SessionKey:                   session.digest.Hex(),
-		},
+		Params: params,
 	}, client)
 	if err != nil {
 		s.capture.attemptsFailed(r, requestID, normalized, err)

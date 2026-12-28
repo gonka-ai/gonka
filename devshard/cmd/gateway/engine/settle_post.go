@@ -27,7 +27,7 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 	}
 	if len(scheduled) > 0 {
 		tried := afterAll(len(scheduled), func() {
-			e.decideHeldWinners(outcome.EscrowID, scheduled, registration)
+			e.decideHeldFinishes(outcome.EscrowID, scheduled, registration)
 			outcome.releaseHeldFinishes()
 		})
 		releaseRace := afterAll(len(scheduled), registration.release)
@@ -38,15 +38,15 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 				releaseRace()
 				continue
 			}
-			kind := scheduler.VoteKind(step)
-			pay := e.payRefusal(outcome.EscrowID, step.Nonce)
+			pay := func() {}
+			if scheduler.VoteKind(step) == ScheduleRefusal {
+				pay = e.oweScheduledRefusal(outcome, params, step)
+			}
 			if scheduler.ScheduleVote(step, outcome.Lifecycle.EscrowMissing, tried, releaseRace, pay) {
-				if kind == ScheduleRefusal {
-					e.oweScheduledRefusal(outcome, params, step)
-				}
 				registration.releaseClaim(step.Nonce)
 				continue
 			}
+			pay()
 			tried()
 			releaseRace()
 		}
@@ -66,7 +66,7 @@ func (e *Engine) settle(outcome RaceOutcome, params any, registration *raceRegis
 	for _, group := range groups {
 		e.oweRefusals(outcome, params, poster, group.steps)
 		e.queueVotes(outcome, poster, registration, group.steps, func() {
-			e.decideHeldWinners(outcome.EscrowID, group.steps, registration)
+			e.decideHeldFinishes(outcome.EscrowID, group.steps, registration)
 			markPosted()
 		}, markSettled, firstVoteRound)
 	}

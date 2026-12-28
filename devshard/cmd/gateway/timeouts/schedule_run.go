@@ -5,6 +5,11 @@ import (
 	"time"
 )
 
+const (
+	escrowShareDivisor = 2
+	minVotesPerEscrow  = 1
+)
+
 // Flush posts one escrow's due votes on the caller's goroutine, up to limit, ignoring retry delays and claims.
 func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, applied, failed int) {
 	s.mu.Lock()
@@ -18,7 +23,7 @@ func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, 
 	flushCtx := context.WithValue(ctx, flushingKey{}, true)
 	ran := make(map[*entry]struct{})
 	for ctx.Err() == nil && !l.closed && (limit <= noPostLimit || due < limit) {
-		if l.running > 0 {
+		if len(l.runningNonces) > 0 {
 			s.waitLocked(ctx)
 			continue
 		}
@@ -29,11 +34,11 @@ func (s *Schedule) Flush(ctx context.Context, escrowID string, limit int) (due, 
 		ran[e] = struct{}{}
 		s.takeLocked(e)
 		e.place = placeRunning
-		l.running++
+		l.runningNonces[e.action.Nonce] = true
 		s.mu.Unlock()
 		result := e.action.Run(flushCtx)
 		s.mu.Lock()
-		l.running--
+		delete(l.runningNonces, e.action.Nonce)
 		due++
 		if result.Applied {
 			applied++
@@ -163,6 +168,9 @@ func (s *Schedule) dropLocked(e *entry) {
 	if e.cancelled {
 		return
 	}
+	if !s.stopping {
+		s.noLongerOwedLocked(e)
+	}
 	s.syncHoldLocked(e, false)
 	s.triedLocked(e)
 	s.callLocked(e.settled...)
@@ -174,6 +182,11 @@ func (s *Schedule) dropLocked(e *entry) {
 	}
 	s.takeLocked(e)
 	s.forgetLocked(e)
+}
+
+func (s *Schedule) noLongerOwedLocked(e *entry) {
+	s.callLocked(e.noLongerOwed...)
+	e.noLongerOwed = nil
 }
 
 func (s *Schedule) forgetLocked(e *entry) {
@@ -251,12 +264,14 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 		s.queueLocked(e)
 		s.syncHoldLocked(e, true)
 	default:
+		s.noLongerOwedLocked(e)
 		s.dropLocked(e)
 	}
 }
 
 func (s *Schedule) pumpLocked() {
 	limit := s.cfg.Limit()
+	laneLimit := max(minVotesPerEscrow, limit/escrowShareDivisor)
 	var held []*entry
 	for s.ready.len() > 0 && (limit <= noPostLimit || s.running < limit) {
 		e := s.ready.pop()
@@ -264,13 +279,17 @@ func (s *Schedule) pumpLocked() {
 			s.parkLocked(e)
 			continue
 		}
-		if e.lane.flushing > 0 {
+		if e.lane.flushing > 0 || e.lane.runningNonces[e.action.Nonce] {
+			held = append(held, e)
+			continue
+		}
+		if limit > noPostLimit && len(e.lane.runningNonces) >= laneLimit {
 			held = append(held, e)
 			continue
 		}
 		e.place = placeRunning
 		s.running++
-		e.lane.running++
+		e.lane.runningNonces[e.action.Nonce] = true
 		go s.run(e)
 	}
 	for _, e := range held {
@@ -283,7 +302,7 @@ func (s *Schedule) run(e *entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.running--
-	e.lane.running--
+	delete(e.lane.runningNonces, e.action.Nonce)
 	s.finishLocked(e, result)
 	s.laneDriveLocked(e.lane)
 	s.pumpLocked()

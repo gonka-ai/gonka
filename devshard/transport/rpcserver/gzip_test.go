@@ -1,3 +1,5 @@
+//go:build devshard_test
+
 package rpcserver
 
 import (

@@ -137,6 +137,7 @@ func TestAForcedSendNeverCrossesACutOff(t *testing.T) {
 	require.Equal(t, slices.Repeat([]string{GhostReasonCutOff}, 15), test.observer.burns(),
 		"a cut-off host burns its nonce as it did before the rung existed")
 	require.Empty(t, test.observer.forcedSends(), "no send may be forced onto a host the cut-off holds")
+	require.Empty(t, test.observer.forcedSendsRefusedAtCeiling(), "a cut-off is not a PoC ceiling")
 	require.Zero(t, test.limiter.overdrafts())
 }
 
@@ -191,4 +192,100 @@ func TestAForcedBindingStillRescuesAWaiterThatExcludedIt(t *testing.T) {
 		"only the binding on the full host burns; the next one serves rather than burning ghostExclude")
 	require.Equal(t, []string{hostA}, test.observer.excludedServes())
 	require.Empty(t, test.observer.forcedSends(), "the host had room, so nothing was crossed")
+}
+
+// Test flow:
+//  1. Build a harness with a 16-host group, every host but the first busy, refused and held at its PoC ceiling, and a max of 3 consecutive burns.
+//  2. Submit and await a request.
+//  3. Assert it lands on host 0 after 15 window-full burns instead of being forced onto a ceilinged host.
+//  4. Assert no forced send was recorded, the limiter recorded no overdraft, and each refused forced send names the burn run it ended.
+func TestPoCBurnsDoNotForceASendPastTheCeiling(t *testing.T) {
+	group := groupOf(16)
+	test := newHarness(t, harnessConfig{
+		slots:               group,
+		windowFull:          busyExcept(group[0]),
+		refused:             everyHostBut(group, group[0]),
+		atCeiling:           everyHostBut(group, group[0]),
+		maxConsecutiveBurns: 3,
+	})
+
+	queued := test.submit(t, test.clock.Now())
+	wantAssignment(t, awaitReply(t, queued), group[0], 16)
+	test.dispatcher.stop()
+
+	require.Equal(t, slices.Repeat([]string{GhostReasonWindowFull}, 15), test.observer.burns(),
+		"a host at its ceiling burns the nonce as a full window does")
+	require.Empty(t, test.observer.forcedSends(), "no send may be forced past a PoC ceiling")
+	require.Zero(t, test.limiter.overdrafts())
+	refusedForced := test.observer.forcedSendsRefusedAtCeiling()
+	require.Len(t, refusedForced, 12, "every host from the fourth burn on was reached by a forcing-due drain")
+	require.Equal(t, forcedSend{participant: group[4], burnsInARow: 3}, refusedForced[0])
+}
+
+// Test flow:
+//  1. Build a harness with a 4-host group, every host unthrottled and the three but the first held at their PoC ceiling.
+//  2. Submit and await a request.
+//  3. Assert it lands on host 0 after 3 window-full burns: the ceiling holds an unthrottled host too, because it protects the nonce.
+//  4. Assert the limiter recorded one overdraft, the serving host's own, so no ceilinged host took the request.
+func TestAnUnthrottledHostIsStillHeldAtItsPoCCeiling(t *testing.T) {
+	group := groupOf(4)
+	test := newHarness(t, harnessConfig{
+		slots:       group,
+		unthrottled: func(string) bool { return true },
+		atCeiling:   everyHostBut(group, group[0]),
+	})
+
+	queued := test.submit(t, test.clock.Now())
+	wantAssignment(t, awaitReply(t, queued), group[0], 4)
+	test.dispatcher.stop()
+
+	require.Equal(t, slices.Repeat([]string{GhostReasonWindowFull}, 3), test.observer.burns())
+	require.Equal(t, 1, test.limiter.overdrafts())
+}
+
+// Test flow:
+//  1. Build a harness with a 16-host group, every host but the first busy and refused, every one of them cut off the moment a send is forced onto it, and a max of 3 consecutive burns.
+//  2. Submit and await a request.
+//  3. Assert it lands on host 0 after 3 window-full burns and 12 cut-off burns.
+//  4. Assert no forced send was refused at a PoC ceiling: a cut-off refusal is not one.
+func TestACutOffRefusalOfAForcedSendIsNotACeilingRefusal(t *testing.T) {
+	group := groupOf(16)
+	test := newHarness(t, harnessConfig{
+		slots:               group,
+		windowFull:          busyExcept(group[0]),
+		refused:             everyHostBut(group, group[0]),
+		cutOffWhenForced:    everyHostBut(group, group[0]),
+		maxConsecutiveBurns: 3,
+	})
+
+	queued := test.submit(t, test.clock.Now())
+	wantAssignment(t, awaitReply(t, queued), group[0], 16)
+	test.dispatcher.stop()
+
+	require.Equal(t, append(slices.Repeat([]string{GhostReasonWindowFull}, 3), slices.Repeat([]string{GhostReasonCutOff}, 12)...), test.observer.burns())
+	require.Empty(t, test.observer.forcedSendsRefusedAtCeiling())
+	require.Zero(t, test.limiter.overdrafts())
+}
+
+// Test flow:
+//  1. Build a harness with a 16-host group, every host but the first busy and refused, every one of them answering a forced send as a full window, and a max of 3 consecutive burns.
+//  2. Submit and await a request.
+//  3. Assert it lands on host 0 after 15 window-full burns.
+//  4. Assert no forced send was refused at a PoC ceiling: only the limiter's PoC ceiling verdict counts as one.
+func TestAFullWindowRefusalOfAForcedSendIsNotACeilingRefusal(t *testing.T) {
+	group := groupOf(16)
+	test := newHarness(t, harnessConfig{
+		slots:               group,
+		windowFull:          busyExcept(group[0]),
+		refused:             everyHostBut(group, group[0]),
+		fullWhenForced:      everyHostBut(group, group[0]),
+		maxConsecutiveBurns: 3,
+	})
+
+	queued := test.submit(t, test.clock.Now())
+	wantAssignment(t, awaitReply(t, queued), group[0], 16)
+	test.dispatcher.stop()
+
+	require.Equal(t, slices.Repeat([]string{GhostReasonWindowFull}, 15), test.observer.burns())
+	require.Empty(t, test.observer.forcedSendsRefusedAtCeiling())
 }

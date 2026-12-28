@@ -243,7 +243,7 @@ func TestAStoreWrittenBeforeTheLimiterRejectionsTableKeepsItsResponseAndGainsThe
 
 	store, restored := reopenStore(t, path)
 
-	assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+	assertResponse(t, "participant", recordOf(t, restored, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(32000, 2, 700), 500, 1))
 	if held := onlyEpoch(t, restored).LimiterRejections; len(held) != 0 {
 		t.Fatalf("the upgraded store serves %+v, want no limiter rejections", held)
 	}
@@ -252,7 +252,7 @@ func TestAStoreWrittenBeforeTheLimiterRejectionsTableKeepsItsResponseAndGainsThe
 	if got := rejectionsOf(t, onlyEpoch(t, again), testModel)[rejectedInputTokens]; got != 1 {
 		t.Fatalf("input_tokens after the upgrade = %d, want 1", got)
 	}
-	assertResponse(t, "participant", recordOf(t, again, participantFor(1), testModel).ResponseTiming, 32000, 2, 700)
+	assertResponse(t, "participant", recordOf(t, again, participantFor(1), testModel).ResponseTiming, withFirstContent(responseOf(32000, 2, 700), 500, 1))
 }
 
 // Test flow:
@@ -266,7 +266,7 @@ func TestAFreshStoreKeepsTheResponseAndTheLimiterRejectionsOfAnEpoch(t *testing.
 	restored := saveAndReload(t, book, openTestStore(t))
 
 	epoch := onlyEpoch(t, restored)
-	assertResponseModel(t, responseModelOf(t, epoch, testModel), responseOf(32000, 2, 700), `{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
+	assertResponseModel(t, responseModelOf(t, epoch, testModel), withFirstContent(responseOf(32000, 2, 700), 500, 1), `{"2274":1,"33087":1}`, [3]uint64{2274, 33087, 33087})
 	if got := rejectionsOf(t, epoch, testModel)[rejectedQueueDepth]; got != 1 {
 		t.Fatalf("queue_depth after a restart = %d, want 1", got)
 	}

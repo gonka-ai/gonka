@@ -25,6 +25,12 @@ const (
 	sweepOutcomeFailed  = "failed"
 )
 
+// Which token window a per-model limiter gauge counts.
+const (
+	directionInput  = "input"
+	directionOutput = "output"
+)
+
 // Why a store writer lost a row: shed on a full queue or a closed writer, or refused by the database.
 const (
 	lostCauseShed        = "shed"

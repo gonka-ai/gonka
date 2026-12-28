@@ -20,6 +20,8 @@ type Server struct {
 	MaxConcurrentPromptCounts  int64
 	StatsTokenizerEnabled      bool
 	SessionRetentionEpochs     int64
+	ChatFramesEnabled          bool
+	ChatFramesSamplePercent    int64
 }
 
 // Chain addresses the network; a moved RPC port must be named, not derived. See README.md, "What each group holds".
@@ -47,7 +49,7 @@ type TokenBudget struct {
 	OutputTokensPer10000Weight float64
 }
 
-// Concurrency caps requests in flight and prices the token budgets by weight; PoCBudget replaces Budget for the gateway-wide limits while the chain blocks requests.
+// Concurrency caps requests in flight and prices the token budgets by weight; PoCBudget replaces Budget for the gateway-wide limits while the chain blocks requests, and caps each host's windows by its preserved weight. See capacity.md, "The PoC ceiling".
 type Concurrency struct {
 	MaxRequests int64
 	Budget      TokenBudget

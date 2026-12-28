@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 
+	"devshard/types"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -61,6 +63,8 @@ type Params struct {
 	ExecutionTimeout        int64  `yaml:"execution_timeout"`
 	ValidationRate          uint32 `yaml:"validation_rate"`
 	VoteThresholdFactor     uint32 `yaml:"vote_threshold_factor"`
+	ChatFrameJoin           uint32 `yaml:"chat_frame_join"`
+	ChatFrameSignEvery      uint32 `yaml:"chat_frame_sign_every"`
 	// HeightsyncTimeoutClock nil means false (legacy wall). A set value is
 	// frozen onto escrows created from these params.
 	HeightsyncTimeoutClock *bool `yaml:"heightsync_timeout_clock,omitempty"`
@@ -87,6 +91,8 @@ type Escrow struct {
 	AutoSealEveryNNonces      uint32   `yaml:"auto_seal_every_n_nonces"`
 	ValidationRate            uint32   `yaml:"validation_rate"`
 	VoteThresholdFactor       uint32   `yaml:"vote_threshold_factor"`
+	ChatFrameJoin             uint32   `yaml:"chat_frame_join"`
+	ChatFrameSignEvery        uint32   `yaml:"chat_frame_sign_every"`
 	// Optional. Omitted values inherit the mock-chain params timeout values.
 	RefusalTimeout   int64 `yaml:"refusal_timeout"`
 	ExecutionTimeout int64 `yaml:"execution_timeout"`
@@ -345,6 +351,12 @@ func (c *File) ApplyDefaults() {
 	}
 	if c.Params.VoteThresholdFactor == 0 {
 		c.Params.VoteThresholdFactor = 50
+	}
+	if c.Params.ChatFrameJoin == types.ChatFrameUnset {
+		c.Params.ChatFrameJoin = types.DefaultChatFrameJoin
+	}
+	if c.Params.ChatFrameSignEvery == types.ChatFrameUnset {
+		c.Params.ChatFrameSignEvery = types.DefaultChatFrameSignEvery
 	}
 	if !c.Params.DevshardRequestsEnabled {
 		c.Params.DevshardRequestsEnabled = true

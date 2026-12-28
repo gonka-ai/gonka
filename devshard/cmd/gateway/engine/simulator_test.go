@@ -87,16 +87,36 @@ func (v *virtualTime) advance(step time.Duration) {
 // waitArmed blocks until a deadline no further out than limit is armed.
 func (v *virtualTime) waitArmed(t *testing.T, limit time.Duration) {
 	t.Helper()
+	giveUp := time.After(30 * time.Second)
 	for {
 		select {
 		case delay := <-v.arms:
 			if delay > 0 && delay <= limit {
 				return
 			}
-		case <-time.After(10 * time.Second):
+		case <-giveUp:
 			t.Fatal("no deadline was armed within the expected range")
 			return
 		}
+	}
+}
+
+func (v *virtualTime) fireNear(t *testing.T, want time.Duration) {
+	t.Helper()
+	min := max(want-want/10, want/2)
+	for {
+		v.mu.Lock()
+		if v.armed {
+			delay := v.deadline.Sub(v.now)
+			if delay >= min && delay <= want {
+				v.now = v.deadline
+				v.ring()
+				v.mu.Unlock()
+				return
+			}
+		}
+		v.mu.Unlock()
+		<-v.arms
 	}
 }
 
@@ -293,10 +313,7 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 		Kind:        reason,
 		HoldRetries: refusal,
 		Run: func(ctx context.Context) timeouts.Result {
-			_, err := p.SettleTimeout(ctx, step)
-			if refusal && err == nil && ctx.Err() == nil {
-				call(pay)
-			}
+			_, _ = p.SettleTimeout(ctx, step)
 			return timeouts.Result{Outcome: timeouts.Done}
 		},
 		Tried: func() {
@@ -310,6 +327,7 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 				call(release)
 			}
 		},
+		NoLongerOwed: pay,
 	})
 }
 

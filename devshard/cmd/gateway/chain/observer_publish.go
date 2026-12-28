@@ -8,6 +8,11 @@ func (o *PhaseObserver) publishWithPreviousParticipants(snapshot, previous Phase
 	snapshot.Preserved = previous.Preserved
 	snapshot.PreservedByModel = previous.PreservedByModel
 	snapshot.InferenceURLs = previous.InferenceURLs
+	snapshot.Preservation = previous.Preservation
+	phaseMoved := previous.EpochPhase != snapshot.EpochPhase || previous.ConfirmationPoCPhase != snapshot.ConfirmationPoCPhase || previous.BlockReason != snapshot.BlockReason
+	if snapshot.RequestsBlocked && phaseMoved && previous.Preservation == PreservationAll {
+		snapshot.Preservation = PreservationCarried
+	}
 	snapshot.LastHealthyAt = previous.LastHealthyAt
 	snapshot.LastError = joinSnapshotError(snapshot.LastError, lastError)
 	o.publish(snapshot)

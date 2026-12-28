@@ -973,6 +973,22 @@ func TestExecuteValidation_StreamedReplayIgnoresSSECommentsAndFields(t *testing.
 	assert.InDelta(t, 1.0, result.(*SimilarityValidationResult).Value, 1e-9)
 }
 
+// Test flow:
+//  1. Normalize a replay stream whose last data line is a padded [DONE] marker.
+//  2. Normalize a finished stream that ends with data:[DONE] and carries usage.
+//  3. Assert the padded marker leaves the stream incomplete, and the exact terminator with usage succeeds.
+func TestNormalizeReplayStream_PaddedDoneIsIncomplete(t *testing.T) {
+	body := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\ndata:  [DONE]\n")
+	_, _, err := NormalizeReplayStream(http.StatusOK, body)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "without [DONE]")
+
+	complete := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\ndata:[DONE]\n")
+	status, _, err := NormalizeReplayStream(http.StatusOK, complete)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+}
+
 func TestNormalizeReplayStream_NonStreamBodiesPassThrough(t *testing.T) {
 	jsonBody := responsePayloadJSON("42", -0.5)
 	status, body, err := NormalizeReplayStream(http.StatusOK, jsonBody)

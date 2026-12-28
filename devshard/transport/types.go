@@ -38,6 +38,10 @@ type InferenceRequest struct {
 	ForceHeightSyncAnchor        bool   `json:"force_height_sync_anchor,omitempty"`
 	LogprobsOptimizationOverride *bool  `json:"logprobs_optimization_override,omitempty"`
 	SessionKey                   string `json:"session_key,omitempty"`
+	// ChatFrames is the gateway's frame schedule. Nil disables join/sign for
+	// this request. A host that predates the field ignores it and sends one
+	// unsigned frame per event.
+	ChatFrames *host.ChatFrameSchedule `json:"chat_frames,omitempty"`
 }
 
 // InferenceResponse is the JSON body returned by the inference endpoint.
@@ -204,6 +208,7 @@ func HostRequestToJSON(req host.HostRequest) (InferenceRequest, error) {
 		ForceHeightSyncAnchor:        req.ForceHeightSyncAnchor,
 		LogprobsOptimizationOverride: req.LogprobsOptimizationOverride,
 		SessionKey:                   req.SessionKey,
+		ChatFrames:                   req.ChatFrames,
 	}
 	ir.Payload = PayloadToJSON(req.Payload)
 	return ir, nil
@@ -229,6 +234,7 @@ func HostRequestFromJSON(ir InferenceRequest) (host.HostRequest, error) {
 		ForceHeightSyncAnchor:        ir.ForceHeightSyncAnchor,
 		LogprobsOptimizationOverride: ir.LogprobsOptimizationOverride,
 		SessionKey:                   ir.SessionKey,
+		ChatFrames:                   ir.ChatFrames,
 	}
 	req.Payload = PayloadFromJSON(ir.Payload)
 	return req, nil

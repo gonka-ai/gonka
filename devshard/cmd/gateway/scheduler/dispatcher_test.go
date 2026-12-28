@@ -171,6 +171,7 @@ type recordingObserver struct {
 	burnRequestIDs []string
 	excluded       []string
 	forced         []forcedSend
+	refusedForced  []forcedSend
 	assigned       []assignedNonce
 	queueWaits     []time.Duration
 	landed         int
@@ -298,6 +299,18 @@ func (o *recordingObserver) affinity() (landed int, exceptions []affinity.Except
 	return o.landed, append([]affinity.Exception(nil), o.exceptions...)
 }
 
+func (o *recordingObserver) ForcedSendRefusedAtCeiling(_, participant, _ string, burnsInARow int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refusedForced = append(o.refusedForced, forcedSend{participant: participant, burnsInARow: burnsInARow})
+}
+
+func (o *recordingObserver) forcedSendsRefusedAtCeiling() []forcedSend {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]forcedSend(nil), o.refusedForced...)
+}
+
 func (o *recordingObserver) forcedSends() []forcedSend {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -403,6 +416,9 @@ type harnessConfig struct {
 	keepFailing         bool
 	swallowCommit       bool
 	refused             []string
+	atCeiling           []string
+	cutOffWhenForced    []string
+	fullWhenForced      []string
 	gate                chan struct{}
 	submitBuffer        int
 	holdStart           bool
@@ -449,6 +465,15 @@ func newHarness(t *testing.T, cfg harnessConfig) *harness {
 	limiter := newFakeLimiter()
 	for _, participant := range cfg.refused {
 		limiter.refuse(participant)
+	}
+	for _, participant := range cfg.atCeiling {
+		limiter.holdAtCeiling(participant)
+	}
+	for _, participant := range cfg.cutOffWhenForced {
+		limiter.cutOffWhenForced(participant)
+	}
+	for _, participant := range cfg.fullWhenForced {
+		limiter.windowFullWhenForced(participant)
 	}
 
 	var exhausted atomic.Pointer[string]

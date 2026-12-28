@@ -25,6 +25,7 @@ type dispatchObserver interface {
 	ForcedSend(escrowID, participant string, burnsInARow int64)
 	AffinityLanded(escrowID, model string)
 	AffinityException(escrowID, model string, reason affinity.Exception)
+	ForcedSendRefusedAtCeiling(escrowID, participant, model string, burnsInARow int64)
 }
 
 // dispatcherDeps wires one escrow's actor. See README, "Where the nonce, the slot and the hold are taken".
@@ -325,6 +326,12 @@ func (d *dispatcher) recordAffinity(served *waiter, landedOn string) {
 	}
 }
 
+func (d *dispatcher) recordForcedSendRefusedAtCeiling(participant string, burnsInARow int64) {
+	if d.observer != nil {
+		d.observer.ForcedSendRefusedAtCeiling(d.escrowID, participant, d.model, burnsInARow)
+	}
+}
+
 func (d *dispatcher) recordForcedSend(participant string, burnsInARow int64) {
 	if d.observer != nil {
 		d.observer.ForcedSend(d.escrowID, participant, burnsInARow)
@@ -350,18 +357,18 @@ func freeze(live availability, hosts int) availability {
 	return live
 }
 
-// admit couples admission to the frozen predicates, and answers with the block that refused; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
-func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason) {
+// admit couples admission to the frozen predicates, and answers with the block that refused and the limiter's own verdict; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
+func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason, limits.Admission) {
 	if avail.frozen == nil {
 		avail.frozen = map[string]blockReason{}
 	}
-	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason) {
+	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason, limits.Admission) {
 		release, admission := acquire(participant, cost, overFullWindow)
 		refused := blockForAdmission(admission)
 		if refused == blockNone {
-			return release, blockNone
+			return release, blockNone, admission
 		}
 		avail.refuseSlot(participant, refused)
-		return nil, refused
+		return nil, refused, admission
 	}
 }

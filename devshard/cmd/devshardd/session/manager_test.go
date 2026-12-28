@@ -21,6 +21,7 @@ import (
 	"devshard/state"
 	"devshard/storage"
 	"devshard/stub"
+	"devshard/transport"
 	"devshard/types"
 )
 
@@ -462,45 +463,66 @@ func TestHostManager_BindDoesNotWaitForPeerLookups(t *testing.T) {
 	require.EqualValues(t, 1, br.calls.Load(), "the probe reuses the bind's lookup")
 }
 
-func TestHostManager_WireHostToHostUsesCachedSlotURLs(t *testing.T) {
-	store := newManagerTestStore(t)
-	hosts := make([]*signing.Secp256k1Signer, 3)
-	for i := range hosts {
-		hosts[i] = mustGenerateKey(t)
+// Test flow:
+// 1. Store an escrow_cache row, with or without a URL per slot, as written before the hosts moved.
+// 2. Answer the chain host query with each host's new URL or a blank one, or fail it.
+// 3. Resolve every slot and assert its client dials the new URL, or the cached one when the chain gives none; with neither, assert the query error and not ErrPeerURLMissing.
+func TestHostManager_PeerResolverPrefersChainURL(t *testing.T) {
+	for _, testCase := range []struct {
+		name          string
+		chainHasNoURL bool
+		queryErr      error
+		nothingCached bool
+		wantURLPrefix string
+	}{
+		{name: "host moved after escrow creation", wantURLPrefix: "http://localhost:1/moved-"},
+		{name: "chain has no URL", chainHasNoURL: true, wantURLPrefix: "http://localhost:1/peer-"},
+		{name: "chain query fails", queryErr: fmt.Errorf("chain unavailable"), wantURLPrefix: "http://localhost:1/peer-"},
+		{name: "chain query fails with nothing cached", queryErr: fmt.Errorf("chain unavailable"), nothingCached: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			store := newManagerTestStore(t)
+			hosts := make([]*signing.Secp256k1Signer, 3)
+			addresses := make([]string, len(hosts))
+			cached := make(map[string]string, len(hosts))
+			moved := make(map[string]string, len(hosts))
+			for index := range hosts {
+				hosts[index] = mustGenerateKey(t)
+				addresses[index] = hosts[index].Address()
+				cached[addresses[index]] = "http://localhost:1/peer-" + strconv.Itoa(index)
+				moved[addresses[index]] = "http://localhost:1/moved-" + strconv.Itoa(index)
+				if testCase.chainHasNoURL {
+					moved[addresses[index]] = " "
+				}
+			}
+			if testCase.nothingCached {
+				cached = nil
+			}
+			require.NoError(t, store.PutEscrowCache(storage.EscrowCacheInfo{
+				EscrowID: "1", EpochID: 7, Amount: 100000, CreatorAddress: mustGenerateKey(t).Address(),
+				Slots: addresses, SlotURLs: cached,
+			}))
+			var chainBridge bridge.MainnetBridge = &mockBridge{hostURLs: moved}
+			if testCase.queryErr != nil {
+				chainBridge = &hostInfoErrBridge{err: testCase.queryErr}
+			}
+			manager := NewHostManager(store, hosts[0], stub.NewInferenceEngine(), stub.NewValidationEngine(), nil, testutil.RuntimeTestVersion, chainBridge, nil, nil)
+			resolve := manager.peerResolver("1", makeGroup(hosts))
+			for slot := range hosts {
+				client, err := resolve(slot)
+				if testCase.nothingCached {
+					require.ErrorIs(t, err, testCase.queryErr)
+					require.NotErrorIs(t, err, transport.ErrPeerURLMissing)
+					continue
+				}
+				require.NoError(t, err)
+				t.Cleanup(client.Close)
+				dialled, ok := client.(interface{ BaseURL() string })
+				require.True(t, ok, "slot %d client %T", slot, client)
+				require.Equal(t, testCase.wantURLPrefix+strconv.Itoa(slot), dialled.BaseURL())
+			}
+		})
 	}
-	user := mustGenerateKey(t)
-	addresses := make([]string, len(hosts))
-	urls := make(map[string]string, len(hosts))
-	for i, h := range hosts {
-		addresses[i] = h.Address()
-		urls[h.Address()] = "http://peer-" + strconv.Itoa(i)
-	}
-	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
-		EscrowID:       "1",
-		EpochID:        7,
-		Version:        "v6",
-		CreatorAddr:    user.Address(),
-		Config:         defaultConfig(3),
-		Group:          makeGroup(hosts),
-		InitialBalance: 100000,
-	}))
-	require.NoError(t, store.PutEscrowCache(storage.EscrowCacheInfo{
-		EscrowID: "1", EpochID: 7, Amount: 100000, CreatorAddress: user.Address(),
-		Slots: addresses, SlotURLs: urls,
-	}))
-	br := &hostInfoErrBridge{
-		mockBridge: mockBridge{escrow: &bridge.EscrowInfo{
-			EscrowID: "1", Amount: 100000, CreatorAddress: user.Address(), Slots: addresses,
-		}},
-		err: fmt.Errorf("host info must not be queried"),
-	}
-	mgr := waitRecoveryRepairsOnCleanup(t, NewHostManager(store, hosts[0], stub.NewInferenceEngine(), stub.NewValidationEngine(), nil, "v6", br, nil, nil))
-	require.NoError(t, mgr.RecoverSessions())
-	mgr.sessionsMutex.RLock()
-	srv := mgr.sessions["1"]
-	mgr.sessionsMutex.RUnlock()
-	require.NotNil(t, srv)
-	require.Eventually(t, func() bool { return len(srv.PeerClients()) == 3 }, 5*time.Second, time.Millisecond)
 }
 
 func TestRecoverSessions_Nonce0(t *testing.T) {

@@ -37,6 +37,17 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 		c.deps.Fleet.recordFirstToken(attempt, event.At)
 	case AttemptChunk:
 		attempt.touchContent(event.At)
+		c.slideDepartedSilence(attempt)
+	case AttemptUnderFloor:
+		attempt.underFloorSince = event.At
+		c.armDepartedSlowOutput(attempt)
+	case AttemptRateOK:
+		if !attempt.slowTripped {
+			attempt.underFloorSince = time.Time{}
+			attempt.slowOutputDue = time.Time{}
+		}
+	case AttemptSlowOutput:
+		c.tripSlowOutput(attempt)
 	case AttemptDone:
 		if event.Outcome != nil {
 			event.Outcome.MissProof.takeHeldFinish()
@@ -127,16 +138,18 @@ func (attempt *liveAttempt) recordDeadlines(outcome *AttemptOutcome) {
 	outcome.FirstTokenDeadlineMissed = attempt.firstTokenDeadline == deadlineMissed
 }
 
-// An attempt goroutine knows only its own cancellation, not the crown, the silence, the backstop or the nonce's finish.
 func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOutcome) Terminal {
 	terminal := outcome.Terminal
 	if terminal == TerminalLost && attempt.answerTruncated(outcome) {
 		terminal = TerminalStreamTruncated
 	}
-	if terminal == TerminalClientCancelled && attempt.backstopped {
+	// Throughput trip → Stalled even if the backstop also fired.
+	switch {
+	case terminal == TerminalClientCancelled && (outcome.SlowOutput || attempt.slowTripped):
+		terminal = TerminalStalled
+	case terminal == TerminalClientCancelled && attempt.backstopped:
 		terminal = TerminalHardTimeout
-	}
-	if terminal == TerminalClientCancelled && (attempt.silentAtEnd(outcome, c.deps.Policy.InterChunkStall) || c.abandonedByHosts()) {
+	case terminal == TerminalClientCancelled && c.abandonedByHosts():
 		terminal = TerminalStalled
 	}
 	if attempt == c.winner && terminal == TerminalLost {
@@ -145,13 +158,69 @@ func (c *raceCoordinator) racedTerminal(attempt *liveAttempt, outcome AttemptOut
 	return terminal
 }
 
-func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {
-	return !outcome.HostTerminated && !attempt.nonceFinished
+// tripSlowOutput marks an under-floor trip and cancels a departed crowned winner's drain.
+func (c *raceCoordinator) tripSlowOutput(attempt *liveAttempt) {
+	attempt.slowTripped = true
+	attempt.slowOutputDue = time.Time{}
+	attempt.underFloorSince = time.Time{}
+	if attempt.done || attempt.cancel == nil {
+		return
+	}
+	if c.clientGoneAt.IsZero() || attempt != c.winner {
+		return
+	}
+	attempt.cancel()
 }
 
-// silentAtEnd is an attempt that had sent content and then said nothing for the silence window before it ended; time a held claim kept it waiting is not silence.
-func (attempt *liveAttempt) silentAtEnd(outcome AttemptOutcome, window time.Duration) bool {
-	return outcome.ContentChunks > 0 && !attempt.lastContent.IsZero() && attempt.completed.Sub(attempt.lastContent) >= window
+// armDepartedSlowOutput schedules under-floor grace cancel only after the client left.
+func (c *raceCoordinator) armDepartedSlowOutput(attempt *liveAttempt) {
+	if attempt.slowTripped || c.clientGoneAt.IsZero() || attempt.underFloorSince.IsZero() {
+		attempt.slowOutputDue = time.Time{}
+		return
+	}
+	attempt.slowOutputDue = c.dueAfterClientGone(attempt.underFloorSince.Add(outputUnderFloorGrace))
+}
+
+// armSilentDepartedWinner schedules a trip when the crowned winner produced content and then went quiet after the client left.
+func (c *raceCoordinator) armSilentDepartedWinner(attempt *liveAttempt) {
+	if attempt.slowTripped || !attempt.slowOutputDue.IsZero() || attempt.firstContent.IsZero() {
+		return
+	}
+	if c.clientGoneAt.IsZero() || attempt != c.winner {
+		return
+	}
+	c.slideDepartedSilence(attempt)
+}
+
+// slideDepartedSilence keeps a departed winner's stall one quiet minute plus the grace after its last content.
+// A later chunk moves that deadline. A winner already under the floor keeps the grace armDepartedSlowOutput set.
+func (c *raceCoordinator) slideDepartedSilence(attempt *liveAttempt) {
+	if attempt.slowTripped || c.clientGoneAt.IsZero() || attempt != c.winner || attempt.firstContent.IsZero() {
+		return
+	}
+	if !attempt.underFloorSince.IsZero() {
+		return
+	}
+	anchor := attempt.lastContent
+	if anchor.IsZero() {
+		anchor = attempt.firstContent
+	}
+	attempt.slowOutputDue = c.dueAfterClientGone(anchor.Add(outputRateWindow + outputUnderFloorGrace))
+}
+
+func (c *raceCoordinator) dueAfterClientGone(due time.Time) time.Time {
+	if due.Before(c.clientGoneAt) {
+		return c.clientGoneAt
+	}
+	return due
+}
+
+func (attempt *liveAttempt) slowOutputArmed() bool {
+	return !attempt.done && !attempt.slowTripped && !attempt.slowOutputDue.IsZero()
+}
+
+func (attempt *liveAttempt) answerTruncated(outcome AttemptOutcome) bool {
+	return !outcome.HostTerminated && !attempt.nonceFinished
 }
 
 // touchContent only moves the last content forward: a chunk offered late must not pull it behind a claim's release, since the held claim kept the host from writing and the silence window starts at the release.
@@ -287,6 +356,11 @@ func (c *raceCoordinator) attemptRecord(attempt *liveAttempt) AttemptOutcome {
 	record.NonceFinished = attempt.nonceFinished
 	record.FinishApplied = attempt.finishApplied
 	record.PhaseTransitionAborted = c.phaseAborted(attempt, record)
+	// Coordinator trip (silent departed / under-floor grace) sets slowTripped without the
+	// attempt goroutine's outputWindow.tripped bit; surface it on the record.
+	if attempt.slowTripped {
+		record.SlowOutput = true
+	}
 	record.Terminal = c.racedTerminal(attempt, record)
 	return record
 }
