@@ -156,6 +156,7 @@ var (
 	WarmKeyLogPrefix       = collections.NewPrefix(121)
 	WarmKeyLivePrefix      = collections.NewPrefix(122)
 	WarmKeyLogNextIDPrefix = collections.NewPrefix("WarmKeyLogNextID/value/")
+	WarmKeyUsagePrefix     = collections.NewPrefix("WarmKeyUsage/value/")
 	// Key links stay at 144, where v0.2.17 put them.
 	BridgeKeyLinksPrefix = collections.NewPrefix(144)
 	AdditionalWorkPrefix = collections.NewPrefix(147)

@@ -81,6 +81,8 @@ var retryablePatterns = []string{
 
 	"unordered transaction has a timeout_timestamp that has already passed",
 	"unordered tx ttl exceeds",
+	// The tx missed its timeout_height. Only senders outside the retry queue set one, and they send again with a later height.
+	"tx timeout height",
 	// Out-of-gas: the per-msg-type estimate underestimated this batch's
 	// real consumption. Retry with a bumped gasWanted (estimateBatchGas
 	// applies a multiplier per attempt, see gas_estimate.go).

@@ -16,7 +16,7 @@ import time
 import unittest
 import uuid
 
-SOURCE = Path(__file__).resolve().parent
+SOURCE = Path(__file__).resolve().parent.parent
 
 
 def run(*args, **kwargs):
@@ -41,7 +41,7 @@ class StorageCheck(unittest.TestCase):
             shutil.copy2(SOURCE / name, cls.join / name)
         build = cls.root / "build"
         build.mkdir()
-        shutil.copy2(SOURCE / "testdata/storage-check-server.py", build / "server.py")
+        shutil.copy2(SOURCE / "tests/testdata/storage-check-server.py", build / "server.py")
         (build / "Dockerfile").write_text(
             "FROM python:3.12-alpine\nRUN apk add --no-cache postgresql-client\n"
             "COPY server.py /server.py\nCMD [\"python3\", \"/server.py\"]\n"

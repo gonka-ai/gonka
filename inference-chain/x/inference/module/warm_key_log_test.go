@@ -7,6 +7,7 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	keepertest "github.com/productscience/inference/testutil/keeper"
+	"github.com/productscience/inference/x/inference/keeper"
 	inference "github.com/productscience/inference/x/inference/module"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
@@ -29,8 +30,13 @@ func TestEndBlockWarmKeyExpirationDoesNotScanGrants(t *testing.T) {
 	}
 	baseline := endBlock(11, time.Unix(101, 0))
 	require.Positive(t, baseline, "store reads must be metered")
-	granter := sdk.AccAddress([]byte("warm-key-log-granter!"))
+	const perOwner = keeper.MaxLiveWarmKeysPerParticipant
 	entries := make([]types.WarmKeyLogEntry, 128)
+	owner := func(i int) sdk.AccAddress {
+		addr := make(sdk.AccAddress, 20)
+		addr[0] = byte(i/perOwner + 1)
+		return addr
+	}
 	for i := range entries {
 		grantee := make(sdk.AccAddress, 20)
 		grantee[0], grantee[1] = byte(i), 1
@@ -39,13 +45,15 @@ func TestEndBlockWarmKeyExpirationDoesNotScanGrants(t *testing.T) {
 			expiration = &expires
 		}
 		var err error
-		entries[i], err = k.RecordWarmKeyGrant(ctx, granter, grantee, expiration)
+		entries[i], err = k.RecordWarmKeyGrant(ctx, owner(i), grantee, expiration)
 		require.NoError(t, err)
 	}
 	for _, height := range []int64{11, 12} {
 		require.Equal(t, baseline, endBlock(height, time.Unix(101, 0)), "grant count must not add recurring work")
-		got, err := k.WarmKeyLogEntries(ctx, granter)
-		require.NoError(t, err)
-		require.Equal(t, entries, got)
+		for i := 0; i < len(entries); i += perOwner {
+			got, err := k.WarmKeyLogEntries(ctx, owner(i))
+			require.NoError(t, err)
+			require.Equal(t, entries[i:min(i+perOwner, len(entries))], got)
+		}
 	}
 }

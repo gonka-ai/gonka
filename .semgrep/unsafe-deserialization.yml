@@ -1,0 +1,44 @@
+# Custom rules for bug classes found in the Gonka security audit:
+# loading data that can execute code (MLNode).
+rules:
+  - id: gonka-python-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pickle deserialization executes arbitrary code from the input. Data from
+      a peer, a request or a downloaded file must not be unpickled. Use
+      safetensors or a plain data format (JSON, msgpack).
+    metadata:
+      category: security
+      audit-class: unsafe-deserialization
+      cwe: "CWE-502"
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/third_party/**"
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.Unpickler(...)
+      - pattern: cloudpickle.load(...)
+      - pattern: cloudpickle.loads(...)
+      - pattern: dill.load(...)
+      - pattern: dill.loads(...)
+
+  - id: gonka-python-torch-load-unsafe
+    languages: [python]
+    severity: ERROR
+    message: >-
+      torch.load without weights_only=True unpickles the file and can execute
+      code from it. Pass weights_only=True or load safetensors.
+    metadata:
+      category: security
+      audit-class: unsafe-deserialization
+      cwe: "CWE-502"
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "**/third_party/**"
+    patterns:
+      - pattern: torch.load(...)
+      - pattern-not: torch.load(..., weights_only=True, ...)

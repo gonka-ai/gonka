@@ -64,17 +64,8 @@ func TestMsgServer_DeleteGovernanceModel_DoesNotAffectCurrentEpochSnapshot(t *te
 
 func TestInitialModelRequiredWhileLimitsApply(t *testing.T) {
 	k, ms, ctx := setupMsgServer(t)
-	p := types.DefaultParams()
-	p.DelegationParams.InitialModelId = "base"
-	p.DelegationParams.VMin = 3
-	base := p.PocParams.Models[0]
-	base.ModelId = "base"
-	light := types.DefaultPoCModelConfig()
-	light.ModelId = "light"
-	light.MaxWeightShareBps = 1500
-	base.Schemes[0].DynamicCoefficient.TargetShareBps = 8500
-	light.Schemes[0].DynamicCoefficient.TargetShareBps = 1500
-	p.PocParams.Models = append(p.PocParams.Models, light)
+	p := limitedModelParams()
+	light := p.PocParams.Models[1]
 	update := func() error {
 		_, err := ms.UpdateParams(ctx, &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: p})
 		return err
@@ -87,13 +78,52 @@ func TestInitialModelRequiredWhileLimitsApply(t *testing.T) {
 	require.ErrorContains(t, update(), "initial model must exist")
 	require.NoError(t, k.SetModel(ctx, &types.Model{Id: "base", ProposedBy: k.GetAuthority(), UnitsOfComputePerToken: 1}))
 	require.NoError(t, update())
-	require.ErrorContains(t, remove(), "cannot delete initial model")
+	require.ErrorContains(t, remove(), "remove model from PoC parameters")
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 1))
 	require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 2, PocStartBlockHeight: 100}))
 	require.NoError(t, k.LatestPocStageRecipe.Set(ctx, types.PocStageRecipe{StageHeight: 100, Models: p.PocParams.Models}))
 	light.MaxWeightShareBps = 0
 	require.NoError(t, update())
-	require.ErrorContains(t, remove(), "cannot delete initial model")
+	require.ErrorContains(t, remove(), "remove model from PoC parameters")
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	require.ErrorContains(t, remove(), "remove model from PoC parameters")
+	p.PocParams.Models = []*types.PoCModelConfig{light}
+	light.Schemes[0].DynamicCoefficient.TargetShareBps = 10000
+	p.DelegationParams.InitialModelId = light.ModelId
+	require.NoError(t, k.SetModel(ctx, &types.Model{Id: light.ModelId, ProposedBy: k.GetAuthority(), UnitsOfComputePerToken: 1}))
+	require.NoError(t, update())
 	require.NoError(t, remove())
+}
+
+func TestDeleteModelDuringLimitedPoC(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	params := limitedModelParams()
+	extra := types.DefaultPoCModelConfig()
+	extra.ModelId = "extra"
+	extra.Schemes[0].DynamicCoefficient.TargetShareBps = 1500
+	params.PocParams.Models[0].Schemes[0].DynamicCoefficient.TargetShareBps = 7000
+	params.PocParams.Models = append(params.PocParams.Models, extra)
+	for _, model := range params.PocParams.Models {
+		require.NoError(t, k.SetModel(ctx, &types.Model{Id: model.ModelId, ProposedBy: k.GetAuthority(), UnitsOfComputePerToken: 1}))
+	}
+	require.NoError(t, k.SetParams(ctx, params))
+	remove := func(id string) error {
+		_, err := ms.DeleteGovernanceModel(ctx, &types.MsgDeleteGovernanceModel{Authority: k.GetAuthority(), Id: id})
+		return err
+	}
+	require.ErrorContains(t, remove(extra.ModelId), "remove model from PoC parameters")
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 1))
+	require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 2, PocStartBlockHeight: 100}))
+	require.NoError(t, k.LatestPocStageRecipe.Set(ctx, types.PocStageRecipe{StageHeight: 100, Models: params.PocParams.Models}))
+
+	next := limitedModelParams()
+	next.PocParams.Models = next.PocParams.Models[:1]
+	next.PocParams.Models[0].Schemes[0].DynamicCoefficient.TargetShareBps = 10000
+	_, err := ms.UpdateParams(ctx, &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: next})
+	require.NoError(t, err)
+	require.ErrorContains(t, remove("light"), "cannot delete model during limited PoC")
+	require.ErrorContains(t, remove(extra.ModelId), "cannot delete model during limited PoC")
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	require.NoError(t, remove("light"))
+	require.NoError(t, remove(extra.ModelId))
 }

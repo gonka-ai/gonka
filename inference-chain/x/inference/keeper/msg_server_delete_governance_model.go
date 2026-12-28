@@ -2,7 +2,6 @@ package keeper
 
 import (
 	"context"
-	"slices"
 
 	errorsmod "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -23,13 +22,17 @@ func (k msgServer) DeleteGovernanceModel(goCtx context.Context, msg *types.MsgDe
 	if err != nil {
 		return nil, err
 	}
-	if msg.Id == params.DelegationParams.GetInitialModelId() {
-		frozen, err := k.frozenLimitedModels(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if len(frozen) > 0 || slices.ContainsFunc(params.PocParams.GetModels(), (*types.PoCModelConfig).HasWeightLimit) {
-			return nil, errorsmod.Wrap(types.ErrInvalidModel, "cannot delete initial model while model limits apply")
+	if _, configured := params.PocParams.GetModelConfig(msg.Id); configured {
+		return nil, errorsmod.Wrap(types.ErrInvalidModel, "remove model from PoC parameters before deletion")
+	}
+	frozen, err := k.frozenLimitedModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Fallback excludes delisted models even after the PoC recipe is frozen.
+	for _, model := range frozen {
+		if model.GetModelId() == msg.Id {
+			return nil, errorsmod.Wrap(types.ErrInvalidModel, "cannot delete model during limited PoC")
 		}
 	}
 	k.Keeper.DeleteGovernanceModel(ctx, msg.Id)
