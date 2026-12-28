@@ -57,3 +57,8 @@ While the proposed params retain any limit, `MsgUpdateParams` checks changes to 
 This is a check at proposal execution, not a guarantee of later formation. Hosts can leave, lose confirmed weight, or stop proving the uncapped model after the check. If no uncapped model then qualifies, the chain can still halt.
 
 The chain applies limits only at epoch formation. Membership changes and staking filters can raise a model's share of validator power above its limit. Host removal, exclusion and guardian rules stay the same.
+
+### Model deletion
+
+- Remove the model from PoC parameters before deleting it from the registry. One proposal can do both.
+- If any weight limit applies at PoC start, keep all models in the frozen configuration registered until the new epoch takes effect.
