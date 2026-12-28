@@ -94,6 +94,7 @@ data class ApplicationCLI(
                 }
                 if (Instant.now().isAfter(timeout)) {
                     Logger.error("State is stale, was identical for {}. Wait failed for: {}", staleTimeout, description)
+                    logConsensusState()
                     error("State is stale, was identical for $staleTimeout. Wait failed for: $description")
                 }
                 previousState = currentState
@@ -107,6 +108,27 @@ data class ApplicationCLI(
             // IDE says unreachable (and it's because of the timeout error in the while loop above,
             //   but if I remove this line then it complains about return being Unit)
             error("Unreachable code reached in waitForState")
+        }
+    }
+
+    /**
+     * Logs the consensus state and the peer connections of every running node. Nodes log votes only at DEBUG,
+     * so without this the log of a stopped chain does not show which votes are missing.
+     */
+    private fun logConsensusState() {
+        try {
+            getRawContainers(config).nodes.forEach { node ->
+                val executor = DockerExecutor(node.id, config)
+                listOf("dump_consensus_state", "net_info").forEach { path ->
+                    val output = executor.exec(
+                        listOf("wget", "-T", "10", "-qO-", "http://localhost:26657/$path"),
+                        null,
+                    )
+                    Logger.error("{} of {}: {}", path, node.names.first(), output.joinToString("") { it.trim() })
+                }
+            }
+        } catch (e: Exception) {
+            Logger.error(e, "Could not read the consensus state of all nodes")
         }
     }
 

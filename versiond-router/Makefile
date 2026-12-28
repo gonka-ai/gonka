@@ -41,10 +41,10 @@ test-catalog-cache:
 	@../router-runtime/catalog-cache_test.sh
 
 test-compose-contract:
-	@../deploy/join/versiond-compose-config_test.sh
+	@../deploy/join/tests/versiond-compose-config_test.sh
 
 test-fleet:
-	@../deploy/join/versiond-router-fleet_test.sh
+	@../deploy/join/tests/versiond-router-fleet_test.sh
 
 test-pool-status:
 	@./pool-status_test.sh

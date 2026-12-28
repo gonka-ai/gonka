@@ -214,13 +214,15 @@ fun LocalInferencePair.waitForDevshardProxyWarmup(
             return
         }
         last = status?.heightSeed?.let { "state=${it.state} seeded=${it.seeded}/${it.slots}" }
-            ?: "status-unavailable"
+            ?: status?.phase ?: "status-unavailable"
         Thread.sleep(500)
     }
     error("timed out waiting for height_seed.state=ok on $proxyUrl (last=$last)")
 }
 
 fun DevshardProxyStatus.heightSeedReady(): Boolean {
+    // The gateway also omits height_seed before it has a runtime.
+    if (phase == "not_found") return false
     val state = heightSeed?.state ?: return true
     return state.isEmpty() || state == "ok"
 }

@@ -2,12 +2,12 @@
 
 set -Eeuo pipefail
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 tmpdir=$(mktemp -d)
 project="gonka-pg-upgrade-$$"
 guard_project="$project-guard"
-base="$script_dir/testdata/postgres-v4.compose.yml"
-overlay="$script_dir/testdata/postgres-v5.compose.yml"
+base="$script_dir/tests/testdata/postgres-v4.compose.yml"
+overlay="$script_dir/tests/testdata/postgres-v5.compose.yml"
 recovery_overlay="$script_dir/docker-compose.versiond-postgres-recovery.yml"
 preflight="$script_dir/devshard-postgres-migration-preflight.sh"
 service=devshard-postgres

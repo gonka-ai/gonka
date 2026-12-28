@@ -760,6 +760,14 @@ func TestGonkaFeeChecker_NonParticipantDuty(t *testing.T) {
 			wantErr: nil,
 		},
 		{
+			name: "nested authz exec for participant",
+			msgs: func(t *testing.T) []sdk.Msg {
+				inner := execOf(t, testutil.Executor, &inferencetypes.MsgSubmitSeed{Creator: testutil.Creator})
+				return []sdk.Msg{execOf(t, testutil.Executor, inner)}
+			},
+			wantErr: sdkerrors.ErrInvalidRequest,
+		},
+		{
 			name: "settle-escrow from non-participant settler",
 			msgs: func(*testing.T) []sdk.Msg {
 				return []sdk.Msg{&inferencetypes.MsgSettleDevshardEscrow{Settler: testutil.Executor}}

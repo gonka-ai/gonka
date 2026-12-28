@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / "updater-container-state.py"
 
 
