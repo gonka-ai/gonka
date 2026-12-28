@@ -547,7 +547,3 @@ type payloadGroupCore struct{}
 func (payloadGroupCore) ServeGetSignatures(uint64) (map[uint32][]byte, error) { return nil, nil }
 func (payloadGroupCore) AllowsSender(string) bool                             { return true }
 func (payloadGroupCore) IsGroupMember(string) bool                            { return true }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

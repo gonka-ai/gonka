@@ -152,6 +152,66 @@ func TestATargetThatRefusesAdmissionLapsesToNormalDispatch(t *testing.T) {
 }
 
 // Test flow:
+//  1. Build a 16-host harness with a max of 2 consecutive burns, the first slot's host busy and the second slot's host refusing admission.
+//  2. Drain a waiter bound for the refusing host, so its refusal is the burn that makes the forced send due.
+//  3. Assert the waiter lands on the next slot after those two burns, and one `gate_blocked` exception is counted.
+func TestARefusalThatMakesTheForcedSendDueDropsTheTarget(t *testing.T) {
+	group := groupOf(affinityGroupSize)
+	test := newHarness(t, harnessConfig{
+		slots: group, holdStart: true, maxConsecutiveBurns: 2,
+		windowFull:       func(participant string) bool { return participant == group[1] },
+		refused:          []string{group[2]},
+		affinityMaxBurns: func() int64 { return 4 },
+	})
+	queued := test.boundFor("request-1", group[2])
+
+	test.drainWaiters(queued)
+
+	wantAssignment(t, awaitReply(t, queued), group[3], 3)
+	require.Equal(t, []string{GhostReasonWindowFull, GhostReasonWindowFull}, test.observer.burns())
+	_, exceptions := test.observer.affinity()
+	require.Equal(t, []affinity.Exception{affinity.ExceptionGateBlocked}, exceptions)
+}
+
+// Test flow:
+//  1. Build a 16-host harness with a max of 1 consecutive burn already run, the first slot's host refusing admission and held at its PoC ceiling.
+//  2. Drain a waiter bound for that host, once throttled and once unthrottled, and a waiter with no target.
+//  3. Assert each lands on the second slot after one window-full burn, and only a targeted waiter counts a `gate_blocked` exception.
+func TestAPoCCeilingRefusalOnAForcedBindingLapsesOnlyATargetedWaiter(t *testing.T) {
+	group := groupOf(affinityGroupSize)
+	cases := []struct {
+		name           string
+		target         string
+		unthrottled    bool
+		wantExceptions []affinity.Exception
+	}{
+		{name: "throttled target", target: group[1], wantExceptions: []affinity.Exception{affinity.ExceptionGateBlocked}},
+		{name: "unthrottled target", target: group[1], unthrottled: true, wantExceptions: []affinity.Exception{affinity.ExceptionGateBlocked}},
+		{name: "no target", target: NoTarget},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			test := newHarness(t, harnessConfig{
+				slots: group, holdStart: true, maxConsecutiveBurns: 1,
+				refused:     []string{group[1]},
+				atCeiling:   []string{group[1]},
+				unthrottled: func(participant string) bool { return testCase.unthrottled && participant == group[1] },
+			})
+			test.dispatcher.burnsInARow = 1
+			queued := test.boundFor("request-1", testCase.target)
+
+			test.drainWaiters(queued)
+
+			require.Equal(t, []string{GhostReasonWindowFull}, test.observer.burns())
+			wantAssignment(t, awaitReply(t, queued), group[2], 2)
+			landed, exceptions := test.observer.affinity()
+			require.Zero(t, landed)
+			require.Equal(t, testCase.wantExceptions, exceptions)
+		})
+	}
+}
+
+// Test flow:
 //  1. Build a 16-host harness and queue a waiter bound for a host the escrow's group does not hold.
 //  2. Drain the queue.
 //  3. Assert the waiter lands on the first slot, burns nothing, and one `not_in_group` exception is counted.

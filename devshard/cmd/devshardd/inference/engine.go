@@ -151,6 +151,9 @@ func executeWithRecovery(
 }
 
 func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID, sessionKey string, body []byte) (*http.Response, error) {
+	if !validSessionKey(sessionKey) {
+		sessionKey = noSessionKey
+	}
 	route := prefixRoute{sessionKey: sessionKey, hashes: prefixHashesFrom(ctx)}
 	resp, err := e.doWithLockedNode(ctx, observability.PathExecute, model, escrowID, route, func(endpoint string) (_ *http.Response, err error) {
 		callCtx, op := observability.Request.StartMLNodeCall(ctx, model, endpoint)
@@ -162,7 +165,7 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID, sessionK
 			return nil, observability.Classify(observability.ReasonApplicationErr, observability.WhereEngineMLNodeCall, reqErr)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
-		if validSessionKeyHeader(route.sessionKey) {
+		if route.sessionKey != noSessionKey {
 			httpReq.Header.Set("X-Session-Key", route.sessionKey)
 		}
 		if len(route.hashes) > 0 {

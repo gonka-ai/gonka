@@ -2,9 +2,12 @@ package filters
 
 import (
 	stdjson "encoding/json"
+	"maps"
+	"slices"
+	"strings"
 )
 
-// MaxAffinityLeadingBytes caps the leading messages a host-affinity key reads, so a huge system prompt is not marshalled whole; NoPromptCacheKey is what a request without a usable prompt_cache_key reads as.
+// MaxAffinityLeadingBytes caps the prompt_cache_key and the leading messages a host-affinity key reads, and appendBounded stops there, so a huge system prompt is not marshalled whole; NoPromptCacheKey is what a request without a usable prompt_cache_key reads as.
 const (
 	MaxAffinityLeadingBytes = 64 << 10
 	NoPromptCacheKey        = ""
@@ -25,7 +28,7 @@ func readPromptCacheKey(document *Document) string {
 	if !isString {
 		return NoPromptCacheKey
 	}
-	return key
+	return strings.Clone(key[:min(len(key), MaxAffinityLeadingBytes)])
 }
 
 func leadingMessages(document *Document) []byte {
@@ -36,11 +39,7 @@ func leadingMessages(document *Document) []byte {
 	}
 	var leading []byte
 	for _, message := range messages {
-		encoded, err := stdjson.Marshal(message)
-		if err != nil {
-			return nil
-		}
-		leading = append(leading, encoded...)
+		leading = appendBounded(leading, message)
 		if len(leading) >= MaxAffinityLeadingBytes {
 			return leading[:MaxAffinityLeadingBytes]
 		}
@@ -49,4 +48,46 @@ func leadingMessages(document *Document) []byte {
 		}
 	}
 	return leading
+}
+
+func appendBounded(leading []byte, value any) []byte {
+	room := MaxAffinityLeadingBytes - len(leading)
+	if room <= 0 {
+		return leading
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		leading = append(leading, '{')
+		for index, name := range slices.Sorted(maps.Keys(typed)) {
+			if index > 0 {
+				leading = append(leading, ',')
+			}
+			leading = appendBounded(leading, name)
+			leading = append(leading, ':')
+			leading = appendBounded(leading, typed[name])
+			if len(leading) >= MaxAffinityLeadingBytes {
+				return leading
+			}
+		}
+		return append(leading, '}')
+	case []any:
+		leading = append(leading, '[')
+		for index, element := range typed {
+			if index > 0 {
+				leading = append(leading, ',')
+			}
+			leading = appendBounded(leading, element)
+			if len(leading) >= MaxAffinityLeadingBytes {
+				return leading
+			}
+		}
+		return append(leading, ']')
+	case string:
+		value = typed[:min(len(typed), room)]
+	}
+	encoded, err := stdjson.Marshal(value)
+	if err != nil {
+		return leading
+	}
+	return append(leading, encoded[:min(len(encoded), room)]...)
 }

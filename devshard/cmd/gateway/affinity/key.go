@@ -1,6 +1,7 @@
 package affinity
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,6 +13,8 @@ const (
 	kindLeadingPrompt  byte = 'p'
 	lengthPrefixBytes       = 8
 )
+
+var digestSecret = newDigestSecret()
 
 // KeyFor derives the key of one request: the client's prompt_cache_key when it sent one, else the leading messages, always under the caller's own namespace and the model. See routing.md, "Host affinity".
 func KeyFor(namespace, model, promptCacheKey string, leadingMessages []byte) Key {
@@ -34,8 +37,12 @@ func (k Key) Hex() string {
 	return hex.EncodeToString([]byte(k))
 }
 
+func newDigestSecret() []byte {
+	return []byte(rand.Text())
+}
+
 func digest(namespace, model string, kind byte, content []byte) Key {
-	hasher := sha256.New()
+	hasher := hmac.New(sha256.New, digestSecret)
 	for _, field := range []string{namespace, model} {
 		var length [lengthPrefixBytes]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(field)))

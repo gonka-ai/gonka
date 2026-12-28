@@ -33,6 +33,7 @@ const (
 	blockStateDiverged
 	blockAbsentFromChain
 	blockShadow
+	blockPoCCeiling
 )
 
 // ghostFor names the burn each participant-only block earns, as one mapping rather than two switches; blockShadow earns a probe instead, so it has no entry.
@@ -40,6 +41,7 @@ var ghostFor = map[blockReason]GhostKind{
 	blockPoCRequired:     ghostPoC,
 	blockWindowFull:      ghostWindowFull,
 	blockCutOff:          ghostCutOff,
+	blockPoCCeiling:      ghostWindowFull,
 	blockEjected:         ghostEjected,
 	blockUntrusted:       ghostUntrusted,
 	blockStateDiverged:   ghostStateDiverged,
@@ -104,7 +106,7 @@ func (a availability) firstBlock(participant string) blockReason {
 	if shadow {
 		return a.shadowBlock(participant)
 	}
-	if limited := a.congestionBlock(participant); limited == blockCutOff || (limited != blockNone && !waived) {
+	if limited := a.congestionBlock(participant); limited == blockCutOff || limited == blockPoCCeiling || (limited != blockNone && !waived) {
 		return limited
 	}
 	if !waived && a.ejected(participant) {
@@ -149,7 +151,7 @@ func (a availability) servingOverFullWindows() availability {
 	return a
 }
 
-// refuseSlot folds a refused admission into the frozen ladder, under the reason that refused it.
+// refuseSlot folds a refused admission into the frozen ladder, under the reason the caller gives.
 func (a availability) refuseSlot(participant string, reason blockReason) {
 	if a.frozen != nil {
 		a.frozen[participant] = reason

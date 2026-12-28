@@ -113,9 +113,9 @@ func (b *blockHasher) seal() {
 	b.filled = 0
 }
 
-// validSessionKeyHeader reports whether key is the 64 lowercase hex characters the ML node proxy accepts;
-// the key comes from the peer, so anything else (control characters included) is not put in a header.
-func validSessionKeyHeader(key string) bool {
+// validSessionKey reports whether key is the 64 lowercase hex characters the ML node proxy accepts;
+// the key comes from the peer, so anything else (control characters included) goes neither into a header nor to the node manager.
+func validSessionKey(key string) bool {
 	if len(key) != 64 {
 		return false
 	}

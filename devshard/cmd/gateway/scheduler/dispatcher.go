@@ -357,18 +357,22 @@ func freeze(live availability, hosts int) availability {
 	return live
 }
 
-// admit couples admission to the frozen predicates, and answers with the block that refused and the limiter's own verdict; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
-func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason, limits.Admission) {
+// admit couples admission to the frozen predicates, and answers with the block that refused; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
+func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason) {
 	if avail.frozen == nil {
 		avail.frozen = map[string]blockReason{}
 	}
-	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason, limits.Admission) {
+	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason) {
 		release, admission := acquire(participant, cost, overFullWindow)
 		refused := blockForAdmission(admission)
 		if refused == blockNone {
-			return release, blockNone, admission
+			return release, blockNone
 		}
-		avail.refuseSlot(participant, refused)
-		return nil, refused, admission
+		held := refused
+		if refused == blockPoCCeiling && avail.congested(participant) != blockPoCCeiling {
+			held = blockWindowFull
+		}
+		avail.refuseSlot(participant, held)
+		return nil, refused
 	}
 }

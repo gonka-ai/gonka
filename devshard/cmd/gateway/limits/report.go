@@ -85,7 +85,7 @@ func (l *ParticipantLimiter) windowOf(tracked key, state *hostState, now time.Ti
 		PeakOutputTokens:     state.output.epochPeak,
 		Cutoff:               cutoffState(state, now),
 		BackoffCount:         state.backoffCount,
-		Available:            admissionLocked(state, smallestRequest, now) == AdmissionOpen,
+		Available:            peekLocked(state, now) == AdmissionOpen,
 
 		PoCCeilingInputTokens:  state.bounds.Input.Max,
 		PoCCeilingOutputTokens: state.bounds.Output.Max,

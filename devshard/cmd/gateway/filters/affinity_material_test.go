@@ -1,9 +1,12 @@
 package filters
 
 import (
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,4 +53,45 @@ func TestTheLeadingMessagesAreTheSystemPromptAndTheFirstUserMessage(t *testing.T
 
 	huge := `{"model":"model-a","messages":[{"role":"system","content":"` + strings.Repeat("x", 2*MaxAffinityLeadingBytes) + `"},{"role":"user","content":"hi"}]}`
 	require.Len(t, normalizeForAffinity(t, huge, true).LeadingMessages, MaxAffinityLeadingBytes)
+}
+
+// Test flow:
+//  1. Read a `prompt_cache_key` of exactly the cap: expect it whole.
+//  2. Read one over the cap: expect it cut at the cap, in memory of its own, so the client's string is not kept alive by it.
+func TestALongPromptCacheKeyIsCutAtTheCap(t *testing.T) {
+	atCap := strings.Repeat("k", MaxAffinityLeadingBytes)
+	require.Equal(t, atCap, readPromptCacheKey(&Document{raw: map[string]any{"prompt_cache_key": atCap}}))
+
+	long := atCap + "tail"
+	key := readPromptCacheKey(&Document{raw: map[string]any{"prompt_cache_key": long}})
+	require.Equal(t, atCap, key)
+	require.NotSame(t, unsafe.StringData(long), unsafe.StringData(key))
+}
+
+// Test flow:
+//  1. Build documents whose first message is far over the cap: in one string of `<`, which encodes to six bytes each, in many content parts, and in one member name.
+//  2. Read the leading messages of each: expect them cut at the cap, in a buffer of a few caps at most, allocating a small part of the message.
+func TestALongLeadingMessageIsNotEncodedWhole(t *testing.T) {
+	const longBytes = 8 << 20
+	parts := make([]any, 60_000)
+	for index := range parts {
+		parts[index] = map[string]any{"type": "text", "text": strings.Repeat("<", longBytes/len(parts))}
+	}
+	for name, message := range map[string]map[string]any{
+		"one string":  {"role": "user", "content": strings.Repeat("<", longBytes)},
+		"many parts":  {"role": "user", "content": parts},
+		"member name": {"role": "user", strings.Repeat("<", longBytes): "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			document := &Document{raw: map[string]any{"messages": []any{message}}}
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			leading := leadingMessages(document)
+			runtime.ReadMemStats(&after)
+			require.Len(t, leading, MaxAffinityLeadingBytes)
+			assert.LessOrEqual(t, cap(leading), 4*MaxAffinityLeadingBytes)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(longBytes/2))
+		})
+	}
 }

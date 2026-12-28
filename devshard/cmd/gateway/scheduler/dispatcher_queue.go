@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/affinity"
-	"devshard/cmd/gateway/limits"
 )
 
 type armedTimer struct {
@@ -63,16 +62,18 @@ func (d *dispatcher) drain() (time.Time, bool) {
 		case serve:
 			cost := slotCost(decided.waiter.profile)
 			waived := gates.throttlingWaived(binding.Participant)
-			release, refused, _ := acquire(binding.Participant, cost, waived)
+			release, refused := acquire(binding.Participant, cost, waived)
 			if refused != blockNone && forcingDue && !waived {
-				var forcedVerdict limits.Admission
-				release, refused, forcedVerdict = acquire(binding.Participant, cost, true)
+				release, refused = acquire(binding.Participant, cost, true)
 				offered.forced = refused == blockNone
-				if forcedVerdict == limits.AdmissionPoCCeiling {
+				if refused == blockPoCCeiling {
 					d.recordForcedSendRefusedAtCeiling(binding.Participant, d.burnsInARow)
 				}
 			}
 			if refused != blockNone {
+				if decided.waiter.target != NoTarget {
+					decided.waiter.lapse(affinity.ExceptionGateBlocked)
+				}
 				refusedWaiter = decided.waiter
 				offered.decision = burn{kind: ghostFor[refused]}
 			}
@@ -343,7 +344,7 @@ func servable(queued *waiter, participants []string, avail availability) (canSer
 		switch avail.blocks(participant, queued) {
 		case blockNone:
 			return true, false, false, false
-		case blockWindowFull, blockCutOff:
+		case blockWindowFull, blockCutOff, blockPoCCeiling:
 			anyBusy = true
 		case blockPoCRequired:
 			anyChainBlocked = true

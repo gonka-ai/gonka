@@ -1,6 +1,9 @@
 package affinity
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
@@ -59,6 +62,23 @@ func TestAKeyIsNamespacedByTheCallerAndTheModel(t *testing.T) {
 	require.NotEqual(t, KeyFor("bearer-a", "qwen", "", []byte("leading")), KeyFor("bearer-a", "llama", "", []byte("leading")))
 	require.NotEqual(t, KeyFor("ab", "c", "session-1", nil), KeyFor("a", "bc", "session-1", nil), "the namespace and the model cannot trade bytes")
 	require.NotEqual(t, KeyFor("a", "qwenk", "y", nil), KeyFor("a", "qwen", "ky", nil), "the model and the content cannot trade bytes")
+}
+
+// Test flow:
+//  1. Hash the caller, the model and the `prompt_cache_key` the way a key frames them, with no secret.
+//  2. Assert the key a host is told is not that hash, so knowing every input does not confirm a caller.
+//  3. Draw the secret twice and assert the draws differ, so it is not a constant of the source.
+func TestAKeyCannotBeRecomputedFromItsInputs(t *testing.T) {
+	plain := sha256.New()
+	for _, field := range []string{"bearer-a", "qwen"} {
+		plain.Write(binary.BigEndian.AppendUint64(nil, uint64(len(field))))
+		plain.Write([]byte(field))
+	}
+	plain.Write([]byte{kindPromptCacheKey})
+	plain.Write([]byte("session-1"))
+
+	require.NotEqual(t, hex.EncodeToString(plain.Sum(nil)), KeyFor("bearer-a", "qwen", "session-1", nil).Hex())
+	require.NotEqual(t, newDigestSecret(), newDigestSecret())
 }
 
 // Test flow:
