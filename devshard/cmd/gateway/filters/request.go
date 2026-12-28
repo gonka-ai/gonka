@@ -26,8 +26,7 @@ type Result struct {
 	Logprobs                LogprobIntent
 	EmptyAnswerCountsTokens bool
 	Shape                   Shape
-	// HasTools: the request declares tools or its history calls one, so the host's parser can hide output from the stream.
-	HasTools bool
+	HasTools                bool
 }
 
 // NormalizeRequest returns the Result's Shape counted so far even when it rejects the request.

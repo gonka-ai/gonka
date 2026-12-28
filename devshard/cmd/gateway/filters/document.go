@@ -47,7 +47,6 @@ func (d *Document) countMessagesAndTools() {
 	d.shape.Tools = len(tools)
 }
 
-// hasToolHistory reads tool_calls alone: normalizeMessages and validateMessages leave no role "tool" message without the call it answers.
 func (d *Document) hasToolHistory() bool {
 	messages, _ := d.Array("messages")
 	return slices.ContainsFunc(messages, func(entry any) bool {
