@@ -19,7 +19,6 @@ import (
 	ctypes "github.com/cometbft/cometbft/rpc/core/types"
 	sdkclient "github.com/cosmos/cosmos-sdk/client"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -29,6 +28,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/golang/protobuf/proto"
 	"github.com/ignite/cli/v28/ignite/pkg/cosmosclient"
 	inferenceapi "github.com/productscience/inference/api/inference/inference"
@@ -463,9 +463,9 @@ func (icc *InferenceCosmosClient) ClearStoreCommitIntrinsic() {
 	icc.manager.ClearStoreCommitIntrinsic()
 }
 
-func (icc *InferenceCosmosClient) StoreCommitRawLeaf() (rate, base uint64, loaded bool) {
+func (icc *InferenceCosmosClient) StoreCommitRawLeaf() (rate, base, gasPerNew uint64, loaded bool) {
 	if icc == nil || icc.manager == nil {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	return icc.manager.StoreCommitRawLeaf()
 }

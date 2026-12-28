@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"cosmossdk.io/x/feegrant"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
+	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	"github.com/labstack/echo/v4"
 	"github.com/productscience/inference/x/inference"
 	"github.com/productscience/inference/x/inference/types"

@@ -17,7 +17,7 @@ import (
 	"cosmossdk.io/core/appmodule"
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/depinject"
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	"github.com/cosmos/cosmos-sdk/client"
@@ -183,7 +183,7 @@ func (am AppModule) ExportGenesis(ctx sdk.Context, cdc codec.JSONCodec) json.Raw
 
 // ConsensusVersion is a sequence number for state-breaking change of the module.
 // It should be incremented on each consensus-breaking change introduced by the module.
-func (AppModule) ConsensusVersion() uint64 { return 15 }
+func (AppModule) ConsensusVersion() uint64 { return 16 }
 
 // BeginBlock contains the logic that is automatically triggered at the beginning of each block.
 func (am AppModule) BeginBlock(ctx context.Context) error {
@@ -452,6 +452,8 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 		am.keeper.RemoveInferenceTimeout(ctx, t.ExpirationHeight, t.InferenceId)
 	}
 
+	am.keeper.RecheckPendingBridgeTransactions(sdkCtx)
+
 	err = am.keeper.Prune(ctx, int64(currentEpoch.Index))
 	if err != nil {
 		am.LogError("Error during pruning", types.Pruning, "error", err.Error())
@@ -521,6 +523,16 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 			am.LogError("Unable to set upcoming epoch", types.EpochGroup, "error", err.Error())
 			return err
 		}
+		recipe, freezeErr := am.keeper.FreezePocStageRecipe(ctx, upcomingEpoch.PocStartBlockHeight)
+		if freezeErr != nil {
+			am.LogError("Unable to freeze PoC stage recipe", types.PoC,
+				"pocStartBlockHeight", upcomingEpoch.PocStartBlockHeight, "error", freezeErr.Error())
+			return freezeErr
+		}
+		am.LogInfo("Froze PoC stage recipe", types.PoC,
+			"pocStartBlockHeight", upcomingEpoch.PocStartBlockHeight,
+			"scheme", recipe.Scheme.String(),
+			"tracking", recipe.Tracking)
 
 		am.LogInfo("StartStage:PocStart", types.Stages, "blockHeight", blockHeight)
 		// UNRECOVERABLE: CreateEpochGroup failure means the DKG/BLS group for the new
@@ -542,7 +554,7 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 			am.LogError("Unable to initialize epoch sub-groups", types.EpochGroup, "error", err.Error())
 			return err
 		}
-		frozenCoefficients, err := coefficient.Freeze(params.PocParams)
+		frozenCoefficients, err := coefficient.Freeze(params.PocParams, recipe)
 		if err != nil {
 			am.LogError("Unable to freeze dynamic coefficient config", types.PoC, "error", err.Error())
 			return err
@@ -552,7 +564,14 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 		am.keeper.SetEpochGroupData(ctx, *newGroup.GroupData)
 
 		modelAssigner := NewModelAssigner(am.keeper, am.keeper)
-		preservedSnapshot, err := modelAssigner.SamplePreservedForEpisode(ctx, *currentEpoch, upcomingEpoch.PocStartBlockHeight)
+		changed, err := am.regularSchemeChanged(ctx, upcomingEpoch.Index, upcomingEpoch.PocStartBlockHeight)
+		if err != nil {
+			return err
+		}
+		preservedSnapshot := types.PreservedNodesSnapshot{EpisodeAnchorHeight: upcomingEpoch.PocStartBlockHeight}
+		if !changed {
+			preservedSnapshot, err = modelAssigner.SamplePreservedForEpisode(ctx, *currentEpoch, upcomingEpoch.PocStartBlockHeight)
+		}
 		if err != nil {
 			// Downstream readers (broker filter, claim validation) soft-fail on a missing
 			// preserved snapshot, so a transient sampler failure should not halt the chain.
@@ -591,7 +610,7 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 			am.LogError("Unable to get compute results", types.EpochGroup, "error", err.Error())
 			return nil
 		}
-		am.LogInfo("EpochGroupChanged", types.EpochGroup, "computeResult", computeResult, "error", err)
+		am.LogInfo("EpochGroupChanged", types.EpochGroup, "blockHeight", blockHeight, "validatorCount", len(computeResult))
 
 		// Cap governance/validator power at each participant's previous-epoch
 		// confirmed weight before applying temporary guardian enhancement.
@@ -663,20 +682,28 @@ func getNextEpochIndex(prevEpoch types.Epoch) uint64 {
 }
 
 type weightPipelineResult struct {
-	participants       []*types.ActiveParticipant
-	participationState *epochParticipationState
-	groupSummaries     []GroupSummary
-	consensusWeights   map[string]int64
-	penaltyAccumulator *PenaltyAccumulator
-	penalties          []*types.DelegationRewardPenalty
-	rewardTransfers    []*types.DelegationRewardTransfer
-	beforeCollateral   map[string]int64
-	collateralErr      error
+	hadConfirmedBeforeLimits bool
+	restoredTrust            bool
+	scales                   map[string]math.LegacyDec
+	participants             []*types.ActiveParticipant
+	participationState       *epochParticipationState
+	groupSummaries           []GroupSummary
+	consensusWeights         map[string]int64
+	penaltyAccumulator       *PenaltyAccumulator
+	penalties                []*types.DelegationRewardPenalty
+	rewardTransfers          []*types.DelegationRewardTransfer
+	beforeCollateral         map[string]int64
+	collateralErr            error
 }
 
-func hasPositiveWeight(participants []*types.ActiveParticipant) bool {
-	for _, participant := range participants {
-		if participant != nil && participant.Weight > 0 {
+// If the model limit removes all previously confirmed power, retry the
+// eligible previous set instead of granting trust to unconfirmed hosts.
+func (r weightPipelineResult) usableAfter(freshHadConfirmedBeforeLimits bool) bool {
+	if freshHadConfirmedBeforeLimits && r.restoredTrust {
+		return false
+	}
+	for _, p := range r.participants {
+		if p.CapWeight > 0 {
 			return true
 		}
 	}
@@ -688,7 +715,9 @@ func (am AppModule) runWeightPipeline(
 	participants []*types.ActiveParticipant,
 	params types.Params,
 	upcomingEpoch types.Epoch,
+	measurementHeight int64,
 	previous *previousConfirmedWeights,
+	limits map[string]uint32,
 ) (weightPipelineResult, error) {
 	participation, err := am.prepareEpochParticipationState(
 		ctx,
@@ -696,12 +725,44 @@ func (am AppModule) runWeightPipeline(
 		params,
 		upcomingEpoch.PocStartBlockHeight,
 		upcomingEpoch.Index,
+		measurementHeight,
 		previous,
 	)
 	if err != nil {
 		return weightPipelineResult{}, err
 	}
-	consensusWeights, groupSummaries := participation.calculator.ComputeConsensusWeights(participation.eligibleModels)
+	return am.calculateEpochWeights(ctx, participants, params, upcomingEpoch, previous, participation, limits)
+}
+
+func (am AppModule) calculateEpochWeights(
+	ctx context.Context,
+	participants []*types.ActiveParticipant,
+	params types.Params,
+	upcomingEpoch types.Epoch,
+	previous *previousConfirmedWeights,
+	participation *epochParticipationState,
+	limits map[string]uint32,
+) (weightPipelineResult, error) {
+	limited := slices.ContainsFunc(participation.eligibleModels, func(id string) bool { return limits[id] > 0 })
+	consensusWeights, groupSummaries, err := participation.calculator.ComputeConsensusWeights(participation.eligibleModels, limits)
+	if err != nil {
+		return weightPipelineResult{}, err
+	}
+	r := weightPipelineResult{
+		participants:       participants,
+		participationState: participation,
+		groupSummaries:     groupSummaries,
+		consensusWeights:   consensusWeights,
+	}
+	if limited {
+		poc, err := limitModelWeights(groupSummaries, consensusWeights, nil)
+		if err != nil {
+			return r, err
+		}
+		emitModelLimit(ctx, upcomingEpoch.Index, "poc", poc)
+		consensusWeights, groupSummaries = poc.Weights, poc.Models
+	}
+	r.beforeCollateral = consensusWeights
 	for _, participant := range participants {
 		participant.Weight = consensusWeights[participant.Index]
 	}
@@ -735,25 +796,46 @@ func (am AppModule) runWeightPipeline(
 		penaltyStartEpochByModel,
 	)
 
-	beforeCollateral := make(map[string]int64, len(participants))
-	for _, participant := range participants {
-		beforeCollateral[participant.Index] = participant.Weight
+	r.penaltyAccumulator = acc
+	r.penalties = acc.RewardPenalties()
+	r.rewardTransfers = rewardTransfers.Records()
+
+	r.collateralErr = am.keeper.AdjustWeightsByCollateral(ctx, participants)
+	r.participants = am.applyEpochPowerCapping(ctx, participants)
+	if len(limits) > 0 && r.collateralErr != nil {
+		return r, r.collateralErr
+	}
+	if limited {
+		real, err := am.limitParticipantWeights(ctx, upcomingEpoch.Index, groupSummaries, r.participants, nil)
+		if err != nil {
+			return r, err
+		}
+		r.groupSummaries = real.Models
+		r.scales = make(map[string]math.LegacyDec, len(r.groupSummaries))
+		for _, g := range r.groupSummaries {
+			r.scales[g.ModelID] = g.Scale
+		}
 	}
 
-	collateralErr := am.keeper.AdjustWeightsByCollateral(ctx, participants)
-	participants = am.applyEpochPowerCapping(ctx, participants)
-
-	return weightPipelineResult{
-		participants:       participants,
-		participationState: participation,
-		groupSummaries:     groupSummaries,
-		consensusWeights:   consensusWeights,
-		penaltyAccumulator: acc,
-		penalties:          acc.RewardPenalties(),
-		rewardTransfers:    rewardTransfers.Records(),
-		beforeCollateral:   beforeCollateral,
-		collateralErr:      collateralErr,
-	}, nil
+	am.applyPreviousConfirmedWeightCap(ctx, r.participants, previous)
+	if limited && previous != nil {
+		r.hadConfirmedBeforeLimits, err = am.hadConfirmedBeforeLimits(ctx, r, previous)
+		if err != nil {
+			return r, err
+		}
+	}
+	if !r.hadConfirmedBeforeLimits {
+		r.restoredTrust = am.applyZeroTrustFallback(ctx, upcomingEpoch.Index, r.participants)
+	}
+	var ceiling map[string]int64
+	if r.hadConfirmedBeforeLimits {
+		ceiling = resolveTrustWeights(r.participants, true)
+	}
+	am.applyTrustPowerCapping(ctx, r.participants)
+	if ceiling != nil {
+		_, err = am.limitParticipantWeights(ctx, upcomingEpoch.Index, r.groupSummaries, r.participants, ceiling)
+	}
+	return r, err
 }
 
 // onEndOfPoCValidationStage handles all epoch formation logic at the end of PoC validation.
@@ -829,11 +911,16 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		return nil
 	}
 
-	// Seating + post-seating invariant: participants left without seated weight
-	// are removed, and an all-empty result falls back to the current epoch's
-	// validators (or, last-ditch, keeps that carry even if hardware would
-	// filter it). See seatAndGuardParticipants in epoch_fallback.go.
+	recipe, err := am.formationRecipe(ctx, *upcomingEpoch)
+	if err != nil {
+		return err
+	}
+	// Both attempts use the upcoming limits, even when the measurements are old.
+	limits := modelLimits(recipe.Models)
 	computed := am.computeNewWeights(ctx, *upcomingEpoch)
+	if len(limits) > 0 {
+		computed.participants = eligibleLimitParticipants(computed.participants)
+	}
 	activeParticipants, usedFallback := am.seatAndGuardParticipants(
 		ctx,
 		*upcomingEpoch,
@@ -859,7 +946,15 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if !usedFallback {
 		pipelinePrevious = zeroFailedMissRateWeights(previous, failedMissRate)
 	}
-	pipeline, err := am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious)
+	attempt, commitAttempt := sdk.UnwrapSDKContext(ctx).CacheContext()
+	measurementHeight := upcomingEpoch.PocStartBlockHeight
+	if usedFallback {
+		measurementHeight, err = am.carryFallbackPocConfig(attempt, *upcomingEpoch)
+		if err != nil {
+			return err
+		}
+	}
+	pipeline, err := am.runWeightPipeline(attempt, activeParticipants, params, *upcomingEpoch, measurementHeight, pipelinePrevious, limits)
 	if err != nil {
 		return fmt.Errorf("run weight pipeline: %w", err)
 	}
@@ -868,40 +963,34 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		fallbackReason = "no_fresh_poc_node"
 	}
 
-	if !hasPositiveWeight(pipeline.participants) {
-		if usedFallback {
-			return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
-		}
-
+	usable := pipeline.usableAfter(false)
+	if !usable && !usedFallback {
+		freshHadConfirmedBeforeLimits := pipeline.hadConfirmedBeforeLimits
+		attempt, commitAttempt = sdk.UnwrapSDKContext(ctx).CacheContext()
 		activeParticipants, _ = am.seatAndGuardParticipants(ctx, *upcomingEpoch, nil, nil)
 		if len(activeParticipants) == 0 {
 			return fmt.Errorf("no eligible fallback participants for upcoming epoch %d", upcomingEpoch.Index)
 		}
 		pipelinePrevious = previous
-		pipeline, err = am.runWeightPipeline(ctx, activeParticipants, params, *upcomingEpoch, pipelinePrevious)
+		measurementHeight, err = am.carryFallbackPocConfig(attempt, *upcomingEpoch)
+		if err != nil {
+			return err
+		}
+		pipeline, err = am.runWeightPipeline(attempt, activeParticipants, params, *upcomingEpoch, measurementHeight, pipelinePrevious, limits)
 		if err != nil {
 			return fmt.Errorf("run fallback weight pipeline: %w", err)
 		}
-		if !hasPositiveWeight(pipeline.participants) {
-			return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
-		}
+		usable = pipeline.usableAfter(freshHadConfirmedBeforeLimits)
 		fallbackReason = "zero_final_weight"
 	}
+	// Never hand an uncapped validator set to staking after a failed retry.
+	if !usable {
+		return fmt.Errorf("epoch %d fallback participants have no positive final weight", upcomingEpoch.Index)
+	}
 
+	commitAttempt()
 	activeParticipants = pipeline.participants
 	participationState := pipeline.participationState
-
-	// Compute each participant's CapWeight from the (now fully-adjusted) real
-	// Weight: the trust weight used for governance voting, BLS signing and cPoC
-	// validation voting power. It is capped at the confirmed weight they held in
-	// the previous epoch (0 for participants absent last epoch), forcing a
-	// participant to prove a weight increase over a full epoch before it counts
-	// toward consensus. Weight itself stays the real weight used for rewards and
-	// cPoC confirmation. Must run before computeAndSetVotingPowers so voting
-	// powers are derived from the capped weight.
-	activeParticipants = am.applyPreviousConfirmedWeightCap(ctx, activeParticipants, pipelinePrevious)
-	am.applyZeroTrustFallback(ctx, upcomingEpoch.Index, activeParticipants)
-	am.applyTrustPowerCapping(ctx, activeParticipants)
 
 	// Write per-model voting powers to ActiveParticipant for visibility.
 	// Pass the governance-controlled per-model concentration cap, which
@@ -919,6 +1008,11 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		participationState.coefficients,
 	)
 
+	for _, scale := range confirmationWeightScales {
+		if credit, ok := pipeline.scales[scale.ModelId]; ok {
+			scale.CreditScale = &types.Decimal{Value: credit.BigInt().Int64(), Exponent: -18}
+		}
+	}
 	emitWeightPipelineLogs(am, upcomingEpoch.Index, pipeline.groupSummaries,
 		participationState.eligibleModels, activeParticipants,
 		participationState.participationByModel,
@@ -933,7 +1027,7 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		Participants:        activeParticipants,
 		EpochGroupId:        upcomingEpoch.Index,
 		EpochId:             upcomingEpoch.Index,
-		PocStartBlockHeight: upcomingEpoch.PocStartBlockHeight,
+		PocStartBlockHeight: measurementHeight,
 		// TODO [PRTODO]: not sure EffectiveBlockHeight is set by now
 		EffectiveBlockHeight: blockHeight + 2, // FIXME: verify it's +2, I'm not sure
 		CreatedAtBlockHeight: blockHeight,
@@ -942,6 +1036,12 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if err != nil {
 		am.LogError("onEndOfPoCValidationStage: Unable to set active participants", types.EpochGroup, "error", err.Error())
 		return nil
+	}
+	// Fail closed: a seed error fails the block. The neighbouring
+	// SetActiveParticipants error is logged and swallowed; this ledger is
+	// consensus-relevant, so EndBlock must not continue with a split log.
+	if _, err := am.keeper.SeedNewWarmKeys(ctx, effectiveEpoch.Index); err != nil {
+		return fmt.Errorf("seed warm keys for epoch %d: %w", upcomingEpoch.Index, err)
 	}
 	if upcomingEpoch.Index > 3 {
 		outOfDateActiveParticipants := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](upcomingEpoch.Index - 2)
@@ -1844,12 +1944,17 @@ func (am AppModule) InitiateBLSKeyGeneration(ctx context.Context, epochID uint64
 			am.LogError("Participant secp256k1 public key bytes are empty for BLS", types.EpochGroup, "participantAddress", ap.Index, "epochID", epochID)
 			continue
 		}
-		additionalPubKeys := am.collectAdditionalBLSParticipantPubKeys(ctx, ap.Index, pubKeyBytes, maxAdditionalKeys)
+		if err := blstypes.ValidateCompressedSecp256k1PubKey(pubKeyBytes); err != nil {
+			am.LogError("Participant secp256k1 public key is invalid for BLS", types.EpochGroup, "participantAddress", ap.Index, "epochID", epochID, "error", err)
+			continue
+		}
+		primaryPubKey := append([]byte(nil), pubKeyBytes...)
+		additionalPubKeys := am.collectAdditionalBLSParticipantPubKeys(ctx, ap.Index, primaryPubKey, maxAdditionalKeys)
 
 		blsParticipant := blstypes.ParticipantWithWeightAndKey{
 			Address:                    ap.Index,
 			PercentageWeight:           math.LegacyZeroDec(),
-			Secp256k1PublicKey:         pubKeyBytes,
+			Secp256k1PublicKey:         primaryPubKey,
 			AllowedSecp256k1PublicKeys: additionalPubKeys,
 		}
 		finalizedParticipants = append(finalizedParticipants, blsParticipant)
@@ -1934,18 +2039,11 @@ func (am AppModule) collectAdditionalBLSParticipantPubKeys(ctx context.Context, 
 				"error", err)
 			continue
 		}
-		if len(pubKeyBytes) != 33 {
-			am.LogWarn("Skipping invalid grantee secp256k1 public key length for BLS snapshot", types.EpochGroup,
+		if err := blstypes.ValidateCompressedSecp256k1PubKey(pubKeyBytes); err != nil {
+			am.LogWarn("Skipping invalid grantee secp256k1 public key for BLS snapshot", types.EpochGroup,
 				"participant", participantAddress,
 				"grantee", grantee.Address,
-				"length", len(pubKeyBytes))
-			continue
-		}
-		if pubKeyBytes[0] != 0x02 && pubKeyBytes[0] != 0x03 {
-			am.LogWarn("Skipping invalid grantee secp256k1 public key prefix for BLS snapshot", types.EpochGroup,
-				"participant", participantAddress,
-				"grantee", grantee.Address,
-				"prefix", fmt.Sprintf("0x%x", pubKeyBytes[0]))
+				"error", err)
 			continue
 		}
 		if bytes.Equal(pubKeyBytes, primaryPubKey) {

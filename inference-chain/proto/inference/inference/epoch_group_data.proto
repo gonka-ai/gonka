@@ -49,6 +49,8 @@ message ConfirmationWeightScale {
   Decimal adaptive_step = 6;
   sint32 prev_sign = 7;
   bool exclude_from_confirmation = 8;
+  // Apply after coefficient rounding. Absent means legacy confirmation, zero means no credit.
+  Decimal credit_scale = 9;
 }
 
 message ValidationWeight {

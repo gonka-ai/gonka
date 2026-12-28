@@ -1,7 +1,7 @@
 services:
   explorer:
     container_name: ${KEY_NAME}-explorer
-    image: ghcr.io/product-science/explorer:latest
+    image: ghcr.io/gonka-ai/explorer:latest
     networks:
       - chain-public
     restart: unless-stopped

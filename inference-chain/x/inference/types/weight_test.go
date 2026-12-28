@@ -164,3 +164,23 @@ func TestEffectiveConfirmedWeightUsesEveryModelInDenominator(t *testing.T) {
 	require.Equal(t, int64(100), rawTotal)
 	require.Equal(t, int64(10), types.EffectiveConfirmedWeight(100, 10, rawTotal))
 }
+
+func TestCreditScaleZeroSurvivesStorage(t *testing.T) {
+	for _, tc := range []struct {
+		scale *types.Decimal
+		want  int64
+	}{
+		{nil, 9},
+		{&types.Decimal{}, 0},
+		{&types.Decimal{Exponent: -18}, 0},
+	} {
+		s := &types.ConfirmationWeightScale{ModelId: "light", CreditScale: tc.scale}
+		data, err := s.Marshal()
+		require.NoError(t, err)
+		var stored types.ConfirmationWeightScale
+		require.NoError(t, stored.Unmarshal(data))
+		require.Equal(t, tc.scale, stored.CreditScale)
+		credit := types.ConfirmationWeightCoefficients([]*types.ConfirmationWeightScale{&stored})
+		require.Equal(t, tc.want, credit["light"].Credit(9))
+	}
+}

@@ -20,7 +20,9 @@ var (
 	ParamsKey                     = []byte("p_bls")
 	EpochBLSDataPrefix            = []byte("epoch_bls_data")
 	DealerPartPrefix              = []byte("epoch_bls_dealer_part/")
+	DealerPartAttemptsPrefix      = []byte("epoch_bls_dealer_attempts/")
 	VerificationSubmissionPrefix  = []byte("epoch_bls_verification_submission/")
+	VerificationAttemptsPrefix    = []byte("epoch_bls_verification_attempts/")
 	DealerComplaintPrefix         = []byte("epoch_bls_dealer_complaint/")
 	ThresholdPartialSigPrefix     = []byte("threshold_partial_sig/")
 	ThresholdSigningRequestPrefix = []byte("threshold_signing_request")
@@ -68,6 +70,19 @@ func DealerPartEpochPrefix(epochID uint64) []byte {
 	return prefix
 }
 
+// DealerPartAttemptsEpochPrefix returns the prefix used to track per-participant
+// MsgSubmitDealerPart attempts within a single epoch's dealing phase.
+// Sub-keys use DealerPartSubKey (4-byte big-endian participant index).
+//
+// Full layout: {DealerPartAttemptsPrefix}{epoch_id:uint64 BE}/{participant_index:uint32 BE}.
+func DealerPartAttemptsEpochPrefix(epochID uint64) []byte {
+	prefix := make([]byte, len(DealerPartAttemptsPrefix)+8+1)
+	copy(prefix, DealerPartAttemptsPrefix)
+	binary.BigEndian.PutUint64(prefix[len(DealerPartAttemptsPrefix):], epochID)
+	prefix[len(DealerPartAttemptsPrefix)+8] = '/'
+	return prefix
+}
+
 // DealerPartSubKey returns the sub-key portion of a dealer part entry (the
 // bytes under DealerPartEpochPrefix). This is what callers use when working
 // through a prefix.Store scoped to a single epoch.
@@ -103,6 +118,19 @@ func VerificationSubmissionEpochPrefix(epochID uint64) []byte {
 	copy(prefix, VerificationSubmissionPrefix)
 	binary.BigEndian.PutUint64(prefix[len(VerificationSubmissionPrefix):], epochID)
 	prefix[len(VerificationSubmissionPrefix)+8] = '/'
+	return prefix
+}
+
+// VerificationAttemptsEpochPrefix returns the prefix used to track per-participant
+// MsgSubmitVerificationVector attempts within a single epoch's verifying phase.
+// Sub-keys use VerificationSubmissionSubKey (4-byte big-endian participant index).
+//
+// Full layout: {VerificationAttemptsPrefix}{epoch_id:uint64 BE}/{participant_index:uint32 BE}.
+func VerificationAttemptsEpochPrefix(epochID uint64) []byte {
+	prefix := make([]byte, len(VerificationAttemptsPrefix)+8+1)
+	copy(prefix, VerificationAttemptsPrefix)
+	binary.BigEndian.PutUint64(prefix[len(VerificationAttemptsPrefix):], epochID)
+	prefix[len(VerificationAttemptsPrefix)+8] = '/'
 	return prefix
 }
 

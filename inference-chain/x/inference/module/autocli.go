@@ -52,6 +52,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					Short:          "Query account public key and balance by address",
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "address"}},
 				},
+				{
+					RpcMethod:      "BridgeKeyLink",
+					Use:            "bridge-key-link [owner-address]",
+					Short:          "Query the bridge key link for a receipt owner address",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "owner_address"}},
+				},
 
 				{
 					RpcMethod: "EpochGroupDataAll",
@@ -310,6 +316,18 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "id"}},
 				},
 				{
+					RpcMethod:      "WarmKeyLog",
+					Use:            "warm-key-log [granter]",
+					Short:          "Query a participant's warm-key log (live and ended grants, in id order)",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "granter"}},
+				},
+				{
+					RpcMethod:      "WarmKeyEntry",
+					Use:            "warm-key-entry [granter] [id]",
+					Short:          "Query one entry of a participant's warm-key log",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "granter"}, {ProtoField: "id"}},
+				},
+				{
 					RpcMethod:      "MaintenanceCredit",
 					Use:            "maintenance-credit [participant]",
 					Short:          "Query maintenance credit for a participant",
@@ -462,6 +480,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "amount"}, {ProtoField: "destination_address"}, {ProtoField: "chain_id"}},
 				},
 				{
+					RpcMethod:      "FundAdditionalWorkCoins",
+					Use:            "fund-additional-work-coins [model-id] [protocol-version] [epoch] [amount]",
+					Short:          "Fund additional DevShard work coins in ngonka",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "model_id"}, {ProtoField: "protocol_version"}, {ProtoField: "epoch"}, {ProtoField: "amount"}},
+				},
+				{
 					RpcMethod:      "CreateDevshardEscrow",
 					Use:            "create-devshard-escrow [amount] [model-id]",
 					Short:          "Create a devshard escrow",
@@ -494,6 +518,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					Use:            "create-poc-challenge [target]",
 					Short:          "Create a PoC challenge against a target",
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "target"}},
+				},
+				{
+					RpcMethod:      "RegisterBridgeKeyLink",
+					Use:            "register-bridge-key-link [eth-pub-key] [gonka-pub-key] [eth-signature] [nonce]",
+					Short:          "Link an Ethereum public key to this Gonka account for bridge credits",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "eth_pub_key"}, {ProtoField: "gonka_pub_key"}, {ProtoField: "eth_signature"}, {ProtoField: "nonce"}},
 				},
 				// this line is used by ignite scaffolding # autocli/tx
 			},

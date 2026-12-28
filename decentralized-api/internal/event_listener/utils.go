@@ -40,5 +40,7 @@ func getStatus(chainNodeUrl string) (*coretypes.ResultStatus, error) {
 		return nil, err
 	}
 
-	return client.Status(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), hostEventRPCDeadline)
+	defer cancel()
+	return client.Status(ctx)
 }
