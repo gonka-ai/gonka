@@ -12,6 +12,8 @@ The blocked set is `inferencetypes.IsNetworkDuty`, the same list that exempts a 
 
 Fee rules also run in ante, so they do not price a message a contract sends. The filter therefore also refuses an `Any` message whose type URL starts with a prefix in `tx_admission_params.contract_blocked_msg_prefixes`. That list is a governance param, unlike the network-duty set. CosmWasm typed variants are outside the list.
 
+A governance vote a contract sends is paid for by the `MsgExecuteContract` that carries it, at the wasm group price and not the governance price. The wasm price (1000 ngonka) is above the governance price (1 ngonka), so the vote is not underpriced. Lowering the wasm price below the governance price would change that.
+
 ## Details the code relies on
 
 - A network-duty message reaches a contract's output only as `Any`. wasmvm decodes the older "stargate" spelling into the same field, so checking `msg.Any` covers both for the duty check and for the governed prefix list.
