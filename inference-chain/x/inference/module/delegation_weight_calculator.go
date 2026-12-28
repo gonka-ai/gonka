@@ -107,8 +107,7 @@ func (wc *DelegationWeightCalculator) MeetsWeightThreshold(modelID string) bool 
 	for _, m := range g.Members {
 		memberWeight += wc.ConsensusWeights[m]
 	}
-	threshold := wc.Params.WThreshold.MulInt64(wc.TotalNetworkWeight).TruncateInt64()
-	return memberWeight >= threshold
+	return types.MeetsModelWeightThreshold(memberWeight, wc.TotalNetworkWeight, wc.Params.WThreshold)
 }
 
 // MeetsMinHosts checks if at least V_min members have non-zero consensus weight.
@@ -168,13 +167,8 @@ func (wc *DelegationWeightCalculator) MeetsReachabilityThreshold(modelID string)
 	return reachable.MulInt64(3).GT(total.MulInt64(2))
 }
 
-// IsGroupEligible checks post-PoC eligibility. VMin counts only established
-// members: those who committed this epoch (pocWeight > 0) AND had confirmed
-// effective weight in the previous epoch (ConsensusWeights > 0).
-//
-// For the initial model at genesis, VMin is not enforced until the model has
-// previously had >= VMin members with consensus weight. Once reached, VMin is
-// enforced permanently. Non-initial models always enforce VMin.
+// IsGroupEligible reports whether a group qualifies after PoC, counting only hosts with current PoC and previous confirmed weight toward VMin.
+// The initial model bypasses VMin if the entire previous network has fewer than VMin hosts with confirmed weight.
 func (wc *DelegationWeightCalculator) IsGroupEligible(modelID string) bool {
 	if !wc.IsGovernanceApproved(modelID) {
 		return false
@@ -183,37 +177,16 @@ func (wc *DelegationWeightCalculator) IsGroupEligible(modelID string) bool {
 		return false
 	}
 	g := wc.Groups[modelID]
-	if wc.Params.VMin > 0 {
-		// Count established members: committed this epoch AND confirmed weight in N-1.
-		count := int64(0)
-		for _, m := range g.Members {
-			if g.MemberPocWeights[m] > 0 && wc.ConsensusWeights[m] > 0 {
-				count++
-			}
-		}
-		if count >= wc.Params.VMin {
-			return true
-		}
-		// VMin not met. Initial model only: skip enforcement during genesis growth.
-		if g.IsInitialGroup && wc.isGenesisBootstrap() {
-			return true
-		}
-		return false
+	if wc.Params.VMin <= 0 {
+		return true
 	}
-	return true
-}
-
-// isGenesisBootstrap returns true if the total chain has fewer than VMin
-// participants with previous confirmed weight. At genesis nobody has N-1
-// weight, so VMin cannot be enforced until the network has grown enough.
-func (wc *DelegationWeightCalculator) isGenesisBootstrap() bool {
-	prevWithWeight := int64(0)
-	for _, w := range wc.ConsensusWeights {
-		if w > 0 {
-			prevWithWeight++
+	established := int64(0)
+	for _, member := range g.Members {
+		if g.MemberPocWeights[member] > 0 && wc.ConsensusWeights[member] > 0 {
+			established++
 		}
 	}
-	return prevWithWeight < wc.Params.VMin
+	return types.MeetsEstablishedModelHosts(established, wc.Params.VMin, g.IsInitialGroup, wc.ConsensusWeights)
 }
 
 // ResolveGroupParticipation returns participation mode for each participant
