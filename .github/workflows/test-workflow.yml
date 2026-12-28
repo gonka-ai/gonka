@@ -48,6 +48,7 @@ jobs:
       packages: read
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      dependencies_uploaded: ${{ steps.upload-dependencies.outcome == 'success' }}
     steps:
       - name: Check initial disk space
         run: |
@@ -119,20 +120,29 @@ jobs:
       # "none" matches no test, so this only builds them.
       # Without a daemon Gradle closes its files before the next step copies them.
       - name: Resolve Test Dependencies
+        id: resolve-dependencies
         continue-on-error: true
         working-directory: testermint
         run: ./gradlew --no-daemon :test --tests none
 
       - name: Upload Test Dependencies
+        id: upload-dependencies
+        if: steps.resolve-dependencies.outcome == 'success'
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
           name: gradle-dependencies
+          if-no-files-found: error
           path: |
             ~/.gradle/caches/modules-2
             !~/.gradle/caches/modules-2/*.lock
             !~/.gradle/caches/modules-2/gc.properties
           retention-days: 1
+
+      - name: Report Gradle fallback
+        if: steps.upload-dependencies.outcome != 'success'
+        run: |
+          echo "::warning::Shared Gradle dependencies unavailable (resolve=${{ steps.resolve-dependencies.outcome }}, upload=${{ steps.upload-dependencies.outcome }}). Test jobs will use their own caches and download missing dependencies."
 
   build-images:
     runs-on: ubuntu-latest
@@ -340,11 +350,24 @@ jobs:
 
       # If this fails, Gradle downloads the files itself.
       - name: Download Test Dependencies
+        id: download-dependencies
+        if: needs.setup-test-matrix.outputs.dependencies_uploaded == 'true'
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: gradle-dependencies
-          path: ~/.gradle/caches/modules-2
+          path: ${{ runner.temp }}/gradle-dependencies
+
+      - name: Restore Test Dependencies
+        if: steps.download-dependencies.outcome == 'success'
+        run: |
+          cache="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2"
+          mkdir -p "$cache"
+          cp -a "$RUNNER_TEMP/gradle-dependencies/." "$cache/"
+
+      - name: Report Gradle download fallback
+        if: steps.download-dependencies.outcome == 'failure'
+        run: echo "::warning::Gradle artifact download failed. This job will use its own cache and download missing dependencies."
 
       - name: Download Upgrade Build Files
         if: ${{ inputs.enable_upgrades }}
