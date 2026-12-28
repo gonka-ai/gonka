@@ -14,8 +14,10 @@ func TestFeeParams_DefaultsAtGenesis(t *testing.T) {
 	params, err := k.GetParams(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, params.FeeParams)
-	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos}, params.FeeParams.EnabledFeeGroups)
+	require.Equal(t, []string{types.FeeGroupEpoch, types.FeeGroupCosmos, types.FeeGroupVesting}, params.FeeParams.EnabledFeeGroups)
+	require.Equal(t, types.VestingFeeGroup(), params.FeeParams.GroupByName(types.FeeGroupVesting))
 	require.Equal(t, uint64(0), params.FeeParams.MinGasPriceNgonka)
+	require.Equal(t, types.DefaultTxAdmissionParams(), params.TxAdmissionParams)
 }
 
 func TestFeeParams_SetAndGet(t *testing.T) {

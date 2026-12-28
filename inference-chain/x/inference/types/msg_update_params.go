@@ -16,6 +16,9 @@ func (m *MsgUpdateParams) ValidateBasic() error {
 	if err := m.Params.Validate(); err != nil {
 		return err
 	}
+	if err := m.Params.FeeParams.RequireCappedGroups(); err != nil {
+		return err
+	}
 
 	return nil
 }

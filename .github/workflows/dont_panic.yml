@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "inference-chain/**"
+      - ".github/workflows/dont_panic.yml"
 
 permissions:
   contents: read
@@ -21,10 +22,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version: 1.24.2
+          go-version-file: inference-chain/go.mod
+          cache-dependency-path: inference-chain/go.sum
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.6
+          version: v2.16
           working-directory: inference-chain
           args: --timeout=15m

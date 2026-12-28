@@ -23,7 +23,7 @@ The workflow treats deploy scripts as the canonical source for production image 
 3. Suffix tags such as `release/v0.2.13-testnet-3`, `release/v0.2.13-testnet-rehearsal-1`, or ad hoc tags are ignored.
 4. The old checkout is made at that previous release tag.
 5. Previous production image refs are read from the old checkout's `deploy/join/docker-compose.yml`.
-6. Those production images are pulled and retagged to the local Testermint image names, such as `ghcr.io/product-science/inferenced`, `ghcr.io/product-science/api`, and `ghcr.io/product-science/proxy:latest`.
+6. Those production images are pulled and retagged to the local Testermint image names, such as `ghcr.io/gonka-ai/inferenced`, `ghcr.io/gonka-ai/api`, and `ghcr.io/gonka-ai/proxy:latest`.
 
 Manual workflow inputs can override the target upgrade or previous release when debugging a non-standard branch.
 

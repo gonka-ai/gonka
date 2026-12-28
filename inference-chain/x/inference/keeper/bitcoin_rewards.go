@@ -5,8 +5,9 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	mathsdk "cosmossdk.io/math"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/shopspring/decimal"
@@ -457,44 +458,23 @@ func CalculateOptimalCap(participants []*types.ActiveParticipant, totalPower int
 	participantCount := len(participants)
 	maxPercentageDecimal := maxPercentage.ToDecimal()
 
-	// Create sorted participant power info for analysis
-	type ParticipantPowerInfo struct {
-		Participant *types.ActiveParticipant
-		Power       int64
-		Index       int
-	}
-
-	participantPowers := make([]ParticipantPowerInfo, 0, participantCount)
-	for i, participant := range participants {
-		if participant.Weight <= 0 {
-			continue
+	powers := make([]int64, 0, participantCount)
+	for _, p := range participants {
+		if p.Weight > 0 {
+			powers = append(powers, p.Weight)
 		}
-		participantPowers = append(participantPowers, ParticipantPowerInfo{
-			Participant: participant,
-			Power:       participant.Weight,
-			Index:       i,
-		})
 	}
-
-	positiveCount := len(participantPowers)
+	positiveCount := len(powers)
 	if positiveCount <= 1 {
 		return participants, totalPower, false
 	}
-
-	// Sort by power (smallest to largest) - simple bubble sort for small arrays
-	for i := 0; i < len(participantPowers)-1; i++ {
-		for j := i + 1; j < len(participantPowers); j++ {
-			if participantPowers[i].Power > participantPowers[j].Power {
-				participantPowers[i], participantPowers[j] = participantPowers[j], participantPowers[i]
-			}
-		}
-	}
+	slices.Sort(powers)
 
 	// Iterate through sorted powers to find threshold
 	cap := int64(-1)
 	sumPrev := int64(0)
 	for k := 0; k < positiveCount; k++ {
-		currentPower := participantPowers[k].Power
+		currentPower := powers[k]
 		weightedTotal := sumPrev + currentPower*int64(positiveCount-k)
 
 		weightedTotalDecimal := decimal.NewFromInt(weightedTotal)

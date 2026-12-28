@@ -83,3 +83,78 @@ func TestIsActiveParticipant_RefetchesEmptyCachedEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, active, "empty pre-member cache must be refreshed once ValidationWeights exist")
 }
+
+func TestIsCachedActiveParticipant_NeverQueriesChain(t *testing.T) {
+	queryServer := &mutableEpochGroupQueryServer{
+		data: types.EpochGroupData{
+			ValidationWeights: []*types.ValidationWeight{
+				{MemberAddress: "gonka1participant"},
+			},
+		},
+	}
+	conn, cleanup := startEpochGroupCacheTestServer(t, queryServer)
+	t.Cleanup(cleanup)
+
+	mockCosmos := &cosmosclient.MockCosmosMessageClient{}
+	mockCosmos.On("NewInferenceQueryClient").Return(types.NewQueryClient(conn))
+
+	cache := NewEpochGroupDataCache(mockCosmos)
+
+	require.False(t, cache.HasEpochMembers(2))
+	require.False(t, cache.IsCachedActiveParticipant("gonka1participant"))
+	mockCosmos.AssertNotCalled(t, "NewInferenceQueryClient")
+
+	_, err := cache.GetEpochGroupData(context.Background(), 2)
+	require.NoError(t, err)
+
+	require.True(t, cache.HasEpochMembers(2))
+	require.True(t, cache.IsCachedActiveParticipant("gonka1participant"))
+	require.False(t, cache.IsCachedActiveParticipant("gonka1stranger"))
+}
+
+type perEpochQueryServer struct {
+	types.UnimplementedQueryServer
+	empty uint64
+}
+
+func (s *perEpochQueryServer) EpochGroupData(_ context.Context, req *types.QueryGetEpochGroupDataRequest) (*types.QueryGetEpochGroupDataResponse, error) {
+	if req.EpochIndex == s.empty {
+		return &types.QueryGetEpochGroupDataResponse{}, nil
+	}
+	return &types.QueryGetEpochGroupDataResponse{EpochGroupData: types.EpochGroupData{
+		ValidationWeights: []*types.ValidationWeight{{MemberAddress: "member"}},
+	}}, nil
+}
+
+func TestEpochGroupDataCache_KeepsThreeNewestEpochs(t *testing.T) {
+	conn, cleanup := startEpochGroupCacheTestServer(t, &perEpochQueryServer{empty: 9})
+	defer cleanup()
+	recorder := &cosmosclient.MockCosmosMessageClient{}
+	recorder.On("NewInferenceQueryClient").Return(types.NewQueryClient(conn))
+	cache := NewEpochGroupDataCache(recorder)
+
+	for _, epoch := range []uint64{0, 5, 6, 7, 8, 9, 2} {
+		_, err := cache.GetEpochGroupData(context.Background(), epoch)
+		require.NoError(t, err)
+	}
+
+	for epoch, cached := range map[uint64]bool{0: false, 2: false, 5: false, 6: true, 7: true, 8: true, 9: false} {
+		require.Equal(t, cached, cache.HasEpochMembers(epoch), "epoch %d", epoch)
+	}
+}
+
+func TestIsActiveParticipant_AnswersForEpochOutsideTheCachedSpan(t *testing.T) {
+	conn, cleanup := startEpochGroupCacheTestServer(t, &perEpochQueryServer{})
+	defer cleanup()
+	recorder := &cosmosclient.MockCosmosMessageClient{}
+	recorder.On("NewInferenceQueryClient").Return(types.NewQueryClient(conn))
+	cache := NewEpochGroupDataCache(recorder)
+
+	_, err := cache.GetEpochGroupData(context.Background(), 20)
+	require.NoError(t, err)
+
+	active, err := cache.IsActiveParticipant(context.Background(), 3, "member")
+	require.NoError(t, err)
+	require.True(t, active)
+	require.False(t, cache.HasEpochMembers(3))
+}

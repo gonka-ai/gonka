@@ -40,6 +40,38 @@ func TestMsgRegisterModel_ValidateBasic(t *testing.T) {
 				Id:                  "model-1",
 				ValidationThreshold: &Decimal{Value: 85, Exponent: -2},
 			},
+		}, {
+			name: "valid tape thresholds",
+			msg: MsgRegisterModel{
+				Authority:       sample.AccAddress(),
+				ProposedBy:      sample.AccAddress(),
+				TapeFlipRate:    &Decimal{Value: 8, Exponent: -2},
+				TapeEndGapLimit: &Decimal{Value: 10, Exponent: 0},
+			},
+		}, {
+			name: "negative tape flip rate",
+			msg: MsgRegisterModel{
+				Authority:    sample.AccAddress(),
+				ProposedBy:   sample.AccAddress(),
+				TapeFlipRate: &Decimal{Value: -8, Exponent: -2},
+			},
+			err: sdkerrors.ErrInvalidRequest,
+		}, {
+			name: "tape flip rate of one or more",
+			msg: MsgRegisterModel{
+				Authority:    sample.AccAddress(),
+				ProposedBy:   sample.AccAddress(),
+				TapeFlipRate: &Decimal{Value: 15, Exponent: -1},
+			},
+			err: sdkerrors.ErrInvalidRequest,
+		}, {
+			name: "negative tape end gap limit",
+			msg: MsgRegisterModel{
+				Authority:       sample.AccAddress(),
+				ProposedBy:      sample.AccAddress(),
+				TapeEndGapLimit: &Decimal{Value: -10, Exponent: 0},
+			},
+			err: sdkerrors.ErrInvalidRequest,
 		},
 	}
 	for _, tt := range tests {

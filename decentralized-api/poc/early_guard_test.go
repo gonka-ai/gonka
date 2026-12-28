@@ -143,7 +143,17 @@ func (f *fakeStore) HasCompletedCapture(_ context.Context, stage int64) (bool, e
 }
 func (f *fakeStore) UpsertCheckpoints(_ context.Context, cps []earlyshare.Checkpoint) error {
 	for _, c := range cps {
-		f.checkpoints[c.StageHeight] = append(f.checkpoints[c.StageHeight], c)
+		replaced := false
+		for i, old := range f.checkpoints[c.StageHeight] {
+			if old.ParticipantAddress == c.ParticipantAddress && old.ModelID == c.ModelID {
+				f.checkpoints[c.StageHeight][i] = c
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			f.checkpoints[c.StageHeight] = append(f.checkpoints[c.StageHeight], c)
+		}
 	}
 	return nil
 }
@@ -182,8 +192,8 @@ func TestEvaluate(t *testing.T) {
 	store := newFakeStore()
 	store.captured[stage] = true
 	store.checkpoints[stage] = []earlyshare.Checkpoint{
-		{StageHeight: stage, ParticipantAddress: "a", ModelID: model, EarlyCount: 10, EarlyRootHash: []byte{1}},
-		{StageHeight: stage, ParticipantAddress: "b", ModelID: model, EarlyCount: 90, EarlyRootHash: []byte{2}},
+		{StageHeight: stage, ParticipantAddress: "a", ModelID: model, EarlyCount: 10, EarlyTreeDepth: testEarlyDepth(24), EarlyRootHash: []byte{1}},
+		{StageHeight: stage, ParticipantAddress: "b", ModelID: model, EarlyCount: 90, EarlyTreeDepth: testEarlyDepth(24), EarlyRootHash: []byte{2}},
 		// c has no early checkpoint -> early_share 0
 	}
 	// Seed c with one grace miss already used so a fresh fail votes no.
@@ -256,7 +266,7 @@ func TestEvaluatePoCPassDoesNotAdvance(t *testing.T) {
 	store := newFakeStore()
 	store.captured[stage] = true
 	store.checkpoints[stage] = []earlyshare.Checkpoint{
-		{StageHeight: stage, ParticipantAddress: "a", ModelID: model, EarlyCount: 50, EarlyRootHash: []byte{1}},
+		{StageHeight: stage, ParticipantAddress: "a", ModelID: model, EarlyCount: 50, EarlyTreeDepth: testEarlyDepth(24), EarlyRootHash: []byte{1}},
 	}
 	// Seed a with one grace miss already used.
 	store.state["a|"+model] = earlyshare.GuardState{ParticipantAddress: "a", ModelID: model, ConsecutiveMisses: 1}
@@ -317,8 +327,8 @@ func TestMaybeCapture(t *testing.T) {
 		guard := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeObserve}, store)
 		qc := &fakeESQueryClient{resp: &types.QueryAllPoCV2StoreCommitsForStageResponse{
 			Commits: []*types.PoCV2StoreCommitWithAddress{
-				{ParticipantAddress: "a", ModelId: "m1", Count: 10, RootHash: []byte{1}},
-				{ParticipantAddress: "b", ModelId: "m1", Count: 20, RootHash: []byte{2}},
+				{ParticipantAddress: "a", ModelId: "m1", Count: 10, TreeDepth: 24, RootHash: []byte{1}},
+				{ParticipantAddress: "b", ModelId: "m1", Count: 20, TreeDepth: 24, RootHash: []byte{2}},
 			},
 		}}
 
@@ -396,7 +406,7 @@ func TestMaybeCapture(t *testing.T) {
 		qc.err = nil
 		qc.resp = &types.QueryAllPoCV2StoreCommitsForStageResponse{
 			Commits: []*types.PoCV2StoreCommitWithAddress{
-				{ParticipantAddress: "a", ModelId: "m1", Count: 10, RootHash: []byte{1}},
+				{ParticipantAddress: "a", ModelId: "m1", Count: 10, TreeDepth: 24, RootHash: []byte{1}},
 			},
 		}
 		guard.MaybeCapture(ctx, qc, stage, 1010, 1013)
@@ -408,6 +418,93 @@ func TestMaybeCapture(t *testing.T) {
 			t.Fatalf("retry must pin the original target height, got %v", got)
 		}
 	})
+}
+
+// TestMaybeCapturePersistsOutOfRangeDepth checks that one commit with
+// TreeDepth 0 must not abort the stage. Capture completes, both rows persist
+// with the chain's raw depths, a second MaybeCapture does not re-query, and
+// Evaluate returns metadataError only for the bad participant.
+func TestMaybeCapturePersistsOutOfRangeDepth(t *testing.T) {
+	ctx := context.Background()
+	const stage = int64(1000)
+	const model = "m1"
+
+	store := newFakeStore()
+	guard := NewEarlyShareGuard(earlyshare.Config{Mode: earlyshare.ModeEnforce, RequireInclusionProof: true}, store)
+	qc := &fakeESQueryClient{resp: &types.QueryAllPoCV2StoreCommitsForStageResponse{
+		Commits: []*types.PoCV2StoreCommitWithAddress{
+			{ParticipantAddress: "good", ModelId: model, Count: 10, TreeDepth: 24, RootHash: []byte{1}},
+			{ParticipantAddress: "bad", ModelId: model, Count: 10, TreeDepth: 0, RootHash: []byte{2}},
+		},
+	}}
+
+	guard.MaybeCapture(ctx, qc, stage, 1010, 1010)
+	guard.MaybeCapture(ctx, qc, stage, 1010, 1011)
+	if qc.calls != 1 {
+		t.Fatalf("expected 1 chain query after two MaybeCapture calls, got %d", qc.calls)
+	}
+
+	done, err := store.HasCompletedCapture(ctx, stage)
+	if err != nil {
+		t.Fatalf("HasCompletedCapture: %v", err)
+	}
+	if !done {
+		t.Fatal("HasCompletedCapture must be true after capturing a stage that includes an out-of-range depth")
+	}
+
+	cps, err := store.GetCheckpoints(ctx, stage)
+	if err != nil {
+		t.Fatalf("GetCheckpoints: %v", err)
+	}
+	if len(cps) != 2 {
+		t.Fatalf("expected both checkpoint rows present, got %d", len(cps))
+	}
+	byAddr := map[string]earlyshare.Checkpoint{}
+	for _, cp := range cps {
+		byAddr[cp.ParticipantAddress] = cp
+	}
+	good, ok := byAddr["good"]
+	if !ok {
+		t.Fatal("missing checkpoint for good participant")
+	}
+	if good.EarlyTreeDepth == nil || *good.EarlyTreeDepth != 24 {
+		t.Fatalf("good participant depth = %v, want 24", good.EarlyTreeDepth)
+	}
+	bad, ok := byAddr["bad"]
+	if !ok {
+		t.Fatal("missing checkpoint for bad participant")
+	}
+	if bad.EarlyTreeDepth == nil || *bad.EarlyTreeDepth != 0 {
+		t.Fatalf("bad participant must persist the chain's raw depth 0, got %v", bad.EarlyTreeDepth)
+	}
+
+	finalCommits := []*types.PoCV2StoreCommitWithAddress{
+		{ParticipantAddress: "good", ModelId: model, Count: 20, RootHash: []byte{0xaa}},
+		{ParticipantAddress: "bad", ModelId: model, Count: 20, RootHash: []byte{0xbb}},
+	}
+	votingPowers := map[string]map[string]int64{model: {"good": 10, "bad": 10}}
+	assigned := map[string]bool{
+		earlyShareKey("good", model): true,
+		earlyShareKey("bad", model):  true,
+	}
+	decisions := guard.Evaluate(ctx, stage, true, finalCommits, votingPowers, assigned)
+	if decisions == nil {
+		t.Fatal("Evaluate must not skip the stage after a completed capture")
+	}
+	decBad, ok := decisions[earlyShareKey("bad", model)]
+	if !ok {
+		t.Fatal("missing decision for bad participant")
+	}
+	if decBad.metadataError != "early checkpoint depth invalid" {
+		t.Fatalf("bad participant metadataError = %q, want %q", decBad.metadataError, "early checkpoint depth invalid")
+	}
+	decGood, ok := decisions[earlyShareKey("good", model)]
+	if !ok {
+		t.Fatal("missing decision for good participant")
+	}
+	if decGood.metadataError != "" {
+		t.Fatalf("good participant must keep the guard, got metadataError %q", decGood.metadataError)
+	}
 }
 
 // scriptedProofFetcher returns artifacts/errors keyed by the request root hash so
@@ -471,7 +568,7 @@ func TestDecide(t *testing.T) {
 		return f
 	}
 
-	inclusionDec := earlyDecision{requireInclusion: true, earlyCount: 10, earlyRoot: earlyRoot, finalCount: 100, earlyShare: 0.1, threshold: 0.05}
+	inclusionDec := earlyDecision{requireInclusion: true, earlyCount: 10, earlyRoot: earlyRoot, earlyDepth: 24, finalCount: 100, earlyShare: 0.1, threshold: 0.05}
 
 	t.Run("matching inclusion and passing share -> pass", func(t *testing.T) {
 		art := VerifiedArtifact{LeafIndex: 3, Nonce: 7, VectorB64: "vec"}
@@ -569,3 +666,5 @@ func TestDecide(t *testing.T) {
 		}
 	})
 }
+
+func testEarlyDepth(depth uint32) *uint32 { return &depth }

@@ -1,6 +1,6 @@
 # Participant Status Calculation — Technical Specification
 
-Last updated: 2026-10-26
+Last updated: 2026-12-28
 
 This document provides a formal description of the status calculation implemented in `status.go` for the Inference module. It defines inputs, outputs, decision logic, and the statistical foundations used to classify participants.
 
@@ -13,9 +13,19 @@ This document provides a formal description of the status calculation implemente
     - `Status` (any existing `INVALID`/`INACTIVE` short-circuits)
     - `ConsecutiveInvalidInferences` (denoted $`N`$)
     - `CurrentEpochStats` (may be `nil`), with fields
-      - `ValidatedInferences` (denoted $`V`$)
+      - `ValidatedInferences` (denoted $`V`$) — SPRT **passes**. For ordinary
+        inference this is still paired with $`I`$ as $`n = V + I`$. For
+        **devshard settlement**, $`V`$ is filled from `host_stats` according to
+        the protocol name's `pass_count` policy (legacy derived count, or
+        sampled `HostStats.validated` with a rate cap). $`I`$ is still
+        `host_stats.invalid`. $`\text{InferenceCount}`$ (`n` below) stays
+        assigned-minus-missed completed work and is **not** required to equal
+        $`V + I`$ under sampled scoring. See
+        [devshard/docs/upgrade.md](../../../../devshard/docs/upgrade.md#settlement-pass_count).
       - `InvalidatedInferences` (denoted $`I`$)
-      - `InferenceCount` (denoted $`n`$)
+      - $`\text{InferenceCount}`$ (denoted $`n`$; downtime SPRT uses this with
+        `MissedRequests`. The identity $`n = V + I`$ holds for ordinary
+        inference, not necessarily for sampled devshard settlements.)
       - `MissedRequests`, and the running likelihood ratios `InvalidLLR` / `InactiveLLR`
       - `ConfirmationPoCRatio`
   - `precomputed` (`types.SPRTPrecomputedValues`): log-likelihood increments derived from the parameters by `PrecomputeSPRTValues` in `keeper/sprt_precompute.go`.
