@@ -286,8 +286,13 @@ func (am AppModule) buildPreviousConfirmedWeightCaps(
 	prevEpochIndex uint64,
 	prevRoot *types.EpochGroupData,
 	livePrevMembers map[string]bool,
-) map[string]int64 {
+	preCollateral map[string]int64,
+) (map[string]int64, map[string]int64) {
 	caps := make(map[string]int64, len(prevRoot.ValidationWeights))
+	var groupCapBase map[string]int64
+	if preCollateral != nil {
+		groupCapBase = make(map[string]int64, len(prevRoot.ValidationWeights))
+	}
 	scales := prevRoot.ConfirmationWeightScales
 	nodesByAddress := am.keeper.AggregateMLNodesFromModelSubgroups(ctx, prevEpochIndex, prevRoot.ValidationWeights)
 
@@ -295,11 +300,10 @@ func (am AppModule) buildPreviousConfirmedWeightCaps(
 		if vw == nil || !livePrevMembers[vw.MemberAddress] {
 			continue
 		}
-		weight := vw.Weight
-		if weight < 0 {
-			weight = 0
-		}
+		weight := max(vw.Weight, 0)
+		baseWeight := max(preCollateral[vw.MemberAddress], 0)
 		capValue := weight
+		baseValue := baseWeight
 		if len(scales) > 0 {
 			rawConfirmationWeight := types.ConfirmationWeightOfModelNodes(
 				nodesByAddress[vw.MemberAddress],
@@ -310,16 +314,73 @@ func (am AppModule) buildPreviousConfirmedWeightCaps(
 				vw.ConfirmationWeight,
 				rawConfirmationWeight,
 			)
+			baseValue = types.EffectiveConfirmedWeight(
+				baseWeight,
+				vw.ConfirmationWeight,
+				rawConfirmationWeight,
+			)
 		}
 		caps[vw.MemberAddress] = capValue
+		if groupCapBase != nil {
+			groupCapBase[vw.MemberAddress] = baseValue
+		}
 	}
-	return caps
+	return caps, groupCapBase
+}
+
+func recordPreCollateralWeights(participants []*types.ActiveParticipant, beforeCollateral map[string]int64) {
+	for _, p := range participants {
+		if p != nil {
+			p.PreCollateralWeight = beforeCollateral[p.Index]
+		}
+	}
+}
+
+func (am AppModule) previousPreCollateralWeights(ctx context.Context, prevEpochIndex uint64) (map[string]int64, error) {
+	participants, found, err := am.keeper.GetActiveParticipantsWithError(ctx, prevEpochIndex)
+	if err != nil {
+		return nil, fmt.Errorf("load previous active participants for epoch %d: %w", prevEpochIndex, err)
+	}
+	if !found || !participants.PreCollateralWeightRecorded {
+		return nil, nil
+	}
+	weights := make(map[string]int64, len(participants.Participants))
+	for _, p := range participants.Participants {
+		if p != nil {
+			weights[p.Index] = p.PreCollateralWeight
+		}
+	}
+	return weights, nil
 }
 
 type previousConfirmedWeights struct {
-	epochIndex  uint64
+	epochIndex   uint64
+	weights      map[string]int64
+	totalWeight  int64
+	groupCapBase *groupCapBaseWeights
+}
+
+type groupCapBaseWeights struct {
 	weights     map[string]int64
 	totalWeight int64
+}
+
+func newGroupCapBaseWeights(weights map[string]int64) (*groupCapBaseWeights, error) {
+	if weights == nil {
+		return nil, nil
+	}
+	total, ok := sumInt64Safe(weights)
+	if !ok {
+		return nil, fmt.Errorf("group cap base weight sum overflows int64")
+	}
+	return &groupCapBaseWeights{weights: weights, totalWeight: total}, nil
+}
+
+func (previous *previousConfirmedWeights) groupCapBaseTotal() int64 {
+	if previous.groupCapBase == nil {
+		return previous.totalWeight
+	}
+	return previous.groupCapBase.totalWeight
 }
 
 func zeroFailedMissRateWeights(previous *previousConfirmedWeights, failed map[string]struct{}) *previousConfirmedWeights {
@@ -335,10 +396,24 @@ func zeroFailedMissRateWeights(previous *previousConfirmedWeights, failed map[st
 			totalWeight -= weight
 		}
 	}
+	var groupCapBase *groupCapBaseWeights
+	if previous.groupCapBase != nil {
+		groupCapBase = &groupCapBaseWeights{
+			weights:     maps.Clone(previous.groupCapBase.weights),
+			totalWeight: previous.groupCapBase.totalWeight,
+		}
+		for address := range failed {
+			if weight, found := groupCapBase.weights[address]; found {
+				groupCapBase.weights[address] = 0
+				groupCapBase.totalWeight -= weight
+			}
+		}
+	}
 	return &previousConfirmedWeights{
-		epochIndex:  previous.epochIndex,
-		weights:     weights,
-		totalWeight: totalWeight,
+		epochIndex:   previous.epochIndex,
+		weights:      weights,
+		totalWeight:  totalWeight,
+		groupCapBase: groupCapBase,
 	}
 }
 
@@ -360,14 +435,29 @@ func (am AppModule) getPreviousConfirmedWeights(ctx context.Context) (*previousC
 		)
 	}
 
-	weights := am.buildPreviousConfirmedWeightCaps(ctx, prevEpochIndex, &prevRoot, livePrevMembers)
-	totalWeight := int64(0)
-	for _, weight := range weights {
-		totalWeight += weight
+	preCollateral, err := am.previousPreCollateralWeights(ctx, prevEpochIndex)
+	if err != nil {
+		return nil, err
+	}
+	weights, groupCapBaseByMember := am.buildPreviousConfirmedWeightCaps(
+		ctx,
+		prevEpochIndex,
+		&prevRoot,
+		livePrevMembers,
+		preCollateral,
+	)
+	totalWeight, ok := sumInt64Safe(weights)
+	if !ok {
+		return nil, fmt.Errorf("previous confirmed weight sum overflows int64")
+	}
+	groupCapBase, err := newGroupCapBaseWeights(groupCapBaseByMember)
+	if err != nil {
+		return nil, err
 	}
 	return &previousConfirmedWeights{
-		epochIndex:  prevEpochIndex,
-		weights:     weights,
-		totalWeight: totalWeight,
+		epochIndex:   prevEpochIndex,
+		weights:      weights,
+		totalWeight:  totalWeight,
+		groupCapBase: groupCapBase,
 	}, nil
 }

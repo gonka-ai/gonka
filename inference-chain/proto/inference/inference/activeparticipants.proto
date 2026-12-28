@@ -25,6 +25,11 @@ message ActiveParticipants {
   // was removed last epoch). False means a pre-upgrade epoch whose CapWeight
   // field was never populated, so consumers may fall back to Weight.
   bool cap_weight_applied = 7;
+  reserved 8;
+  // True when pre_collateral_weight was recorded for this epoch, including
+  // recorded zeros. False means a pre-upgrade epoch; the next group cap then
+  // falls back to the confirmed effective weight.
+  bool pre_collateral_weight_recorded = 9;
 }
 
 message ActiveParticipant {
@@ -42,4 +47,7 @@ message ActiveParticipant {
   // were absent last epoch), while weight (field 3) remains the real weight used
   // for rewards, cPoC confirmation and the next-epoch cap baseline.
   int64 cap_weight = 9;
+  // Weight after model group caps, before collateral adjustment and the
+  // universal power cap. Base for the next epoch's non-initial group cap.
+  int64 pre_collateral_weight = 10;
 }

@@ -25,6 +25,15 @@ func (k Keeper) SetActiveParticipantsV1(ctx context.Context, participants types.
 }
 
 func (k Keeper) GetActiveParticipants(ctx context.Context, epochId uint64) (val types.ActiveParticipants, found bool) {
+	val, found, err := k.GetActiveParticipantsWithError(ctx, epochId)
+	if err != nil {
+		k.LogError("Unable to marshal ActiveParticipants", types.Participants, "epochIndex", epochId)
+		return types.ActiveParticipants{}, false
+	}
+	return val, found
+}
+
+func (k Keeper) GetActiveParticipantsWithError(ctx context.Context, epochId uint64) (val types.ActiveParticipants, found bool, err error) {
 	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(storeAdapter, []byte{})
 
@@ -32,15 +41,13 @@ func (k Keeper) GetActiveParticipants(ctx context.Context, epochId uint64) (val 
 
 	b := store.Get(key)
 	if b == nil {
-		return types.ActiveParticipants{}, false
+		return types.ActiveParticipants{}, false, nil
 	}
 
-	err := k.cdc.Unmarshal(b, &val)
-	if err != nil {
-		k.LogError("Unable to marshal ActiveParticipants", types.Participants, "epochIndex", epochId)
-		return types.ActiveParticipants{}, false
+	if err := k.cdc.Unmarshal(b, &val); err != nil {
+		return types.ActiveParticipants{}, false, err
 	}
-	return val, true
+	return val, true, nil
 }
 
 func (k Keeper) SetActiveParticipants(ctx context.Context, participants types.ActiveParticipants) error {

@@ -45,9 +45,11 @@ func (am AppModule) buildDelegationWeightCalculator(
 	}
 	consensusWeights := map[string]int64{}
 	totalWeight := int64(0)
+	groupCapBaseWeight := int64(0)
 	if previous != nil {
 		consensusWeights = previous.weights
 		totalWeight = previous.totalWeight
+		groupCapBaseWeight = previous.groupCapBaseTotal()
 	}
 	initialModelID := params.GetDelegationParams().GetInitialModelId()
 	groups := buildGroupData(activeParticipants, coefficients, initialModelID, am)
@@ -62,6 +64,8 @@ func (am AppModule) buildDelegationWeightCalculator(
 		ConsensusWeights:           consensusWeights,
 		UpcomingActiveParticipants: upcomingActiveParticipants,
 		TotalNetworkWeight:         totalWeight,
+		GroupCapBaseWeight:         groupCapBaseWeight,
+		HasGroupCapBase:            true,
 		Delegations:                nextEpochDelegations,
 		Refusals:                   nextEpochRefusals,
 		Params:                     buildWeightParams(params),
