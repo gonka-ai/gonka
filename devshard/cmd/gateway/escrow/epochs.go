@@ -5,8 +5,9 @@ import (
 	"devshard/cmd/gateway/store"
 )
 
-func effectiveEpoch(snapshot chain.PhaseSnapshot) uint64 {
-	if snapshot.EffectiveEpochIndex > 0 {
+// EffectiveEpoch is the effective epoch of the snapshot, or the chain's own while the effective one is unresolved.
+func EffectiveEpoch(snapshot chain.PhaseSnapshot) uint64 {
+	if snapshot.EffectiveEpochIndex != chain.EpochIndexUnknown {
 		return snapshot.EffectiveEpochIndex
 	}
 	return snapshot.EpochIndex
@@ -46,5 +47,5 @@ func (m *Manager) prunableOnChain(record store.DevshardRecord) bool {
 }
 
 func bridgeLabel(snapshot chain.PhaseSnapshot) uint64 {
-	return effectiveEpoch(snapshot) + 1
+	return EffectiveEpoch(snapshot) + 1
 }

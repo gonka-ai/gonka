@@ -26,7 +26,7 @@ type escrowLookup interface {
 	GetEscrow(ctx context.Context, escrowID string) (chain.EscrowInfo, bool, error)
 }
 
-// Satisfied by *store.Store.
+// Satisfied by store.Store.
 type escrowStore interface {
 	ListDevshards(ctx context.Context) ([]store.DevshardRecord, error)
 	Devshard(ctx context.Context, escrowID string) (store.DevshardRecord, bool, error)
@@ -58,10 +58,9 @@ type SignerSource interface {
 	SignerFor(privateKeyEnv string) (*signing.Secp256k1Signer, error)
 }
 
-// TimeoutSweeper retries the execution timeouts no race is left to post, each tick and before a finalize; see README.md, "Settlement and retirement".
+// TimeoutSweeper posts the votes still due on an escrow before it finalizes. The schedule posts them; a tick does not. See README.md, "Settlement and retirement".
 type TimeoutSweeper interface {
-	SweepExecutionTimeouts(ctx context.Context, grace time.Duration, budget int) (due, applied, failed int)
-	SweepBeforeFinalize(ctx context.Context, escrowID string, budget int) (due, applied, failed int, err error) // no race grace: finalize pays what stays open
+	SweepBeforeFinalize(ctx context.Context, escrowID string, budget int) (due, applied, failed int, err error)
 }
 
 // SweepRecorder counts what one sweep tick did.
@@ -73,6 +72,7 @@ type SettlementSource interface {
 	Retire(escrowID string) error // synchronous: no nonce can be committed on the escrow after it returns
 	IsBusy(escrowID string) bool
 	Finalize(ctx context.Context, escrowID string) error // idempotent: no-op if already finalized
+	FinalizeForced(ctx context.Context, escrowID string) ([]uint64, error)
 	BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error)
 }
 
@@ -126,6 +126,8 @@ type lifecycleNarrator interface {
 	SettledRecordDropped(escrowID string)
 	EscrowTickFailed(err error)
 	TimeoutsSwept(due, applied, failed int)
+	SweepGraceIgnored(graceSeconds int64)
+	EscrowSettledPastUnresolved(escrowID string, nonces []uint64)
 	EscrowPlanned(model string, creates, retires int, reasons string, moneyShort bool, need, liquid uint64, fullCount int)
 	EscrowStarved(escrowID string, free uint64)
 	EscrowFull(escrowID string, free uint64)

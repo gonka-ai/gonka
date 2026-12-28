@@ -2,14 +2,17 @@ package transport
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v4"
 
+	"common/completionapi"
 	"devshard"
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/logging"
 	"devshard/observability"
 	"devshard/storage"
@@ -25,6 +28,7 @@ type InferenceSink interface {
 
 // InferenceCall is one Chat / HandleInference execution.
 type InferenceCall struct {
+	MempoolChunks bool
 	SessionID     string
 	Sender        string
 	Body          []byte
@@ -108,7 +112,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 				"HandleInference: storage busy", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
 		if errors.Is(err, types.ErrHeaderPending) {
-			call.Sink.Header().Set(HeaderDevshardError, DevshardErrorHeaderPending)
+			// Ordinary 503: no header_pending tag (challenge/apply no longer need it).
 			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 				"HandleInference: header pending", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
@@ -132,7 +136,9 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	}
 
 	w := call.Sink
+	s.startFrameSigning(w, req, resp)
 	receiptEvent := DevshardReceiptEvent{
+		MempoolChunks:     call.MempoolChunks,
 		StateSig:          resp.StateSig,
 		StateHash:         resp.StateHash,
 		Nonce:             resp.Nonce,
@@ -140,6 +146,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		ConfirmedAt:       resp.ConfirmedAt,
 		ObservedHeight:    resp.ObservedHeight,
 		ObservedBlockHash: resp.ObservedBlockHash,
+		ObservedTimeMs:    resp.ObservedTimeMs,
 	}
 	if s.receiptDelay > 0 {
 		timer := time.NewTimer(s.receiptDelay)
@@ -217,7 +224,7 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	var finishFailureWhere observability.Where
 
 	if resp.CachedResponseBody != nil && resp.ExecutionJob == nil {
-		if werr := replaySSEBody(w, resp.CachedResponseBody); werr != nil {
+		if werr := ReplaySSEBodyForRequest(w, resp.CachedResponseBody, shouldStripReplayLogprobs(req)); werr != nil {
 			observability.RecordReceiptNoExecutionInterrupted(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, observability.ReasonCachedReplayErr, observability.WhereRuntimeWriteClientResponse)
 			return werr
 		}
@@ -245,10 +252,13 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		}
 	}
 
-	mempoolTxs := s.host.MempoolTxs()
-	mempoolBytes, _ := DevshardTxsToBytes(mempoolTxs)
-	metaWrapper := map[string]interface{}{"devshard_meta": DevshardMetaEvent{Mempool: mempoolBytes}}
-	_ = writeSSEEvent(w, metaWrapper)
+	var mempool []*types.DevshardTx
+	if call.MempoolChunks {
+		mempool = s.host.InferenceMempoolTxs(resp.InferenceID, maxSSEMempoolEntries)
+	} else {
+		mempool = s.host.MempoolTxs()
+	}
+	tailErr := writeMempoolTail(w, mempool, call.MempoolChunks)
 
 	if s.gossip != nil && resp.StateSig != nil {
 		go s.gossip.AfterRequest(context.Background(), resp.Nonce, resp.StateHash, resp.StateSig)
@@ -266,5 +276,88 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 		observability.RecordNoReceiptExpected(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, resp.ReceiptReason, observability.WhereHostSignReceipt)
 	}
 
+	if call.MempoolChunks {
+		return tailErr
+	}
 	return nil
+}
+
+// shouldStripReplayLogprobs reports whether a replayed stored response should
+// strip logprobs before forwarding to the gateway. Stored payloads retain
+// forced/compressed logprobs for validation; keep them on replay only when the
+// gateway explicitly disabled logprobs optimization or the caller requested
+// logprobs (matching completionapi.ModifyRequestBodyWithLogprobsMode).
+func shouldStripReplayLogprobs(req host.HostRequest) bool {
+	var prompt []byte
+	if req.Payload != nil {
+		prompt = req.Payload.Prompt
+	}
+	return StripStoredReplayLogprobs(prompt, req.LogprobsOptimizationOverride)
+}
+
+// StripStoredReplayLogprobs reports whether a stored-response replay should drop logprobs.
+func StripStoredReplayLogprobs(prompt []byte, optimizationOverride *bool) bool {
+	if optimizationOverride != nil && !*optimizationOverride {
+		return false
+	}
+	if len(prompt) == 0 {
+		return true
+	}
+	return !promptAsksForLogprobs(prompt)
+}
+
+func promptAsksForLogprobs(prompt []byte) bool {
+	var requestMap map[string]interface{}
+	if err := stdjson.Unmarshal(prompt, &requestMap); err != nil {
+		return false
+	}
+	return completionapi.RequestMapAsksForLogprobs(requestMap)
+}
+
+// frameSigningSink is a sink that can sign the frames it sends.
+type frameSigningSink interface {
+	SignFrames(*host.ChatFrameSchedule, *ChatFrameSigner)
+}
+
+// startFrameSigning signs this stream when the gateway asked for Chat frames
+// and this host is the inference's executor: it verified the payload against
+// the started record, so the frames carry its answer, run now or replayed
+// from storage. Nil ChatFrames means the gateway disabled join/sign for this
+// request, so the stream stays unsigned. A catch-up, a finalize or a host
+// that is not the executor keeps unsigned per-event frames. It runs before
+// the receipt is written, so the first signature covers the stream from its
+// first byte.
+func (s *Server) startFrameSigning(w InferenceSink, req host.HostRequest, resp *host.HostResponse) {
+	if req.ChatFrames == nil {
+		return
+	}
+	sink, ok := w.(frameSigningSink)
+	if !ok || resp == nil || len(resp.PromptHash) == 0 {
+		return
+	}
+	sink.SignFrames(req.ChatFrames, NewChatFrameSigner(s.host.Signer(), s.host.EscrowID(), resp.InferenceID, resp.PromptHash))
+}
+
+func writeMempoolTail(w http.ResponseWriter, mempoolTxs []*types.DevshardTx, chunks bool) error {
+	if chunks {
+		mempoolTxs = sseTailBudget.transmissible(mempoolTxs)
+	}
+	for {
+		count := len(mempoolTxs)
+		if chunks {
+			count = sseTailBudget.prefix(mempoolTxs)
+		}
+		mempoolBytes, err := DevshardTxsToBytes(mempoolTxs[:count])
+		if err != nil {
+			return err
+		}
+		mempoolTxs = mempoolTxs[count:]
+		meta := DevshardMetaEvent{Mempool: mempoolBytes, More: len(mempoolTxs) != 0}
+		if err := writeSSEEvent(w, map[string]DevshardMetaEvent{"devshard_meta": meta}); err != nil {
+			return err
+		}
+		if !meta.More {
+			return nil
+		}
+	}
 }

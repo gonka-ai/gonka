@@ -22,6 +22,8 @@ import (
 	"devshard/cmd/gateway/escrow"
 	"devshard/cmd/gateway/internal/logcapture"
 	"devshard/cmd/gateway/store"
+	"devshard/cmd/gateway/store/sqlite"
+	"devshard/gatewayprotocol/probe"
 	"devshard/internal/testutil"
 	"devshard/signing"
 	"devshard/types"
@@ -69,6 +71,8 @@ type testSpec struct {
 	slotOwners     []int
 	violationSink  *string
 	armedFloor     bool
+
+	firstLongPromptContext uint64
 }
 
 // gatewayHarness runs one gateway, its chain and its fleet inside a bubble, and remembers what it saw for the invariants.
@@ -312,7 +316,7 @@ func setGatewayEnvironment(t *testing.T, spec testSpec, creator *signing.Secp256
 		"DEVSHARD_ESCROW_ROTATION_MODELS_JSON":        modelsJSON(t, spec.allModels(), nil),
 		"DEVSHARD_TX_FEE_AMOUNT":                      "1000",
 		"DEVSHARD_TX_POLL_INTERVAL_MS":                "500",
-		"DEVSHARD_GATEWAY_HOST_PING_DISABLED":         "true",
+		"DEVSHARD_GATEWAY_HOST_PING_ENABLED":          "false",
 		"GATEWAY_WARM_NEW_ESCROWS":                    strconv.FormatBool(spec.armedFloor),
 		"DEVSHARD_STATS_ENABLED":                      "true",
 		"DEVSHARD_STATS_PORT":                         "9091",
@@ -348,6 +352,7 @@ func newGatewayHarness(t *testing.T, spec testSpec, creator *signing.Secp256k1Si
 	})
 	fleet := newHostFleet(t, blockchain, creator, participants, spec.validationRate)
 	fleet.armedFloor = spec.armedFloor
+	fleet.firstLongPromptContext = spec.firstLongPromptContext
 	for index, behaviour := range spec.behaviours {
 		fleet.changeBehaviour([]int{index}, func(current *participantBehaviour) { *current = behaviour })
 	}
@@ -371,9 +376,9 @@ func (h *gatewayHarness) start() {
 		h.t.Fatalf("env.Load().StorageDir = nil, want the DEVSHARD_STORAGE_DIR the harness set")
 	}
 	storageDir := *values.StorageDir
-	gatewayStore, err := store.Open(storageDir)
+	gatewayStore, err := sqlite.Open(storageDir)
 	if err != nil {
-		h.t.Fatalf("store.Open() = %v, want nil", err)
+		h.t.Fatalf("sqlite.Open() = %v, want nil", err)
 	}
 	if err := gatewayStore.SaveOverrides(context.Background(), config.Overrides{Models: openModelAccess(h.spec.allModels())}); err != nil {
 		h.t.Fatalf("SaveOverrides() = %v, want nil", err)
@@ -391,7 +396,7 @@ func (h *gatewayHarness) start() {
 	h.boot(gatewayStore)
 }
 
-func (h *gatewayHarness) boot(gatewayStore *store.Store) {
+func (h *gatewayHarness) boot(gatewayStore store.Store) {
 	sources := app.Sources{
 		Serving:   h.fleet.serving,
 		ReadOnly:  h.fleet.readOnly,
@@ -413,7 +418,7 @@ func (h *gatewayHarness) boot(gatewayStore *store.Store) {
 			continue
 		}
 		if step.Name == "nonce ledger" {
-			composed.Nonces().StartSweeping(background, composed.Escrows(), composed.Journal())
+			composed.Nonces().StartSweeping(background, composed.Escrows(), composed.DiffJournal())
 			continue
 		}
 		if step.Name == "escrow lifecycle" {
@@ -603,9 +608,9 @@ func (step restartGateway) apply(harness *gatewayHarness) {
 		step.whileDown.apply(harness)
 	}
 	harness.severedSessions += harness.fleet.severOpenSessions()
-	gatewayStore, err := store.Open(harness.storageDir)
+	gatewayStore, err := sqlite.Open(harness.storageDir)
 	if err != nil {
-		harness.t.Fatalf("store.Open() on restart = %v, want nil", err)
+		harness.t.Fatalf("sqlite.Open() on restart = %v, want nil", err)
 	}
 	harness.boot(gatewayStore)
 }
@@ -694,8 +699,8 @@ func TestHarnessBootsAndAnswersInsideABubble(t *testing.T) {
 // Test flow:
 //  1. Boot with the warm-up probe armed and make every participant stall after its receipt, so no answer and no further request composes a diff on the seeded escrow.
 //  2. Send one request and advance one minute.
-//  3. Assert every attempt the session started is Started with its executor's stamp: the heartbeat's drain sequenced the last confirm-start, as production's heartbeat does on a quiet escrow.
-//  4. Advance past the execution timeout, so both attempts' timeout votes post while the gateway still runs.
+//  3. Assert every attempt the request started is Started with its executor's stamp: the heartbeat's drain sequenced the last confirm-start, as production's heartbeat does on a quiet escrow. The silent attempts are written off, so a third attempt goes out and its pick burns ghost probes that nobody receipts; those probe records stay Pending and are not counted.
+//  4. Advance past the execution timeout, so every attempt's timeout vote posts while the gateway still runs.
 //  5. Assert every attempt Started in step 3 is now TimedOut or sealed, and its executor slot's Missed count rose by one per such attempt.
 func TestAQuietEscrowSequencesItsReceipts(t *testing.T) {
 	startedExecutorSlots := map[uint64]uint32{}
@@ -714,6 +719,8 @@ func TestAQuietEscrowSequencesItsReceipts(t *testing.T) {
 			pending, started := 0, 0
 			for inferenceID, inference := range machine.SnapshotState().Inferences {
 				switch {
+				case inference.MaxTokens == probe.MaxTokens:
+					continue
 				case inference.Status == types.StatusPending:
 					pending++
 				case inference.Status == types.StatusStarted && inference.ConfirmedAtTimeMs > 0:

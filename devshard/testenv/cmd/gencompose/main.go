@@ -15,6 +15,7 @@ import (
 	"devshard/signing"
 	"devshard/testenv/config"
 	"devshard/testenv/keymaterial"
+	"devshard/types"
 )
 
 func main() {
@@ -259,8 +260,8 @@ func fillNetworkDefaults(cfg *config.File) {
 	if cfg.VersiondRouter.IP == "" {
 		cfg.VersiondRouter.IP = fmt.Sprintf("%s.5", base)
 	}
-	if cfg.Devshardctl.IP == "" {
-		cfg.Devshardctl.IP = fmt.Sprintf("%s.6", base)
+	if cfg.Gateway.IP == "" {
+		cfg.Gateway.IP = fmt.Sprintf("%s.6", base)
 	}
 	if cfg.Postgres.Enabled && cfg.Postgres.IP == "" {
 		cfg.Postgres.IP = fmt.Sprintf("%s.7", base)
@@ -368,6 +369,12 @@ func syncChainSeed(cfg *config.File) {
 		}
 		if e.VoteThresholdFactor == 0 {
 			e.VoteThresholdFactor = cfg.Params.VoteThresholdFactor
+		}
+		if e.ChatFrameJoin == types.ChatFrameUnset {
+			e.ChatFrameJoin = cfg.Params.ChatFrameJoin
+		}
+		if e.ChatFrameSignEvery == types.ChatFrameUnset {
+			e.ChatFrameSignEvery = cfg.Params.ChatFrameSignEvery
 		}
 	}
 

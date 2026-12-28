@@ -3,6 +3,7 @@ package accounting
 import (
 	"testing"
 
+	"devshard/cmd/gateway/engine"
 	"devshard/types"
 )
 
@@ -204,7 +205,7 @@ func TestValidationsRejectASlotOutsideTheGroup(t *testing.T) {
 //  3. Assert slot 0 was not credited.
 func TestAppliedTimeoutsCreditTheExecutorSlot(t *testing.T) {
 	book := schemaTestBook(t)
-	if err := book.RecordAppliedTimeout("e1", 3); err != nil {
+	if err := book.RecordAppliedTimeout("e1", 3, engine.TimeoutKindExecution); err != nil {
 		t.Fatalf("RecordAppliedTimeout: %v", err)
 	}
 
@@ -241,7 +242,7 @@ func TestCrossCheckErrorDoesNotLetSlotsCancelEachOther(t *testing.T) {
 		t.Fatalf("ObserveHostStats: %v", err)
 	}
 	for _, nonce := range []uint64{1, 3, 5, 7} {
-		if err := book.RecordAppliedTimeout("e1", nonce); err != nil {
+		if err := book.RecordAppliedTimeout("e1", nonce, engine.TimeoutKindExecution); err != nil {
 			t.Fatalf("RecordAppliedTimeout: %v", err)
 		}
 	}

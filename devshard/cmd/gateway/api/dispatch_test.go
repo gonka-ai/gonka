@@ -29,6 +29,10 @@ import (
 
 func TestMain(m *testing.M) {
 	state.SetFallbackHeaderTimes(testutil.HeightClock{})
+	// Fixtures apply unstamped starts on an empty floor, which v7's floor rule
+	// rejects; the v6 fixture tag keeps them legal. Tests that exercise the
+	// floor pass an explicit version. See state/machine.go, SetFixtureProtocolVersion.
+	state.SetFixtureProtocolVersion("v6")
 	leakcheck.VerifyTestMain(m)
 }
 
@@ -122,7 +126,8 @@ func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64
 	raiseFloor := func(height uint64) {
 		reference := composer.LatestNonce() + 1
 		acknowledgement := &types.MsgHeightAck{RefNonce: reference, SlotId: 0, ObservedHeight: height, ObservedBlockHash: []byte{dueFloorHash},
-			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
+			ObservedTimeMs: int64(height) * testutil.HeightClockBlockMs,
+			SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}
 		if err := heightsync.SignAck(signers[0], acknowledgement); err != nil {
 			t.Fatalf("SignAck = %v, want nil", err)
 		}
@@ -140,11 +145,13 @@ func newDueLiveSession(t *testing.T) (*user.Session, *state.StateMachine, uint64
 		Model:             params.Model,
 		InputLength:       params.InputLength,
 		MaxTokens:         params.MaxTokens,
+		StartedAt:         liveParams().StartedAt,
 		ObservedHeight:    dueFloorHeight,
 		ObservedBlockHash: []byte{dueFloorHash},
+		ObservedTimeMs:    int64(dueFloorHeight) * testutil.HeightClockBlockMs,
 	}}})
 	raiseFloor(dueFloorHeight + uint64(config.RefusalTimeout) + 1)
-	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.RuntimeTestVersion, group, make([]user.HostClient, len(group)))
+	session, machine, err := user.RecoverSession(store, creator, verifier, liveEscrowID, testutil.SessionVersion(), group, make([]user.HostClient, len(group)))
 	if err != nil {
 		t.Fatalf("RecoverSession = %v, want nil", err)
 	}
@@ -161,11 +168,12 @@ type appliedReply struct {
 
 // recordingSession records the order of the calls a dispatch makes and what each was handed.
 type recordingSession struct {
-	calls    []string
-	sent     *user.PreparedInference
-	stream   io.Writer
-	receipts int
-	applied  appliedReply
+	calls         []string
+	appliedNonces map[uint64]bool
+	sent          *user.PreparedInference
+	stream        io.Writer
+	receipts      int
+	applied       appliedReply
 
 	caughtUp *user.PreparedInference
 
@@ -207,7 +215,10 @@ func (s *recordingSession) UnpinPendingFinish(uint64) {
 	s.calls = append(s.calls, "UnpinPendingFinish")
 }
 
-func (s *recordingSession) IsNonceFinished(uint64) bool        { return true }
+func (s *recordingSession) IsNonceFinished(uint64) bool { return true }
+func (s *recordingSession) IsNonceCanonicalFinished(nonce uint64) bool {
+	return s.appliedNonces[nonce]
+}
 func (s *recordingSession) HostParticipantKeyList() []string   { return []string{"hostA", "hostB"} }
 func (s *recordingSession) RewindHostCatchUp(int, string) bool { return true }
 
@@ -584,7 +595,8 @@ func (h *flushingHost) executorProof(nonce uint64) ([]byte, int64, *types.MsgFin
 	executor := h.signers[record.ExecutorSlot]
 	confirmedAt := liveParams().StartedAt + 1
 	receipt := testutil.SignExecutorReceipt(h.t, executor, liveEscrowID, nonce, record.PromptHash, record.Model,
-		record.InputLength, record.MaxTokens)
+		record.InputLength, record.MaxTokens,
+		testutil.ReceiptStamp{StartedAt: record.StartedAt, ConfirmedAt: confirmedAt})
 	finish := &types.MsgFinishInference{
 		InferenceId:  nonce,
 		ResponseHash: bytes.Repeat([]byte{1}, sha256.Size),
@@ -596,6 +608,21 @@ func (h *flushingHost) executorProof(nonce uint64) ([]byte, int64, *types.MsgFin
 	}
 	finish.ProposerSig = testutil.SignProposerTx(h.t, executor, finish)
 	return receipt, confirmedAt, finish
+}
+
+// Test flow:
+//  1. Build an `escrowTarget` over a session that reports every nonce as finished and only nonce 4 as canonically finished.
+//  2. Ask the target whether nonces 3 and 4 are canonically finished.
+//  3. Assert nonce 3 answers false, so the timeout gate does not read the queued Finish, and nonce 4 answers true.
+func TestTheTargetsTimeoutGateReadsTheCanonicalFinish(t *testing.T) {
+	target := escrowTarget{session: &recordingSession{appliedNonces: map[uint64]bool{4: true}}}
+
+	if target.NonceCanonicalFinished(3) {
+		t.Error("NonceCanonicalFinished(3) = true for a nonce with only a queued Finish, want false")
+	}
+	if !target.NonceCanonicalFinished(4) {
+		t.Error("NonceCanonicalFinished(4) = false for a nonce with an applied Finish, want true")
+	}
 }
 
 // Test flow:

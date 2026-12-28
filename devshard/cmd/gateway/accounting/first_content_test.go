@@ -22,10 +22,10 @@ type delayGroup struct {
 
 func recordFirstContent(t *testing.T, book *Book, attempts ...Attempt) {
 	t.Helper()
-	recordFirstContentOn(t, book, testEscrow, attempts...)
+	recordOn(t, book, testEscrow, attempts...)
 }
 
-func recordFirstContentOn(t *testing.T, book *Book, escrowID string, attempts ...Attempt) {
+func recordOn(t *testing.T, book *Book, escrowID string, attempts ...Attempt) {
 	t.Helper()
 	for index := range attempts {
 		attempts[index].RequestID = "request-1"
@@ -204,15 +204,15 @@ func TestTheBucketsRollUpIntoTheModelOfTheirEscrow(t *testing.T) {
 	book := newTestBook(t, 4)
 	openModelEscrow(t, book, otherEscrow, testModel, testEpoch, 4, 4)
 	openModelEscrow(t, book, thirdEscrow, otherModel, testEpoch, 4, 0)
-	recordFirstContentOn(t, book, testEscrow,
+	recordOn(t, book, testEscrow,
 		Attempt{Nonce: 5, FirstContentDelay: 50 * time.Millisecond},
 		Attempt{Nonce: 6, FirstContentDelay: 200 * time.Millisecond},
 	)
-	recordFirstContentOn(t, book, otherEscrow,
+	recordOn(t, book, otherEscrow,
 		Attempt{Nonce: 5, FirstContentDelay: 50 * time.Millisecond},
 		Attempt{Nonce: 9, FirstContentDelay: 2 * time.Second},
 	)
-	recordFirstContentOn(t, book, thirdEscrow,
+	recordOn(t, book, thirdEscrow,
 		Attempt{Nonce: 5, FirstContentDelay: time.Second},
 		Attempt{Nonce: 9, FirstContentDelay: 5 * time.Second},
 		Attempt{Nonce: 13, FirstContentDelay: 20 * time.Second},
@@ -239,8 +239,8 @@ func TestAModelsDistributionStaysWithinItsEpochAndTheFiltersNarrowTheModelList(t
 	openTestEscrow(t, book, otherEscrow, testEpoch+1, 4)
 	openModelEscrow(t, book, thirdEscrow, otherModel, testEpoch, 4, 0)
 	recordFirstContent(t, book, Attempt{Nonce: 5, FirstContentDelay: 50 * time.Millisecond})
-	recordFirstContentOn(t, book, otherEscrow, Attempt{Nonce: 5, FirstContentDelay: 2 * time.Second})
-	recordFirstContentOn(t, book, thirdEscrow, Attempt{Nonce: 5, FirstContentDelay: time.Second})
+	recordOn(t, book, otherEscrow, Attempt{Nonce: 5, FirstContentDelay: 2 * time.Second})
+	recordOn(t, book, thirdEscrow, Attempt{Nonce: 5, FirstContentDelay: time.Second})
 
 	epochs := book.Epochs(QueryFilter{})
 
@@ -300,7 +300,7 @@ func TestASnapshotAndAnEpochsReadDoNotShareTheLiveBuckets(t *testing.T) {
 func TestTheTimeToFirstContentSurvivesARestart(t *testing.T) {
 	book := timedBook(t)
 	openModelEscrow(t, book, otherEscrow, otherModel, testEpoch, 4, 0)
-	recordFirstContentOn(t, book, otherEscrow,
+	recordOn(t, book, otherEscrow,
 		Attempt{Nonce: 5, FirstContentDelay: 2 * time.Second},
 		Attempt{Nonce: 9, FirstContentDelay: 2 * time.Second},
 		Attempt{Nonce: 13, FirstContentDelay: 20 * time.Minute},
@@ -334,10 +334,10 @@ func TestTwoSavesOfATimedEscrowReloadAsTheirSum(t *testing.T) {
 	assertModel(t, modelOf(t, onlyEpoch(t, restored), testModel), 800, 2, `{"355":1,"555":1}`, [3]uint64{355, 555, 555})
 }
 
-func storedFirstContentRows(t *testing.T, db *sql.DB, escrowID string) int {
+func tableRows(t *testing.T, db *sql.DB, tables []string, escrowID string) int {
 	t.Helper()
 	total := 0
-	for _, table := range firstContentTables {
+	for _, table := range tables {
 		var rows int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE escrow_id = ?`, escrowID).Scan(&rows); err != nil {
 			t.Fatalf("counting %s rows of %s: %v", table, escrowID, err)
@@ -362,14 +362,14 @@ func TestAnEscrowLeavingTheBookTakesItsFirstContentRowsWithIt(t *testing.T) {
 		if err := store.Save(context.Background(), book); err != nil {
 			t.Fatalf("%s: Save(): %v", name, err)
 		}
-		if rows := storedFirstContentRows(t, store.db, testEscrow); rows != 3 {
+		if rows := tableRows(t, store.db, firstContentTables, testEscrow); rows != 3 {
 			t.Fatalf("%s: first-content rows before = %d, want 1 timing row and 2 bucket rows", name, rows)
 		}
 
 		remove(book)
 		restored := saveAndReload(t, book, store)
 
-		if rows := storedFirstContentRows(t, store.db, testEscrow); rows != 0 {
+		if rows := tableRows(t, store.db, firstContentTables, testEscrow); rows != 0 {
 			t.Fatalf("%s: first-content rows after = %d, want none", name, rows)
 		}
 		if epochs := restored.Epochs(QueryFilter{EpochIndex: testEpoch}); len(epochs) != 0 {
@@ -378,14 +378,13 @@ func TestAnEscrowLeavingTheBookTakesItsFirstContentRowsWithIt(t *testing.T) {
 	}
 }
 
-func saveTimedStore(t *testing.T) string {
+func saveStore(t *testing.T, book *Book) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "accounting.db")
 	store, err := OpenStore(path)
 	if err != nil {
 		t.Fatalf("OpenStore(): %v", err)
 	}
-	book := timedBook(t)
 	if err := book.RecordGhost(testEscrow, 7, "participant_window_full_no_send"); err != nil {
 		t.Fatalf("RecordGhost(): %v", err)
 	}
@@ -444,7 +443,7 @@ func assertUntimed(t *testing.T, book *Book) {
 //  2. Reopen and load the store.
 //  3. Assert the escrow and its counters are kept and the restored ledger carries no first-content timing.
 func TestAStoreWrittenBeforeTheFirstContentTablesIsKeptRatherThanDropped(t *testing.T) {
-	path := saveTimedStore(t)
+	path := saveStore(t, timedBook(t))
 	rewriteStore(t, path,
 		`DROP TABLE accounting_first_content`,
 		`DROP TABLE accounting_first_content_distribution`,
@@ -461,13 +460,13 @@ func TestAStoreWrittenBeforeTheFirstContentTablesIsKeptRatherThanDropped(t *test
 //  2. Reopen and load the store.
 //  3. Assert the escrow is kept, its timing starts at zero and no first-content row is left.
 func TestFirstContentRowsAnotherBuildSavedAroundAreDiscarded(t *testing.T) {
-	path := saveTimedStore(t)
+	path := saveStore(t, timedBook(t))
 	rewriteStore(t, path, `UPDATE accounting_meta SET value = '2001-01-01T00:00:00Z' WHERE key = 'updated_at'`)
 
 	store, restored := reopenStore(t, path)
 
 	assertUntimed(t, restored)
-	if rows := storedFirstContentRows(t, store.db, testEscrow); rows != 0 {
+	if rows := tableRows(t, store.db, firstContentTables, testEscrow); rows != 0 {
 		t.Fatalf("first-content rows = %d, want none", rows)
 	}
 }
@@ -479,7 +478,7 @@ func TestFirstContentRowsAnotherBuildSavedAroundAreDiscarded(t *testing.T) {
 //  4. Close the store, reopen and load it again.
 //  5. Assert the ledger loaded from the reopened store still carries the 300 ms attempt alone.
 func TestAStoreWithTheBucketsKeptPerSlotStartsItsTimingAtZero(t *testing.T) {
-	path := saveTimedStore(t)
+	path := saveStore(t, timedBook(t))
 	rewriteStore(t, path,
 		`DROP TABLE accounting_first_content_distribution`,
 		`CREATE TABLE accounting_first_content_buckets (escrow_id TEXT NOT NULL, slot_id INTEGER NOT NULL, bucket INTEGER NOT NULL, attempts INTEGER NOT NULL, PRIMARY KEY (escrow_id, slot_id, bucket))`,
@@ -510,7 +509,7 @@ func TestAStoreWithTheBucketsKeptPerSlotStartsItsTimingAtZero(t *testing.T) {
 //  2. Reopen and load the store.
 //  3. Assert the model keeps the buckets it was saved with and none of the added rows.
 func TestABucketIndexPastTheOverflowBucketIsSkippedOnLoad(t *testing.T) {
-	path := saveTimedStore(t)
+	path := saveStore(t, timedBook(t))
 	rewriteStore(t, path, `INSERT INTO accounting_first_content_distribution VALUES ('escrow-1', 51, 7), ('escrow-1', 255, 7), ('escrow-1', 256, 7)`)
 
 	_, restored := reopenStore(t, path)
@@ -523,7 +522,7 @@ func TestABucketIndexPastTheOverflowBucketIsSkippedOnLoad(t *testing.T) {
 //  2. Reopen and load the store.
 //  3. Assert the stray rows are gone and the held escrow keeps its timing.
 func TestFirstContentRowsOfAnEscrowTheStoreDoesNotHoldAreDiscarded(t *testing.T) {
-	path := saveTimedStore(t)
+	path := saveStore(t, timedBook(t))
 	rewriteStore(t, path,
 		`INSERT INTO accounting_first_content VALUES ('escrow-gone', 1, 300, 1)`,
 		`INSERT INTO accounting_first_content_distribution VALUES ('escrow-gone', 16, 1)`,
@@ -531,7 +530,7 @@ func TestFirstContentRowsOfAnEscrowTheStoreDoesNotHoldAreDiscarded(t *testing.T)
 
 	store, restored := reopenStore(t, path)
 
-	if rows := storedFirstContentRows(t, store.db, "escrow-gone"); rows != 0 {
+	if rows := tableRows(t, store.db, firstContentTables, "escrow-gone"); rows != 0 {
 		t.Fatalf("stray first-content rows = %d, want none", rows)
 	}
 	assertTiming(t, "participant", recordOf(t, restored, participantFor(1), testModel).FirstContentTiming, 800, 2)
@@ -545,7 +544,7 @@ func decodeBody(t *testing.T, body []byte, target any) {
 	}
 }
 
-func assertServedFirstContent(t *testing.T, level string, object map[string]any, want map[string]any) {
+func assertServed(t *testing.T, level string, object map[string]any, want map[string]any) {
 	t.Helper()
 	if object == nil {
 		t.Fatalf("no %s object in the response", level)
@@ -561,14 +560,16 @@ func assertServedFirstContent(t *testing.T, level string, object map[string]any,
 	}
 }
 
-func assertNoDistribution(t *testing.T, level string, object map[string]any) {
+func assertNoDistribution(t *testing.T, level string, object map[string]any, fields []string) {
 	t.Helper()
-	for _, field := range []string{"first_content_buckets", "first_content_p50_ms", "first_content_p95_ms", "first_content_p99_ms", "first_content_by_model"} {
+	for _, field := range fields {
 		if value, present := object[field]; present {
-			t.Fatalf("%s carries %s = %v, want only the sum and the count", level, field, value)
+			t.Fatalf("%s carries %s = %v, want only the sums", level, field, value)
 		}
 	}
 }
+
+var firstContentDistributionFields = []string{"first_content_buckets", "first_content_p50_ms", "first_content_p95_ms", "first_content_p99_ms", "first_content_by_model"}
 
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
@@ -597,15 +598,15 @@ func TestTheSurfaceServesTheDistributionPerModelAndOnlyTheMeanPerParticipant(t *
 			timed = participant
 		}
 	}
-	assertServedFirstContent(t, "participant", timed, timing)
-	assertNoDistribution(t, "participant", timed)
+	assertServed(t, "participant", timed, timing)
+	assertNoDistribution(t, "participant", timed, firstContentDistributionFields)
 	slots, _ := timed["slots"].([]any)
 	if len(slots) != 1 {
 		t.Fatalf("participant slots = %v, want one", timed["slots"])
 	}
 	slot, _ := slots[0].(map[string]any)
-	assertServedFirstContent(t, "slot", slot, timing)
-	assertNoDistribution(t, "slot", slot)
+	assertServed(t, "slot", slot, timing)
+	assertNoDistribution(t, "slot", slot, firstContentDistributionFields)
 
 	var epochs struct {
 		Epochs []map[string]any `json:"epochs"`
@@ -614,7 +615,7 @@ func TestTheSurfaceServesTheDistributionPerModelAndOnlyTheMeanPerParticipant(t *
 	if len(epochs.Epochs) != 1 {
 		t.Fatalf("epochs route = %d summaries, want 1", len(epochs.Epochs))
 	}
-	assertServedFirstContent(t, "epoch", epochs.Epochs[0], timing)
+	assertServed(t, "epoch", epochs.Epochs[0], timing)
 	byModel := mustJSON(t, epochs.Epochs[0]["first_content_by_model"])
 	want := `[{"first_content_attempts":2,"first_content_buckets":{"355":1,"555":1},"first_content_ms_total":800,` +
 		`"first_content_p50_ms":355,"first_content_p95_ms":555,"first_content_p99_ms":555,"model":"model-a"}]`
@@ -669,7 +670,7 @@ func TestTheSurfaceServesAZeroTimingRatherThanOmittingIt(t *testing.T) {
 	if len(body.Records) != 1 {
 		t.Fatalf("participant route = %d records, want 1", len(body.Records))
 	}
-	assertServedFirstContent(t, "participant", body.Records[0], map[string]any{"first_content_ms_total": 0, "first_content_attempts": 0})
+	assertServed(t, "participant", body.Records[0], map[string]any{"first_content_ms_total": 0, "first_content_attempts": 0})
 	var epochs struct {
 		Epochs []map[string]any `json:"epochs"`
 	}

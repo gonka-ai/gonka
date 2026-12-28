@@ -315,8 +315,13 @@ func EnableHeightSyncCompose(t *testing.T, composePath string) {
 	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API",
 		"DEVSHARD_CHAINORACLE_URL: "+origin,
 		"DEVSHARD_LOG_LEVEL: debug",
-		`DEVSHARD_HEIGHTSYNC_HEARTBEAT: "1"`,
 	)
+}
+
+// DisableHostRPCStatsCompose turns the gateway's host RPC stats poll off, so its HTTP/1.1 reads of /devshard/stats/rpc leave no keep-alive connection to the host's child in a test that counts them.
+func DisableHostRPCStatsCompose(t *testing.T, composePath string) {
+	t.Helper()
+	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API", `DEVSHARD_GATEWAY_RPC_STATS_ENABLED: "false"`)
 }
 
 // EnableLegacyDapiCompose makes mock-dapi omit /block/* (0.2.15 / pre-mount
@@ -325,15 +330,6 @@ func EnableLegacyDapiCompose(t *testing.T, composePath string) {
 	t.Helper()
 	PatchComposeInsertEnvAfterAll(t, composePath, "MOCK_DAPI_HTTP_ADDR",
 		`MOCK_DAPI_OMIT_BLOCK_ROUTES: "1"`,
-	)
-}
-
-// EnableHeightSyncPeerMatrixCompose turns on the quadratic peer_seen matrix
-// series on the gateway only (DEVSHARD_GATEWAY_HEIGHTSYNC_PEER_MATRIX).
-func EnableHeightSyncPeerMatrixCompose(t *testing.T, composePath string) {
-	t.Helper()
-	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API",
-		`DEVSHARD_GATEWAY_HEIGHTSYNC_PEER_MATRIX: "1"`,
 	)
 }
 

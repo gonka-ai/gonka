@@ -23,6 +23,7 @@ import (
 	"devshard/cmd/gateway/store"
 	"devshard/logging"
 	"devshard/runtimeparams"
+	"devshard/state"
 	"devshard/transport"
 	"devshard/user"
 )
@@ -41,22 +42,36 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			NodeManagerAddr: governanceSettings.NodeManagerAddr,
 			CometRPC:        endpoints.RPCEndpoint,
 			Chain:           chainClient,
+			DeferComet:      true,
 		})
 		if err != nil {
-			return chainSources{}, err
+			return chainSources{}, errors.Join(err, chainClient.Close())
 		}
 		governance, err := openRuntimeParams(chainClient, governanceSettings)
 		if err != nil {
-			return chainSources{}, errors.Join(err, follower.Close())
+			return chainSources{}, errors.Join(err, follower.Close(), chainClient.Close())
 		}
 		escrowBridge := bridge.NewGRPCBridge(chainClient)
+		verified := heights.CommitVerifiedOracle(endpoints.GRPCEndpoint, endpoints.RPCEndpoint)
+		headerTimes := heights.NewHeaderTimes(follower, chainClient, verified)
+		feed, err := heights.StartFeed(follower, heights.FeedConfig{
+			Source:          headerTimes,
+			Verified:        verified,
+			Chain:           chainClient,
+			NodeManagerAddr: governanceSettings.NodeManagerAddr,
+			StorageDir:      storageDir,
+		})
+		if err != nil {
+			return chainSources{}, errors.Join(err, follower.Close(), feed.Close(), chainClient.Close())
+		}
 		return chainSources{
-			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, governance, routePrefix, adoption, steps),
-			ReadOnly:   readOnlySessions(records, storageDir),
+			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, headerTimes, governance, routePrefix, adoption, steps),
+			ReadOnly:   readOnlySessions(records, storageDir, headerTimes),
 			Reader:     grpcChain,
 			Transport:  grpcChain,
-			Heights:    follower,
+			Heights:    feed,
 			Governance: governance,
+			Chain:      chainClient,
 
 			ModelSnapshots: grpcChain,
 			Hosts:          escrowBridge,
@@ -75,6 +90,18 @@ func resolveStorageDir(explicit *string) (string, error) {
 	return filepath.Join(homeDir, ".cache", "gonka-gateway"), nil
 }
 
+// prepareStorageDir resolves the directory the sessions and nonce accounting live in and creates it.
+func prepareStorageDir(explicit *string) (string, error) {
+	storageDir, err := resolveStorageDir(explicit)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(storageDir, storageDirectoryMode); err != nil {
+		return "", fmt.Errorf("creating storage dir: %w", err)
+	}
+	return storageDir, nil
+}
+
 // sessionSources is a parameter so the transport an escrow is served over is chosen once, at compose.
 type sessionSources func(endpoints config.Chain, heightSettings config.HeightSync, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) (chainSources, error)
 
@@ -86,6 +113,7 @@ type chainSources struct {
 	Transport      chain.Transport
 	Heights        *heights.Oracle
 	Governance     *runtimeParams
+	Chain          *commonchain.Client
 	PublicAPI      *http.Client
 	ModelSnapshots vocabulary.EpochGroupDataQuery
 	Hosts          HostDirectory
@@ -109,7 +137,7 @@ func sessionInputs(ctx context.Context, records devshardLookup, storageDir, escr
 }
 
 // The bridge is one object for the process. See README.md, "Escrow sessions and the chain connection".
-func servingSessions(records devshardLookup, storageDir string, escrowBridge bridge.MainnetBridge, heightSettings config.HeightSync, follower *heights.Oracle, governance *runtimeParams, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) registry.SessionFactory {
+func servingSessions(records devshardLookup, storageDir string, escrowBridge bridge.MainnetBridge, heightSettings config.HeightSync, follower *heights.Oracle, headerTimes state.HeaderTimeSource, governance *runtimeParams, routePrefix string, adoption *transport.PeerRPCAdoption, steps user.StepTimer) registry.SessionFactory {
 	return func(ctx context.Context, escrowID string) (registry.EscrowSession, error) {
 		record, keyHex, storagePath, err := sessionInputs(ctx, records, storageDir, escrowID)
 		if err != nil {
@@ -136,18 +164,25 @@ func servingSessions(records devshardLookup, storageDir string, escrowBridge bri
 			RefusalTimeoutSeconds:      sessionTimeouts.RefusalTimeoutSeconds,
 			ExecutionTimeoutSeconds:    sessionTimeouts.ExecutionTimeoutSeconds,
 			RequireHeightSeed:          heightSettings.Enabled && heightSettings.RequireSeed,
-			DisableHeightSyncHeartbeat: !heightSettings.Heartbeat,
 			ExtraClientConfig:          peerRPCClientConfig(heights.BuildCourier(heightSettings, follower), adoption),
 			Heartbeat:                  governance.Heartbeat(),
 			QuietSettleDelay:           time.Duration(heightSettings.QuietSettleDelayMS) * time.Millisecond,
 			StepTimer:                  steps,
+			HeaderTimes:                headerTimes,
 		})
 		if err != nil {
 			return nil, err
 		}
-		heights.StartCadence(session, heightSettings)
-		return registry.NewSessionHandle(session, machine), nil
+		return servingHandle(session, machine, heightSettings), nil
 	}
+}
+
+func servingHandle(session *user.Session, machine *state.StateMachine, settings config.HeightSync) registry.EscrowSession {
+	heights.StartCadence(session, settings)
+	if !settings.Enabled {
+		return registry.NewSessionHandle(session, machine)
+	}
+	return registry.NewSessionHandle(session, machine, registry.WithChatFloorGate())
 }
 
 func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string {
@@ -159,7 +194,7 @@ func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string
 	return gatewayPrefix
 }
 
-func readOnlySessions(records devshardLookup, storageDir string) registry.SessionFactory {
+func readOnlySessions(records devshardLookup, storageDir string, headerTimes state.HeaderTimeSource) registry.SessionFactory {
 	return func(ctx context.Context, escrowID string) (registry.EscrowSession, error) {
 		_, keyHex, storagePath, err := sessionInputs(ctx, records, storageDir, escrowID)
 		if err != nil {
@@ -169,6 +204,7 @@ func readOnlySessions(records devshardLookup, storageDir string) registry.Sessio
 			PrivateKeyHex: keyHex,
 			EscrowID:      escrowID,
 			StoragePath:   storagePath,
+			HeaderTimes:   headerTimes,
 		})
 		if err != nil {
 			return nil, err

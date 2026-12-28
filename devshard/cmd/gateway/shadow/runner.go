@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,12 @@ type Outcomes interface {
 	ShadowProbed(result Result)
 }
 
+// OwedVotes keeps a failed probe's refusal vote for the next process, as *api.OwedVotes does.
+type OwedVotes interface {
+	Owe(vote engine.OwedVote)
+	Paid(escrowID string, nonce uint64)
+}
+
 // Result is how one probe ended; FirstToken is meaningful only when Streamed.
 type Result struct {
 	Escrow       string
@@ -50,6 +57,7 @@ type Binding struct {
 	Voter    warmup.Voter
 	Probes   warmup.Probes
 	Outcomes Outcomes
+	Owed     OwedVotes
 	// HardTimeout is read once per probe: the engine's bound on a client attempt, the only bound a probe has.
 	HardTimeout func() time.Duration
 }
@@ -60,6 +68,11 @@ type Runner struct {
 	bounds  Bounds
 	now     func() time.Time
 	send    sendFunc
+
+	mu      sync.Mutex
+	stopped bool
+	end     context.CancelFunc
+	running sync.WaitGroup
 }
 
 type sendFunc func(ctx context.Context, session registry.EscrowSession, prepared *user.PreparedInference, answer io.Writer, onReceipt func()) (*host.HostResponse, error)
@@ -72,21 +85,50 @@ func New(now func() time.Time, bounds Bounds) *Runner {
 
 // Bind is called once, before the gateway serves; a runner never bound sends no probe.
 func (r *Runner) Bind(binding Binding) {
+	binding.Lifetime, r.end = context.WithCancel(binding.Lifetime)
 	r.binding = binding
+}
+
+// Stop ends the probes in flight and waits for them: see README.md, "Boundaries".
+func (r *Runner) Stop() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.stopped = true
+	if r.end != nil {
+		r.end()
+	}
+	r.mu.Unlock()
+	r.running.Wait()
 }
 
 func (r *Runner) Probe(request scheduler.ProbeRequest) bool {
 	prepared, isPrepared := request.Assignment.Nonce.(*user.PreparedInference)
 	params, hasParams := request.Params.(user.InferenceParams)
-	if r.binding.Escrows == nil || !isPrepared || !hasParams {
+	if r.binding.Escrows == nil || !isPrepared || !hasParams || !r.admit() {
 		return false
 	}
 	session, release, held := r.binding.Escrows.AcquireCommitted(request.Assignment.Escrow)
 	if !held {
+		r.running.Done()
 		return false
 	}
 	request.Assignment.ReleaseEscrow()
-	go r.run(sentProbe{request: request, prepared: prepared, params: params, session: session, release: release})
+	go func() {
+		defer r.running.Done()
+		r.run(sentProbe{request: request, prepared: prepared, params: params, session: session, release: release})
+	}()
+	return true
+}
+
+func (r *Runner) admit() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
+	r.running.Add(1)
 	return true
 }
 
@@ -132,9 +174,29 @@ func (r *Runner) run(probe sentProbe) {
 	}
 	releaseVote := r.holdForVote(probe)
 	defer releaseVote()
+	r.owe(probe)
 	r.report(result)
 	r.binding.Voter.Settle(lifetime, probe.request.Assignment.Escrow, probe.request.Model, probe.params, probe.prepared.Nonce(), answered)
 	probe.session.ArmQuietSettle()
+	if lifetime.Err() == nil {
+		r.paid(probe)
+	}
+}
+
+func (r *Runner) owe(probe sentProbe) {
+	if r.binding.Owed == nil {
+		return
+	}
+	r.binding.Owed.Owe(engine.OwedVote{
+		EscrowID: probe.request.Assignment.Escrow, Nonce: probe.prepared.Nonce(), StartedAt: time.Unix(probe.params.StartedAt, 0),
+		Participant: probe.request.Assignment.Host, Model: probe.request.Model, Params: probe.params,
+	})
+}
+
+func (r *Runner) paid(probe sentProbe) {
+	if r.binding.Owed != nil {
+		r.binding.Owed.Paid(probe.request.Assignment.Escrow, probe.prepared.Nonce())
+	}
 }
 
 func (r *Runner) holdForVote(probe sentProbe) func() {

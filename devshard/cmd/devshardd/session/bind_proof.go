@@ -105,6 +105,9 @@ func (m *HostManager) bindGroupPeerFromBody(escrowID, addr string, body []byte) 
 		return nil, err
 	}
 	diffs, claimed, peekErr := transport.PeekStartProof(body)
+	if errors.Is(peekErr, types.ErrDecodeLimit) {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, peekErr.Error())
+	}
 	if peekErr != nil {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid json")
 	}

@@ -18,7 +18,7 @@ func TestBoundedCometRPCNodeFailsWhenEndpointNeverAnswers(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 
-	node, err := newBoundedCometRPCNode(srv.URL, 1)
+	node, _, err := newBoundedCometRPCNode(srv.URL, 1)
 	require.NoError(t, err)
 
 	start := time.Now()

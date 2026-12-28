@@ -1,36 +1,65 @@
 package filters
 
-import "bytes"
+import (
+	"bytes"
 
-// eachSSELine visits every "data:" line's trimmed payload, terminator included, stopping when visit says so.
+	"devshard/internal/sseclass"
+	"devshard/internal/sseframe"
+)
+
 func eachSSELine(events []byte, visit func(payload []byte) bool) {
 	for rest := events; len(rest) > 0; {
 		var line []byte
 		line, rest, _ = bytes.Cut(rest, sseLineSeparator)
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := sseclass.CutDataPayload(bytes.TrimRight(line, "\r"))
 		if !isData {
 			continue
 		}
-		if visit(bytes.TrimSpace(data)) {
+		if visit(data) {
 			return
 		}
 	}
 }
 
-// EachSSEDataPayload visits every "data:" payload, skipping empty lines and [DONE].
+// EachSSEDataPayload visits every data payload, skipping empty lines and an exact [DONE].
 func EachSSEDataPayload(events []byte, visit func(payload []byte) bool) {
 	eachSSELine(events, func(payload []byte) bool {
-		if len(payload) == 0 || bytes.Equal(payload, sseDoneMarker) {
+		if len(payload) == 0 || sseclass.IsExactDonePayload(payload) {
 			return false
 		}
 		return visit(payload)
 	})
 }
 
+func decodedEventPayload(payload []byte) ([]byte, bool) {
+	if len(payload) == 0 || sseclass.IsExactDonePayload(payload) {
+		return nil, false
+	}
+	payload = sseclass.TrimJSONSpace(payload)
+	if len(payload) == 0 {
+		return nil, false
+	}
+	return payload, true
+}
+
+func framedDecodedEvent(event []byte) (framed bool, payload []byte, held bool) {
+	_, joined, framed := eventPayload(event)
+	if !framed {
+		return false, nil, false
+	}
+	payload, held = decodedEventPayload(joined)
+	return true, payload, held
+}
+
+func terminatorOnlyEvent(event []byte) bool {
+	dataLines, payload, held := eventPayload(event)
+	return held && dataLines == 1 && sseclass.IsExactDonePayload(payload)
+}
+
 // DropUpstreamErrorEvents removes every event whose joined payload carries an upstream error and reports the first one it removed.
 func DropUpstreamErrorEvents(events []byte) (kept []byte, first UpstreamError, dropped bool) {
 	kept, consumed := events, 0
-	forEachSSEEvent(events, func(event []byte) bool {
+	ForEachSSEEvent(events, func(event []byte) bool {
 		failure, carried := eventFailure(event)
 		switch {
 		case carried && !dropped:
@@ -49,22 +78,22 @@ func eventFailure(event []byte) (UpstreamError, bool) {
 	if !held {
 		return UpstreamError{}, false
 	}
-	return DecodeUpstreamError(bytes.TrimSpace(payload))
+	return DecodeUpstreamError(sseclass.TrimJSONSpace(payload))
 }
 
 // SSEEventTerminated reports whether these bytes end an event, so a caller does not glue the next one on.
 func SSEEventTerminated(events []byte) bool {
-	return bytes.HasSuffix(events, sseEventSeparator) || bytes.HasSuffix(events, sseEventSeparatorCRLF)
+	return sseframe.EndsWithEvent(events)
 }
 
-// TrimSSEDone drops every [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
+// TrimSSEDone drops every terminator-only [DONE] event so the gateway writes its own. See ../api/README.md, "Streaming the reply".
 func TrimSSEDone(events []byte) []byte {
 	if !HasSSEDone(events) {
 		return events
 	}
 	var kept []byte
-	forEachSSEEvent(events, func(event []byte) bool {
-		if !HasSSEDone(event) {
+	ForEachSSEEvent(events, func(event []byte) bool {
+		if !terminatorOnlyEvent(event) {
 			kept = append(kept, event...)
 		}
 		return false
@@ -74,15 +103,26 @@ func TrimSSEDone(events []byte) []byte {
 
 // HasSSEDone is line-anchored, so a "[DONE]" inside a content delta is not read as the terminator.
 func HasSSEDone(events []byte) bool {
-	terminated := false
+	done := false
 	eachSSELine(events, func(payload []byte) bool {
-		terminated = bytes.Equal(payload, sseDoneMarker)
-		return terminated
+		if sseclass.IsExactDonePayload(payload) {
+			done = true
+			return true
+		}
+		return false
 	})
-	return terminated
+	return done
 }
 
-// eventPayload joins the event's data lines as a client does, handing back a single-line event as a slice of it rather than a copy.
+func looksLikeSSE(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, sseclass.DataField) ||
+		bytes.HasPrefix(trimmed, sseclass.EventField) ||
+		bytes.HasPrefix(trimmed, sseclass.IDField) ||
+		bytes.HasPrefix(trimmed, sseclass.RetryField) ||
+		bytes.HasPrefix(trimmed, sseclass.CommentPrefix)
+}
+
 func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 	var joined []byte
 	for offset := 0; offset < len(event); {
@@ -91,11 +131,10 @@ func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
 		offset = lineEnd
-		data, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix)
+		data, isData := sseclass.CutDataPayload(bytes.TrimRight(line, "\r"))
 		if !isData {
 			continue
 		}
-		data = bytes.TrimLeft(data, " \t")
 		dataLines++
 		if dataLines == 1 {
 			payload = data
@@ -113,7 +152,6 @@ func eventPayload(event []byte) (dataLines int, payload []byte, held bool) {
 	return dataLines, payload, dataLines > 0
 }
 
-// rebuildEvent replaces the data lines and keeps every other one: a client reads event, id and retry from them.
 func rebuildEvent(event, payload []byte) []byte {
 	rewritten := make([]byte, 0, len(event)+len(payload))
 	emitted := false
@@ -122,7 +160,7 @@ func rebuildEvent(event, payload []byte) []byte {
 		if breakAt := bytes.IndexByte(line, '\n'); breakAt >= 0 {
 			line, lineEnd = line[:breakAt], offset+breakAt+1
 		}
-		if _, isData := bytes.CutPrefix(bytes.TrimRight(line, "\r"), sseDataParsePrefix); !isData {
+		if _, isData := sseclass.CutDataPayload(bytes.TrimRight(line, "\r")); !isData {
 			rewritten = append(rewritten, event[offset:lineEnd]...)
 			offset = lineEnd
 			continue
@@ -134,7 +172,7 @@ func rebuildEvent(event, payload []byte) []byte {
 					rewritten = append(rewritten, '\n')
 				}
 				segments++
-				rewritten = append(rewritten, sseDataPrefix...)
+				rewritten = append(rewritten, sseclass.DataPrefix...)
 				rewritten = append(rewritten, segment...)
 			}
 			rewritten = append(rewritten, event[offset+len(line):lineEnd]...)
@@ -145,8 +183,8 @@ func rebuildEvent(event, payload []byte) []byte {
 	return rewritten
 }
 
-// forEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
-func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
+// ForEachSSEEvent visits each complete event and then whatever trailing bytes carried no terminator.
+func ForEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	for rest := stream; len(rest) > 0; {
 		offset := indexEventEnd(rest)
 		if offset < 0 {
@@ -160,21 +198,6 @@ func forEachSSEEvent(stream []byte, visit func(event []byte) bool) {
 	}
 }
 
-// indexEventEnd returns the offset past the first LF or CRLF terminator, or -1; it walks line by line to stay linear.
 func indexEventEnd(buf []byte) int {
-	for offset := 0; offset < len(buf); {
-		lineEnd := bytes.IndexByte(buf[offset:], '\n')
-		if lineEnd < 0 {
-			return -1
-		}
-		next := offset + lineEnd + 1
-		switch {
-		case next < len(buf) && buf[next] == '\n':
-			return next + 1
-		case next+1 < len(buf) && buf[next] == '\r' && buf[next+1] == '\n':
-			return next + crlfLength
-		}
-		offset = next
-	}
-	return -1
+	return sseframe.IndexEventEnd(buf)
 }

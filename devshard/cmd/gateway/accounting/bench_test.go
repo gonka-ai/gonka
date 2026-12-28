@@ -122,7 +122,7 @@ func benchBook(b *testing.B) *Book {
 				}
 			}
 			if nonce%97 == 0 {
-				if err := book.RecordAppliedTimeout(escrowID, nonce); err != nil {
+				if err := book.RecordAppliedTimeout(escrowID, nonce, engine.TimeoutKindExecution); err != nil {
 					b.Fatalf("RecordAppliedTimeout(): %v", err)
 				}
 			}

@@ -15,7 +15,7 @@ go test ./cmd/gateway/scenarios/ -count=1 -timeout 30m                          
 go test -race ./cmd/gateway/scenarios/ -count=1 -timeout 30m                             # the same under the race detector
 go test ./cmd/gateway/scenarios/ -run '^TestAHedgeDoesNotRetireAnEscrowThatCanStillPay$' -count=1 -v   # one test, with the gateway's log tail on failure
 go test ./cmd/gateway/scenarios/ -run '^TestFakeChain' -count=1                          # the fake chain's own tests
-go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -v  # sixteen seeds under a sixty-second wall budget
+go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -v  # sixteen seeds under a ninety-second wall budget
 go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -short -count=1   # four seeds
 GATEWAY_SCENARIO_SEEDS=64 go test ./cmd/gateway/scenarios/ -run '^TestRandomSeedsKeepEveryInvariant$' -count=1 -timeout 60m   # more seeds, by hand
 go test ./cmd/gateway/scenarios/ -run '^$' -fuzz '^FuzzEscrowLifecycle$' -fuzztime=60s -parallel=1   # fuzzing, by hand only
@@ -61,6 +61,7 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestHarnessBootsAndAnswersInsideABubble` | every other test assumes the composed gateway boots and serves inside a bubble | one request over a funded escrow is answered 200 and the shutdown leaves nothing running |
 | `TestAQuietEscrowSequencesItsReceipts` | the harness must sequence a quiet escrow's receipts as production's heartbeat does, or timeouts are never voted | stalled attempts become Started with their executor's stamp, then TimedOut with one Missed per attempt on their executor |
 | `TestHarnessRestartsTheGatewayOnTheSameStore` | restart tests rely on a second boot over the same store, chain and hosts | requests before and after a restart are answered 200 and the seeded row stays active |
+| `TestARestartDuringTheWarmupProbeLeavesItsNonceInTheLedger` | a restart that cuts the warm-up probe must wait for it, or the probe's nonce is lost to the ledger | the restarted gateway posts the probe's vote and the ledger classifies every nonce |
 | `TestHarnessRestartLeavesTheOwedVotesToTheNextGateway` | a restart must sever the old process's sessions, as an exit does, without waiting for the votes the old process owed | the open session is severed, and the refusal vote the old gateway owed is posted by the restarted one |
 | `TestHarnessOperatorStepsActOnTheRunningGateway` | operator steps must reach the running gateway, not a copy | wallet funding, the operator's create, deactivate and settle, and a contradicted missing report each take effect |
 
@@ -135,7 +136,7 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 
 | Test | Why it exists | What it checks |
 | --- | --- | --- |
-| `TestAFullContextBurstIsServedWithoutAReplacementStorm` | a full-context burst must be served while any escrow can pay, not trigger a create storm | forty full-context requests in four waves over four escrows sized for twelve attempts each, which the burst and its hedges run down through the range that pays one attempt but not two: every answer is 200 or 503, every 503 left while no routable escrow could pay one attempt, the seeded escrows keep serving and creates stay within the bucket |
+| `TestAFullContextBurstIsServedWithoutAReplacementStorm` | a full-context burst must be served while any escrow can pay, not trigger a create storm | forty full-context requests in four waves over four escrows sized for twelve attempts each, on host windows opened at five such requests each, which the burst and its hedges run down through the range that pays one attempt but not two: every answer is 200 or 503, every 503 left while no routable escrow could pay one attempt, the seeded escrows keep serving and creates stay within the bucket |
 | `TestInputHeavyRequestsReturnTheirSurplusAtFinish` | an over-reserved request must return its surplus | after quiet time no money is returning, late or stuck and no reservation is left |
 | `TestSmallRequestsSpendTheStarvedResidueFirst` | residue on a starved escrow should be spent, not stranded | exactly the small requests land on the starved escrow and its balance falls by their cost |
 | `TestAStandbyTakenWhileEveryRegularIsStarvedIsRepaired` | a standby taken into service must be replaced once creates work again | the standby serves the full-context request and exactly one standby lands later |
@@ -149,6 +150,20 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | `TestAnOverContextPromptIsAnsweredAfterTheFirstRefusal` | a prompt over a host running the model's whole length is every host's answer, not a reason to try them all | the client gets 400, one attempt holds the only reservation until the execution timeout returns it, and the pinned host defect charges that host a miss |
 | `TestAShorterHostsContextRefusalIsRetriedOnALongerHost` | a host running shorter than the model must not refuse a prompt the model takes | the client gets 200 from a longer host, the refused attempt's reservation comes back by the execution timeout and the pinned host defect charges the shorter host a miss |
 | `TestAPromptOverTheModelIsNotRetriedPastAShorterHost` | a prompt the model's length cannot take must not be retried because the first host was shorter | the client gets 400 after one attempt, whose reservation comes back by the execution timeout, and the pinned host defect charges the shorter host a miss |
+
+### Completion journal — `journal_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestAStartedNonceDefersSettlementUntilItsTimeoutResolvesIt` | a stalled host leaves a started nonce journaled while the escrow retires | Finalize is refused as pending and busy, the tick logs no failure, and the escrow settles with an empty journal once the execution timeout resolves the nonce |
+| `TestAJournalEntrySurvivesARestartAndStillGatesFinalize` | a gateway restart with a started, unresolved nonce | the journal entry survives and still gates Finalize until the timeout resolves it, then the escrow settles |
+| `TestAForcedSettleFinalizesThroughAPendingJournalEntry` | the deadline forces the settle of an escrow with a started nonce still journaled | an ordinary Finalize is refused as pending, then the forced settle finalizes inside the margin without waiting for the execution timeout, clears the escrow's journal and logs `escrow settled past unresolved nonces` |
+
+### Cache — `cache_test.go`
+
+| Test | Why it exists | What it checks |
+| --- | --- | --- |
+| `TestAReplyVotedInvalidIsNotServedFromTheCacheAgain` | a cached reply whose inference validators voted invalid must not keep being served | an identical request is a cache hit after the first, and runs a race again once the invalid votes have reached the session |
 
 ### Data — `data_test.go`
 
@@ -176,11 +191,13 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | Test | Why it exists | What it checks |
 | --- | --- | --- |
 | `TestTheBridgeWindowOpensOverAStarvedFleet` | the bridge must cover the window even when the regulars are starved | one temp serves, the regulars leave after the full fill and a full-context request is answered |
+| `TestADrainedBridgeIsRefilledInsideTheWindow` | temps that spent their money still meet `temp_count`, so the bridge alone never replaces them | eight requests a tick for eight ticks and a full-context request are all answered, the planner created a temp labelled 8 for guard or capacity within its bucket, and no regular was created inside the window |
+| `TestADrainedBridgeIsRefilledThroughARelaxedEpochPoC` | relaxed `poc_mode` serves through the epoch PoC the window holds, so its temps drain there too | the same drain inside the PoC is answered in full by temps the planner created within its bucket, and no regular was created |
 | `TestAStandbyShortfallInsideTheWindowIsRepairedAfterIt` | the bridge window defers the standby, it does not forget it | no standby is created in the window; exactly one is created after the switch, with the reason standby, serving as a reserve labelled with the new epoch |
 | `TestALateSetNewValidatorsLosesNoEscrow` | a long PoC must not push an escrow past its deadline | the bridge temp of chain epoch 7 under label 8, which no regular can retire once the chain refuses creates, settles inside the margin while the effective epoch is still 8, and the run crosses into epoch 9 |
 | `TestRelaxedConfirmationPoCFundsTheShortfallOnceAndStops` | relaxed mode serves through a confirmation PoC, so the planner must fund what those requests need | over six ticks inside the PoC the planner creates the two guard escrows and the standby, stops once the shortfall is filled, and retires nothing |
 | `TestStrictConfirmationPoCStillFundsTheShortfall` | with `poc_mode` off a confirmation PoC refuses requests but the planner still funds what the guarantee needs | requests are blocked by the confirmation PoC while the guarantee and the standby are created and the starved escrow keeps serving |
-| `TestMoneyShortDuringPoCCreatesNothing` | money-short marks during PoC must wait for the switch | in one case an epoch PoC runs outside the bridge window, in the other the bridge window is open with requests unblocked; in each the planner creates nothing behind its one gate and funds the guarantee after the switch |
+| `TestMoneyShortDuringPoCCreatesNothing` | a short guarantee behind a gate that still holds (an epoch PoC outside the bridge window, or requests blocked by admission inside it) waits for the switch | in one case an epoch PoC runs outside the bridge window in relaxed `poc_mode`, in the other it runs inside the window over a starved temp and `poc_mode` `off` blocks requests; in each the planner creates nothing behind its one gate and funds the guarantee after the switch |
 | `TestTheTickAfterPoCFundsRegularsBeforeTempsRetire` | the bridge temp must not retire before regulars replace it | two regulars are created first and the temp leaves only once the spread is met |
 | `TestAShortWalletParksResidueInsteadOfLooping` | a wallet below one create must not loop on creates | no create is broadcast, the broken guarantee is narrated once and the starved escrow is parked and settled |
 | `TestASettleThatNeverCommitsIsRebroadcastInRealBlockTime` | the TTL retry must work with real block times | the second broadcast settles the escrow before the height reaches the deadline |
@@ -228,6 +245,14 @@ Checked after every step by `invariants_test.go`. A test that legitimately break
 | --- | --- | --- |
 | `TestAPendingRecordWhoseLadderARestartCutIsStuckNotWaitedOn` | a restart can cut a refusal ladder; the money must be accounted, not waited on | the stuck money is counted, the escrow serves, and the settle pays it out |
 | `TestAStalledExecutorIsLateThenSwept` | a stalled executor's reservation must be swept after its deadline | it is reported late, then swept and refunded with nothing charged |
+| `TestAScheduledExecutionTimeoutLeavesNoNonceInFlightInTheLedger` | a timeout the schedule posts must reach the ledger, although no engine event reports it | the stalled attempts are timed out and the ledger files each as an unfinished execution with the applied outcome, none in flight |
+| `TestAScheduledTimeoutWithoutAQuorumIsNotApplied` | a scheduled vote that no quorum answers, from nobody or from one participant, must not apply and must not stay in flight | the stalled records stay Started, the ledger counts each attempt as a failed vote with none in flight, and the gave-up error is logged |
+| `TestARestartDuringTheRoundsStillEndsTheVoteInTheLedger` | a restart in the middle of a vote's rounds must neither lose the vote nor leave it in flight | the restarted gateway resumes the vote, it ends as a counted failed vote with the gave-up error, and every nonce is counted once |
+| `TestAnAppliedTimeoutStaysSettledInTheLedgerAcrossARestart` | an applied timeout must stay settled in the ledger after a restart | the timed-out attempts are still applied unfinished executions, none in flight |
+| `TestADeactivatedEscrowIsNotHeldAfterItsLastRequest` | a drain waits for every hold on the escrow, so a hold left after the last answer keeps it from being activated again | thirty seconds after the deactivate, no request, vote or sweep hold is left on the escrow |
+| `TestAnEscrowDeactivatedRightAfterAnAnswerIsFreedOnceItsRefusalDeadlineOpens` | the e2e stand deactivates the moment its last request is answered, while that answer's confirm and finish are still queued and its refusal vote waits for its deadline | the vote holds the escrow ten seconds after the deactivate, and nothing holds it once the refusal deadline opened |
+| `TestAnEscrowSettledRightAfterAnAnswerIsBusyUntilItsRefusalDeadlineOpens` | a finalize is refused as busy while anything holds the escrow, and a vote does not run before its deadline | the settle ten seconds after the last answer is busy, and the chain holds the escrow settled once the refusal deadline opened, without a second settle |
+| `TestAnEscrowIsNotHeldOnceItsRefusalVotesApplied` | applied refusal votes must let go of the escrow, or a finalize is refused as busy | no record is left Pending and nothing holds the escrow |
 | `TestTwoHundredOverdueRecordsDrainWithinTheSweepBudget` | a large backlog must drain within the sweep budget | after a restart that cuts the races' own timeout votes, no Started record is left on any escrow within one tick per eight records past their deadline |
 | `TestARefusalVoteShortOfQuorumIsAccountedStuck` | a vote that cannot reach quorum must not block settlement | the money is counted stuck and the escrow settles |
 | `TestALongAnswerIsLateThenLeavesTheOpenSet` | a slow answer is late, not lost | it is reported late, the request ends and no Started record remains |

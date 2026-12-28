@@ -82,7 +82,6 @@ func TestStreamRewriter_StripsEveryDataLineFraming(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			got := feedInChunks(t, NewStreamRewriter(LogprobIntent{}, true, 0), []byte(testCase.event), len(testCase.event))
-
 			assertNoInternalFields(t, got)
 			if !bytes.Contains(got, []byte(`"content":"ok"`)) {
 				t.Errorf("sibling content field was lost: %s", got)
@@ -488,6 +487,60 @@ func TestStreamRewriter_CloseKeepsUnterminatedNonDataLine(t *testing.T) {
 }
 
 // Test flow:
+//  1. Rewrite a content object whose data payload begins with a carriage return and carries NaN, and rewrite a carriage-return-prefixed NaN.
+//  2. Assert the object is forwarded with NaN rewritten, and the top-level NaN is dropped.
+func TestStreamRewriter_AJSONWhitespacePrefixKeepsTheObjectRule(t *testing.T) {
+	object := "data: \r{\"choices\":[{\"delta\":{\"content\":\"hi\"}}],\"logprob\":NaN}\n\n"
+	got, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte(object + "data: [DONE]\n\n"))
+	if err != nil {
+		t.Fatalf("Write(object) = %v", err)
+	}
+	if !bytes.Contains(got, []byte(`"content":"hi"`)) || bytes.Contains(got, []byte("NaN")) {
+		t.Fatalf("Write(object) = %q, want the content object with NaN rewritten", got)
+	}
+
+	dropped, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte("data: \rNaN\n\ndata: [DONE]\n\n"))
+	if err != nil {
+		t.Fatalf("Write(NaN) = %v", err)
+	}
+	if bytes.Contains(dropped, []byte("NaN")) || bytes.Contains(dropped, []byte("null")) {
+		t.Fatalf("Write(NaN) = %q, want the top-level NaN dropped", dropped)
+	}
+	if !bytes.HasSuffix(dropped, []byte("data: [DONE]\n\n")) {
+		t.Fatalf("Write(NaN) = %q, want [DONE]", dropped)
+	}
+}
+
+// Test flow:
+//  1. Rewrite data: not-json, data: NaN, and a broken { object, each followed by [DONE].
+//  2. Assert the rewriter forwards nothing of the undecodable payload and keeps [DONE].
+func TestStreamRewriter_DropsAnUndecodableDataLine(t *testing.T) {
+	cases := []struct {
+		name  string
+		event string
+		leak  string
+	}{
+		{name: "not json", event: "data: not-json\n\n", leak: "not-json"},
+		{name: "top-level NaN", event: "data: NaN\n\n", leak: "NaN"},
+		{name: "broken object", event: "data: {not-json\n\n", leak: "not-json"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := NewStreamRewriter(LogprobIntent{}, true, 0).Write([]byte(testCase.event + "data: [DONE]\n\n"))
+			if err != nil {
+				t.Fatalf("Write() = %v", err)
+			}
+			if bytes.Contains(got, []byte(testCase.leak)) || bytes.Contains(got, []byte("null")) {
+				t.Fatalf("undecodable payload was forwarded: %q", got)
+			}
+			if !bytes.HasSuffix(got, []byte("data: [DONE]\n\n")) {
+				t.Fatalf("Write() = %q, want only [DONE]", got)
+			}
+		})
+	}
+}
+
+// Test flow:
 //  1. Feed the `malformed_data_line.sse` fixture through the rewriter one byte at a time.
 //  2. Assert the malformed event is dropped rather than forwarded, and the stream still ends with `[DONE]`.
 func TestStreamRewriter_MalformedFrameIsDropped(t *testing.T) {
@@ -522,7 +575,30 @@ func TestStreamRewriter_ParseableFrameMentioningLogprobsInTextSurvives(t *testin
 }
 
 // Test flow:
-//  1. Run table cases of `assembleSSEBody` against a restated header, a space-less data line, CRLF framing, comment/event lines mixed in, an already-assembled plain JSON body, a terminator-only body, and an empty body.
+//  1. Rewrite an exact missing-space terminator, an exact spaced terminator, and a padded marker.
+//  2. Assert the exact terminators pass through and the padded marker is dropped.
+func TestStreamRewriter_KeepsExactDoneAndDropsAPaddedMarker(t *testing.T) {
+	rewriter := NewStreamRewriter(LogprobIntent{}, true, 0)
+	for _, event := range []string{"data:[DONE]\n\n", "data: [DONE]\n\n"} {
+		got, err := rewriter.Write([]byte(event))
+		if err != nil {
+			t.Fatalf("Write(%q) = %v", event, err)
+		}
+		if string(got) != event {
+			t.Errorf("Write(%q) = %q, want the terminator verbatim", event, got)
+		}
+	}
+	got, err := rewriter.Write([]byte("data:  [DONE]\n\n"))
+	if err != nil {
+		t.Fatalf("Write(padded) = %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Write(padded) = %q, want the padded marker dropped", got)
+	}
+}
+
+// Test flow:
+//  1. Run table cases of `assembleSSEBody` against a restated header, a space-less data line, CRLF framing, comment/event lines mixed in, an already-assembled plain JSON body, a terminator-only body, a padded marker, content before a padded marker, and an empty body.
 //  2. Assert each case's exact assembled result.
 func TestAssembleSSEBody(t *testing.T) {
 	testCases := []struct {
@@ -536,7 +612,7 @@ func TestAssembleSSEBody(t *testing.T) {
 			want: `{"id":"same","object":"chat.completion"}`,
 		},
 		{
-			name: "a space-less data line",
+			name: "a space-less data line is a payload",
 			body: "data:{\"id\":\"tight\"}\n\n",
 			want: `{"id":"tight","object":"chat.completion"}`,
 		},
@@ -552,6 +628,8 @@ func TestAssembleSSEBody(t *testing.T) {
 		},
 		{name: "a plain json body is already assembled", body: `{"id":"plain"}`, want: `{"id":"plain"}`},
 		{name: "a terminator and nothing else", body: "data: [DONE]\n\n", want: `{"error":{"message":"no response data"}}`},
+		{name: "a padded marker is not a payload", body: "data:  [DONE]\n\n", want: `{"error":{"message":"no response data"}}`},
+		{name: "content before a padded marker", body: "data: {\"id\":\"kept\"}\n\ndata:  [DONE]\n\n", want: `{"id":"kept","object":"chat.completion"}`},
 		{name: "an empty body", body: "", want: `{"error":{"message":"no response data"}}`},
 	}
 	for _, testCase := range testCases {
@@ -564,7 +642,7 @@ func TestAssembleSSEBody(t *testing.T) {
 }
 
 // Test flow:
-//  1. Run table cases of `HasSSEDone` against the terminator, the terminator over CRLF, a plain payload, the marker appearing inside a content delta, and an empty string.
+//  1. Run table cases of `HasSSEDone` against the terminator, the terminator without a space, the terminator over CRLF, a plain payload, the marker appearing inside a content delta, a padded marker, and an empty string.
 //  2. Assert each case's boolean result.
 func TestHasSSEDone(t *testing.T) {
 	testCases := []struct {
@@ -573,9 +651,12 @@ func TestHasSSEDone(t *testing.T) {
 		want   bool
 	}{
 		{name: "the terminator", events: "data: [DONE]\n\n", want: true},
+		{name: "the terminator without a space", events: "data:[DONE]\n\n", want: true},
 		{name: "the terminator over crlf", events: "data: [DONE]\r\n\r\n", want: true},
 		{name: "a payload", events: "data: {\"id\":\"x\"}\n\n"},
 		{name: "the marker inside a content delta", events: "data: {\"delta\":{\"content\":\"data: [DONE]\"}}\n\n"},
+		{name: "two spaces before the marker", events: "data:  [DONE]\n\n"},
+		{name: "a tab before the marker", events: "data:\t[DONE]\n\n"},
 		{name: "nothing", events: ""},
 	}
 	for _, testCase := range testCases {

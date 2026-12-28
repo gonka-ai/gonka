@@ -695,3 +695,34 @@ func TestNumericStopReasonStreamedEvent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, float64(163586), response.(*StreamedCompletionResponse).Resp.Data[0].Choices[0].StopReason)
 }
+
+// Test flow:
+//  1. Parse a missing-space content line plus exact data:[DONE], then the same content plus a padded marker.
+//  2. Assert the missing-space line is kept and the exact terminator is skipped, and the padded marker fails the parse.
+func TestNewCompletionResponseFromLinesCutsDataAndKeepsExactDone(t *testing.T) {
+	response, err := NewCompletionResponseFromLines([]string{
+		`data:{"choices":[{"delta":{"content":"hi"},"index":0}]}`,
+		`data:[DONE]`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "hi", *response.(*StreamedCompletionResponse).Resp.Data[0].Choices[0].Delta.Content)
+
+	_, err = NewCompletionResponseFromLines([]string{
+		`data: {"choices":[{"delta":{"content":"hi"},"index":0}]}`,
+		`data:  [DONE]`,
+	})
+	require.Error(t, err)
+}
+
+// Test flow:
+//  1. Parse a content line together with a data line whose payload is only JSON whitespace.
+//  2. Assert the whitespace-only line is skipped and the content line is kept.
+func TestNewCompletionResponseFromLinesSkipsWhitespaceOnlyData(t *testing.T) {
+	response, err := NewCompletionResponseFromLines([]string{
+		`data: {"choices":[{"delta":{"content":"hi"},"index":0}]}`,
+		`data:  `,
+		`data: [DONE]`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "hi", *response.(*StreamedCompletionResponse).Resp.Data[0].Choices[0].Delta.Content)
+}

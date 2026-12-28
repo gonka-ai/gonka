@@ -35,6 +35,12 @@ const (
 
 	DefaultSyncDeltaBlocks uint64 = 2 // D; Strong escalation is spec §8
 
+	// HostRaiseRejectBlocks is how far past the composing gateway's polled tip
+	// a host stamp may raise the floor before compose omits it. A raise past
+	// D and within this bound is signed with a warning: it is the raise the
+	// deferred Strong proof would check.
+	HostRaiseRejectBlocks uint64 = 10
+
 	// DefaultBlockTime is the assumed mainnet block interval, and the only
 	// deployment fact in this file.
 	//
@@ -49,6 +55,16 @@ const (
 	DefaultBlockTime = time.Second
 
 	DefaultRepairStagger = time.Second
+
+	// StampTimeRaiseDelta is how far a host-signed floor raise may move the
+	// carried floor time past the previous entry before the strong proof is
+	// required. That proof stays deferred: the raise is logged and the entry
+	// keeps the carried time.
+	StampTimeRaiseDelta = 45 * time.Second
+	// StampFutureSkew is how far a host stamp may sit ahead of the composing
+	// gateway's wall clock, or a verifier's wall clock when the stamp is
+	// offered as challenge evidence. Apply does not read this.
+	StampFutureSkew = 30 * time.Second
 )
 
 // HeartbeatConfig is the log-plane height cadence (spec §20).

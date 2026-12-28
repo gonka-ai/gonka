@@ -94,6 +94,9 @@ func encodeSettlementHostStats(hs HostStats) []byte {
 	if hs.Finished != 0 {
 		out = appendVarintField(out, 8, uint64(hs.Finished))
 	}
+	if hs.Assigned != 0 {
+		out = appendVarintField(out, 11, hs.Assigned)
+	}
 	return out
 }
 

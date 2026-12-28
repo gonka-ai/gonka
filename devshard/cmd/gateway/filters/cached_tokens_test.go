@@ -4,6 +4,8 @@ import (
 	"bytes"
 	stdjson "encoding/json"
 	"testing"
+
+	"devshard/internal/sseclass"
 )
 
 const cachedTokensGatewayCount = 100
@@ -87,7 +89,7 @@ func TestTheStreamRewriterBoundsCachedTokensToTheGatewaysCount(t *testing.T) {
 			var usageEvent []byte
 			for event := range bytes.SplitSeq(written, []byte("\n\n")) {
 				if bytes.Contains(event, usageKey) {
-					usageEvent = bytes.TrimPrefix(event, sseDataPrefix)
+					usageEvent = bytes.TrimPrefix(event, sseclass.DataPrefix)
 				}
 			}
 			if got := usageOf(t, usageEvent); got != testCase.wantUsage {

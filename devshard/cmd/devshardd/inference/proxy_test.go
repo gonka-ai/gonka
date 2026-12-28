@@ -1,8 +1,11 @@
 package inference
 
 import (
+	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +15,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"devshard/host"
+	"devshard/internal/sseclass"
+	"devshard/internal/sseframe"
+	"devshard/internal/testutil"
+	"devshard/transport"
 )
 
 type discardWriter struct {
@@ -96,4 +105,103 @@ func TestProxyResponse_StreamProxied(t *testing.T) {
 	assert.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
 	assert.Contains(t, rec.Body.String(), "inf-1")
 	assert.Contains(t, rec.Body.String(), "[DONE]")
+}
+
+type failAfterProcessor struct {
+	calls int
+	err   error
+}
+
+func (p *failAfterProcessor) ProcessJsonResponse(b []byte) ([]byte, error) { return b, nil }
+func (p *failAfterProcessor) GetResponseBytes() ([]byte, error)            { return nil, nil }
+func (p *failAfterProcessor) ProcessStreamedResponse(line string) (string, error) {
+	p.calls++
+	if p.calls > 1 {
+		return "", p.err
+	}
+	return line, nil
+}
+
+// Test flow:
+//  1. Proxy a text stream whose processor fails after the first content event, once after a finished event and once in the middle of an event.
+//  2. Assert the proxy returns the processor error and the signed sink still closes.
+//  3. Assert the forwarded SSE keeps the first content, carries a stream-processing error event, and does not include the processor's private error text.
+//  4. On the mid-event case, classify the content event and the error event separately and assert the error event is Terminal and does not contain the content.
+func TestProxyTextStream_ProcessorErrorStaysInsideSSE(t *testing.T) {
+	secret := errors.New("raw-internal-detail-should-not-leak")
+	cases := []struct {
+		name     string
+		body     string
+		separate bool
+	}{
+		{
+			name: "after a finished event",
+			body: "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n" +
+				"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+		},
+		{
+			name: "mid event",
+			body: "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n" +
+				"data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+			separate: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunks [][]byte
+			sink := transport.NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64, _ int64, _ []uint64) error {
+				chunks = append(chunks, append([]byte(nil), chunk...))
+				return nil
+			})
+			key := testutil.MustGenerateKey(t)
+			sink.SignFrames(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, transport.NewChatFrameSigner(key, "escrow-1", 1, bytes.Repeat([]byte{7}, 32)))
+
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+			err := proxyTextStreamResponse(resp, sink, &failAfterProcessor{err: secret}, "inf-1")
+			require.ErrorIs(t, err, secret)
+			require.NoError(t, sink.Close())
+
+			var raw bytes.Buffer
+			for _, chunk := range chunks {
+				raw.Write(chunk)
+			}
+			gz, err := gzip.NewReader(&raw)
+			require.NoError(t, err)
+			inflated, err := io.ReadAll(gz)
+			require.NoError(t, err)
+			require.NoError(t, gz.Close())
+			text := string(inflated)
+			require.NotContains(t, text, secret.Error())
+			require.NotContains(t, text, "Internal Server Error")
+			require.Contains(t, text, `data: {"error":{"message":"stream processing failed"}}`)
+			require.Contains(t, text, `"content":"a"`)
+			if !tc.separate {
+				return
+			}
+			var sawContent, sawError bool
+			for rest := inflated; len(rest) > 0; {
+				end := sseframe.IndexEventEnd(rest)
+				require.Greater(t, end, 0)
+				ev := rest[:end]
+				rest = rest[end:]
+				class := sseclass.Classify(ev)
+				if bytes.Contains(ev, []byte(`"content":"a"`)) {
+					sawContent = true
+					require.Equal(t, sseclass.Content, class.Kind)
+				}
+				if bytes.Contains(ev, []byte("stream processing failed")) {
+					sawError = true
+					require.Equal(t, sseclass.Terminal, class.Kind)
+					require.True(t, class.Failed)
+					require.NotContains(t, string(ev), `"content":"a"`)
+				}
+			}
+			require.True(t, sawContent)
+			require.True(t, sawError)
+		})
+	}
 }

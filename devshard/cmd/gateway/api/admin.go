@@ -1,15 +1,18 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/internal/logkey"
 	"devshard/heightsync"
+	"devshard/hostevents"
 	"devshard/logging"
 )
 
@@ -77,7 +80,7 @@ func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	auditAdmin("settings written",
 		logkey.Method, r.Method,
 		logkey.OpenModels, inForce.OpenModels(),
-		logkey.GatewayDisabled, inForce.Modes.Disabled,
+		logkey.GatewayEnabled, inForce.Modes.Enabled,
 		logkey.ParticipantsTrust, inForce.Scheduler.Participants.Trust,
 		logkey.ParticipantsShadow, inForce.Scheduler.Participants.Shadow,
 		logkey.ParticipantsUnthrottled, inForce.Scheduler.Participants.Unthrottled,
@@ -152,7 +155,7 @@ func (s *Server) handleAdminSuspiciousHosts(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "participant_key is required")
 		return
 	}
-	apply, action := s.suspicious.Add, "participant added to the never-trust list"
+	apply, action := s.markSuspicious, "participant added to the never-trust list"
 	if r.Method == http.MethodDelete {
 		apply, action = s.suspicious.Remove, "participant removed from the never-trust list"
 	}
@@ -161,6 +164,14 @@ func (s *Server) handleAdminSuspiciousHosts(w http.ResponseWriter, r *http.Reque
 	}
 	auditAdmin(action, "participant", participantKey)
 	writeJSON(w, http.StatusOK, map[string]any{"suspicious_hosts": s.suspicious.List()})
+}
+
+func (s *Server) markSuspicious(ctx context.Context, participantKey string) error {
+	if err := s.suspicious.Add(ctx, participantKey); err != nil {
+		return err
+	}
+	s.cache.invalidateParticipant(participantKey)
+	return nil
 }
 
 func (s *Server) handleAdminUnquarantine(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +243,70 @@ func (s *Server) handleDebugHeightSync(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, view)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"escrows": views})
+	headerTime := hostevents.HeaderTimeView{}
+	if s.headerTime != nil {
+		headerTime = s.headerTime()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"escrows": views, "header_time": headerTime})
+}
+
+// timeoutClockEscrowDebug is one escrow's clock mode on GET /v1/debug/timeout-clock.
+type timeoutClockEscrowDebug struct {
+	Escrow                 string                          `json:"escrow"`
+	HeightsyncTimeoutClock bool                            `json:"heightsync_timeout_clock"`
+	LastMismatch           *headertime.ClockMismatchSample `json:"last_mismatch,omitempty"`
+}
+
+// timeoutClockDebugBody is the legacy/stamp divergence snapshot.
+// heightsync_timeout_clock is the process mode, set only when one escrow is
+// routable. mismatch_total is the process sum of
+// devshard_timeout_clock_mismatch_total; /metrics is the rollout series and
+// this JSON is that same sum. The top-level last_mismatch is the process's
+// latest sample and carries its own escrow id. Each escrow entry repeats the
+// sample only when the ids match, so one escrow's mode is not read as
+// another's divergence.
+type timeoutClockDebugBody struct {
+	MismatchTotal          float64                         `json:"mismatch_total"`
+	LastMismatch           *headertime.ClockMismatchSample `json:"last_mismatch,omitempty"`
+	HeightsyncTimeoutClock *bool                           `json:"heightsync_timeout_clock,omitempty"`
+	Escrows                []timeoutClockEscrowDebug       `json:"escrows"`
+}
+
+// handleDebugTimeoutClock reports each routable escrow's timeout clock mode and the process mismatch counter. Admin-gated via /v1/debug/. Not a Prometheus series.
+func (s *Server) handleDebugTimeoutClock(w http.ResponseWriter, r *http.Request) {
+	if !allowMethods(w, r, http.MethodGet) {
+		return
+	}
+	snap := headertime.TimeoutClockDebug()
+	escrows := make([]timeoutClockEscrowDebug, 0)
+	for _, state := range s.escrows.Snapshot() {
+		session, live := s.escrows.RoutableSession(state.ID)
+		if !live {
+			continue
+		}
+		reader, readable := session.(sessionConfigReader)
+		if !readable {
+			continue
+		}
+		entry := timeoutClockEscrowDebug{
+			Escrow:                 state.ID,
+			HeightsyncTimeoutClock: reader.SessionConfig().HeightsyncTimeoutClock,
+		}
+		if snap.LastMismatch != nil && snap.LastMismatch.Escrow == state.ID {
+			entry.LastMismatch = snap.LastMismatch
+		}
+		escrows = append(escrows, entry)
+	}
+	body := timeoutClockDebugBody{
+		MismatchTotal: snap.MismatchTotal,
+		LastMismatch:  snap.LastMismatch,
+		Escrows:       escrows,
+	}
+	if len(escrows) == 1 {
+		mode := escrows[0].HeightsyncTimeoutClock
+		body.HeightsyncTimeoutClock = &mode
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) handleDebugMemstats(w http.ResponseWriter, r *http.Request) {

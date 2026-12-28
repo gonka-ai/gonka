@@ -6,14 +6,12 @@ import (
 	"time"
 
 	"devshard/cmd/gateway/filters"
+	"devshard/host"
 	"devshard/types"
 )
 
 // See README.md, "The exemption ladder".
-const (
-	longResponseExemption  = 280 * time.Second
-	emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
-)
+const emptyStreamHeldTooLong = types.DefaultRefusalTimeoutSeconds * time.Second
 
 // Lifecycle carries escrow facts the engine observes and must not act on.
 type Lifecycle struct {
@@ -65,6 +63,7 @@ type AttemptOutcome struct {
 	FirstContent time.Time
 	LastChunk    time.Time
 	Completed    time.Time
+	WrittenOffAt time.Time
 
 	ContentChunks         int64
 	StreamChunks          int64
@@ -72,6 +71,7 @@ type AttemptOutcome struct {
 	UsageCompletionTokens int64
 	UsagePromptTokens     int64
 	LogprobTokens         int64
+	UnreadablePayloads    int
 	MaxChunkGap           time.Duration
 	MaxChunkGapAt         int64
 	MeanChunkGap          time.Duration
@@ -82,7 +82,10 @@ type AttemptOutcome struct {
 	HostTerminated  bool
 	Confirmed       bool
 	ConfirmedAt     int64
+	ChatFrames      host.ChatFrameCheck
+	SlowOutput      bool
 	NonceFinished   bool
+	FinishApplied   bool
 
 	ReceiptDeadlineMissed    bool
 	FirstTokenDeadlineMissed bool
@@ -188,6 +191,17 @@ func (a AttemptOutcome) FirstContentDelay() time.Duration {
 		return NoFirstContent
 	}
 	return a.FirstContent.Sub(a.SendTime)
+}
+
+// NoResponseDuration is ResponseDuration's answer for an attempt that did not win or lose, or has no send time or no last chunk after it.
+const NoResponseDuration time.Duration = 0
+
+// ResponseDuration is the host's time from this attempt's send to its last chunk; NoResponseDuration unless the attempt won or lost.
+func (a AttemptOutcome) ResponseDuration() time.Duration {
+	if !a.wonOrLost() || a.SendTime.IsZero() || !a.LastChunk.After(a.SendTime) {
+		return NoResponseDuration
+	}
+	return a.LastChunk.Sub(a.SendTime)
 }
 
 func timeMidpoint(start, end time.Time) time.Time {

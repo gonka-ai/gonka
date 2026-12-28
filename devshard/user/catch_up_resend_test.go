@@ -2,8 +2,11 @@ package user
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +16,7 @@ import (
 	"devshard/host"
 	"devshard/storage"
 	"devshard/transport"
+	"devshard/types"
 
 	"github.com/stretchr/testify/require"
 )
@@ -108,6 +112,82 @@ func TestCatchUp_FailedChunkKeepsCursorAndIsResent(t *testing.T) {
 	require.NoError(t, session.sendCatchUpThrough(context.Background(), 0, client, n))
 	require.Equal(t, uint64(n), hostCursor(session, 0))
 	require.Equal(t, [][2]uint64{{1, catchUpChunkSize}, {catchUpChunkSize + 1, n}}, client.sent()[catchUpChunkAttempts:])
+}
+
+func TestCatchUp_LargeFirstDiffMustFitTheTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		delta     int
+		wantError bool
+	}{
+		{name: "encoded body fits", delta: -256},
+		{name: "encoded body exceeds limit", delta: 16, wantError: true},
+		{name: "diff alone exceeds limit", delta: 1024, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := setupStoredSession(t, storage.NewMemory())
+			t.Cleanup(func() { _ = session.Close() })
+			composeEmptyDiffs(t, session, 2)
+
+			first := session.diffs[0]
+			encode := func(d types.Diff) []byte {
+				t.Helper()
+				wire, err := transport.HostRequestToJSON(host.HostRequest{Diffs: []types.Diff{d}, Nonce: d.Nonce})
+				require.NoError(t, err)
+				body, err := json.Marshal(wire)
+				require.NoError(t, err)
+				return body
+			}
+			// Scale the base64 field in multiples of three to place the body near the cap.
+			first.UserSig = make([]byte, 3)
+			encodedSize := transport.MaxHostRequestBytes + tc.delta
+			first.UserSig = make([]byte, 3+(encodedSize-len(encode(first)))/4*3)
+			wantBodySize := len(encode(first))
+			require.Equal(t, tc.wantError, wantBodySize > transport.MaxHostRequestBytes)
+			require.True(t, transport.DiffsExceedWireBytes([]types.Diff{first}, catchUpChunkWireBytes))
+			require.Equal(t, tc.delta == 1024, transport.DiffsExceedWireBytes([]types.Diff{first}, transport.MaxHostRequestBytes))
+			session.mu.Lock()
+			session.diffs[0] = first
+			_, inline, inlineErr := session.inlineCatchUpLocked(0, 2)
+			session.mu.Unlock()
+			require.NoError(t, inlineErr)
+			require.False(t, inline, "drain the historical diff before sending the target")
+
+			var sends atomic.Int32
+			var firstBodySize atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, err := io.Copy(io.Discard, r.Body)
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				nonce := sends.Add(1)
+				if nonce == 1 {
+					firstBodySize.Store(n)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"nonce":%d}`, nonce)
+			}))
+			t.Cleanup(server.Close)
+			cfg := transport.DefaultClientConfig()
+			cfg.AllowRetiredHTTPSession = true
+			client := transport.NewHTTPClient(server.URL, session.escrowID, session.signer, cfg)
+
+			err := session.sendCatchUpThrough(t.Context(), 0, client, 2)
+			if tc.wantError {
+				require.ErrorIs(t, err, transport.ErrHostRequestTooLarge)
+				require.False(t, catchUpChunkRetryable(err))
+				require.False(t, catchUpHostUnreachable(err))
+				require.Zero(t, sends.Load())
+				require.Zero(t, hostCursor(session, 0))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(wantBodySize), firstBodySize.Load())
+			require.Equal(t, int32(2), sends.Load())
+			require.Equal(t, uint64(2), hostCursor(session, 0))
+		})
+	}
 }
 
 func TestCatchUp_StorageBusyChunkIsResentInPlace(t *testing.T) {

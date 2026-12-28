@@ -12,6 +12,8 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/shadow"
+	"devshard/types"
+	"devshard/user"
 )
 
 // tracedDispatches counts dispatch events and hands the ones worth a line or a ledger fact to the journal. See README.md, "Two readers of one fact".
@@ -134,26 +136,6 @@ func (r nonceAccountedRaces) RecordClassifyOverflow(participant, model string) {
 	r.recorder.RecordClassifyOverflow(participant, model)
 }
 
-type timeoutSink interface {
-	RecordTimeout(event engine.TimeoutEvent)
-}
-
-func sweptTimeouts(sink timeoutSink) func(escrowID, model, participant string, vote registry.SweptVote) {
-	if sink == nil {
-		return nil
-	}
-	return func(escrowID, model, participant string, vote registry.SweptVote) {
-		event := engine.TimeoutEvent{
-			EscrowID: escrowID, Model: model, Participant: participant, Nonce: vote.Nonce, Kind: engine.TimeoutKindExecution,
-			Action: engine.TimeoutActionSkipped, Reason: engine.TimeoutReasonUnvoteable,
-		}
-		if !vote.Unvoteable {
-			event.Action, event.Reason = engine.TimeoutOutcome(engine.TimeoutVote{Detail: vote.Detail}, vote.Err, false)
-		}
-		sink.RecordTimeout(event)
-	}
-}
-
 // probeVotes counts a warmup vote like a race vote and hands it to the ledger without a race vote's line. See README.md, "Two readers of one fact".
 type probeVotes struct {
 	recorder *metrics.RaceRecorder
@@ -193,4 +175,33 @@ func (o shadowOutcomes) ShadowProbed(result shadow.Result) {
 		o.recorder.ShadowProbeUnanswered(result.Participant, result.Model, result.Outcome)
 	}
 	o.events.ShadowProbed(result)
+}
+
+// scheduledVoteEvent is the timeout event a scheduled vote's stage stands for, so the ledger and the journal read it as an engine vote's. See README.md, "Two readers of one fact".
+func scheduledVoteEvent(progress registry.VoteProgress) engine.TimeoutEvent {
+	event := engine.TimeoutEvent{
+		EscrowID:    progress.EscrowID,
+		Nonce:       progress.Nonce,
+		Participant: progress.Participant,
+		Model:       progress.Model,
+		Kind:        engine.TimeoutKindExecution,
+		Reason:      engine.TimeoutReasonNone,
+		Rounds:      progress.Rounds,
+		Exhausted:   progress.Exhausted,
+	}
+	if progress.Kind == types.TimeoutReason_TIMEOUT_REASON_REFUSED {
+		event.Kind = engine.TimeoutKindRefused
+	}
+	switch progress.Stage {
+	case registry.VoteStarted:
+		event.Action = engine.TimeoutActionStarted
+	case registry.VoteSkipped:
+		event.Action, event.Reason = engine.TimeoutActionSkipped, engine.TimeoutReasonNonceFinished
+	case registry.VoteGaveUp:
+		event.Action, event.Reason = engine.TimeoutActionFailed, engine.TimeoutReasonNotApplied
+		if progress.Outcome == user.TimeoutOutcomeVoteCollectionFailed {
+			event.Reason = engine.TimeoutReasonCollectionError
+		}
+	}
+	return event
 }

@@ -176,6 +176,45 @@ func TestCarryBufferRetainedTailShrinkRefunds(t *testing.T) {
 }
 
 // Test flow:
+//  1. Take a one-megabyte line and then its newline, ten times, and assert each buffer drops its held backing array.
+//  2. Assert the budget is back to zero.
+//  3. Take a one-megabyte line and then the short tail "ab", ten times, and assert each buffer shrinks below the held-capacity floor and keeps "ab".
+//  4. Release those buffers and assert the budget is back to zero.
+func TestCarryBufferDropsTheBackingArrayWhenTheLineEnds(t *testing.T) {
+	const megabyte = 1 << 20
+	budget := testBudget(megabyte+16, 2*megabyte, 2*megabyte)
+	chunk := bytes.Repeat([]byte("a"), megabyte)
+	for i := range 10 {
+		buf := newCarryBuffer(budget, "alice")
+		if _, dropped := buf.Take(chunk); dropped {
+			t.Fatalf("buffer %d rejected the line", i)
+		}
+		if _, dropped := buf.Take([]byte("\n")); dropped {
+			t.Fatalf("buffer %d rejected the newline", i)
+		}
+		if cap(buf.held) != 0 {
+			t.Fatalf("buffer %d cap = %d, want 0", i, cap(buf.held))
+		}
+	}
+	assertUsage(t, budget, "alice", 0, 0)
+
+	for i := range 10 {
+		buf := newCarryBuffer(budget, "alice")
+		if _, dropped := buf.Take(chunk); dropped {
+			t.Fatalf("buffer %d rejected the line", i)
+		}
+		if _, dropped := buf.Take([]byte("\nab")); dropped {
+			t.Fatalf("buffer %d rejected the tail", i)
+		}
+		if cap(buf.held) >= carryHeldShrinkMinCapacity || string(buf.held) != "ab" {
+			t.Fatalf("buffer %d held cap %d %q, want a short \"ab\"", i, cap(buf.held), buf.held)
+		}
+		buf.Release()
+	}
+	assertUsage(t, budget, "alice", 0, 0)
+}
+
+// Test flow:
 //  1. Start 16 concurrent workers, each running many rounds of `Take` against one of 4 shared participant buffers, then releasing.
 //  2. Wait for all workers to finish.
 //  3. Assert every participant's usage settles back to zero once all its buffers are released.

@@ -121,3 +121,25 @@ func TestACleanStreamEndsWithOneTerminator(t *testing.T) {
 		t.Fatalf("the stream does not end on its terminator: %s", body)
 	}
 }
+
+// Test flow:
+//  1. Write two finished events, then write two more, through a streaming client.
+//  2. Assert the body has no doubled blank line between the writes.
+func TestTwoFinishedEventsDoNotInsertABlankLine(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	stream := newClientStream(recorder, "req-1", true, true, filters.LogprobIntent{}, 0, nil)
+	one := `data: {"choices":[{"delta":{"content":"a"}}]}` + "\n\n"
+	two := one + `data: {"choices":[{"delta":{"content":"b"}}]}` + "\n\n"
+	if _, err := stream.Write([]byte(two)); err != nil {
+		t.Fatalf("Write(): %v", err)
+	}
+	if _, err := stream.Write([]byte(two)); err != nil {
+		t.Fatalf("Write(): %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+	if strings.Contains(recorder.Body.String(), "\n\n\n\n") {
+		t.Fatalf("an extra blank line was inserted: %q", recorder.Body.String())
+	}
+}

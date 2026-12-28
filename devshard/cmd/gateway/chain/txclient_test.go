@@ -13,20 +13,30 @@ import (
 	"devshard/signing"
 )
 
+var txClock = time.Unix(1_800_000_000, 0).UTC()
+
 // newFakeTxClient wires a client to a transport that answers in process. Nothing here reaches a
 // connection, so a test that expects no call can prove it by the transport's own records.
 func newFakeTxClient(t *testing.T, transport *fakeTransport) *TxClient {
 	t.Helper()
+	client, _ := newClockedTxClient(t, transport)
+	return client
+}
+
+func newClockedTxClient(t *testing.T, transport *fakeTransport) (*TxClient, *fakeClock) {
+	t.Helper()
+	clock := newFakeClock(txClock)
 	client, err := NewTxClient(Config{
 		Transport:    transport,
 		PollInterval: time.Millisecond,
 		PollTimeout:  time.Second,
-		Now:          func() time.Time { return time.Unix(1_800_000_000, 0).UTC() },
+		Now:          clock.Now,
+		Sleep:        clock.Sleep,
 	})
 	if err != nil {
 		t.Fatalf("NewTxClient: %v", err)
 	}
-	return client
+	return client, clock
 }
 
 // Test flow:
@@ -376,18 +386,14 @@ func TestTxCommittedReportsExecution(t *testing.T) {
 }
 
 // Test flow:
-//  1. Create a TxClient with a short poll timeout against a transport that never has the transaction.
+//  1. Create a TxClient on a fake clock against a transport that never has the transaction.
 //  2. Call waitForCreatedEscrowID.
 //  3. Assert it returns an error reporting the transaction is not confirmed within the timeout.
 //  4. Assert the same error tells the caller not to create another escrow, since misreading a timeout as a failure would risk a duplicate.
 func TestWaitForCreatedEscrowIDTimesOutWhenNeverFound(t *testing.T) {
-	transport := newFakeTransport()
-	client, err := NewTxClient(Config{Transport: transport, PollInterval: time.Millisecond, PollTimeout: 10 * time.Millisecond})
-	if err != nil {
-		t.Fatalf("NewTxClient: %v", err)
-	}
+	client := newFakeTxClient(t, newFakeTransport())
 
-	_, err = client.waitForCreatedEscrowID(t.Context(), "HASH")
+	_, err := client.waitForCreatedEscrowID(t.Context(), "HASH")
 
 	if err == nil || !strings.Contains(err.Error(), "not confirmed within") {
 		t.Fatalf("waitForCreatedEscrowID = %v, want a bounded wait that reports the broadcast", err)
@@ -441,11 +447,13 @@ func TestASettleBroadcastIsNarratedBeforeItsCommitIsAwaited(t *testing.T) {
 			transport.setTx(txHashFromBytes(sent), TxResult{})
 		}
 	}
+	clock := newFakeClock(txClock)
 	client, err := NewTxClient(Config{
 		Transport:    transport,
 		PollInterval: time.Millisecond,
 		PollTimeout:  time.Second,
-		Now:          func() time.Time { return time.Unix(1_800_000_000, 0).UTC() },
+		Now:          clock.Now,
+		Sleep:        clock.Sleep,
 		Narrator:     narrator,
 	})
 	if err != nil {
@@ -528,12 +536,14 @@ func TestCreateEscrowAddsTheFeeOnlyWhenItIsPaidInTheEscrowDenom(t *testing.T) {
 	const amount = 1_000_000
 	transport := newFakeTransport()
 	transport.balance = amount
+	clock := newFakeClock(txClock)
 	client, err := NewTxClient(Config{
 		Transport:    transport,
 		FeeDenom:     "uother",
 		PollInterval: time.Millisecond,
 		PollTimeout:  time.Second,
-		Now:          func() time.Time { return time.Unix(1_800_000_000, 0).UTC() },
+		Now:          clock.Now,
+		Sleep:        clock.Sleep,
 	})
 	if err != nil {
 		t.Fatalf("NewTxClient: %v", err)

@@ -44,17 +44,23 @@ func (m *SlotMoney) add(other SlotMoney) {
 	m.CountedNonces += other.CountedNonces
 }
 
-func (c nonceCost) refunded() uint64 {
+func (c nonceCost) paid() uint64 {
 	switch c.status {
 	case types.StatusTimedOut, types.StatusInvalidated:
-		return c.reserved
+		return 0
+	}
+	return c.actual
+}
+
+func (c nonceCost) refunded() uint64 {
+	switch c.status {
 	case types.StatusPending, types.StatusStarted:
 		return 0
 	}
-	if c.actual > c.reserved {
+	if c.paid() > c.reserved {
 		return 0
 	}
-	return c.reserved - c.actual
+	return c.reserved - c.paid()
 }
 
 // foldMoney gives every slot its share of the escrow: what the chain says now, over the fold last saved for it.
@@ -82,7 +88,7 @@ func (e *escrowLedger) addProduced(nonce uint64, record *nonceRecord, tokens int
 
 func (e *escrowLedger) foldCost(money *SlotMoney, nonce uint64, cost nonceCost) {
 	money.Reserved += cost.reserved
-	money.Actual += cost.actual
+	money.Actual += cost.paid()
 	money.Refunded += cost.refunded()
 	if e.isGhost(nonce) {
 		return

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,12 +15,11 @@ import (
 	"devshard/cmd/gateway/store"
 )
 
-// trackedPricing prices a request at 1024 tokens on both sides.
+const queueWaitYields = 10_000_000
+
 var trackedPricing = limits.WindowPricing{
-	Input:                 limits.RequestBounds{Min: 1, Initial: 4},
-	Output:                limits.RequestBounds{Min: 1, Initial: 4},
-	FallbackContextTokens: 1_024,
-	FallbackOutputTokens:  1_024,
+	FallbackContextTokens: 4_096,
+	FallbackOutputTokens:  4_096,
 }
 
 func newLimitsHarness(clock *time.Time) (*limits.GatewayLimiter, *limits.Capacity, *limits.ParticipantLimiter) {
@@ -101,9 +101,9 @@ func TestTheLimitsCollectorLeavesTheOwedVotesOffWithoutASource(t *testing.T) {
 
 // Test flow:
 //  1. Build a limits harness and register a `LimitsCollector`.
-//  2. Acquire one request for "qwen" with 250 input tokens and a 0.5 scale factor.
-//  3. Assert the inflight requests, inflight tokens, per-model inflight, and queue-depth gauges report the acquired traffic.
-//  4. Assert the unlabelled effective caps still report the configured caps, while the per-model enforced caps report the model's own scaled limits (overrides and capacity weights apply per model).
+//  2. Acquire one request for "qwen" with 250 input and 120 reserved output tokens, a 0.5 scale factor and an output budget of 5000 tokens per 10000 weight on a model of weight 10000.
+//  3. Assert the inflight requests, inflight input and output tokens, per-model inflight, and queue-depth gauges report the acquired traffic.
+//  4. Assert the unlabelled effective caps still report the configured caps, while the per-model enforced caps report the model's own limits: the configured request ceiling once weight is known, the scaled input ceiling and the weight-derived output budget.
 func TestTheLimitsCollectorMatchesTheLimiterAfterTraffic(t *testing.T) {
 	clock := time.Unix(1700000000, 0)
 	limiter, capacity, participants := newLimitsHarness(&clock)
@@ -113,19 +113,22 @@ func TestTheLimitsCollectorMatchesTheLimiterAfterTraffic(t *testing.T) {
 		Models: func() []string { return []string{"qwen"} },
 	}))
 
-	if err := limiter.AcquireForModel(context.Background(), "qwen", 250, limits.ModelCapacity{ScaleFactor: 0.5}); err != nil {
+	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 250, Output: 120}, 0, limits.ModelCapacity{ScaleFactor: 0.5, CurrentWeight: 10_000, BaselineWeight: 10_000, OutputTokensPer10000Weight: 5_000}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 
 	expectGauge(t, telemetry, "devshard_gateway_inflight_requests", labels{}, 1)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_input_tokens", labels{}, 250)
+	expectGauge(t, telemetry, "devshard_gateway_inflight_output_tokens", labels{}, 120)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_requests_by_model", labels{"model": "qwen"}, 1)
 	expectGauge(t, telemetry, "devshard_gateway_inflight_input_tokens_by_model", labels{"model": "qwen"}, 250)
+	expectGauge(t, telemetry, "devshard_gateway_inflight_output_tokens_by_model", labels{"model": "qwen"}, 120)
 	expectGauge(t, telemetry, "devshard_gateway_limiter_queue_depth", labels{"model": "qwen"}, 0)
 	expectGauge(t, telemetry, "devshard_gateway_effective_max_concurrent_requests", labels{}, 8)
 	expectGauge(t, telemetry, "devshard_gateway_effective_max_input_tokens_in_flight", labels{}, 4000)
-	expectGauge(t, telemetry, "devshard_gateway_enforced_max_concurrent_requests_by_model", labels{"model": "qwen"}, 4)
+	expectGauge(t, telemetry, "devshard_gateway_enforced_max_concurrent_requests_by_model", labels{"model": "qwen"}, 8)
 	expectGauge(t, telemetry, "devshard_gateway_enforced_max_input_tokens_by_model", labels{"model": "qwen"}, 2000)
+	expectGauge(t, telemetry, "devshard_gateway_enforced_max_output_tokens_by_model", labels{"model": "qwen"}, 5000)
 }
 
 // Test flow:
@@ -142,7 +145,7 @@ func TestTheLimitsCollectorReportsEveryModelOnce(t *testing.T) {
 	}))
 
 	for _, model := range []string{"qwen", "mistral"} {
-		if err := limiter.AcquireForModel(context.Background(), model, 1, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
+		if err := limiter.AcquireForModel(context.Background(), model, limits.TokenCost{Input: 1}, 0, limits.ModelCapacity{ScaleFactor: 1}); err != nil {
 			t.Fatalf("acquire %s: %v", model, err)
 		}
 	}
@@ -474,4 +477,46 @@ func TestTheLimitsCollectorKeepsHostWindowsOffTheScrape(t *testing.T) {
 			t.Errorf("family %s is on the scrape: per-host window state belongs to /v1/admin/hosts, where its cardinality costs nothing", family.GetName())
 		}
 	}
+}
+
+// Test flow:
+//  1. Build a limits harness with a limiter that admits one request at a time and waits up to five seconds for a slot, and register a `LimitsCollector`.
+//  2. Hold the only slot and queue a second "qwen" request of 30 input and 9 reserved output tokens.
+//  3. Assert the queue-depth gauge is 1 and the queued input and output token gauges report the waiter's 30 and 9 tokens.
+//  4. Release the slot, wait for the queued request, and assert the queued token gauges return to 0.
+func TestTheLimitsCollectorReportsTheTokensOfTheRequestsWaitingForASlot(t *testing.T) {
+	clock := time.Unix(1700000000, 0)
+	_, capacity, participants := newLimitsHarness(&clock)
+	limiter := limits.NewGatewayLimiter(limits.GatewayConfig{MaxConcurrent: 1, MaxInputTokens: 4000, AcquireWait: 5 * time.Second})
+	telemetry := New()
+	telemetry.Register(NewLimitsCollector(LimitsSources{
+		Limiter: limiter, Capacity: servingCapacity{capacity}, Participants: participants,
+		Models: func() []string { return []string{"qwen"} },
+	}))
+	scale := limits.ModelCapacity{ScaleFactor: 1}
+	if err := limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 1}, 0, scale); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	queued := make(chan error, 1)
+	go func() {
+		queued <- limiter.AcquireForModel(context.Background(), "qwen", limits.TokenCost{Input: 30, Output: 9}, 0, scale)
+	}()
+	for yields := 0; limiter.Snapshot().Total.QueueDepth != 1; yields++ {
+		if yields == queueWaitYields {
+			t.Fatalf("the second request never reached the limiter's queue within %d scheduler yields", queueWaitYields)
+		}
+		runtime.Gosched()
+	}
+
+	expectGauge(t, telemetry, "devshard_gateway_limiter_queue_depth", labels{"model": "qwen"}, 1)
+	expectGauge(t, telemetry, "devshard_gateway_limiter_queued_input_tokens_by_model", labels{"model": "qwen"}, 30)
+	expectGauge(t, telemetry, "devshard_gateway_limiter_queued_output_tokens_by_model", labels{"model": "qwen"}, 9)
+
+	limiter.ReleaseForModel("qwen", limits.TokenCost{Input: 1})
+	if err := <-queued; err != nil {
+		t.Fatalf("queued acquire = %v, want nil once the slot was released", err)
+	}
+	expectGauge(t, telemetry, "devshard_gateway_limiter_queued_input_tokens_by_model", labels{"model": "qwen"}, 0)
+	expectGauge(t, telemetry, "devshard_gateway_limiter_queued_output_tokens_by_model", labels{"model": "qwen"}, 0)
+	limiter.ReleaseForModel("qwen", limits.TokenCost{Input: 30, Output: 9})
 }

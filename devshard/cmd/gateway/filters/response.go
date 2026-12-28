@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"devshard"
+	"devshard/internal/sseclass"
 )
 
 // See README.md, "Response stripping".
@@ -46,6 +47,16 @@ const (
 	stripMalformed stripOutcome = iota
 	stripUnchanged
 	stripRewritten
+	stripShapeExceeded
+)
+
+// decodeOutcome separates a payload past the response shape limits from one that does not parse.
+type decodeOutcome int
+
+const (
+	decodeParsed decodeOutcome = iota
+	decodeMalformed
+	decodeShapeExceeded
 )
 
 // LogprobIntent is what the client asked for; the host pins both logprob fields on before the engine reads them. See README.md, "Response stripping".
@@ -70,27 +81,34 @@ func fieldSet(fields []string) map[string]struct{} {
 	return set
 }
 
-// stripResponseBody removes the hidden fields at any depth; a malformed body passes through unchanged.
 func stripResponseBody(body []byte, intent LogprobIntent, promptTokens uint64) []byte {
 	filtered, _, outcome := stripInternalFields(body, intent, promptTokens)
-	if outcome != stripRewritten {
-		return body
+	switch outcome {
+	case stripRewritten:
+		return filtered
+	case stripShapeExceeded:
+		return TruncatedResponseBody
 	}
-	return filtered
+	return body
 }
 
 // decodePayload stays on the standard library: goccy errors past float64 range, failing this open. See README.md, "Which JSON decoder, and why".
-func decodePayload(payload []byte) (decoded any, normalized, ok bool) {
+func decodePayload(payload []byte) (decoded any, normalized bool, outcome decodeOutcome) {
+	if responseShapeExceeded(payload) {
+		return nil, false, decodeShapeExceeded
+	}
 	if value, parsed := decodeJSONValue(payload); parsed {
-		return value, false, true
+		return value, false, decodeParsed
 	}
 	// A backend writes NaN/Infinity as barewords; without this nothing can inspect or forward the body.
-	rewritten, replaced := ReplaceNonFiniteNumbers(payload)
+	rewritten, replaced := sseclass.ReplaceNonFiniteNumbers(payload)
 	if !replaced {
-		return nil, false, false
+		return nil, false, decodeMalformed
 	}
-	value, parsed := decodeJSONValue(rewritten)
-	return value, true, parsed
+	if value, parsed := decodeJSONValue(rewritten); parsed {
+		return value, true, decodeParsed
+	}
+	return nil, true, decodeMalformed
 }
 
 func decodeJSONValue(payload []byte) (any, bool) {
@@ -114,8 +132,11 @@ func stripDecodedFields(decoded any, intent LogprobIntent) bool {
 
 // stripInternalFields hands back what it decoded so a caller can ask the payload a further question without decoding it a second time.
 func stripInternalFields(payload []byte, intent LogprobIntent, promptTokens uint64) ([]byte, any, stripOutcome) {
-	decoded, normalized, ok := decodePayload(payload)
-	if !ok {
+	decoded, normalized, outcome := decodePayload(payload)
+	switch outcome {
+	case decodeShapeExceeded:
+		return nil, nil, stripShapeExceeded
+	case decodeMalformed:
 		return nil, nil, stripMalformed
 	}
 	stripped := stripDecodedFields(decoded, intent)
@@ -197,51 +218,4 @@ func decodeLogprobIntent(document *Document) LogprobIntent {
 		}
 	}
 	return intent
-}
-
-// nonFiniteLiterals are the barewords a backend writes for a probability of zero; none is valid JSON.
-var nonFiniteLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}
-
-// ReplaceNonFiniteNumbers rewrites the barewords above to null outside strings; ok=false when the body carries none, allocating nothing.
-func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
-	carries := false
-	for _, literal := range nonFiniteLiterals {
-		if bytes.Contains(body, literal) {
-			carries = true
-			break
-		}
-	}
-	if !carries {
-		return nil, false
-	}
-	out := make([]byte, 0, len(body))
-	replaced := false
-	for index := 0; index < len(body); {
-		if body[index] == '"' {
-			// One rule for where a string literal ends, shared with the structural scan.
-			literalEnd := index + 1 + stringLiteralEnd(body[index+1:])
-			out = append(out, body[index:literalEnd]...)
-			index = literalEnd
-			continue
-		}
-		if literal := matchNonFinite(body[index:]); literal > 0 {
-			out = append(out, []byte("null")...)
-			index += literal
-			replaced = true
-			continue
-		}
-		out = append(out, body[index])
-		index++
-	}
-	return out, replaced
-}
-
-// matchNonFinite reports the length of a bareword at the start of tail; longest first, so -Infinity is not read as Infinity.
-func matchNonFinite(tail []byte) int {
-	for _, literal := range nonFiniteLiterals {
-		if bytes.HasPrefix(tail, literal) {
-			return len(literal)
-		}
-	}
-	return 0
 }

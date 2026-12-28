@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // Above this size, skipping a prompt-wide array's decode beats a second look at the bytes.
@@ -13,7 +12,7 @@ const skipDecodeAboveBytes = 4 << 10
 var droppedLogprobFields = []string{"bytes", "logprob"}
 
 // fieldsNoValidatorReads are the serving engine's own bookkeeping. Nothing in validation reads them
-// and the gateway drops all three on arrival (internalStrippedFields, devshardctl/stream_rewrite.go),
+// and the gateway strips all three from every reply (clientStrippedFields in its filters package),
 // so the hashed payload carries them for nothing.
 var fieldsNoValidatorReads = []string{"token_ids", "prompt_token_ids", "prompt_logprobs"}
 
@@ -149,11 +148,12 @@ func slimStreamedLine(line string) (string, error) {
 }
 
 func streamedLineBody(line string) (string, bool) {
-	if !strings.HasPrefix(line, DataPrefix) {
+	payload, isData := CutDataPayload(line)
+	if !isData || IsExactDonePayload(payload) {
 		return "", false
 	}
-	body := strings.TrimSpace(strings.TrimPrefix(line, DataPrefix))
-	if body == "" || strings.HasPrefix(body, "[DONE]") {
+	body := TrimJSONSpace(payload)
+	if body == "" {
 		return "", false
 	}
 	return body, true

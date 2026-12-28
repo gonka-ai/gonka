@@ -118,6 +118,9 @@ func everyProducer() map[string]func(events *Journal) {
 		"RequestThrottled": func(events *Journal) {
 			events.RequestThrottled(RequestLine{RequestID: "request-4", Model: "qwen", LimiterReason: "queue_depth"})
 		},
+		"RequestRefused": func(events *Journal) {
+			events.RequestRefused(RequestLine{RequestID: "request-7", TraceID: "trace-7", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+		},
 		"RequestBodyUnread": func(events *Journal) {
 			events.RequestBodyUnread(RequestLine{RequestID: "request-6", BodyErr: errors.New("read tcp: i/o timeout")})
 		},
@@ -173,19 +176,21 @@ func everyProducer() map[string]func(events *Journal) {
 		"EscrowMarkedForReplacement": func(events *Journal) {
 			events.EscrowMarkedForReplacement("1", "nonce_cap")
 		},
-		"EscrowCreateUnderfunded": func(events *Journal) { events.EscrowCreateUnderfunded("qwen", "reserve", 5, 101) },
-		"EscrowCreateBelowFloor":  func(events *Journal) { events.EscrowCreateBelowFloor("qwen", "regular", 1000, 180010) },
-		"EscrowReserveTaken":      func(events *Journal) { events.EscrowReserveTaken("1") },
-		"RotationSkipped":         func(events *Journal) { events.RotationSkipped("qwen", "regular", 4) },
-		"RegularsPromotedToTemp":  func(events *Journal) { events.RegularsPromotedToTemp("qwen", 9, 2) },
-		"BridgePrepared":          func(events *Journal) { events.BridgePrepared("qwen", 9, 1, 2) },
-		"BridgeFinished":          func(events *Journal) { events.BridgeFinished("qwen", 9, 2, 1) },
-		"EscrowParked":            func(events *Journal) { events.EscrowParked("5") },
-		"EscrowSettled":           func(events *Journal) { events.EscrowSettled("5", "qwen", "TX", "gonka1settler") },
-		"SettlementReconciled":    func(events *Journal) { events.SettlementReconciled("7", "TX") },
-		"SettledRecordDropped":    func(events *Journal) { events.SettledRecordDropped("5") },
-		"EscrowTickFailed":        func(events *Journal) { events.EscrowTickFailed(failure) },
-		"TimeoutsSwept":           func(events *Journal) { events.TimeoutsSwept(4, 3, 1) },
+		"EscrowCreateUnderfunded":     func(events *Journal) { events.EscrowCreateUnderfunded("qwen", "reserve", 5, 101) },
+		"EscrowCreateBelowFloor":      func(events *Journal) { events.EscrowCreateBelowFloor("qwen", "regular", 1000, 180010) },
+		"EscrowReserveTaken":          func(events *Journal) { events.EscrowReserveTaken("1") },
+		"RotationSkipped":             func(events *Journal) { events.RotationSkipped("qwen", "regular", 4) },
+		"RegularsPromotedToTemp":      func(events *Journal) { events.RegularsPromotedToTemp("qwen", 9, 2) },
+		"BridgePrepared":              func(events *Journal) { events.BridgePrepared("qwen", 9, 1, 2) },
+		"BridgeFinished":              func(events *Journal) { events.BridgeFinished("qwen", 9, 2, 1) },
+		"EscrowParked":                func(events *Journal) { events.EscrowParked("5") },
+		"EscrowSettled":               func(events *Journal) { events.EscrowSettled("5", "qwen", "TX", "gonka1settler") },
+		"SettlementReconciled":        func(events *Journal) { events.SettlementReconciled("7", "TX") },
+		"SettledRecordDropped":        func(events *Journal) { events.SettledRecordDropped("5") },
+		"EscrowTickFailed":            func(events *Journal) { events.EscrowTickFailed(failure) },
+		"TimeoutsSwept":               func(events *Journal) { events.TimeoutsSwept(4, 3, 1) },
+		"SweepGraceIgnored":           func(events *Journal) { events.SweepGraceIgnored(90) },
+		"EscrowSettledPastUnresolved": func(events *Journal) { events.EscrowSettledPastUnresolved("7", []uint64{5, 6}) },
 		"EscrowPlanned": func(events *Journal) {
 			events.EscrowPlanned("qwen", 2, 1, "guard,idle_starved", false, 131_112, 974_444, 1)
 		},
@@ -196,6 +201,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"EscrowBudgetReached":      func(events *Journal) { events.EscrowBudgetReached("qwen", 6, 6) },
 		"FundingPlanFailed":        func(events *Journal) { events.FundingPlanFailed(failure) },
 		"RetirementPendingFlushed": func(events *Journal) { events.RetirementPendingFlushed("escrow-1", 3, failure) },
+		"CompletionJournalFailed":  func(events *Journal) { events.CompletionJournalFailed("escrow-1", failure) },
 		"SettleBroadcast":          func(events *Journal) { events.SettleBroadcast("123", "TX", "gonka1settler") },
 		"WarmupFoundNoNonce":       func(events *Journal) { events.WarmupFoundNoNonce("escrow-1", failure) },
 		"EscrowWarmed":             func(events *Journal) { events.EscrowWarmed("escrow-1", "qwen", 7, false, failure) },

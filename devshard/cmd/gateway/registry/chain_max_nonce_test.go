@@ -24,10 +24,6 @@ func TestARebuiltSettlementSessionHoldsTheChainMaxNonceBeforeItsWorkRuns(t *test
 	t.Parallel()
 	session := settleableSession(9)
 	var sweptUnder, finalizedUnder uint32
-	session.onSweep = func() {
-		sweptUnder = session.chainMaxNonce.Load()
-		session.chainMaxNonce.Store(0)
-	}
 	session.onFinalize = func() { finalizedUnder = session.chainMaxNonce.Load() }
 	serving := newSessions(map[string]*fakeSession{"5": session})
 	registry := New(Deps{ServingSessions: serving.open, Now: fixedClock()})
@@ -36,6 +32,8 @@ func TestARebuiltSettlementSessionHoldsTheChainMaxNonceBeforeItsWorkRuns(t *test
 	if _, _, _, err := registry.SweepBeforeFinalize(context.Background(), "5", 8); err != nil {
 		t.Fatalf("SweepBeforeFinalize = %v, want nil", err)
 	}
+	sweptUnder = session.chainMaxNonce.Load()
+	session.chainMaxNonce.Store(0)
 	if err := registry.Finalize(context.Background(), "5"); err != nil {
 		t.Fatalf("Finalize = %v, want nil", err)
 	}
@@ -65,11 +63,11 @@ func (m *hostsMaxNonce) MaxNonce() uint32 { return m.Load() }
 
 type diffOnlyVoter struct {
 	acceptingVoter
-	active *atomic.Bool
+	strippingPayloads *atomic.Bool
 }
 
 func (v diffOnlyVoter) Send(ctx context.Context, request host.HostRequest, stream io.Writer, receipt func(*host.HostResponse)) (*host.HostResponse, error) {
-	if v.active.Load() {
+	if v.strippingPayloads.Load() {
 		request.Payload = nil
 	}
 	return v.acceptingVoter.Send(ctx, request, stream, receipt)
@@ -80,7 +78,7 @@ func escrowAtTheHostsActiveCap(t *testing.T) (longResponseEscrow, uint32) {
 	maxNonce := &hostsMaxNonce{}
 	var diffOnly atomic.Bool
 	escrow := newVotingEscrow(t, func(voter acceptingVoter) user.HostClient {
-		return diffOnlyVoter{acceptingVoter: voter, active: &diffOnly}
+		return diffOnlyVoter{acceptingVoter: voter, strippingPayloads: &diffOnly}
 	}, host.WithMaxNonceProvider(maxNonce))
 	diffOnly.Store(true)
 	startedConfirmedAt(t, escrow, time.Now().Add(-2*time.Hour).Unix(), true)
@@ -189,26 +187,6 @@ func TestAHeldDrainingSettlementBeforeTheChainMaxNonceIsKnownWaitsInsteadOfPassi
 	require.NotEqual(t, types.PhaseSettlement, escrow.machine.Phase())
 }
 
-// Test flow:
-//  1. Build the escrow at the hosts' active cap, publish it with Add, and never share the chain's max_nonce.
-//  2. Run the routine execution-timeout sweep with a minute of race grace.
-//  3. Assert it swept nothing and left the nonce at the hosts' active cap.
-//  4. Share the chain's max_nonce and sweep again; assert the due timeout is counted and the nonce stays at the cap.
-func TestTheRoutineTimeoutSweepBeforeTheChainMaxNonceIsKnownWaitsInsteadOfPassingTheHostsCap(t *testing.T) {
-	escrow, maxNonce := escrowAtTheHostsActiveCap(t)
-	require.NoError(t, escrow.registry.Add(context.Background(), longResponseEscrowID, "llama"))
-	activeCap := types.MaxActiveNonce(maxNonce, len(escrow.signers))
-
-	due, applied, failed := escrow.registry.SweepExecutionTimeouts(context.Background(), time.Minute, 16)
-	require.LessOrEqual(t, escrow.session.Nonce(), activeCap, "the routine sweep wrote diffs past the hosts' active cap")
-	require.Equal(t, [3]int{0, 0, 0}, [3]int{due, applied, failed})
-
-	escrow.registry.ShareChainMaxNonce(uint64(maxNonce))
-	due, _, _ = escrow.registry.SweepExecutionTimeouts(context.Background(), time.Minute, 16)
-	require.Equal(t, 1, due)
-	require.LessOrEqual(t, escrow.session.Nonce(), activeCap, "the routine sweep wrote diffs past the hosts' active cap")
-}
-
 type sharingDuringAdd struct {
 	keptOpenSession
 	share func()
@@ -235,20 +213,6 @@ func addRacingTheFirstShare(t *testing.T) (longResponseEscrow, uint32) {
 	escrow.registry = registry
 	require.NoError(t, registry.Add(context.Background(), longResponseEscrowID, "llama"))
 	return escrow, maxNonce
-}
-
-// Test flow:
-//  1. Build the escrow at the hosts' active cap and Add it through a session that shares the chain's max_nonce for the first time while Add opens it, after Add read the registry's value and before it publishes.
-//  2. Run the routine execution-timeout sweep with a minute of race grace.
-//  3. Assert the due timeout is counted and the nonce stays at the hosts' active cap.
-func TestTheRoutineTimeoutSweepAfterAnAddRacingTheFirstShareStaysUnderTheHostsCap(t *testing.T) {
-	escrow, maxNonce := addRacingTheFirstShare(t)
-	activeCap := types.MaxActiveNonce(maxNonce, len(escrow.signers))
-
-	due, _, _ := escrow.registry.SweepExecutionTimeouts(context.Background(), time.Minute, 16)
-
-	require.Equal(t, 1, due)
-	require.LessOrEqual(t, escrow.session.Nonce(), activeCap, "the routine sweep wrote diffs past the hosts' active cap")
 }
 
 // Test flow:

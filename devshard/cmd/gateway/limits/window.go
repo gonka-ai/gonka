@@ -9,11 +9,11 @@ type key struct {
 	model       string
 }
 
-// window is one congestion window and what is in flight against it. Peak is the high-water mark since the last adjustment.
 type window struct {
-	tokens   float64
-	inflight int64
-	peak     int64
+	tokens    float64
+	inflight  int64
+	peak      int64
+	epochPeak int64
 }
 
 func fits(inflight, cost int64, window float64) bool {
@@ -24,6 +24,9 @@ func (w *window) take(tokens int64) {
 	w.inflight = safemath.AddSaturating(w.inflight, tokens)
 	if w.inflight > w.peak {
 		w.peak = w.inflight
+	}
+	if w.inflight > w.epochPeak {
+		w.epochPeak = w.inflight
 	}
 }
 
