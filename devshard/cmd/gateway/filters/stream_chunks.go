@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	json "github.com/goccy/go-json"
+
+	"devshard/internal/sseclass"
 )
 
 // sseCompletion carries every host-controlled field raw: a typed field lets a host fail the conversion with a wrong type.
@@ -146,7 +148,7 @@ func emitChunk(events *bytes.Buffer, completion sseCompletion, choices []sseChun
 	if err != nil {
 		return
 	}
-	events.Write(sseDataPrefix)
+	events.Write(sseclass.DataPrefix)
 	events.Write(encoded)
 	events.Write(sseEventSeparator)
 }

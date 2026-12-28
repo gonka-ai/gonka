@@ -8,6 +8,7 @@ services:
       - ${DEVSHARD_STORAGE_HOST_DIR:-.devshard-gateway}:${DEVSHARD_STORAGE_DIR:-/root/.devshard-gateway}
     environment:
       GOMEMLIMIT: ${DEVSHARD_GOMEMLIMIT:-3400MiB}
+      DEVSHARD_NODE_MANAGER_ADDR: api:${NODE_MANAGER_GRPC_PORT:-9400}
     expose:
       - "8080"
       - "9091"

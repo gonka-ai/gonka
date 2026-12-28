@@ -1,8 +1,6 @@
 package transport
 
 import (
-	"fmt"
-
 	json "github.com/goccy/go-json"
 
 	"devshard/types"
@@ -20,20 +18,19 @@ func PeekStartProof(body []byte) (diffs []types.Diff, protocolVersion string, er
 	if len(body) == 0 {
 		return nil, "", nil
 	}
+	// Any group peer reaches this before a session exists, on every challenge
+	// and verify route. PageLimits is the widest of their budgets; the route
+	// applies its own once bound.
+	if err := CheckDiffsJSONBody(body, PageLimits); err != nil {
+		return nil, "", err
+	}
 	var wrap startProofBody
 	if err := json.Unmarshal(body, &wrap); err != nil {
 		return nil, "", err
 	}
-	if len(wrap.Diffs) == 0 {
-		return nil, wrap.ProtocolVersion, nil
-	}
-	diffs = make([]types.Diff, 0, len(wrap.Diffs))
-	for i, dj := range wrap.Diffs {
-		d, dErr := DiffFromJSON(dj)
-		if dErr != nil {
-			return nil, "", fmt.Errorf("decode diff %d: %w", i, dErr)
-		}
-		diffs = append(diffs, d)
+	diffs, err = DiffsFromJSON(wrap.Diffs, PageLimits)
+	if err != nil {
+		return nil, "", err
 	}
 	return diffs, wrap.ProtocolVersion, nil
 }

@@ -16,6 +16,7 @@ const (
 	Slot                = "slot"
 	Role                = "role"
 	Reason              = "reason"
+	Rounds              = "rounds"
 	Kind                = "kind"
 	Outcome             = "outcome"
 	Action              = "action"
@@ -39,6 +40,7 @@ const (
 	SweptDue     = "swept_due"
 	SweptApplied = "swept_applied"
 	SweptFailed  = "swept_failed"
+	GraceSeconds = "grace_seconds"
 
 	ContextLimit         = "context_limit"
 	PreviousContextLimit = "previous_context_limit"
@@ -77,11 +79,13 @@ func ShortHost(address string) string {
 // What an attempt delivered and how long each stage took.
 const (
 	Terminal          = "terminal"
+	AboveNonce        = "above_nonce"
 	NonceFinished     = "nonce_finished"
 	StateDivergent    = "state_divergent"
 	LocalFault        = "local_fault"
 	GatewayPressure   = "gateway_pressure"
 	PhaseAborted      = "phase_aborted"
+	WrittenOff        = "written_off"
 	ContentChunks     = "content_chunks"
 	StreamChunks      = "stream_chunks"
 	OutputBytes       = "output_bytes"
@@ -102,6 +106,16 @@ const (
 	FirstContentMS    = "first_content_ms"
 	AttemptMS         = "attempt_ms"
 	FinishLagMS       = "finish_lag_ms"
+
+	ChatFrames                      = "chat_frames"
+	ChatFramesSigned                = "chat_frames_signed"
+	ChatFrameTokenCounts            = "chat_frame_token_counts"
+	ChatFrameTokenCount             = "chat_frame_token_count"
+	ChatFrameContentTokens          = "chat_frame_content_tokens"
+	ChatFrameTokenCountEvent        = "chat_frame_token_count_event"
+	ChatFrameTokenCountEventClaimed = "chat_frame_token_count_event_claimed"
+	ChatFrameTokenCountEventActual  = "chat_frame_token_count_event_actual"
+	UnreadablePayloads              = "unreadable_payloads"
 )
 
 // What the client asked for and what it got.
@@ -112,6 +126,11 @@ const (
 	InputTokens       = "input_tokens"
 	InputTokensSource = "input_tokens_source"
 	InputBytes        = "input_bytes"
+	Messages          = "messages"
+	Nodes             = "nodes"
+	MaxMembers        = "max_members"
+	Tools             = "tools"
+	NormalizeUS       = "normalize_us"
 	MaxTokens         = "max_tokens"
 	OutputTokens      = "output_tokens"
 	Bytes             = "bytes"
@@ -147,6 +166,7 @@ const (
 	AllowOffChain   = "allow_off_chain"
 	EngineCrashRisk = "engine_crash_risk"
 	Attempts        = "attempts"
+	Contenders      = "contenders"
 	EscrowBuilders  = "escrow_builders"
 	Have            = "have"
 	Need            = "need"

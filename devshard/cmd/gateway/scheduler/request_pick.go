@@ -104,6 +104,12 @@ func (s *Scheduler) pickOnce(ctx context.Context, profile RequestProfile, avoide
 	if err != nil {
 		return Assignment{}, "", err
 	}
+	if !chatFloorOpen(escrow) {
+		if err := awaitChatFloor(ctx, escrow); err != nil {
+			return Assignment{}, escrow.ID, err
+		}
+		queued = newWaiter(profile, s.now())
+	}
 
 	claimed, err := s.claimAndSubmit(escrow, queued)
 	if errors.Is(err, ErrEscrowBusy) && profile.Escrow == "" {
@@ -146,7 +152,7 @@ func (s *Scheduler) claimPastFullQueues(ctx context.Context, profile RequestProf
 			break
 		}
 		next, err := s.pickEscrow(profile, s.snapshots.Snapshot(), queued, avoidedFull)
-		if err != nil {
+		if err != nil || !chatFloorOpen(next) {
 			break
 		}
 		claimed, err := s.claimAndSubmit(next, queued)

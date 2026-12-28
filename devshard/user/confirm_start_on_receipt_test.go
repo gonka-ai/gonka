@@ -166,20 +166,62 @@ func TestTheReceiptDecidesTheTimeoutReasonAsSoonAsItArrives(t *testing.T) {
 }
 
 func TestAReceiptWithoutAConfirmedAtIsStillTheConfirmation(t *testing.T) {
-	session, hosts, _, _ := setupArmedSession(t, 3, 100000, 10)
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	config := testutil.DefaultConfig(len(hosts))
+	config.HeightsyncTimeoutClock = true
+	session, _, _ := armedSessionFor(t, testutil.MakeGroup(hosts), hosts, config, 100000, 10)
 	prepared, err := session.PrepareInference(context.Background(), InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	})
 	require.NoError(t, err)
 
-	resp := receiptResponseFor(t, session, hosts, prepared.Nonce())
-	resp.ConfirmedAt = 0
+	rec, ok := session.StateMachine().GetInference(prepared.Nonce())
+	require.True(t, ok)
+	stamp := floorStampOf(&rec)
+	stamp.StartedAt = rec.StartedAt
+	sig := testutil.SignExecutorReceipt(t, hosts[rec.ExecutorSlot], session.escrowID, prepared.Nonce(),
+		rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, stamp)
+	resp := &host.HostResponse{
+		Nonce: prepared.Nonce(), Receipt: sig, ConfirmedAt: 0,
+		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash,
+	}
 	session.confirmStartOnReceipt(prepared.Nonce(), resp)
 	require.Equal(t, []uint64{prepared.Nonce()}, pendingConfirmStarts(session), "the receipt carries no time; its floor stamp is what the chain checks")
 
 	reason, _ := session.TimeoutDeadline(prepared.Nonce(), time.Now())
 	require.Equal(t, "execution", reason)
+}
+
+func TestLegacyReceiptWithoutConfirmedAtIsRejected(t *testing.T) {
+	session, hosts, _, _ := setupArmedSession(t, 3, 100000, 10)
+	require.False(t, session.sm.Config().HeightsyncTimeoutClock)
+	prepared, err := session.PrepareInference(context.Background(), InferenceParams{
+		Model: "llama", Prompt: testutil.TestPrompt,
+		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
+	})
+	require.NoError(t, err)
+
+	rec, ok := session.StateMachine().GetInference(prepared.Nonce())
+	require.True(t, ok)
+	stamp := floorStampOf(&rec)
+	stamp.StartedAt = rec.StartedAt
+	sig := testutil.SignExecutorReceipt(t, hosts[rec.ExecutorSlot], session.escrowID, prepared.Nonce(),
+		rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, stamp)
+	resp := &host.HostResponse{
+		Nonce: prepared.Nonce(), Receipt: sig, ConfirmedAt: 0,
+		ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash,
+	}
+	require.False(t, session.confirmStartOnReceipt(prepared.Nonce(), resp))
+	require.Empty(t, pendingConfirmStarts(session))
+
+	// No header map: v7's floor-clock refinement cannot answer, so the
+	// deadline stays the legacy wall arm counted from the send time.
+	session.StateMachine().SetHeaderTimes(&countingHeaders{})
+	reason, deadline := session.TimeoutDeadline(prepared.Nonce(), time.Unix(1_700_000_000, 0))
+	require.Equal(t, "refused", reason)
+	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
+	require.Equal(t, time.Unix(1_700_000_000, 0).Add(refusal+TimeoutBuffer), deadline)
 }
 
 func receiptResponseFor(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, nonce uint64) *host.HostResponse {
@@ -334,8 +376,8 @@ func TestHandleTimeoutDoesNotChallengeARefusalAfterTheReceipt(t *testing.T) {
 				synctest.Wait()
 
 				result := <-done
-				require.Equal(t, "skipped", result.Outcome)
-				require.Equal(t, "confirmed_before_vote", result.DetailReason)
+				require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+				require.Equal(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 				require.Empty(t, result.Reason, "a challenge that was not sent is not a refused timeout")
 				require.Zero(t, counter.calls.Load(), "verifiers must not be asked for a refusal against a started inference")
 			})
@@ -364,7 +406,7 @@ func TestHandleTimeoutStillChallengesAPendingInference(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t, "refused", result.Reason)
-	require.NotEqual(t, "confirmed_before_vote", result.DetailReason)
+	require.NotEqual(t, TimeoutDetailConfirmedBeforeVote, result.DetailReason)
 	require.Equal(t, int32(2), counter.calls.Load(), "a still-pending inference is a refusal, and both verifiers are asked")
 }
 
@@ -455,8 +497,8 @@ func TestHandleTimeoutCancelDuringTheRefusalWaitDoesNotChallenge(t *testing.T) {
 		synctest.Wait()
 
 		result := <-done
-		require.Equal(t, "skipped", result.Outcome)
-		require.Equal(t, "context_canceled", result.DetailReason)
+		require.Equal(t, TimeoutOutcomeSkipped, result.Outcome)
+		require.Equal(t, TimeoutDetailContextCanceled, result.DetailReason)
 		require.Zero(t, counter.calls.Load())
 	})
 }
@@ -478,10 +520,16 @@ func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 	// A diff composed at nonce 0 binds to slot 1, so that is the client the budget would refuse.
 	refusing := &admissionRefusingClient{InProcessClient: *session.clients[1].(*InProcessClient)}
 	session.clients[1] = refusing
+	session.mu.Lock()
+	session.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
+		SlotsNum: uint64(len(session.group)),
+	}}})
+	session.mu.Unlock()
 
-	_, err := session.sendPendingDiff(context.Background(), nil, nil)
+	diff, err := session.sendPendingDiff(context.Background(), nil, nil)
 
 	require.NoError(t, err, "the vote was already cast; the participant budget must not be able to refuse its diff")
+	require.Equal(t, uint64(1), diff.Nonce)
 	require.Zero(t, refusing.refusals, "the admission-gated client must not be the one that carries it")
 }
 
@@ -489,7 +537,7 @@ func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 func TestTheCatchUpBypassesTheParticipantBudget(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	// An empty catch-up returns before any client, so the refusal needs a diff to be reachable.
-	_, err := session.sendPendingDiff(context.Background(), nil, nil)
+	err := session.sendDiffRound(context.Background(), nil, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, session.Diffs(), "the catch-up needs a diff to carry")
 

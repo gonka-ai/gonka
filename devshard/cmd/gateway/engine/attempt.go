@@ -10,6 +10,7 @@ import (
 
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/host"
 )
 
 const maxUpstreamBodyLogged = 256
@@ -37,6 +38,8 @@ type Response interface {
 	ReleaseFinish()
 	// FinishTx is the host's Finish for this nonce as its reply carried it; nil when the reply carried none.
 	FinishTx() []byte
+	// ChatFrames is the gateway's view of the executor's frame signatures. The zero check means none were read.
+	ChatFrames() host.ChatFrameCheck
 }
 
 // chunkFacts is what one SSE chunk carried. See README, "Classification and reassembly".
@@ -59,6 +62,8 @@ type chunkFacts struct {
 	TokensBurned          bool
 	LogprobsDecoded       bool
 	FinishReason          string
+	ContentEvents         int
+	UnreadablePayloads    int
 }
 
 // streamClassifier reassembles one attempt's SSE bytes and reports what they contained; Release frees the buffer.
@@ -97,9 +102,11 @@ const (
 	AttemptDispatched AttemptEventKind = iota
 	AttemptCatchUpFaulted
 	AttemptReceipt
-	AttemptFirstToken
 	AttemptContent
 	AttemptChunk
+	AttemptUnderFloor
+	AttemptSlowOutput
+	AttemptRateOK
 	AttemptDone
 )
 
@@ -137,6 +144,7 @@ type attemptState struct {
 	logprobTokens         int64
 	tokensBurned          bool
 	logprobsDecoded       bool
+	unreadablePayloads    int
 	hostTerminated        bool
 	finishReason          string
 	contentSource         string
@@ -150,6 +158,9 @@ type attemptState struct {
 
 	confirmed       bool
 	confirmedAt     int64
+	chatFrames      host.ChatFrameCheck
+	output          outputWindow
+	clientHold      time.Duration
 	stateDivergent  bool
 	localFault      bool
 	hostAbsent      bool
@@ -173,6 +184,9 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 		spec.emit(AttemptEvent{Kind: AttemptCatchUpFaulted, Nonce: nonce, At: spec.Now()})
 	})
 	state := &attemptState{sendTime: spec.Now()}
+	if sink, ok := spec.Sink.(*attemptSink); ok {
+		sink.bindClientHold(spec.Now, func(held time.Duration) { state.clientHold += held })
+	}
 	spec.emit(AttemptEvent{Kind: AttemptDispatched, Nonce: nonce, At: state.sendTime})
 
 	var response Response
@@ -194,6 +208,7 @@ func runAttempt(ctx context.Context, spec AttemptSpec) {
 	state.completed = spec.Now()
 	if response != nil {
 		state.confirmed, state.confirmedAt = response.Confirmed(), response.ConfirmedAt()
+		state.chatFrames = response.ChatFrames()
 	}
 	state.classify(ctx, spec, err)
 
@@ -236,7 +251,6 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 	w.state.hostTerminated = w.state.hostTerminated || filters.HasSSEDone(chunk)
 	if w.state.firstToken.IsZero() {
 		w.state.firstToken = now
-		w.spec.emit(w.progress(AttemptFirstToken, now))
 	}
 
 	facts := w.spec.Classifier.Classify(chunk)
@@ -248,10 +262,20 @@ func (w *attemptWriter) Write(chunk []byte) (int, error) {
 		w.state.firstContent = now
 		w.spec.emit(w.progress(AttemptContent, now))
 	}
+	// A stop that stands in for content crowns with zero content events.
+	// The window still starts, so the silence after it is sampled.
+	if facts.Content && w.state.output.origin.IsZero() {
+		w.state.output.origin = w.state.hostClock(now)
+	}
+	wasUnder, wasTripped := w.state.output.underFloor, w.state.output.tripped
+	w.state.noteOutputTokens(now, facts.ContentEvents)
+	w.emitThroughput(now, wasUnder, wasTripped)
 	if facts.Content && !w.spec.offer(w.progress(AttemptChunk, now)) {
 		w.state.droppedEvents++
 	}
 
+	// Crown-claim wait is coordinator time, not client write-hold: only the sink's
+	// client-forward path (winnerWriter.forward / Flush) may charge clientHold.
 	written, err := w.spec.Sink.Write(chunk)
 	w.state.silentSince = w.spec.Now()
 	return written, err
@@ -267,6 +291,18 @@ func (w *attemptWriter) Flush() {
 
 func (w *attemptWriter) progress(kind AttemptEventKind, at time.Time) AttemptEvent {
 	return AttemptEvent{Kind: kind, Nonce: w.nonce, At: at}
+}
+
+func (w *attemptWriter) emitThroughput(at time.Time, wasUnder, wasTripped bool) {
+	out := &w.state.output
+	switch {
+	case out.tripped && !wasTripped:
+		w.spec.emit(w.progress(AttemptSlowOutput, at))
+	case out.underFloor && !wasUnder:
+		w.spec.emit(w.progress(AttemptUnderFloor, at))
+	case !out.underFloor && wasUnder && !out.tripped:
+		w.spec.emit(w.progress(AttemptRateOK, at))
+	}
 }
 
 // recordChunkGap keeps the longest mid-stream silence; the one before [DONE] is the end, not a quiet host.
@@ -320,6 +356,7 @@ func (s *attemptState) record(facts chunkFacts) {
 	s.logprobTokens += facts.LogprobTokens
 	s.tokensBurned = s.tokensBurned || facts.TokensBurned
 	s.logprobsDecoded = s.logprobsDecoded || facts.LogprobsDecoded
+	s.unreadablePayloads += facts.UnreadablePayloads
 }
 
 func (spec AttemptSpec) emit(event AttemptEvent) bool {

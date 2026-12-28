@@ -54,6 +54,8 @@ func (c *sseClassifier) facts(signal chunkSignal) chunkFacts {
 		UsagePromptTokens:     signal.UsagePromptTokens,
 		LogprobTokens:         signal.LogprobTokens,
 		FinishReason:          signal.FinishReason,
+		ContentEvents:         signal.ContentEvents,
+		UnreadablePayloads:    signal.UnreadablePayloads,
 		TokensBurned:          signal.UsageCompletionTokens > 0 && c.emptyAnswerCountsTokens,
 		LogprobsDecoded:       signal.LogprobsDecoded,
 	}

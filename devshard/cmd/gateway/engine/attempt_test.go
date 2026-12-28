@@ -14,6 +14,7 @@ import (
 	"devshard/cmd/gateway/internal/leakcheck"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/scheduler"
+	"devshard/host"
 	"devshard/transport"
 )
 
@@ -60,13 +61,15 @@ type fakeResponse struct {
 	confirmedAt int64
 	bytesRead   int64
 	finishTx    []byte
+	chatFrames  host.ChatFrameCheck
 }
 
-func (r fakeResponse) Confirmed() bool    { return r.confirmed }
-func (r fakeResponse) ConfirmedAt() int64 { return r.confirmedAt }
-func (r fakeResponse) StreamBytes() int64 { return r.bytesRead }
-func (r fakeResponse) ReleaseFinish()     {}
-func (r fakeResponse) FinishTx() []byte   { return r.finishTx }
+func (r fakeResponse) Confirmed() bool                 { return r.confirmed }
+func (r fakeResponse) ConfirmedAt() int64              { return r.confirmedAt }
+func (r fakeResponse) StreamBytes() int64              { return r.bytesRead }
+func (r fakeResponse) ReleaseFinish()                  {}
+func (r fakeResponse) FinishTx() []byte                { return r.finishTx }
+func (r fakeResponse) ChatFrames() host.ChatFrameCheck { return r.chatFrames }
 
 // fakeDispatcher runs a script in place of a host: it writes the scripted chunks, optionally announcing a receipt first, then returns the scripted reply.
 type fakeDispatcher struct {
@@ -175,7 +178,7 @@ func contentFacts(source string) chunkFacts {
 // Test flow:
 //  1. Configure a `fakeDispatcher` that announces a receipt and writes two chunks, the second carrying content, and a `fakeClassifier` that reports content only on that second chunk.
 //  2. Drain `fixture.events` concurrently while running `runAttempt`, so -race exercises the same handover the coordinator performs.
-//  3. Assert the event kinds arrive in order: Dispatched, Receipt, FirstToken, Content, Chunk, Done: the role chunk stamps the first token and moves no stall clock.
+//  3. Assert the event kinds arrive in order: Dispatched, Receipt, Content, Chunk, Done: the role chunk is noise and emits no event of its own.
 //  4. Assert each event's timestamp is not before the previous one's.
 //  5. Assert the AttemptDone outcome carries TerminalLost, the attempt's identity (nonce, host index, participant), one content chunk, Confirmed true with ContentSource "delta.content", and non-zero receipt/first-token/completed timestamps.
 //  6. Assert the sink received both chunks verbatim.
@@ -205,7 +208,6 @@ func TestRunAttempt_HealthyAttemptEmitsEveryEventInOrder(t *testing.T) {
 	want := []AttemptEventKind{
 		AttemptDispatched,
 		AttemptReceipt,
-		AttemptFirstToken,
 		AttemptContent,
 		AttemptChunk,
 		AttemptDone,
@@ -563,6 +565,29 @@ func TestRunAttempt_TheHostsClockStartsAfterTheSessionsCatchUp(t *testing.T) {
 	}
 	if sent := doneEvent(t, events).Outcome.SendTime; !sent.After(caughtUpAt) {
 		t.Fatalf("outcome send time = %v, want after the catch-up at %v", sent, caughtUpAt)
+	}
+}
+
+// Test flow:
+//  1. Configure a host reply whose ChatFrames check is non-zero.
+//  2. Run the attempt to completion.
+//  3. Assert the AttemptDone outcome carries that same check.
+func TestRunAttempt_ChatFramesReachTheOutcome(t *testing.T) {
+	t.Parallel()
+
+	want := host.ChatFrameCheck{Frames: 3, Signed: 2, TokenCount: 5, ContentTokens: 5}
+	dispatch := &fakeDispatcher{
+		receipt:  true,
+		chunks:   []string{"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"},
+		response: fakeResponse{confirmed: true, chatFrames: want},
+	}
+	fixture := newAttemptFixture(dispatch, &fakeClassifier{perChunk: []chunkFacts{contentFacts("delta.content")}})
+
+	runAttempt(context.Background(), fixture.spec)
+	got := doneEvent(t, fixture.drain()).Outcome.ChatFrames
+
+	if got.Frames != want.Frames || got.Signed != want.Signed || got.TokenCount != want.TokenCount || got.ContentTokens != want.ContentTokens {
+		t.Fatalf("ChatFrames = %+v, want %+v", got, want)
 	}
 }
 

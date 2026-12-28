@@ -25,6 +25,7 @@ It does not dispatch. It hands out an assignment and the [`engine`](../engine/) 
 - **Predicates are frozen for the whole drain.** Reading them live lets a host look usable to the sweep that kept a waiter and unusable to the binding that would serve it — which burns a nonce every turn, forever.
 - **The divergence block and the spent replay outlive the escrow's actor.** Reaping an idle dispatcher is idleness, not resolution.
 - **A burn decided before the session could commit has no nonce to name**, and is reported without one.
+- **A closed floor gate is waited on before the nonce, never inside the drain.** A session that holds its first inference ([`registry/README.md`](../registry/README.md), "The first-inference floor gate") is ranked behind every open candidate of its tier. When the pick still lands on it, `Pick` waits on the caller's goroutine and only then submits the waiter; the walk past a full queue never moves onto a closed escrow.
 
 ## Picking an escrow
 

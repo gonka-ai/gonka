@@ -98,12 +98,12 @@ func stringifyErrorCode(code any) string {
 }
 
 func sseDataJSON(line string) ([]byte, bool) {
-	trimmed := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmed, "data:") {
+	payload, isData := CutDataPayload(strings.TrimRight(line, "\r"))
+	if !isData || IsExactDonePayload(payload) {
 		return nil, false
 	}
-	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-	if payload == "" || payload == "[DONE]" {
+	payload = TrimJSONSpace(payload)
+	if payload == "" {
 		return nil, false
 	}
 	return []byte(payload), true

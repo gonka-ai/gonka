@@ -236,6 +236,40 @@ func TestInvalidationRefundsTheWholeReserve(t *testing.T) {
 }
 
 // Test flow:
+//  1. Observe a timed-out or invalidated nonce that carries an actual cost, then read the slot money.
+//  2. Observe the escrow with no inferences so the nonce seals, then save and reload the book.
+//  3. Assert the nonce counts nothing as paid and the whole reserve as refunded, live, sealed and after the restart.
+func TestATimedOutOrInvalidatedNonceIsPaidNothing(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]types.InferenceStatus{"timed out": types.StatusTimedOut, "invalidated": types.StatusInvalidated} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			book := newTestBook(t, 4)
+			assertPaidNothing := func(stage string, book *Book) {
+				t.Helper()
+				money := moneyOf(t, book)
+				if money.Reserved != 900 || money.Actual != 0 || money.Refunded != 900 {
+					t.Errorf("%s: reserved=%d actual=%d refunded=%d, want 900, 0 and 900", stage, money.Reserved, money.Actual, money.Refunded)
+				}
+			}
+			live := map[uint64]*types.InferenceRecord{
+				5: {Status: status, ExecutorSlot: 1, ReservedCost: 900, ActualCost: 300},
+			}
+			if err := book.ObserveInferences(testEscrow, live); err != nil {
+				t.Fatalf("ObserveInferences(): %v", err)
+			}
+			assertPaidNothing("live", book)
+
+			if err := book.ObserveInferences(testEscrow, map[uint64]*types.InferenceRecord{}); err != nil {
+				t.Fatalf("ObserveInferences(): %v", err)
+			}
+			assertPaidNothing("sealed", book)
+			assertPaidNothing("restored", saveAndReload(t, book, openTestStore(t)))
+		})
+	}
+}
+
+// Test flow:
 //  1. Observe the same finished cost record for one nonce and record its output three times, as three sweeps would.
 //  2. Query the totals.
 //  3. Assert the reserved cost and output tokens stay at their single-sweep values rather than tripling.

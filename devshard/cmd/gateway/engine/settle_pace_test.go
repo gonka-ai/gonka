@@ -130,8 +130,8 @@ func TestAPacedStepWhosePaceIsInterruptedCastsNoVote(t *testing.T) {
 	if !errors.Is(err, interrupted) {
 		t.Fatalf("SettleTimeout() = %v, want %v", err, interrupted)
 	}
-	if _, reason := TimeoutOutcome(vote, err, false); reason != TimeoutReason(sessionDetailContextCanceled) {
-		t.Fatalf("TimeoutOutcome() reason = %q, want %q", reason, sessionDetailContextCanceled)
+	if _, reason := TimeoutOutcome(vote, err, false); reason != TimeoutReason(user.TimeoutDetailContextCanceled) {
+		t.Fatalf("TimeoutOutcome() reason = %q, want %q", reason, user.TimeoutDetailContextCanceled)
 	}
 	if want := []string{"wait"}; !slices.Equal(handler.steps, want) {
 		t.Fatalf("steps = %v, want %v", handler.steps, want)
@@ -151,6 +151,27 @@ func TestAStepWithoutAPaceWaitsAndVotesWithoutPacing(t *testing.T) {
 	}
 	if want := []string{"wait", "vote"}; !slices.Equal(handler.steps, want) {
 		t.Fatalf("steps = %v, want %v", handler.steps, want)
+	}
+}
+
+// Test flow:
+//  1. Cancel the context, then settle a step whose wait is already ready to vote.
+//  2. Assert the error is the cancellation, the vote is empty, and the handler never cast it.
+func TestACancelledContextCastsNoVoteOnceTheWaitIsReady(t *testing.T) {
+	handler := &pacedHandler{voteResult: user.TimeoutResult{Applied: true, Reason: string(TimeoutKindRefused)}}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	vote, err := (&SessionTimeouts{handler: handler}).SettleTimeout(cancelled, TimeoutStep{Nonce: 3, Post: true})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SettleTimeout() = %v, want context.Canceled", err)
+	}
+	if vote.Kind != "" {
+		t.Fatalf("vote = %+v, want empty", vote)
+	}
+	if slices.Contains(handler.steps, "vote") {
+		t.Fatalf("steps = %v, want no vote", handler.steps)
 	}
 }
 

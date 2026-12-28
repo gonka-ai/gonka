@@ -69,7 +69,7 @@ func TestParseSSE_ReadsACompressedStreamFromTheHost(t *testing.T) {
 
 	client := &HTTPClient{escrowID: compressionTestEscrowID, config: DefaultClientConfig()}
 	var forwarded bytes.Buffer
-	_, err = client.parseSSEResponse(context.Background(), response.Body, &forwarded, nil)
+	_, err = client.parseSSEResponse(context.Background(), 0, response.Body, &forwarded, nil)
 
 	require.NoError(t, err)
 	require.Contains(t, forwarded.String(), "alpha")

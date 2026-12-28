@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,6 +104,48 @@ func TestAWalletRefusalPressesThePlannerUntilACreateLands(t *testing.T) {
 
 	require.Equal(t, 3, txClient.createCalls, "CreateEscrow calls")
 	require.False(t, manager.planner.models["qwen"].walletShort, "walletShort after a create landed")
+}
+
+// Test flow:
+//  1. Build an on-mode manager short of one full escrow whose create the chain fails for lack of funds after the commitment was written: committed with code 1 under codespace undefined, or rejected at CheckTx.
+//  2. Plan once.
+//  3. Assert the wallet is marked short, the shortfall is narrated once, the create breaker stays shut, and the commitment is cleared only for the CheckTx rejection.
+func TestAnOnChainInsufficientFundsFailureIsAWalletRefusalNotABrokenCreate(t *testing.T) {
+	committed := fmt.Errorf("tx HASH failed code=1 codespace=undefined raw_log=failed to lock funds: insufficient funds")
+	rejected := fmt.Errorf("%w: broadcast tx failed code=5 codespace=sdk raw_log=insufficient funds", chain.ErrTxRejected)
+	cases := []struct {
+		name            string
+		failure         error
+		wantCommitments int
+	}{
+		{"committed_failure", committed, 1},
+		{"checktx_rejection", rejected, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, testStore, txClient, narrator, _ := onManager(t, onModels(2, 0))
+			txClient.createEscrowFn = func(_ context.Context, _ *signing.Secp256k1Signer, _ uint64, _ string, onPrepared func(string) error) (chain.CreateEscrowResult, error) {
+				if err := onPrepared("TX-UNFUNDED"); err != nil {
+					return chain.CreateEscrowResult{}, err
+				}
+				return chain.CreateEscrowResult{}, fmt.Errorf("%w: %w", &chain.WalletUnderfundedError{Address: "gonka1creator", Have: 10, Need: 1_001_000}, tc.failure)
+			}
+
+			require.NoError(t, manager.planFunding(context.Background(), true))
+
+			require.True(t, manager.planner.models["qwen"].walletShort, "walletShort after the refusal")
+			narrated := 0
+			for _, call := range narrator.recorded() {
+				if strings.HasPrefix(call, "underfunded ") {
+					narrated++
+				}
+			}
+			require.Equal(t, 1, narrated, "underfunded narrations")
+			_, opened := manager.breaker.states[createBreakerKey("qwen", roleRegular)]
+			require.False(t, opened, "the create breaker after a wallet refusal")
+			require.Len(t, testStore.commitments, tc.wantCommitments, "commitments left")
+		})
+	}
 }
 
 // Test flow:

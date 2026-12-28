@@ -140,3 +140,29 @@ func TestPayloadOfANonceWithoutALiveRecordIsNone(t *testing.T) {
 		})
 	}
 }
+
+// Test flow:
+//  1. Prepare one inference whose record carries a start second.
+//  2. Build the payload with an unknown dispatch start, and again with a negative one.
+//  3. Assert the unknown start is the record's own second, and the negative start is left as it was passed.
+func TestPayloadUsesTheRecordStartWhenTheDispatchStartIsUnknown(t *testing.T) {
+	session, machine := newSession(t)
+	params := preparedParams()
+	prepared, err := session.PrepareInference(context.Background(), params)
+	if err != nil {
+		t.Fatalf("PrepareInference = %v, want nil", err)
+	}
+	record, live := machine.GetInference(prepared.Nonce())
+	if !live {
+		t.Fatal("the prepared nonce has no live record")
+	}
+
+	unknown := Payload(machine.GetInference, prepared.Nonce(), params.Prompt, UnknownDispatchStart)
+	if unknown == nil || unknown.StartedAt != record.StartedAt {
+		t.Fatalf("Payload(unknown) = %+v, want the record start %d", unknown, record.StartedAt)
+	}
+	negative := Payload(machine.GetInference, prepared.Nonce(), params.Prompt, -1)
+	if negative == nil || negative.StartedAt != -1 {
+		t.Fatalf("Payload(-1) = %+v, want the start left at -1", negative)
+	}
+}

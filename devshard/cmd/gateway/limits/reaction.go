@@ -42,6 +42,7 @@ func (l *ParticipantLimiter) ResetAll() (pairs, cutOff int) {
 	for tracked, state := range l.states {
 		state.input.reopen(state.bounds.Input.Initial)
 		state.output.reopen(state.bounds.Output.Initial)
+		state.input.epochPeak, state.output.epochPeak = state.input.inflight, state.output.inflight
 		if !state.openUntil.IsZero() {
 			cutOff++
 			if l.narrator != nil {

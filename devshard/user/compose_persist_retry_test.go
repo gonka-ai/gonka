@@ -52,7 +52,7 @@ func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint6
 
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
-		Version:        testutil.RuntimeTestVersion,
+		Version:        testutil.SessionVersion(),
 		CreatorAddr:    user.Address(),
 		Config:         config,
 		Group:          group,
@@ -64,7 +64,7 @@ func setupStoredSessionFunded(t testing.TB, store storage.Storage, balance uint6
 		hostStore := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, balance)
 		sm, err := state.NewStateMachine("escrow-1", config, group, balance, user.Address(), verifier, hostStore)
 		require.NoError(t, err)
-		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10))
+		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(10), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
 	}

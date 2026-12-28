@@ -236,10 +236,6 @@ func warnUnwiredRPCEndpoints(s EndpointSet) {
 	})
 }
 
-func resetUnwiredRPCWarnForTest() {
-	unwiredRPCWarnOnce = sync.Once{}
-}
-
 // RPCMaxConnsPerPeerFromEnv reads DEVSHARD_RPC_MAX_CONNS_PER_PEER.
 func RPCMaxConnsPerPeerFromEnv() int {
 	raw := strings.TrimSpace(os.Getenv(envRPCMaxConnsPerPeer))

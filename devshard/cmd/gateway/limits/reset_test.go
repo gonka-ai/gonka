@@ -12,7 +12,7 @@ import (
 //  2. Reset every pair.
 //  3. Assert both windows are back at the initial size with the leased tokens still in flight, the peak equals them, the cut-off is closed with backoff 0, the counts are 2 pairs and 1 cut off, and the lift was narrated.
 func TestResetAllReopensWindowsAndClosesCutoffsKeepingTheTokensInFlight(t *testing.T) {
-	limiter := newTestLimiter(testConfig(), fixedNow(testEpoch))
+	limiter := newEarnedLimiter(narrowableConfig(), "participant-a", "model-a", fixedNow(testEpoch))
 	narrator := &recordingCutoffNarrator{}
 	limiter.SetNarrator(narrator)
 	release, admission := limiter.Acquire("participant-a", "model-a", TokenCost{Input: 2, Output: 2})
@@ -30,8 +30,8 @@ func TestResetAllReopensWindowsAndClosesCutoffsKeepingTheTokensInFlight(t *testi
 	require.Equal(t, 2, pairs)
 	require.Equal(t, 1, cutOff)
 	input, output := limiter.windowsOf(t, "participant-a", "model-a")
-	require.Equal(t, 4.0, input)
-	require.Equal(t, 4.0, output)
+	require.Equal(t, 1.0, input)
+	require.Equal(t, 1.0, output)
 	state := limiter.states[key{participant: "participant-a", model: "model-a"}]
 	require.Equal(t, int64(2), state.input.inflight)
 	require.Equal(t, int64(2), state.input.peak)
@@ -46,9 +46,9 @@ func TestResetAllReopensWindowsAndClosesCutoffsKeepingTheTokensInFlight(t *testi
 
 // Test flow:
 //  1. Build a weighted limiter with hosts a and b on the earned model and cut host a off with transport faults.
-//  2. Read the model's concurrency, then reset every pair.
-//  3. Assert the cut-off host counted for nothing before and its 8 requests count again after, next to the 16 of host b.
-func TestResetAllCountsAFormerlyCutOffPairInModelConcurrency(t *testing.T) {
+//  2. Read the model's room, then reset every pair.
+//  3. Assert the cut-off host counted for nothing before and its 8 requests' tokens count again after, next to the 16 of host b.
+func TestResetAllCountsAFormerlyCutOffPairInModelRoom(t *testing.T) {
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
 	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 20_000}})
 	limiter.admitOne("a", earnedModel)
@@ -56,11 +56,11 @@ func TestResetAllCountsAFormerlyCutOffPairInModelConcurrency(t *testing.T) {
 	for range int(limiter.cfg.AfterFailures) {
 		limiter.answered("a", earnedModel, TransportFault)
 	}
-	require.Equal(t, int64(16), limiter.ModelConcurrency(earnedModel))
+	require.Equal(t, TokenCost{Input: 16 * 40_000, Output: 16 * 4_096}, limiter.ModelRoom(earnedModel))
 
 	limiter.ResetAll()
 
-	require.Equal(t, int64(8+16), limiter.ModelConcurrency(earnedModel))
+	require.Equal(t, TokenCost{Input: (8 + 16) * 40_000, Output: (8 + 16) * 4_096}, limiter.ModelRoom(earnedModel))
 }
 
 // Test flow:
@@ -91,7 +91,7 @@ func TestResetAllClosesAHalfOpenCutoff(t *testing.T) {
 //  3. Assert the old attempt's results change nothing: the window stays at the initial size and the pair stays open; the new attempt's results narrow the window and cut the pair off.
 func TestAResultOfAnAttemptLaunchedBeforeTheResetChangesNothing(t *testing.T) {
 	clock := newMovingClock(testEpoch)
-	limiter := newTestLimiter(testConfig(), clock.now)
+	limiter := newEarnedLimiter(narrowableConfig(), "participant-a", "model-a", clock.now)
 	release, admitted := limiter.admitOne("participant-a", "model-a")
 	require.True(t, admitted)
 	release()
@@ -109,8 +109,8 @@ func TestAResultOfAnAttemptLaunchedBeforeTheResetChangesNothing(t *testing.T) {
 	}
 
 	input, output := limiter.windowsOf(t, "participant-a", "model-a")
-	require.Equal(t, 4.0, input)
-	require.Equal(t, 4.0, output)
+	require.Equal(t, 1.0, input)
+	require.Equal(t, 1.0, output)
 	require.Equal(t, AdmissionOpen, limiter.Admits("participant-a", "model-a"))
 
 	report(UpstreamFault, launchedAfter)

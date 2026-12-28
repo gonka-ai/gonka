@@ -122,15 +122,15 @@ func TraceNonceStranded(t *testing.T, events raceJournal) {
 	}, RoleSpeculative)
 }
 
-func TraceWinnerFinishLanded(t *testing.T, events raceJournal) {
+func TraceFinishLanded(t *testing.T, events raceJournal) {
 	t.Helper()
 	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
 	sim.engine.deps.Journal = events
-	winner := widestFinishedOutcome()
-	winner.Nonce, winner.Participant, winner.Completed = lateFinishNonce, "host-7", sim.clock.Now()
-	sim.engine.heldWinners.hold(heldWinnerKey{escrowID: "escrow-1", nonce: lateFinishNonce}, heldWinner{
+	attempt := widestFinishedOutcome()
+	attempt.Nonce, attempt.Participant, attempt.Completed = lateFinishNonce, "host-7", sim.clock.Now()
+	sim.engine.heldFinishes.hold(heldFinishKey{escrowID: "escrow-1", nonce: lateFinishNonce}, heldFinish{
 		outcome: RaceOutcome{RequestID: "request-1", EscrowID: "escrow-1"},
-		attempt: winner,
+		attempt: attempt,
 	})
 	sim.clock.advance(1500 * time.Millisecond)
 	sim.engine.OnFinishApplied("escrow-1", lateFinishNonce)
@@ -154,13 +154,11 @@ func RunServedWinnerUnfinishedAtItsVote(t *testing.T, recorder raceMetrics, atRa
 	t.Helper()
 	sim := newSimulator(t, settledPolicy(), 1, qwenModel)
 	sim.recordInto(recorder)
-	harness := newQueueHarness()
-	sim.engine.settles = harness.queue
-	fireVote := fireVoteOnCleanup(t, harness)
+	releaseVotes := sim.parkVotes(t)
 	runServedWinnerWithOpenNonce(t, sim)
-	awaitScheduled(t, harness, 1)
+	awaitVoteEntered(t, sim)
 	atRaceEnd(sim.perf.recorded())
-	fireVote()
+	releaseVotes()
 	sim.settleAll()
 	return sim.perf.recorded()
 }
