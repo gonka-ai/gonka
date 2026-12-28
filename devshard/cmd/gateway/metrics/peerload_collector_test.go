@@ -23,8 +23,8 @@ func (f fakePeerLoadSource) HandshakeCounts() map[peerload.HandshakeResult]uint6
 //  3. Assert the discount, the foreign load, the last-seen age and the handshake count are exported.
 func TestPeerLoadCollectorExportsTheDiscount(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
-	view := peerload.NewView(30*time.Second, func(string, string) int64 { return 10 }, func() time.Time { return now })
-	view.Store(peerload.PeerID{Address: "gonka1a", Instance: "one"}, []peerload.HostLoad{{Participant: "gonka1host", Model: "model", InflightRequests: 5}}, now.UnixMilli())
+	view := peerload.NewView(30*time.Second, func(string, string) (int64, int64) { return 1000, 100 }, func() time.Time { return now })
+	view.Store(peerload.PeerID{Address: "gonka1a", Instance: "one"}, []peerload.HostLoad{{Participant: "gonka1host", Model: "model", InflightInputTokens: 500}}, now.UnixMilli())
 	telemetry := New()
 	telemetry.Register(NewPeerLoadCollector(fakePeerLoadSource{view: view}, func() bool { return false }))
 
@@ -33,9 +33,9 @@ func TestPeerLoadCollectorExportsTheDiscount(t *testing.T) {
 	if discount == nil || discount.GetGauge().GetValue() != 0.5 {
 		t.Fatalf("discount = %v, want 0.5", discount)
 	}
-	foreign := matching(family(t, telemetry, "devshard_gateway_peer_foreign_inflight").GetMetric(), hostLabels)
-	if foreign == nil || foreign.GetGauge().GetValue() != 5 {
-		t.Fatalf("foreign = %v, want 5", foreign)
+	foreign := matching(family(t, telemetry, "devshard_gateway_peer_foreign_load_share").GetMetric(), hostLabels)
+	if foreign == nil || foreign.GetGauge().GetValue() != 0.5 {
+		t.Fatalf("foreign = %v, want 0.5", foreign)
 	}
 	lastSeen := matching(family(t, telemetry, "devshard_gateway_peer_last_seen_seconds").GetMetric(), labels{"peer": "gonka1a", "peer_instance": "one"})
 	if lastSeen == nil || lastSeen.GetGauge().GetValue() != 0 {
@@ -53,7 +53,7 @@ func TestPeerLoadCollectorExportsTheDiscount(t *testing.T) {
 //  3. Assert the gauge reads 0 and then 1, following the switch at each scrape.
 func TestPeerLoadCollectorExportsWhetherSharingIsOn(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
-	view := peerload.NewView(30*time.Second, func(string, string) int64 { return 10 }, func() time.Time { return now })
+	view := peerload.NewView(30*time.Second, func(string, string) (int64, int64) { return 1000, 100 }, func() time.Time { return now })
 	sharing := false
 	telemetry := New()
 	telemetry.Register(NewPeerLoadCollector(fakePeerLoadSource{view: view}, func() bool { return sharing }))

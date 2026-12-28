@@ -137,7 +137,7 @@ func TestChangedEntryReplacesTheLink(t *testing.T) {
 			if link == nil {
 				t.Fatal("no link after the first refresh")
 			}
-			plugin.view.Store(id, hostRow(1), clock.now().UnixMilli())
+			plugin.view.Store(id, hostRow(1, 0), clock.now().UnixMilli())
 
 			change(t, &entry)
 			registry.put(secondAddress, entry)
@@ -160,8 +160,8 @@ func TestChangedEntryReplacesTheLink(t *testing.T) {
 func TestPollDoesNotCountAHandshakeTheListenerRefused(t *testing.T) {
 	registry := newFakeRegistry()
 	clock := newFakeClock()
-	listening := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "listening"}, registry, clock, oneHostLoad(1), fixedConcurrency(1))
-	dialling := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "dialling"}, registry, clock, oneHostLoad(1), fixedConcurrency(1))
+	listening := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "listening"}, registry, clock, oneHostLoad(1), fixedWindows(1000, 100))
+	dialling := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "dialling"}, registry, clock, oneHostLoad(1), fixedWindows(1000, 100))
 	t.Cleanup(func() { _ = dialling.listener.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {

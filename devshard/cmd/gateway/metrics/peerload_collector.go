@@ -30,7 +30,7 @@ func NewPeerLoadCollector(source PeerLoadSource, sharing func() bool) *PeerLoadC
 		sharing:    sharing,
 		lastSeen:   gaugeDesc("devshard_gateway_peer_last_seen_seconds", "Seconds since this peer instance's last accepted snapshot.", "peer", "peer_instance"),
 		handshakes: counterDesc("devshard_gateway_peer_handshakes_total", "Peer channel handshakes, by the verifier's result.", "result"),
-		foreign:    gaugeDesc("devshard_gateway_peer_foreign_inflight", "Requests other gateways report in flight on this host, each address clamped to this gateway's own concurrency for it.", "participant", "model"),
+		foreign:    gaugeDesc("devshard_gateway_peer_foreign_load_share", "Share of this host's priced token windows that other gateways report in flight, the fuller of input and output, clamped to 1 per peer address and summed over addresses.", "participant", "model"),
 		discount:   gaugeDesc("devshard_gateway_peer_discount", "The discount computed from peer load. The escrow score applies it while devshard_gateway_peer_load_sharing_enabled is 1; no limit reads it.", "participant", "model"),
 		sharingOn:  gaugeDesc("devshard_gateway_peer_load_sharing_enabled", "1 while routing applies the peer discount to the escrow score, 0 while the channel only reports it."),
 	}

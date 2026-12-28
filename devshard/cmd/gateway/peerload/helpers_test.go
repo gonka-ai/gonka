@@ -303,7 +303,7 @@ func (l *failureLog) contains(target error) bool {
 	return false
 }
 
-func newLoopbackInstance(t *testing.T, id PeerID, registry *fakeRegistry, clock *fakeClock, samples func() []LoadSample, concurrency func(string, string) int64) *loopbackInstance {
+func newLoopbackInstance(t *testing.T, id PeerID, registry *fakeRegistry, clock *fakeClock, samples func() []LoadSample, windows func(string, string) (int64, int64)) *loopbackInstance {
 	t.Helper()
 	var config net.ListenConfig
 	listener, err := config.Listen(context.Background(), "tcp", "127.0.0.1:0")
@@ -321,7 +321,7 @@ func newLoopbackInstance(t *testing.T, id PeerID, registry *fakeRegistry, clock 
 		Registry:    registry,
 		Registrar:   registry.registrar(id.Address),
 		Samples:     samples,
-		Concurrency: concurrency,
+		HostWindows: windows,
 		Now:         clock.now,
 		Listen: func(context.Context, string, string) (net.Listener, error) {
 			return listener, nil
@@ -342,7 +342,7 @@ func newTestPlugin(t *testing.T, registry Registry, registrar Registrar, now fun
 		Registry:    registry,
 		Registrar:   registrar,
 		Samples:     oneHostLoad(1),
-		Concurrency: fixedConcurrency(1),
+		HostWindows: fixedWindows(1000, 100),
 		Now:         now,
 		Dial:        func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no dial") },
 		Report:      func(string, error) {},

@@ -27,13 +27,13 @@ type loopbackCluster struct {
 	all      []*loopbackInstance
 }
 
-func newLoopbackCluster(t *testing.T, samples func() []LoadSample, concurrency func(string, string) int64) *loopbackCluster {
+func newLoopbackCluster(t *testing.T, samples func() []LoadSample, windows func(string, string) (int64, int64)) *loopbackCluster {
 	t.Helper()
 	registry := newFakeRegistry()
 	clock := newFakeClock()
-	replicaA := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "replica-a"}, registry, clock, samples, concurrency)
-	replicaB := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "replica-b"}, registry, clock, samples, concurrency)
-	other := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "other"}, registry, clock, samples, concurrency)
+	replicaA := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "replica-a"}, registry, clock, samples, windows)
+	replicaB := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "replica-b"}, registry, clock, samples, windows)
+	other := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "other"}, registry, clock, samples, windows)
 	cluster := &loopbackCluster{registry: registry, clock: clock, replicaA: replicaA, replicaB: replicaB, other: other, all: []*loopbackInstance{replicaA, replicaB, other}}
 	ctx, cancel := context.WithCancel(context.Background())
 	for _, instance := range cluster.all {
@@ -68,7 +68,7 @@ func (c *loopbackCluster) pollAll(ctx context.Context) {
 
 func oneHostLoad(inflight int64) func() []LoadSample {
 	return func() []LoadSample {
-		return []LoadSample{{Participant: testHost, Model: testModel, InflightRequests: inflight}}
+		return []LoadSample{{Participant: testHost, Model: testModel, InflightRequests: inflight, InflightInputTokens: inflight * 1024}}
 	}
 }
 
@@ -78,7 +78,7 @@ func oneHostLoad(inflight int64) func() []LoadSample {
 //  3. Assert each sees exactly the others, and has fresh data from them.
 //  4. Assert no instance ever dialled its own address and each peer connection was dialled once, so the rounds reused it.
 func TestThreeInstancesSeeExactlyTheOthersAndNeverThemselves(t *testing.T) {
-	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedConcurrency(10))
+	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedWindows(10_240, 100_000))
 	ctx := context.Background()
 
 	for range 3 {
@@ -123,7 +123,7 @@ func TestThreeInstancesSeeExactlyTheOthersAndNeverThemselves(t *testing.T) {
 //  3. Poll, then move the clock past the data's maximum age and poll again.
 //  4. Assert the others dropped it within that one refresh, the view forgot it, and it gets no data from them any more.
 func TestPeerRemovedFromTheAllowlistIsDroppedWithinOneRefresh(t *testing.T) {
-	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedConcurrency(10))
+	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedWindows(10_240, 100_000))
 	ctx := context.Background()
 	cluster.pollAll(ctx)
 
@@ -166,7 +166,7 @@ func TestPeerRemovedFromTheAllowlistIsDroppedWithinOneRefresh(t *testing.T) {
 //  3. Poll.
 //  4. Assert the two others refuse it and it refuses them, as a fingerprint mismatch, while they still exchange with each other.
 func TestPeerWithAWrongPinIsRefused(t *testing.T) {
-	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedConcurrency(10))
+	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedWindows(10_240, 100_000))
 	ctx := context.Background()
 	stolen := newIdentity(t, cluster.other.id)
 	entry := registryEntry("other", stolen, "https://"+cluster.other.address)
@@ -199,7 +199,7 @@ func TestPeerWithAWrongPinIsRefused(t *testing.T) {
 //  2. Fetch the load topic and an unknown topic over it.
 //  3. Assert HTTP/2 over TLS 1.3 and the contract's status for each.
 func TestChannelSpeaksHTTP2OverTLS13(t *testing.T) {
-	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedConcurrency(10))
+	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedWindows(10_240, 100_000))
 	ctx := context.Background()
 	cluster.replicaA.plugin.poller.Sync()
 	link := cluster.replicaA.plugin.poller.links[cluster.other.id]
@@ -255,7 +255,7 @@ func TestNilPluginIsTheSwitchedOffFeature(t *testing.T) {
 //  3. Assert New refuses a bad instance id, advertise URL and key.
 func TestNewTouchesNothingAndValidatesItsSettings(t *testing.T) {
 	registry := newFakeRegistry()
-	instance := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "idle"}, registry, newFakeClock(), oneHostLoad(1), fixedConcurrency(1))
+	instance := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "idle"}, registry, newFakeClock(), oneHostLoad(1), fixedWindows(1000, 100))
 	t.Cleanup(func() { _ = instance.listener.Close() })
 
 	if registry.callCount() != 0 || registry.registrationCount() != 0 || len(instance.dialer.dials) != 0 {
@@ -284,7 +284,7 @@ func TestNewTouchesNothingAndValidatesItsSettings(t *testing.T) {
 //  3. Assert a write happens only when the entry aged or differs, and never for an address outside the allowlist.
 func TestAnnounceWritesOnlyWhenTheEntryNeedsIt(t *testing.T) {
 	registry := newFakeRegistry()
-	instance := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "self"}, registry, newFakeClock(), oneHostLoad(1), fixedConcurrency(1))
+	instance := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "self"}, registry, newFakeClock(), oneHostLoad(1), fixedWindows(1000, 100))
 	t.Cleanup(func() { _ = instance.listener.Close() })
 	plugin := instance.plugin
 	ctx := context.Background()
@@ -336,7 +336,7 @@ func (s forgedSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error)
 //  3. Poll once from every instance and assert each counts one accepted handshake per connection on each side.
 //  4. Poll again over the same connections and assert no instance counts more.
 func TestAcceptedCountsOnlyCompletedHandshakes(t *testing.T) {
-	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedConcurrency(10))
+	cluster := newLoopbackCluster(t, oneHostLoad(3), fixedWindows(10_240, 100_000))
 	victim := cluster.replicaB.plugin.identity.Certificate
 	var dialer net.Dialer
 	raw, err := dialer.DialContext(context.Background(), "tcp", cluster.replicaA.address)
@@ -374,15 +374,15 @@ func TestAcceptedCountsOnlyCompletedHandshakes(t *testing.T) {
 }
 
 // Test flow:
-//  1. Start two instances of different addresses over real mTLS, the first reporting four requests in flight on one host and the second reporting none, both earning ten concurrent requests there.
+//  1. Start two instances of different addresses over real mTLS, the first reporting four requests in flight on one host and the second reporting none, both pricing each host's input window at 10,240 tokens and its output window at 100,000.
 //  2. Poll once in each direction.
 //  3. Assert the second's shared discount for that host falls to 0.6 while the first's stays 1, and the second's discount for a host nobody loads stays 1.
 //  4. Move the clock past the data's age and assert the second's discount returns to 1 without another poll.
 func TestTheSecondGatewayDiscountsTheHostTheFirstLoads(t *testing.T) {
 	registry := newFakeRegistry()
 	clock := newFakeClock()
-	loaded := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "first"}, registry, clock, oneHostLoad(4), fixedConcurrency(10))
-	quiet := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "second"}, registry, clock, func() []LoadSample { return nil }, fixedConcurrency(10))
+	loaded := newLoopbackInstance(t, PeerID{Address: firstAddress, Instance: "first"}, registry, clock, oneHostLoad(4), fixedWindows(10_240, 100_000))
+	quiet := newLoopbackInstance(t, PeerID{Address: secondAddress, Instance: "second"}, registry, clock, func() []LoadSample { return nil }, fixedWindows(10_240, 100_000))
 	ctx, cancel := context.WithCancel(context.Background())
 	instances := []*loopbackInstance{loaded, quiet}
 	for _, instance := range instances {

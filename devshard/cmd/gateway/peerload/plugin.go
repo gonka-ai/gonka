@@ -34,7 +34,7 @@ type Deps struct {
 	Registry    Registry
 	Registrar   Registrar
 	Samples     func() []LoadSample
-	Concurrency func(participant, model string) int64
+	HostWindows func(participant, model string) (inputTokens, outputTokens int64)
 	Now         func() time.Time
 	Listen      func(ctx context.Context, network, address string) (net.Listener, error)
 	Dial        DialFunc
@@ -81,7 +81,7 @@ func New(settings Settings, deps Deps) (*Plugin, error) {
 	}
 	members := newMembership(ownIdentity{ID: settings.Self, Fingerprint: identity.Fingerprint, AdvertiseURL: settings.AdvertiseURL}, deps.Registry, deps.Now)
 	verifier := newVerifier(members)
-	view := NewView(loadMaxAge, deps.Concurrency, deps.Now)
+	view := NewView(loadMaxAge, deps.HostWindows, deps.Now)
 	topic := newLoadTopic(deps.Samples, settings.Rounding, view)
 	settings.ChainKey = nil
 	return &Plugin{

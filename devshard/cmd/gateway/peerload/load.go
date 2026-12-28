@@ -130,7 +130,12 @@ func roundUp(value int64, multiple uint32) uint32 {
 func encodeLoadPayload(rows []HostLoad) []byte {
 	sorted := slices.Clone(rows)
 	slices.SortFunc(sorted, func(a, b HostLoad) int {
-		return cmp.Or(cmp.Compare(b.InflightRequests, a.InflightRequests), strings.Compare(a.Participant, b.Participant), strings.Compare(a.Model, b.Model))
+		return cmp.Or(
+			cmp.Compare(max(b.InflightInputTokens, b.InflightOutputTokens), max(a.InflightInputTokens, a.InflightOutputTokens)),
+			cmp.Compare(b.InflightRequests, a.InflightRequests),
+			strings.Compare(a.Participant, b.Participant),
+			strings.Compare(a.Model, b.Model),
+		)
 	})
 	budget := loadMaxBytes - envelopeOverhead
 	models := make([]string, 0, maxLoadModels)

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"strings"
 	"testing"
@@ -167,8 +168,8 @@ func TestPeerDialsGoThroughTheAddressGuard(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build the channel's concurrency over a capacity holding generic weights only, then over one with by-model weights, then over one listing the model.
-//  2. Store a peer's rows naming invented models in a view reading that concurrency.
+//  1. Build the channel's host windows over a capacity holding generic weights only, then over one with by-model weights, then over one listing the model.
+//  2. Store a peer's rows naming invented models in a view reading those windows.
 //  3. Assert no invented model yields a series, and a model the chain names does.
 func TestPeerCannotAddModelSeriesBeyondTheLocalModels(t *testing.T) {
 	weights := map[string]float64{peerTestHost: 70}
@@ -180,9 +181,10 @@ func TestPeerCannotAddModelSeriesBeyondTheLocalModels(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			capacity := limits.NewCapacity(nil)
 			capacity.Update(snapshot)
+			participants := limits.NewParticipantLimiter(limits.ParticipantConfigFromLimits(config.Defaults().Limits), fixedClock)
 			now := time.UnixMilli(1_800_000_000_000)
-			concurrency := peerDeps(config.Peer{}, nil, peerChannelSources{capacity: capacity}).Concurrency
-			view := peerload.NewView(30*time.Second, concurrency, func() time.Time { return now })
+			windows := peerDeps(config.Peer{}, nil, peerChannelSources{capacity: capacity, participants: participants}).HostWindows
+			view := peerload.NewView(30*time.Second, windows, func() time.Time { return now })
 
 			view.Store(peerload.PeerID{Address: "gonka1peer", Instance: "one"}, []peerload.HostLoad{
 				{Participant: peerTestHost, Model: "invented", InflightRequests: 1},
@@ -203,32 +205,6 @@ func TestPeerCannotAddModelSeriesBeyondTheLocalModels(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Test flow:
-//  1. List one model in a capacity whose hosts have large, small and zero weights.
-//  2. Ask for each host's concurrency on that model, and for a weighted host's on a model the chain does not name.
-//  3. Assert 5 requests per 10000 weight, rounded, at least 1 for a positive weight, and 0 for no weight or an unknown model.
-func TestPeerConcurrencyIsNominalPerHostWeight(t *testing.T) {
-	weights := map[string]float64{"rounds-up": 27_400, "rounds-down": 26_400, "small": 1, "zero": 0}
-	capacity := limits.NewCapacity(nil)
-	capacity.Update(chain.PhaseSnapshot{CurrentWeights: weights, FullWeights: weights, Models: map[string]chain.ModelParams{peerTestModel: {}}})
-	sources := peerChannelSources{capacity: capacity}
-
-	for _, test := range []struct {
-		host, model string
-		want        int64
-	}{
-		{"rounds-up", peerTestModel, 14},
-		{"rounds-down", peerTestModel, 13},
-		{"small", peerTestModel, 1},
-		{"zero", peerTestModel, 0},
-		{"rounds-up", "invented", 0},
-	} {
-		if got := peerConcurrency(sources, test.host, test.model); got != test.want {
-			t.Errorf("peerConcurrency(%s, %s) = %d, want %d", test.host, test.model, got, test.want)
-		}
 	}
 }
 
@@ -281,5 +257,41 @@ func TestLocalSamplesCountInFlightRequestsOfAHostWithoutASample(t *testing.T) {
 	}
 	if samples[0].InflightInputTokens != 7 || samples[0].InflightRequests != 1 {
 		t.Errorf("row = %+v, want 7 input tokens and 1 request in flight", samples[0])
+	}
+}
+
+// Test flow:
+//  1. Build the channel over a real limiter that never sent to any host, with hosts of equal weight and one of no weight.
+//  2. Report from one peer many short requests on a lightly used host, two long ones filling most of another's input window, and many filling most of a third's output window.
+//  3. Assert the lightly used host keeps more than the others and stays off the floor, each discount follows the fuller window, and the weightless host is neutral.
+func TestPeerDiscountFollowsTheHostsTokenWindows(t *testing.T) {
+	weights := map[string]float64{"light": 10_000, "input-bound": 10_000, "output-bound": 10_000, "zero": 0}
+	snapshot := chain.PhaseSnapshot{CurrentWeights: weights, FullWeights: weights, CurrentWeightsByModel: map[string]map[string]float64{peerTestModel: weights}, FullWeightsByModel: map[string]map[string]float64{peerTestModel: weights}}
+	capacity := limits.NewCapacity(nil)
+	capacity.Update(snapshot)
+	participants := limits.NewParticipantLimiter(limits.ParticipantConfigFromLimits(config.Defaults().Limits), fixedClock)
+	participants.ObserveModels(map[string]int64{peerTestModel: 200_000})
+	participants.ObserveWeights(participantWeightsOf(snapshot), pocPhaseOf(snapshot))
+	active := config.Peer{Enabled: true, RegistryContract: "gonka1contract", InstanceID: "instance-a", ListenAddress: ":0", AdvertiseURL: "https://a.example:8443", IdentityKeyEnv: "TEST_PEER_KEY"}
+	plugin, err := newPeerChannel(active, peerChannelSources{signers: fixedSigners{}, registry: countingRegistry{reads: new(int)}, capacity: capacity, participants: participants, now: fixedClock})
+	if err != nil {
+		t.Fatalf("newPeerChannel() = %v", err)
+	}
+
+	plugin.View().Store(peerload.PeerID{Address: "gonka1peer", Instance: "one"}, []peerload.HostLoad{
+		{Participant: "light", Model: peerTestModel, InflightRequests: 10, InflightInputTokens: 20_480, InflightOutputTokens: 20_480},
+		{Participant: "input-bound", Model: peerTestModel, InflightRequests: 2, InflightInputTokens: 400_000, InflightOutputTokens: 4_096},
+		{Participant: "output-bound", Model: peerTestModel, InflightRequests: 40, InflightInputTokens: 40_960, InflightOutputTokens: 81_920},
+		{Participant: "zero", Model: peerTestModel, InflightRequests: 10, InflightInputTokens: 20_480, InflightOutputTokens: 20_480},
+	}, fixedClock().UnixMilli())
+
+	light, inputBound := plugin.SharedDiscount("light", peerTestModel), plugin.SharedDiscount("input-bound", peerTestModel)
+	if light <= inputBound || light <= 0.25 {
+		t.Errorf("discount of the lightly used host = %v, of the heavily used one = %v; want the lighter one higher and off the 0.25 floor", light, inputBound)
+	}
+	for host, want := range map[string]float64{"light": 0.84375, "input-bound": 0.25, "output-bound": 0.375, "zero": 1} {
+		if got := plugin.SharedDiscount(host, peerTestModel); math.Abs(got-want) > 1e-9 {
+			t.Errorf("SharedDiscount(%s) = %v, want %v", host, got, want)
+		}
 	}
 }

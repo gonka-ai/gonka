@@ -93,6 +93,25 @@ func TestEncodeKeepsTheBusiestRowsUpToTheRowCap(t *testing.T) {
 }
 
 // Test flow:
+//  1. Encode 600 rows that carry only requests, and three rows of one request each that hold the most tokens, one on the output side, one on the input side and one split between both.
+//  2. Decode them.
+//  3. Assert the payload is full and the three token-heavy rows lead it, ordered by the larger of their two counts.
+func TestEncodeKeepsTheRowsWithTheMostTokensUpToTheRowCap(t *testing.T) {
+	heavyOutput := HostLoad{Participant: "gonka1zoutput", Model: testModel, InflightRequests: 1, InflightOutputTokens: 8192}
+	heavyInput := HostLoad{Participant: "gonka1zinput", Model: testModel, InflightRequests: 1, InflightInputTokens: 4096}
+	heavyBoth := HostLoad{Participant: "gonka1zboth", Model: testModel, InflightRequests: 1, InflightInputTokens: 5000, InflightOutputTokens: 5000}
+
+	rows, err := decodeLoadPayload(encodeLoadPayload(append(sampleRows(600), heavyInput, heavyBoth, heavyOutput)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rows) != maxLoadRows || rows[0] != heavyOutput || rows[1] != heavyBoth || rows[2] != heavyInput {
+		t.Fatalf("kept %d rows led by %+v, want %d led by the three token-heavy rows", len(rows), rows[:min(3, len(rows))], maxLoadRows)
+	}
+}
+
+// Test flow:
 //  1. Hand-encode a payload with 513 rows, one with 33 models, and strings past the 128-byte cap.
 //  2. Decode each.
 //  3. Assert each is refused whole as too large.
@@ -434,10 +453,10 @@ func TestServedSequenceIncreasesWhenTheClockDoesNot(t *testing.T) {
 //  3. Assert the snapshot has aged out.
 func TestSnapshotStampedInTheFutureAgesFromItsArrival(t *testing.T) {
 	clock := newFakeClock()
-	view := NewView(loadMaxAge, fixedConcurrency(10), clock.now)
+	view := NewView(loadMaxAge, fixedWindows(1000, 100), clock.now)
 	topic := newLoadTopic(nil, DefaultRounding(), view)
 	id := PeerID{Address: secondAddress, Instance: "other"}
-	envelope := peerEnvelope{IssuedAtMS: clock.now().Add(20 * time.Second).UnixMilli(), Payload: encodeLoadPayload(hostRow(1))}
+	envelope := peerEnvelope{IssuedAtMS: clock.now().Add(20 * time.Second).UnixMilli(), Payload: encodeLoadPayload(hostRow(1, 0))}
 	if err := topic.Accept(id, envelope, clock.now()); err != nil {
 		t.Fatal(err)
 	}

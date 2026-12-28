@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"net"
 	"time"
 
@@ -22,11 +21,8 @@ import (
 )
 
 const (
-	peerSubsystem      = "peerload"
-	unknownConcurrency = int64(0)
-
-	peerRequestsPer10000Weight = 5
-	peerWeightBase             = 10_000
+	peerSubsystem = "peerload"
+	unknownWindow = int64(0)
 )
 
 type contractRegistry interface {
@@ -111,7 +107,7 @@ func peerDeps(settings config.Peer, signer *signing.Secp256k1Signer, sources pee
 		Registry:    boundRegistry{registry: sources.registry, contract: settings.RegistryContract},
 		Registrar:   boundRegistrar{registrar: sources.txClient, signer: signer, contract: settings.RegistryContract},
 		Samples:     func() []peerload.LoadSample { return localLoadSamples(sources) },
-		Concurrency: func(participant, model string) int64 { return peerConcurrency(sources, participant, model) },
+		HostWindows: func(participant, model string) (int64, int64) { return peerHostWindows(sources, participant, model) },
 		Now:         sources.now,
 		Listen:      listener.Listen,
 		Dial:        httpguard.NewDialer().DialContext,
@@ -121,15 +117,11 @@ func peerDeps(settings config.Peer, signer *signing.Secp256k1Signer, sources pee
 	}
 }
 
-func peerConcurrency(sources peerChannelSources, participant, model string) int64 {
-	if !sources.capacity.ModelKnown(model) {
-		return unknownConcurrency
+func peerHostWindows(sources peerChannelSources, participant, model string) (inputTokens, outputTokens int64) {
+	if !sources.capacity.ModelKnown(model) || sources.capacity.ParticipantWeight(participant, model) <= 0 {
+		return unknownWindow, unknownWindow
 	}
-	weight := sources.capacity.ParticipantWeight(participant, model)
-	if weight <= 0 {
-		return unknownConcurrency
-	}
-	return max(int64(math.Round(weight*peerRequestsPer10000Weight/peerWeightBase)), 1)
+	return sources.participants.PricedWindows(participant, model)
 }
 
 func localLoadSamples(sources peerChannelSources) []peerload.LoadSample {

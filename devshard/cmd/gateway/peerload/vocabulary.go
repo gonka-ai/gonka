@@ -88,8 +88,9 @@ const (
 
 	discountFloor   = 0.25
 	discountNeutral = 1.0
+	maxAddressShare = 1.0
 
-	concurrencyUnknown int64 = 0
+	windowUnknown int64 = 0
 )
 
 // HandshakeResult is the verifier's verdict on one handshake, as the handshake counter labels it.

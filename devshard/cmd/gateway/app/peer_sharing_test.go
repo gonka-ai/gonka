@@ -228,7 +228,7 @@ func (g *sharingGateway) peerLoads(host string, inflight uint32) {
 func (g *sharingGateway) reportPeerLoad() {
 	g.composed.peers.View().Store(
 		peerload.PeerID{Address: "gonka1peer", Instance: "other"},
-		[]peerload.HostLoad{{Participant: g.loaded, Model: sharingModel, InflightRequests: g.inflight}},
+		[]peerload.HostLoad{{Participant: g.loaded, Model: sharingModel, InflightOutputTokens: g.inflight}},
 		time.Now().UnixMilli(),
 	)
 }
@@ -255,7 +255,7 @@ func (g *sharingGateway) setSharing(on bool) {
 }
 
 // Test flow:
-//  1. Compose one gateway with the peer channel on and two escrows, the first carrying 3 requests in flight over a host a peer reports 4 requests on, the second 4 over a host nobody loads, both hosts earning ten concurrent requests, with the weights reaching the gateway through its chain observer reading a stand-in public API.
+//  1. Compose one gateway with the peer channel on and two escrows, the first carrying 3 requests in flight over a host a peer reports two fifths of the output window on, the second 4 over a host nobody loads, both hosts earning the same windows, with the weights reaching the gateway through its chain observer reading a stand-in public API.
 //  2. Pick with the switch at its default and assert the lighter first escrow is asked for the nonce.
 //  3. Set `peer_load_sharing_enabled` true through the admin settings and assert the next pick goes to the second escrow, with no restart.
 //  4. Set the key false through the admin settings and assert the next pick is the first escrow again.
@@ -264,7 +264,7 @@ func TestFlippingPeerLoadSharingThroughTheAdminSettingsChangesRoutingAtTheNextPi
 	hostOf := map[string]string{"escrow-1": "host-1", "escrow-2": "host-2"}
 	gateway := composeSharingGateway(t, hostOf)
 	gateway.publish(hostOf, map[string]int{"escrow-1": 3, "escrow-2": 4})
-	gateway.peerLoads("host-1", 4)
+	gateway.peerLoads("host-1", 104_858)
 
 	if got := gateway.firstChoice(); got != "escrow-1" {
 		t.Fatalf("first choice with the switch at its default = %s, want escrow-1", got)
