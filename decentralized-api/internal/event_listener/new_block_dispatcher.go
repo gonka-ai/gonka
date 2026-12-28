@@ -496,7 +496,7 @@ func (d *OnNewBlockDispatcher) handlePhaseTransitions(ctx context.Context, epoch
 		logging.Info("DapiStage:IsStartOfPoCValidationStage", types.Stages, "blockHeight", blockHeight, "blockHash", blockHash,
 			"pocStartBlockHeight", pocStartBlockHeight, "validationStart", epochContext.StartOfPoCValidation())
 		go func() {
-			pocStartBlockHash, err := d.nodeBroker.GetChainBridge().GetBlockHash(pocStartBlockHeight)
+			pocStartBlockHash, err := getBlockHashWithTimeout(d.nodeBroker.GetChainBridge(), pocStartBlockHeight, startBlockHashReadTimeout)
 			if err != nil {
 				logging.Error("Failed to get PoC start block hash, validation starts on a later block", types.PoC,
 					"pocStartBlockHeight", pocStartBlockHeight, "error", err)

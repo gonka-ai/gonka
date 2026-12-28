@@ -1,6 +1,40 @@
 package event_listener
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+// noStage is the zero value of a stage height in validationStarts: no stage is awaited or started. A real PoC stage height is always positive, so it can never collide with this sentinel.
+const noStage int64 = 0
+
+// startBlockHashReadTimeout bounds the block-hash read that gates the start of validation. GetBlockHash reads with an unbounded context, so without this bound a chain RPC that accepts a request and never answers would pin the started stage past its window (which spans only ~25 s from the opening block), and the stage could never be released and reclaimed. The bound stays below that window.
+const startBlockHashReadTimeout = 20 * time.Second
+
+// blockHashReader reads a block hash by height. broker.BrokerChainBridge satisfies it.
+type blockHashReader interface {
+	GetBlockHash(height int64) (string, error)
+}
+
+// getBlockHashWithTimeout returns the reader's block hash, or gives up after timeout and returns an error. A hung read is reported as an error so the caller releases the stage instead of leaving it started for the rest of its window.
+func getBlockHashWithTimeout(reader blockHashReader, height int64, timeout time.Duration) (string, error) {
+	type result struct {
+		hash string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		hash, err := reader.GetBlockHash(height)
+		ch <- result{hash: hash, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.hash, r.err
+	case <-time.After(timeout):
+		return "", fmt.Errorf("timed out reading block %d hash after %s", height, timeout)
+	}
+}
 
 // validationStarts decides on which block the validation of a PoC stage starts. A stage starts once, on the first processed block of its window, even when the block that opens the window was not processed.
 type validationStarts struct {
@@ -28,13 +62,15 @@ func (s *validationStarts) claim(stageHeight, blockHeight, windowStart, windowEn
 	return true
 }
 
-// release gives a claimed stage back after a failed start, so that the next processed block of the window claims it again.
+// release gives a claimed stage back after a failed start, so that the next processed block of the window claims it again. It never overwrites the await of a newer stage, whose own retry would otherwise be lost.
 func (s *validationStarts) release(stageHeight int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.startedStage == stageHeight {
-		s.startedStage = 0
-		s.awaitedStage = stageHeight
+		s.startedStage = noStage
+		if s.awaitedStage < stageHeight {
+			s.awaitedStage = stageHeight
+		}
 	}
 }

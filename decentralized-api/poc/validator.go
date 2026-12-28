@@ -86,11 +86,15 @@ func retryBackoffDelay(base time.Duration, attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0
 	}
-	delay := time.Duration(float64(base) * math.Pow(1.5, float64(attempt)))
-	if delay > maxRetryBackoff {
+	// math.Pow overflows to +Inf for large attempts; float64(base) * +Inf is
+	// +Inf, and time.Duration(+Inf) wraps to a negative value on amd64, which
+	// would slip past a Duration cap and drop the backoff to zero. Compare in
+	// float and clamp before converting.
+	delay := float64(base) * math.Pow(1.5, float64(attempt))
+	if math.IsInf(delay, 1) || delay >= float64(maxRetryBackoff) {
 		return maxRetryBackoff
 	}
-	return delay
+	return time.Duration(delay)
 }
 
 // Reject a commit whose highest nonce exceeds its artifact count by this factor.
