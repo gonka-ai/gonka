@@ -2,7 +2,6 @@ package inference
 
 import (
 	"context"
-	"fmt"
 	"maps"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -277,45 +276,6 @@ func (am AppModule) capComputeResultsToPreviousConfirmedWeight(
 	return capped
 }
 
-// buildPreviousConfirmedWeightCaps returns per-address confirmed effective
-// weights for the previous epoch. Addresses present in the returned map were
-// validators in the previous epoch; addresses absent from the map are treated
-// as new participants by the caller.
-func (am AppModule) buildPreviousConfirmedWeightCaps(
-	ctx context.Context,
-	prevEpochIndex uint64,
-	prevRoot *types.EpochGroupData,
-	livePrevMembers map[string]bool,
-) map[string]int64 {
-	caps := make(map[string]int64, len(prevRoot.ValidationWeights))
-	scales := prevRoot.ConfirmationWeightScales
-	nodesByAddress := am.keeper.AggregateMLNodesFromModelSubgroups(ctx, prevEpochIndex, prevRoot.ValidationWeights)
-
-	for _, vw := range prevRoot.ValidationWeights {
-		if vw == nil || !livePrevMembers[vw.MemberAddress] {
-			continue
-		}
-		weight := vw.Weight
-		if weight < 0 {
-			weight = 0
-		}
-		capValue := weight
-		if len(scales) > 0 {
-			rawConfirmationWeight := types.ConfirmationWeightOfModelNodes(
-				nodesByAddress[vw.MemberAddress],
-				scales,
-			)
-			capValue = types.EffectiveConfirmedWeight(
-				weight,
-				vw.ConfirmationWeight,
-				rawConfirmationWeight,
-			)
-		}
-		caps[vw.MemberAddress] = capValue
-	}
-	return caps
-}
-
 type previousConfirmedWeights struct {
 	epochIndex  uint64
 	weights     map[string]int64
@@ -343,31 +303,13 @@ func zeroFailedMissRateWeights(previous *previousConfirmedWeights, failed map[st
 }
 
 func (am AppModule) getPreviousConfirmedWeights(ctx context.Context) (*previousConfirmedWeights, error) {
-	prevEpochIndex, found := am.keeper.GetEffectiveEpochIndex(ctx)
-	if !found {
-		return nil, nil
-	}
-
-	prevRoot, livePrevMembers, err := am.keeper.GetRootGroupDataWithLiveMembers(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load live previous-epoch members for confirmed weights: %w", err)
-	}
-	if prevRoot.EpochIndex != prevEpochIndex {
-		return nil, fmt.Errorf(
-			"previous-confirmed-weight epoch mismatch: effective=%d group=%d",
-			prevEpochIndex,
-			prevRoot.EpochIndex,
-		)
-	}
-
-	weights := am.buildPreviousConfirmedWeightCaps(ctx, prevEpochIndex, &prevRoot, livePrevMembers)
-	totalWeight := int64(0)
-	for _, weight := range weights {
-		totalWeight += weight
+	epoch, err := am.keeper.GetLiveConfirmedEpoch(ctx)
+	if err != nil || epoch == nil {
+		return nil, err
 	}
 	return &previousConfirmedWeights{
-		epochIndex:  prevEpochIndex,
-		weights:     weights,
-		totalWeight: totalWeight,
+		epochIndex:  epoch.Index,
+		weights:     epoch.Weights,
+		totalWeight: epoch.TotalWeight,
 	}, nil
 }
