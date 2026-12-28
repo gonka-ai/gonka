@@ -444,10 +444,10 @@ private fun GsonBuilder.registerMessages(packageName: String, fieldNamingPolicy:
 val inferenceConfig = ApplicationConfig(
     appName = "inferenced",
     chainId = "prod-sim",
-    nodeImageName = "ghcr.io/product-science/inferenced",
-    genesisNodeImage = "ghcr.io/product-science/inferenced",
+    nodeImageName = "ghcr.io/gonka-ai/inferenced",
+    genesisNodeImage = "ghcr.io/gonka-ai/inferenced",
     mockImageName = "inference-mock-server",
-    apiImageName = "ghcr.io/product-science/api",
+    apiImageName = "ghcr.io/gonka-ai/api",
     denom = "ngonka",
     stateDirName = ".inference",
     // TODO: probably need to add more to the spec here, so if tests change them we change back
@@ -504,12 +504,16 @@ fun createSpec(epochLength: Long = 15L, epochShift: Int = 0): Spec<AppState> = s
                 this[PocParams::models] = listOf(
                     PoCModelConfig(
                         modelId = defaultModel,
-                        seqLen = 256L,
-                        dynamicCoefficient = DynamicCoefficientModelConfig(
-                            coeffMin = Decimal.fromDouble(1.0),
-                            coeffMax = Decimal.fromDouble(1.0),
-                            relativeDifficulty = Decimal.fromDouble(1.0),
-                            targetShareBps = 10000,
+                        schemes = listOf(
+                            PocSchemeParams(
+                                seqLen = 256L,
+                                dynamicCoefficient = DynamicCoefficientModelConfig(
+                                    coeffMin = Decimal.fromDouble(1.0),
+                                    coeffMax = Decimal.fromDouble(1.0),
+                                    relativeDifficulty = Decimal.fromDouble(1.0),
+                                    targetShareBps = 10000,
+                                ),
+                            ),
                         ),
                     )
                 )

@@ -219,6 +219,19 @@ func (am AppModule) fallbackActiveParticipantsFromCurrentEpoch(ctx context.Conte
 		return nil
 	}
 
+	// Exclude delisted nodes before seating so another carry cannot restore them.
+	recipe, err := am.formationRecipe(ctx, upcomingEpoch)
+	if err != nil {
+		am.LogError("cannot load fallback recipe", types.PoC, "error", err)
+		return nil
+	}
+	limitsConfigured := slices.ContainsFunc(recipe.Models, (*types.PoCModelConfig).HasWeightLimit)
+	if hasCreditScales(rootData.ConfirmationWeightScales) || limitsConfigured {
+		rootData.SubGroupModels = slices.DeleteFunc(slices.Clone(rootData.SubGroupModels), func(id string) bool {
+			_, listed := recipe.GetModelConfig(id)
+			return !listed || !am.keeper.IsValidGovernanceModel(ctx, id)
+		})
+	}
 	modelNodesByParticipant := am.currentEpochModelNodes(ctx, rootData)
 
 	participantsByAddr := make(map[string]*types.ActiveParticipant)
@@ -307,6 +320,9 @@ func (am AppModule) fallbackActiveParticipantsFromCurrentEpoch(ctx context.Conte
 		result = append(result, participantsByAddr[addr])
 	}
 
+	if limitsConfigured {
+		result = eligibleLimitParticipants(result)
+	}
 	am.LogInfo("EpochFallback: summary", types.PoC,
 		"upcomingEpoch.Index", upcomingEpoch.Index,
 		"candidates", len(rootData.ValidationWeights),
@@ -421,4 +437,37 @@ func (am AppModule) wasExcludedInEpoch(ctx context.Context, epochIndex uint64, a
 		return false
 	}
 	return has
+}
+
+// carryFallbackPocConfig retains the units/configuration of carried raw weights.
+// The failed round's recipe is immutable. ActiveParticipants records the original
+// measurement height, so confirmations and challenges still use that recipe and
+// the next regular PoC retries the requested scheme without preserving old units.
+func (am AppModule) carryFallbackPocConfig(ctx context.Context, upcoming types.Epoch) (int64, error) {
+	previous, found := am.keeper.GetEpoch(ctx, upcoming.Index-1)
+	if !found || previous == nil {
+		return 0, fmt.Errorf("missing fallback epoch")
+	}
+	source := previous.PocStartBlockHeight
+	if participants, ok := am.keeper.GetActiveParticipants(ctx, previous.Index); ok {
+		source = participants.PocStartBlockHeight
+	}
+	oldRoot, found, err := am.keeper.GetEpochGroupDataWithError(ctx, previous.Index, "")
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("missing fallback coefficient config")
+	}
+	root, found, err := am.keeper.GetEpochGroupDataWithError(ctx, upcoming.Index, "")
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("missing upcoming coefficient config")
+	}
+	root.DynamicCoefficientParams = oldRoot.DynamicCoefficientParams
+	root.ConfirmationWeightScales = oldRoot.ConfirmationWeightScales
+	am.keeper.SetEpochGroupData(ctx, root)
+	return source, nil
 }

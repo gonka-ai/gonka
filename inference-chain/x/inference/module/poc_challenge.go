@@ -148,6 +148,14 @@ func (am AppModule) evaluatePunishableChallengeSegment(
 	if params.EpochParams == nil || params.PocParams == nil {
 		return evaluationError("missing epoch or poc params")
 	}
+	recipe, found, err := am.keeper.GetEpochPocRecipe(ctx, ch.EpochIndex)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return evaluationError("epoch has no frozen PoC recipe")
+	}
+	params.PocParams = types.ApplyStageRecipe(params.PocParams, &recipe)
 	epochGroupData, found := am.keeper.GetEpochGroupData(ctx, ch.EpochIndex, "")
 	if !found {
 		return evaluationError(fmt.Sprintf("epoch group data not found for epoch %d", ch.EpochIndex))
@@ -177,19 +185,12 @@ func (am AppModule) evaluatePunishableChallengeSegment(
 		return evaluationError("target participant not found")
 	}
 
-	measured := map[string]int64{ch.Target: 0}
 	calculatorResult, calcErr := am.challengeCalculatorResult(ctx, ch, finish, snapshot, params)
 	if calcErr != nil {
 		return calcErr
 	}
-	if len(calculatorResult) > 0 {
-		fullMeasured := weightByParticipant(calculatorResult, presentScales)
-		measured[ch.Target] = fullMeasured[ch.Target]
-	}
-	fullExpected := weightByParticipant(participants.Participants, presentScales)
-	totalExpected := map[string]int64{ch.Target: fullExpected[ch.Target]}
-
-	updated, ratios := foldEventReadings(&epochGroupData, measured, map[string]int64{}, totalExpected, nil)
+	target := findParticipantByAddress(participants.Participants, ch.Target)
+	updated, ratios := foldConfirmation(&epochGroupData, []*types.ActiveParticipant{target}, calculatorResult, nil, presentScales, nil)
 	if updated {
 		am.keeper.SetEpochGroupData(ctx, epochGroupData)
 	}

@@ -204,7 +204,9 @@ func (d *OnNewBlockDispatcher) ProcessNewBlock(ctx context.Context, blockInfo ch
 	minPunishable := int64(0)
 	// Fetch validation parameters - skip in tests
 	if d.configManager != nil && !strings.HasPrefix(blockInfo.Hash, "hash-") { // Skip in tests where hash has format "hash-N"
-		params, err := d.queryClient.Params(ctx, &types.QueryParamsRequest{})
+		queryCtx, cancel := chainQueryCtx(ctx)
+		params, err := d.queryClient.Params(queryCtx, &types.QueryParamsRequest{})
+		cancel()
 		if err != nil {
 			logging.Error("Failed to get params", types.Validation, "error", err)
 		} else {
@@ -266,12 +268,14 @@ func (d *OnNewBlockDispatcher) ProcessNewBlock(ctx context.Context, blockInfo ch
 
 			// Update PoC params cache for multi-model support
 			if params.Params.PocParams != nil {
-				_ = d.configManager.SetPoCParams(apiconfig.NewPoCParamsCache(params.Params.PocParams.GetModelConfigs()))
+				_ = d.configManager.SetPoCParams(apiconfig.NewPoCParamsCache(params.Params.PocParams))
 			}
 
 			if params.Params.DevshardEscrowParams != nil {
 				cache := apiconfig.DevshardVersionsCacheFromParams(params.Params.DevshardEscrowParams, nil)
-				devshardVersions, verr := d.queryClient.DevshardApprovedVersions(ctx, &types.QueryDevshardApprovedVersionsRequest{})
+				queryCtx, cancel := chainQueryCtx(ctx)
+				devshardVersions, verr := d.queryClient.DevshardApprovedVersions(queryCtx, &types.QueryDevshardApprovedVersionsRequest{})
+				cancel()
 				if verr != nil || devshardVersions == nil {
 					logging.Error("Failed to get approved devshard versions, keeping last known list", types.Config, "error", verr)
 					cache.Versions = d.configManager.GetDevshardVersions().Versions
@@ -374,7 +378,9 @@ func (d *OnNewBlockDispatcher) queryNetworkInfo(ctx context.Context) (NetworkInf
 	}
 	isSynced := !status.SyncInfo.CatchingUp
 
-	epochInfo, err := d.queryClient.EpochInfo(ctx, &types.QueryEpochInfoRequest{})
+	queryCtx, cancel := chainQueryCtx(ctx)
+	defer cancel()
+	epochInfo, err := d.queryClient.EpochInfo(queryCtx, &types.QueryEpochInfoRequest{})
 	if err != nil || epochInfo == nil {
 		logging.Error("Failed to query epoch info", types.Stages, "error", err)
 		return NetworkInfo{}, err
@@ -404,7 +410,9 @@ func (d *OnNewBlockDispatcher) refreshModelValidationThresholds(epoch uint64) {
 	if d.epochGroupDataCache == nil || epoch == d.lastThresholdEpoch {
 		return
 	}
-	thresholds, err := d.epochGroupDataCache.GetModelValidationThresholds(context.Background(), epoch)
+	queryCtx, cancel := chainQueryCtx(context.Background())
+	defer cancel()
+	thresholds, err := d.epochGroupDataCache.GetModelValidationThresholds(queryCtx, epoch)
 	if err != nil {
 		logging.Warn("Failed to refresh model validation thresholds; devshardd will fall back to chain", types.Config,
 			"epoch", epoch, "error", err)
@@ -669,7 +677,9 @@ func (d *OnNewBlockDispatcher) getParticipantSeed(
 	epochIndex uint64,
 	participantAddress string,
 ) (*types.RandomSeed, bool, error) {
-	response, err := d.queryClient.ListRandomSeeds(ctx, &types.QueryRandomSeedsRequest{EpochIndex: epochIndex})
+	queryCtx, cancel := chainQueryCtx(ctx)
+	defer cancel()
+	response, err := d.queryClient.ListRandomSeeds(queryCtx, &types.QueryRandomSeedsRequest{EpochIndex: epochIndex})
 	if err != nil {
 		return nil, false, err
 	}
@@ -801,7 +811,9 @@ func (d *OnNewBlockDispatcher) refreshOpenChallenges(ctx context.Context, minPun
 	if d.nodeBroker != nil {
 		self = d.nodeBroker.GetParticipantAddress()
 	}
-	resp, err := d.queryClient.OpenPoCChallenges(ctx, &types.QueryOpenPoCChallengesRequest{})
+	queryCtx, cancel := chainQueryCtx(ctx)
+	defer cancel()
+	resp, err := d.queryClient.OpenPoCChallenges(queryCtx, &types.QueryOpenPoCChallengesRequest{})
 	if err != nil {
 		logging.Warn("Failed to query OpenPoCChallenges; keeping last cache", types.PoC, "error", err)
 		return

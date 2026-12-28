@@ -3,9 +3,7 @@ package keeper
 import (
 	"context"
 	"encoding/base64"
-	"math"
 
-	sdkerrors "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
@@ -19,12 +17,17 @@ func ensureParticipantEpochStats(participant *types.Participant) {
 }
 
 func (k msgServer) AddToCoinBalance(ctx context.Context, participant *types.Participant, amount uint64, memo string) error {
-	if amount > uint64(math.MaxInt64) {
-		return sdkerrors.Wrapf(types.ErrArithmeticOverflow, "amount %d exceeds int64 max", amount)
+	balance, overflow := CheckedAddInt64(participant.CoinBalance, amount)
+	if overflow {
+		return types.ErrArithmeticOverflow
+	}
+	earned, overflow := checkedAdd(participant.CurrentEpochStats.GetEarnedCoins(), amount)
+	if overflow {
+		return types.ErrArithmeticOverflow
 	}
 	ensureParticipantEpochStats(participant)
-	participant.CoinBalance += int64(amount)
-	participant.CurrentEpochStats.EarnedCoins += amount
+	participant.CoinBalance = balance
+	participant.CurrentEpochStats.EarnedCoins = earned
 	k.SafeLogSubAccountTransactionUint(ctx, types.ModuleName, participant.Address, types.OwedSubAccount, amount, memo)
 	return nil
 }

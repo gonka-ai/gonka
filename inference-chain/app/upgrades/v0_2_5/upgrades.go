@@ -3,9 +3,9 @@ package v0_2_5
 import (
 	"context"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	blskeeper "github.com/productscience/inference/x/bls/keeper"
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
@@ -25,7 +25,9 @@ func CreateUpgradeHandler(
 
 		// Ensure capability module has a version to avoid InitGenesis panic.
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		err := setNewInvalidationParams(ctx, k, fromVM)

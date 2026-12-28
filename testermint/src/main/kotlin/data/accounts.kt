@@ -1,6 +1,7 @@
 package com.productscience.data
 
 import com.google.gson.annotations.SerializedName
+import java.math.BigInteger
 
 data class AccountWrapper(
     val account: Account
@@ -15,7 +16,9 @@ data class Account(
 data class AccountValue(
     val address: String,
     val publicKey: String?,
-    val accountNumber: Long,
+    // uint64; from cosmos-sdk v0.55 new account numbers have the top bit set (x/auth GenerateID),
+    // so they do not fit in a signed Long.
+    val accountNumber: BigInteger,
     val sequence: Long,
     val name: String?,
     val permissions: List<String>?,

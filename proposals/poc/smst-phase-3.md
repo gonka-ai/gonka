@@ -36,13 +36,13 @@ hash = SHA256(0x01 || left_hash || right_hash || count_le32)
 
 ## Key Features
 
-Dynamic depth: Default depth is 24 (supports nonces up to 16.7M). Larger nonces automatically expand the tree depth up to 32.
+Dynamic depth: Default depth is 24 (supports nonces up to 16.7M). Larger nonces automatically expand the tree depth up to 32. A later commitment may keep the same depth or raise it; it must not lower it. The SMST commitment depth bound is the closed range `[1, 32]`; every DAPI site that validates a depth applies that same bound, exported as `artifacts.MaxTreeDepth`. Proof verification takes the committed depth as an explicit parameter and requires `len(proof) == tree_depth`.
 
 Duplicate prevention: Inserting the same nonce returns `ErrDuplicateNonce`. This is the core property that prevents the duplicate attack.
 
 Dense indexing: Validators sample using dense indices [0, count), which the tree navigates using sum-based traversal.
 
-Snapshot support: The store tracks committed roots in `flushedRoots` map and can rebuild trees at historical counts via `rebuildTreeAt()`.
+Snapshot support: The store tracks committed `(count, root, depth)` tuples in `flushedRoots` and the `flushed_roots.jsonl` journal, and can rebuild trees at historical counts via `rebuildTreeAt()`. `GetFlushedSnapshot` returns the published count, root, and tree depth under one read lock.
 
 ## Proof Format
 
@@ -70,7 +70,7 @@ Verification reconstructs the root by hashing from leaf to root:
 
 `SMSTArtifactStore` implements the full `ArtifactStore` interface:
 - Add/AddWithNode - insert with duplicate rejection
-- GetRoot/GetRootAt/GetFlushedRoot - root hashes
+- GetRoot/GetRootAt/GetFlushedSnapshot - root hashes. `GetRoot` returns the root hash and the hashed leaf count; recover fails when that count disagrees with the tree count. `GetFlushedSnapshot` returns the published count, root, and tree depth.
 - GetArtifact - retrieval by dense index
 - GetProof - proof generation
 - Node distribution tracking
@@ -84,6 +84,6 @@ Verification reconstructs the root by hashing from leaf to root:
 - Dense index navigation
 - Root consistency (insertion order independent)
 - Depth expansion
-- Store basics and recovery
+- Store basics and recovery. A flushed-root journal line whose `depth` does not parse keeps its count and root: replay verifies the root and recomputes the depth, and recover refuses to open when the artifact data is missing or shorter than a committed count.
 - Proof generation and verification
 - Proof encoding/decoding

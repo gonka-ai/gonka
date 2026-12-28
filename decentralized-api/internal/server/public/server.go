@@ -1,6 +1,7 @@
 package public
 
 import (
+	"context"
 	"decentralized-api/apiconfig"
 	"decentralized-api/broker"
 	"decentralized-api/chainphase"
@@ -45,6 +46,10 @@ type Server struct {
 	httpClient          *http.Client
 	statsStorage        statsstorage.StatsStorage
 	chainOracle         blocks.BlockOracle
+	epochWarm           epochWarmState
+	chainReads          *chainGate
+	localChainReads     *chainGate
+	inferenceReads      *chainGate
 }
 
 // ServerOption configures optional Server dependencies.
@@ -73,9 +78,8 @@ func NewServer(
 	opts ...ServerOption) *Server {
 	e := echo.New()
 	e.HTTPErrorHandler = middleware.TransparentErrorHandler
-	// Avoid Echo's legacy RealIP behavior, which trusts the left-most XFF value.
-	// This extracts the nearest untrusted hop from XFF (falling back to RemoteAddr).
-	e.IPExtractor = echo.ExtractIPFromXFFHeader()
+	// The proxy overwrites X-Real-IP, so a client cannot choose its own identity.
+	e.IPExtractor = echo.ExtractIPFromRealIPHeader()
 
 	s := &Server{
 		e:                   e,
@@ -89,6 +93,9 @@ func NewServer(
 		phaseTracker:        phaseTracker,
 		epochGroupDataCache: internal.NewEpochGroupDataCache(recorder),
 		authzCache:          authzcache.NewAuthzCache(recorder),
+		chainReads:          newChainGate(chainReadSlots, chainReadWait),
+		localChainReads:     newChainGate(chainReadSlots, chainReadWait),
+		inferenceReads:      newChainGate(inferenceReadSlots, inferenceReadWait),
 		httpClient:          NewNoRedirectClient(httpClientTimeout),
 	}
 
@@ -96,11 +103,15 @@ func NewServer(
 		opt(s)
 	}
 
+	s.authzCache.SetPriority(s.isActiveValidator)
+
 	s.bandwidthLimiter = internal.NewBandwidthLimiterFromConfig(configManager, recorder, phaseTracker)
 
 	e.Use(middleware.LoggingMiddleware)
 	e.Use(echoMiddleware.BodyLimit(MaxRequestBodyLimit))
 	g := e.Group("/v1/")
+
+	chainRead := gateMiddleware(s.chainReadGate)
 
 	g.GET("identity", s.getIdentity)
 
@@ -111,7 +122,7 @@ func NewServer(
 
 	g.POST("participants", s.submitNewParticipantHandler)
 
-	g.GET("governance/pricing", s.getGovernancePricing)
+	g.GET("governance/pricing", s.getGovernancePricing, chainRead)
 	g.GET("stats/models", s.getStatsModels)
 	g.GET("stats/developers/:developer/inferences", s.getStatsDeveloperInferences)
 	g.GET("stats/developers/:developer/summary/epochs", s.getStatsDeveloperSummaryEpochs)
@@ -121,14 +132,17 @@ func NewServer(
 
 	g.GET("bridge/status", s.getBridgeStatus)
 
-	// PoC proofs endpoint with IP rate limiting (300 req/min per IP)
-	pocProofsRateLimiter := echomw.RateLimiter(echomw.NewRateLimiterMemoryStoreWithConfig(
+	// PoC proofs endpoint with rate limiting (300 req/min per IPv4 address or IPv6 /64)
+	pocProofsLimit := echomw.DefaultRateLimiterConfig
+	pocProofsLimit.IdentifierExtractor = rateLimitKey
+	pocProofsLimit.Store = echomw.NewRateLimiterMemoryStoreWithConfig(
 		echomw.RateLimiterMemoryStoreConfig{
 			Rate:      300.0 / 60.0, // 300 requests per minute
 			Burst:     30,
 			ExpiresIn: 3 * time.Minute,
 		},
-	))
+	)
+	pocProofsRateLimiter := echomw.RateLimiterWithConfig(pocProofsLimit)
 	g.POST("poc/proofs", s.postPocProofs, pocProofsRateLimiter)
 	g.POST("poc/proofs/by-nonce", s.postPocProofsByNonce, pocProofsRateLimiter)
 
@@ -150,8 +164,8 @@ func NewServer(
 	}, echomw.Gzip())
 
 	v2 := e.Group("/v2/")
-	v2.GET("participants/:address", s.getParticipantByAddress)
-	v2.GET("accounts/:address", s.getAccountByAddress)
+	v2.GET("participants/:address", s.getParticipantByAddress, chainRead)
+	v2.GET("accounts/:address", s.getAccountByAddress, chainRead)
 
 	// Dual-serve Tier A /v1 reads for old proxies that still forward to dapi.
 	// Implementations come from common/queryapi (same as edge-api) and are
@@ -167,6 +181,7 @@ func NewServer(
 
 func (s *Server) Start(addr string) {
 	s.mountChainOracle()
+	go s.warmEpochMembersLoop(context.Background())
 	go s.e.Start(addr)
 }
 

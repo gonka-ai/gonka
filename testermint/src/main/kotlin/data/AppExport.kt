@@ -143,6 +143,8 @@ data class TokenomicsParams(
     val workVestingPeriod: Long? = null,
     @SerializedName("reward_vesting_period") 
     val rewardVestingPeriod: Long? = null,
+    @SerializedName("work_coins_burn_rate_bps")
+    val workCoinsBurnRateBps: Int = 0,
 )
 
 data class BitcoinRewardParams(
@@ -427,9 +429,19 @@ data class DevshardEscrowParams(
     val validationRate: Long = 0,
     @SerializedName("vote_threshold_factor")
     val voteThresholdFactor: Long = 0,
+    @SerializedName("apply_sampled_pass_count")
+    val applySampledPassCount: Boolean = false,
+    @SerializedName("heightsync_timeout_clock")
+    val heightsyncTimeoutClock: Boolean = false,
+    @SerializedName("chat_frame_join")
+    val chatFrameJoin: Long = 0,
+    @SerializedName("chat_frame_sign_every")
+    val chatFrameSignEvery: Long = 0,
 )
 
 data class PocParams(
+    @SerializedName("poc_scheme")
+    val pocScheme: String = "POC_SCHEME_PREFILL",
     val defaultDifficulty: Int,
     val validationSampleSize: Int,
     @SerializedName("poc_data_pruning_epoch_threshold")
@@ -467,7 +479,9 @@ data class PocParams(
         get() = primaryModelConfig()?.modelId
 
     val effectiveSeqLen: Long?
-        get() = primaryModelConfig()?.seqLen
+        get() = primaryModelConfig()?.let { model ->
+            model.schemes?.firstOrNull { it.scheme == "POC_SCHEME_PREFILL" }?.seqLen ?: model.seqLen
+        }
 }
 
 data class PoCModelConfig(
@@ -481,6 +495,19 @@ data class PoCModelConfig(
     val weightScaleFactor: Decimal? = null,
     @SerializedName("penalty_start_epoch")
     val penaltyStartEpoch: Long = 0,
+    @SerializedName("schemes")
+    val schemes: List<PocSchemeParams>? = null,
+)
+
+data class PocSchemeParams(
+    @SerializedName("scheme")
+    val scheme: String = "POC_SCHEME_PREFILL",
+    @SerializedName("seq_len")
+    val seqLen: Long? = null,
+    @SerializedName("decode_steps")
+    val decodeSteps: Long = 0,
+    @SerializedName("stat_test")
+    val statTest: PoCStatTestParams? = null,
     @SerializedName("dynamic_coefficient")
     val dynamicCoefficient: DynamicCoefficientModelConfig? = null,
 )

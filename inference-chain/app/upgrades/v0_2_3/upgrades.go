@@ -3,8 +3,8 @@ package v0_2_2
 import (
 	"context"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/productscience/inference/x/inference/keeper"
 )
 
@@ -16,7 +16,9 @@ func CreateUpgradeHandler(
 
 		k.Logger().Info("starting upgrade to " + UpgradeName)
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {

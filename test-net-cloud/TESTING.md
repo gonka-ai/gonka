@@ -1,8 +1,8 @@
 # Deploy Test Net Cloud
 
-To deploy, use the following GitHub Action workflow:
-
-https://github.com/gonka-ai/gonka/actions/workflows/deploy-test-net-cloud.yml
+The GitHub Actions workflow that used to deploy this test net
+(`deploy-test-net-cloud.yml`) has been removed. There is no automated
+deployment from CI. The manifests are in `test-net-cloud/k8s`.
 
 # Configuring k8s
 
