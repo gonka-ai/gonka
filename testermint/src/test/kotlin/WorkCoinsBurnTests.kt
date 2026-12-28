@@ -97,7 +97,7 @@ class WorkCoinsBurnTests : WorkCoinsTestBase() {
             val id = genesis.createDevshardEscrowForUser(amount, user.keyName, modelId = devshardEscrowModel)
             val escrow = genesis.node.queryDevshardEscrow(id).escrow!!
             val handle = genesis.startDevshardProxy(
-                escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix, isolatedStorage = true
+                escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix
             )
             try {
                 genesis.waitForDevshardProxyWarmup(handle.proxyUrl)
@@ -175,7 +175,7 @@ class AdditionalWorkCoinsTests : WorkCoinsTestBase() {
         )
         assertThat(tx.code).isZero()
         val handle = genesis.startDevshardProxy(
-            escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix, isolatedStorage = true
+            escrowId = id, keyName = user.keyName, routePrefix = overrideRoutePrefix
         )
         try {
             genesis.waitForDevshardProxyWarmup(handle.proxyUrl)

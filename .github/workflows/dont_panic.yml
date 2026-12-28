@@ -27,6 +27,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.16
+          # Keep the same as in .github/scripts/install-security-tool.sh.
+          version: v2.16.0
           working-directory: inference-chain
           args: --timeout=15m
