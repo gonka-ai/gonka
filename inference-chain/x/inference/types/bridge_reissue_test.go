@@ -11,7 +11,11 @@ import (
 )
 
 func TestBridgeReissueParamsDefaultDisabledAndValidated(t *testing.T) {
-	require.Nil(t, types.DefaultParams().BridgeReissueParams)
+	defaults := types.DefaultParams().BridgeReissueParams
+	require.NotNil(t, defaults)
+	require.Empty(t, defaults.AllowedTargets)
+	var legacy *types.BridgeReissueParams
+	require.NoError(t, legacy.Validate())
 	valid := types.BridgeReissueTarget{ChainId: "ethereum", ContractAddress: "0x1111111111111111111111111111111111111111"}
 	for _, tc := range []struct {
 		name    string

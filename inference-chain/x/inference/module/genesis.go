@@ -66,7 +66,33 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 
 	// this line is used by starport scaffolding # genesis/module/init
 	importDevshardApprovedVersions(ctx, k, &genState)
+	modelIDs := make([]string, 0, len(genState.ModelList)+1)
+	for _, model := range genState.ModelList {
+		modelIDs = append(modelIDs, model.Id)
+	}
+	if genState.Params.PocParams != nil && genState.Params.PocParams.ModelId != "" {
+		modelIDs = append(modelIDs, genState.Params.PocParams.ModelId)
+	}
+	types.PrepareGenesisPocModels(&genState.Params, modelIDs)
+	types.EnableGenesisPocV2(&genState.Params)
+	if genState.Params.PocParams != nil {
+		ids := make([]string, 0, len(genState.Params.PocParams.Models))
+		for _, model := range genState.Params.PocParams.Models {
+			if model != nil {
+				ids = append(ids, model.ModelId)
+			}
+		}
+		k.LogInfo("InitGenesis: PREFILL scheme blocks", types.PoC,
+			"models", ids,
+			"poc_v2_enabled", genState.Params.PocParams.PocV2Enabled,
+			"confirmation_poc_v2_enabled", genState.Params.PocParams.ConfirmationPocV2Enabled,
+		)
+	}
 	if err := k.SetParams(ctx, genState.Params); err != nil {
+		//nolint:forbidigo // genesis code
+		panic(err)
+	}
+	if _, err := k.FreezePocStageRecipe(ctx, 0); err != nil {
 		//nolint:forbidigo // genesis code
 		panic(err)
 	}
@@ -77,7 +103,10 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 		}
 
 		elem.ProposedBy = k.GetAuthority()
-		k.SetModel(ctx, &elem)
+		if err := k.SetModel(ctx, &elem); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
 	}
 
 	// Set all bridge contract addresses from genesis
@@ -112,6 +141,41 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 				Amount:             elem.Amount,
 				DestinationAddress: elem.DestinationAddress,
 				ChainId:            elem.ChainId,
+			}); err != nil {
+				//nolint:forbidigo // genesis code
+				panic(err)
+			}
+		}
+
+		seenKeyLinks := make(map[string]struct{}, len(genState.Bridge.KeyLinks))
+		for i, elem := range genState.Bridge.KeyLinks {
+			if elem == nil {
+				//nolint:forbidigo // genesis code
+				panic(fmt.Sprintf("bridge key link %d is nil", i))
+			}
+			owner, err := sdk.AccAddressFromBech32(elem.OwnerAddress)
+			if err != nil || elem.OwnerAddress != owner.String() {
+				//nolint:forbidigo // genesis code
+				panic(fmt.Sprintf("bridge key link %d has a non-canonical owner address", i))
+			}
+			recipient, err := sdk.AccAddressFromBech32(elem.RecipientAddress)
+			if err != nil || elem.RecipientAddress != recipient.String() {
+				//nolint:forbidigo // genesis code
+				panic(fmt.Sprintf("bridge key link %d has a non-canonical recipient address", i))
+			}
+			if _, exists := seenKeyLinks[elem.OwnerAddress]; exists {
+				//nolint:forbidigo // genesis code
+				panic(fmt.Sprintf("duplicate bridge key link for %s", elem.OwnerAddress))
+			}
+			if elem.Nonce == 0 {
+				//nolint:forbidigo // genesis code
+				panic(fmt.Sprintf("bridge key link %d has nonce 0", i))
+			}
+			seenKeyLinks[elem.OwnerAddress] = struct{}{}
+			if err := k.BridgeKeyLinks.Set(ctx, elem.OwnerAddress, types.BridgeKeyLink{
+				OwnerAddress:     owner.String(),
+				RecipientAddress: recipient.String(),
+				Nonce:            elem.Nonce,
 			}); err != nil {
 				//nolint:forbidigo // genesis code
 				panic(err)
@@ -309,9 +373,11 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 	}
 	genesis.ModelList = getModels(&ctx, &k)
 	genesis.DevshardApprovedVersions = getApprovedVersions(&ctx, &k)
+	genesis.DevshardVersionPolicies = getVersionPolicies(&ctx, &k)
 	if genesis.Params.DevshardEscrowParams != nil {
 		if len(genesis.DevshardApprovedVersions) == 0 {
-			genesis.DevshardApprovedVersions = genesis.Params.DevshardEscrowParams.ApprovedVersions
+			genesis.DevshardApprovedVersions = stampLegacyApprovedVersionsDerived(genesis.Params.DevshardEscrowParams.ApprovedVersions)
+			genesis.DevshardVersionPolicies = mergeLegacyVersionPolicies(genesis.DevshardVersionPolicies, genesis.DevshardApprovedVersions)
 		}
 		genesis.Params.DevshardEscrowParams.ApprovedVersions = nil
 	}
@@ -350,12 +416,23 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 		pendingWithdrawalRefundPtrs[i] = &pendingWithdrawalRefunds[i]
 	}
 
+	keyLinks, err := k.GetAllBridgeKeyLinks(ctx)
+	if err != nil {
+		//nolint:forbidigo // genesis code
+		panic(err)
+	}
+	keyLinkPtrs := make([]*types.BridgeKeyLink, len(keyLinks))
+	for i := range keyLinks {
+		keyLinkPtrs[i] = &keyLinks[i]
+	}
+
 	genesis.Bridge = &types.Bridge{
 		ContractAddresses:        contractAddressPtrs,
 		TokenMetadata:            tokenMetadataPtrs,
 		TradeApprovedTokens:      tradeApprovedTokenPtrs,
 		PendingMintRefunds:       pendingMintRefundPtrs,
 		PendingWithdrawalRefunds: pendingWithdrawalRefundPtrs,
+		KeyLinks:                 keyLinkPtrs,
 	}
 	// this line is used by starport scaffolding # genesis/module/export
 
@@ -363,8 +440,11 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 }
 
 func importDevshardApprovedVersions(ctx sdk.Context, k keeper.Keeper, genState *types.GenesisState) {
+	fromParams := len(genState.DevshardApprovedVersions) == 0 &&
+		genState.Params.DevshardEscrowParams != nil &&
+		len(genState.Params.DevshardEscrowParams.ApprovedVersions) > 0
 	versions := genState.DevshardApprovedVersions
-	if len(versions) == 0 && genState.Params.DevshardEscrowParams != nil {
+	if fromParams {
 		versions = genState.Params.DevshardEscrowParams.ApprovedVersions
 	}
 	if len(versions) > types.MaxDevshardApprovedVersions {
@@ -374,16 +454,69 @@ func importDevshardApprovedVersions(ctx sdk.Context, k keeper.Keeper, genState *
 	if genState.Params.DevshardEscrowParams != nil {
 		genState.Params.DevshardEscrowParams.ApprovedVersions = nil
 	}
+
+	importDevshardVersionPolicies(ctx, k, genState)
+
 	for i, v := range versions {
 		if v == nil {
 			//nolint:forbidigo // genesis code
 			panic(fmt.Sprintf("devshard_approved_versions[%d] cannot be null", i))
 		}
-		if err := v.Validate(); err != nil {
+		copied := *v
+		requested := copied.PassCount
+		if fromParams {
+			// Params-list entries predate pass_count. Omitted → keep a policy
+			// from genesis JSON if one was set, else DERIVED (old binaries).
+			requested = types.DevshardPassCount_DEVSHARD_PASS_COUNT_UNSPECIFIED
+		}
+		var existing *types.DevshardPassCount
+		pol, ok, err := k.GetVersionPolicy(ctx, copied.Name)
+		if err != nil {
 			//nolint:forbidigo // genesis code
 			panic(err)
 		}
-		if err := k.SetApprovedVersion(ctx, *v); err != nil {
+		if ok {
+			c := pol.PassCount
+			existing = &c
+		}
+		var resolved types.DevshardPassCount
+		if requested == types.DevshardPassCount_DEVSHARD_PASS_COUNT_UNSPECIFIED && existing == nil {
+			// Unstamped genesis / params-list names are pre-pass_count binaries.
+			resolved = types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED
+		} else {
+			resolved, err = types.ResolvePassCount(existing, requested)
+			if err != nil {
+				//nolint:forbidigo // genesis code
+				panic(err)
+			}
+		}
+		copied.PassCount = resolved
+		if err := copied.Validate(); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
+		if err := k.SetVersionPolicy(ctx, types.DevshardVersionPolicy{Name: copied.Name, PassCount: copied.PassCount}); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
+		if err := k.SetApprovedVersion(ctx, copied); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
+	}
+}
+
+func importDevshardVersionPolicies(ctx sdk.Context, k keeper.Keeper, genState *types.GenesisState) {
+	for i, p := range genState.DevshardVersionPolicies {
+		if p == nil {
+			//nolint:forbidigo // genesis code
+			panic(fmt.Sprintf("devshard_version_policies[%d] cannot be null", i))
+		}
+		if err := p.Validate(); err != nil {
+			//nolint:forbidigo // genesis code
+			panic(err)
+		}
+		if err := k.SetVersionPolicy(ctx, *p); err != nil {
 			//nolint:forbidigo // genesis code
 			panic(err)
 		}
@@ -400,6 +533,56 @@ func getApprovedVersions(ctx *sdk.Context, k *keeper.Keeper) []*types.DevshardAp
 	for i := range versions {
 		v := versions[i]
 		out = append(out, &v)
+	}
+	return out
+}
+
+func getVersionPolicies(ctx *sdk.Context, k *keeper.Keeper) []*types.DevshardVersionPolicy {
+	policies, err := k.GetVersionPolicies(ctx)
+	if err != nil {
+		//nolint:forbidigo // genesis code
+		panic(err)
+	}
+	out := make([]*types.DevshardVersionPolicy, 0, len(policies))
+	for i := range policies {
+		p := policies[i]
+		out = append(out, &p)
+	}
+	return out
+}
+
+func stampLegacyApprovedVersionsDerived(versions []*types.DevshardApprovedVersion) []*types.DevshardApprovedVersion {
+	out := make([]*types.DevshardApprovedVersion, 0, len(versions))
+	for _, v := range versions {
+		if v == nil {
+			continue
+		}
+		copied := *v
+		copied.PassCount = types.DevshardPassCount_DEVSHARD_PASS_COUNT_DERIVED
+		out = append(out, &copied)
+	}
+	return out
+}
+
+func mergeLegacyVersionPolicies(existing []*types.DevshardVersionPolicy, versions []*types.DevshardApprovedVersion) []*types.DevshardVersionPolicy {
+	seen := make(map[string]struct{}, len(existing)+len(versions))
+	out := make([]*types.DevshardVersionPolicy, 0, len(existing)+len(versions))
+	for _, p := range existing {
+		if p == nil {
+			continue
+		}
+		seen[p.Name] = struct{}{}
+		out = append(out, p)
+	}
+	for _, v := range versions {
+		if v == nil {
+			continue
+		}
+		if _, ok := seen[v.Name]; ok {
+			continue
+		}
+		seen[v.Name] = struct{}{}
+		out = append(out, &types.DevshardVersionPolicy{Name: v.Name, PassCount: v.PassCount})
 	}
 	return out
 }

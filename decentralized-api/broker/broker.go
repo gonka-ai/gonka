@@ -3,11 +3,13 @@ package broker
 import (
 	"common/logging"
 	"context"
+	"crypto/sha256"
 	"decentralized-api/apiconfig"
 	"decentralized-api/chainphase"
 	"decentralized-api/cosmosclient"
 	"decentralized-api/mlnodeclient"
 	"decentralized-api/participant"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -45,6 +47,8 @@ type BrokerChainBridge interface {
 	GetEpochGroupDataByModelId(pocHeight uint64, modelId string) (*types.QueryGetEpochGroupDataResponse, error)
 	GetPreservedNodesSnapshot() (*types.QueryPreservedNodesSnapshotResponse, error)
 	GetParams() (*types.QueryParamsResponse, error)
+	GetPocStageRecipe(stageHeight int64) (*types.QueryPocStageRecipeResponse, error)
+	GetEpochPocRecipe(epochIndex uint64) (*types.QueryPocStageRecipeResponse, error)
 }
 
 type BrokerChainBridgeImpl struct {
@@ -83,12 +87,14 @@ func (b *BrokerChainBridgeImpl) GetBlockHash(height int64) (string, error) {
 		return "", err
 	}
 
-	block, err := client.Block(context.Background(), &height)
+	// Header, not Block: the hash comes from the header alone, and /block makes
+	// the node load and send every transaction in it.
+	res, err := client.Header(context.Background(), &height)
 	if err != nil {
 		return "", err
 	}
 
-	return block.Block.Hash().String(), err
+	return res.Header.Hash().String(), nil
 }
 
 func (b *BrokerChainBridgeImpl) GetGovernanceModels() (*types.QueryModelsAllResponse, error) {
@@ -122,12 +128,23 @@ func (b *BrokerChainBridgeImpl) GetParams() (*types.QueryParamsResponse, error) 
 	return queryClient.Params(b.client.GetContext(), &types.QueryParamsRequest{})
 }
 
+func (b *BrokerChainBridgeImpl) GetPocStageRecipe(stageHeight int64) (*types.QueryPocStageRecipeResponse, error) {
+	queryClient := b.client.NewInferenceQueryClient()
+	return queryClient.PocStageRecipe(b.client.GetContext(), &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_StageHeight{StageHeight: stageHeight}})
+}
+
+func (b *BrokerChainBridgeImpl) GetEpochPocRecipe(epochIndex uint64) (*types.QueryPocStageRecipeResponse, error) {
+	return b.client.NewInferenceQueryClient().PocStageRecipe(b.client.GetContext(), &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_EpochIndex{EpochIndex: epochIndex}})
+}
+
 type Broker struct {
 	highPriorityCommands chan Command
 	lowPriorityCommands  chan Command
 	nodes                map[string]*NodeWithState
 	mu                   sync.RWMutex
 	curMaxNodesNum       atomic.Uint64
+	pocNodeNumbersMu     sync.Mutex
+	pocNodeNumbers       *pocNodeNumbers
 	nextRegistrationSeq  atomic.Uint64
 	chainBridge          BrokerChainBridge
 	nodeWorkGroup        *NodeWorkGroup
@@ -144,12 +161,15 @@ type Broker struct {
 	lockMapMu            sync.Mutex
 	afterSnapshot        func()
 	staleApplied         map[string]struct{}
+	ownEpochModels       map[string]bool
+	prefixCapacity       int
 }
 
 type lockEntry struct {
 	nodeID          string
 	registrationSeq uint64
 	createdAt       time.Time
+	prefixHashes    []uint64
 }
 
 // GetParticipantAddress returns the current participant's address if available.
@@ -159,8 +179,6 @@ func (b *Broker) GetParticipantAddress() string {
 	}
 	return b.participantInfo.GetAddress()
 }
-
-const PoCBatchesBasePathV2 = "/v2/poc-batches"
 
 func hexEncodeSeed(seed []byte) string {
 	if len(seed) == 0 {
@@ -186,10 +204,6 @@ func challengeGenerateNeedsDispatch(node *NodeWithState, epochState chainphase.E
 		return true
 	}
 	return overlayInCommitLead(&epochState)
-}
-
-func GetPoCCallbackBaseURLV2(callbackUrl string) string {
-	return fmt.Sprintf("%s%s", callbackUrl, PoCBatchesBasePathV2)
 }
 
 type ModelArgs struct {
@@ -236,6 +250,8 @@ func (n *Node) PoCUrlWithVersion(version string) string {
 type NodeWithState struct {
 	Node  Node
 	State NodeState
+	// prefixes is created on the first successful release that carried prefix hashes and dies with the node entry. Guarded by b.mu: read in getLeastBusyNode, written in releaseNode.
+	prefixes *prefixIndex
 }
 
 // AdminState tracks administrative enable/disable status
@@ -381,6 +397,7 @@ func NewBroker(chainBridge BrokerChainBridge, phaseTracker *chainphase.ChainPhas
 		statusQueryTrigger:   make(chan statusQuerySignal, 1),
 		configManager:        configManager,
 		lockMap:              make(map[string]lockEntry),
+		prefixCapacity:       prefixIndexCapacityFromEnv(),
 	}
 
 	// Initialize NodeWorkGroup
@@ -412,6 +429,43 @@ func (b *Broker) GetChainBridge() BrokerChainBridge {
 
 func (b *Broker) GetPhaseTracker() *chainphase.ChainPhaseTracker {
 	return b.phaseTracker
+}
+
+func (b *Broker) EpochRecipe(epochIndex uint64) (*types.PocStageRecipe, error) {
+	if b.chainBridge == nil {
+		return nil, fmt.Errorf("missing PoC recipe for epoch %d", epochIndex)
+	}
+	resp, err := b.chainBridge.GetEpochPocRecipe(epochIndex)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || !resp.Found || resp.Recipe == nil {
+		return nil, fmt.Errorf("missing PoC recipe for epoch %d", epochIndex)
+	}
+	return resp.Recipe, nil
+}
+
+func (b *Broker) StageRecipe(stageHeight int64) (*types.PocStageRecipe, error) {
+	var event *types.ConfirmationPoCEvent
+	if b.phaseTracker != nil {
+		if st := b.phaseTracker.GetCurrentEpochState(); st != nil {
+			event = st.ActiveConfirmationPoCEvent
+		}
+	}
+	if event != nil && event.Recipe != nil && event.TriggerHeight == stageHeight {
+		return event.Recipe, nil
+	}
+	if b.chainBridge == nil {
+		return nil, fmt.Errorf("missing PocStageRecipe for height %d", stageHeight)
+	}
+	resp, err := b.chainBridge.GetPocStageRecipe(stageHeight)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || !resp.Found || resp.Recipe == nil {
+		return nil, fmt.Errorf("missing PocStageRecipe for height %d", stageHeight)
+	}
+	return resp.Recipe, nil
 }
 
 func (b *Broker) LoadNodeToBroker(node *apiconfig.InferenceNodeConfig) chan NodeCommandResponse {
@@ -580,28 +634,110 @@ func (b *Broker) getLeastBusyNode(command LockAvailableNode) *NodeWithState {
 		}
 	}
 
+	ranked := command.SessionKey != "" || len(command.PrefixHashes) > 0
 	var leastBusyNode *NodeWithState = nil
+	var candidates []rankedNode
 	for _, node := range b.nodes {
 		if _, shouldSkip := skip[node.Node.Id]; shouldSkip {
 			logging.Info("Node skipped by LockAvailableNode skip list", types.Nodes, "node_id", node.Node.Id)
 			continue
 		}
 		// TODO: log some kind of a reason as to why the node is not available
-		if available, reason := b.nodeAvailable(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase); available {
-			if leastBusyNode == nil || node.State.LockCount < leastBusyNode.State.LockCount {
-				leastBusyNode = node
-			}
-		} else {
+		eligible, reason := b.nodeEligible(node, command.Model, epochState.LatestEpoch.EpochIndex, epochState.CurrentPhase)
+		if !eligible {
 			logging.Info("Node not available", types.Nodes, "node_id", node.Node.Id, "reason", reason)
+			continue
+		}
+		if reason := nodeCapacityReason(node); reason != "" {
+			logging.Info("Node not available", types.Nodes, "node_id", node.Node.Id, "reason", reason)
+			continue
+		}
+		if leastBusyNode == nil || node.State.LockCount < leastBusyNode.State.LockCount {
+			leastBusyNode = node
+		}
+		if ranked {
+			var score uint64
+			if command.SessionKey != "" {
+				score = rendezvousScore(command.SessionKey, node.Node.Id)
+			}
+			candidates = append(candidates, rankedNode{node, node.prefixes.matchedPrefix(command.PrefixHashes), score})
 		}
 	}
 
-	return leastBusyNode
+	if !ranked || leastBusyNode == nil {
+		return leastBusyNode
+	}
+	best := highestRankedWithinLead(candidates, leastBusyNode.State.LockCount+affinityMaxLead)
+	if command.SessionKey == "" && best.matched == 0 {
+		return leastBusyNode
+	}
+	return best.node
+}
+
+// affinityMaxLead is how many locks a key's chosen node may hold above the least busy node. Without
+// it a hot key would fill one node up to MaxConcurrent (500 in shipped configs) while others idle.
+const affinityMaxLead = 8
+
+// maxPrefixHashes is the most hashes a request may carry, a longer list is ignored.
+const maxPrefixHashes = 512
+
+type rankedNode struct {
+	node    *NodeWithState
+	matched int
+	score   uint64
+}
+
+// highestRankedWithinLead returns the best candidate whose lock count is at most maxLockCount: longest matched prefix, then highest score, then fewer locks, then smaller node id.
+// Without a session key every score is 0. The least busy node is always a candidate, so the result is never nil.
+func highestRankedWithinLead(candidates []rankedNode, maxLockCount int) *rankedNode {
+	var best *rankedNode
+	for i := range candidates {
+		c := &candidates[i]
+		if c.node.State.LockCount > maxLockCount {
+			continue
+		}
+		if best == nil || outranks(c, best) {
+			best = c
+		}
+	}
+	return best
+}
+
+func outranks(a, b *rankedNode) bool {
+	if a.matched != b.matched {
+		return a.matched > b.matched
+	}
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.node.State.LockCount != b.node.State.LockCount {
+		return a.node.State.LockCount < b.node.State.LockCount
+	}
+	return a.node.Node.Id < b.node.Node.Id
+}
+
+// rendezvousScore ranks a node for a session key (highest random weight hashing). It is
+// stateless, so the same key ranks the same eligible nodes the same way after a restart.
+func rendezvousScore(sessionKey, nodeID string) uint64 {
+	h := sha256.New()
+	h.Write([]byte(sessionKey))
+	h.Write([]byte{0})
+	h.Write([]byte(nodeID))
+	return binary.BigEndian.Uint64(h.Sum(nil))
 }
 
 type NodeNotAvailableReason = string
 
-func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason) {
+// nodeCapacityReason is empty when the node has a free lock slot.
+func nodeCapacityReason(node *NodeWithState) NodeNotAvailableReason {
+	if node.State.LockCount >= node.Node.MaxConcurrent {
+		return fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, node.Node.MaxConcurrent)
+	}
+	return ""
+}
+
+// nodeEligible reports whether the node can serve the model now, ignoring its lock count.
+func (b *Broker) nodeEligible(node *NodeWithState, neededModel string, currentEpoch uint64, currentPhase types.EpochPhase) (bool, NodeNotAvailableReason) {
 	servesInferenceDuringValidation := node.State.ServesInferenceDuringValidation()
 	if servesInferenceDuringValidation {
 		logging.Info("nodeAvailable. Node can serve INFERENCE during PoC validation", types.Nodes, "nodeId", node.Node.Id, "intendedStatus", node.State.IntendedStatus, "PoCValidationInference", node.State.PoCValidationInference)
@@ -621,11 +757,6 @@ func (b *Broker) nodeAvailable(node *NodeWithState, neededModel string, currentE
 		return false, fmt.Sprintf("Node is currently reconciling: %s", node.State.ReconcileInfo.Status)
 	}
 	logging.Info("nodeAvailable. Node is not being reconciled, ReconcileInfo == nil", types.Nodes, "nodeId", node.Node.Id)
-
-	if node.State.LockCount >= node.Node.MaxConcurrent {
-		return false, fmt.Sprintf("Node is locked too many times: lockCount=%d, maxConcurrent=%d", node.State.LockCount, node.Node.MaxConcurrent)
-	}
-	logging.Info("nodeAvailable. Node is not locked too many times", types.Nodes, "nodeId", node.Node.Id, "lockCount", node.State.LockCount, "maxConcurrent", node.Node.MaxConcurrent)
 
 	// Check admin state using provided epoch and phase
 	if !node.State.ShouldBeOperational(currentEpoch, currentPhase) {
@@ -659,6 +790,12 @@ func (b *Broker) releaseNode(command ReleaseNode) {
 		} else {
 			node.State.LockCount--
 			released = true
+			if command.Outcome.IsSuccess() && len(command.PrefixHashes) > 0 {
+				if node.prefixes == nil {
+					node.prefixes = newPrefixIndex(b.prefixCapacity)
+				}
+				node.prefixes.add(command.PrefixHashes)
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -912,6 +1049,8 @@ type pocParams struct {
 	startPoCBlockHash   string
 	models              map[string]apiconfig.PoCModelConfigCache
 	pocStrongerRng      bool
+	scheme              types.PocScheme
+	epochModelsOnly     bool
 }
 
 const reconciliationInterval = 30 * time.Second
@@ -1066,6 +1205,9 @@ func (b *Broker) reconcileIfSynced(triggerMsg string) {
 
 func (b *Broker) reconcile(epochState chainphase.EpochState) {
 	blockHeight := epochState.CurrentBlock.Height
+	if err := b.preparePoCNodeNumberingRollout(context.Background(), &epochState); err != nil {
+		logging.Error("Cannot prepare PoC node numbering rollout", types.PoC, "error", err, "blockHeight", blockHeight)
+	}
 
 	// Phase 1: Cancel outdated tasks
 	type capturedCancel struct {
@@ -1160,7 +1302,7 @@ func (b *Broker) reconcile(epochState chainphase.EpochState) {
 			continue
 		}
 
-		// TODO: we should make reindexing as some indexes might be skipped
+		// Retain global numbering for the first stage after installing the hotfix.
 		totalNumNodes := b.curMaxNodesNum.Load() + 1
 		// Create and dispatch the command from the node that passed the seq check,
 		// not the pre-recheck snapshot (that snapshot can be a deleted registration).
@@ -1173,6 +1315,22 @@ func (b *Broker) reconcile(epochState chainphase.EpochState) {
 			int(totalNumNodes),
 			epochState.ActiveConfirmationPoCEvent,
 		)
+		if start, ok := cmd.(StartPoCNodeCommandV2); ok && !start.WindDown {
+			if err := b.assignPoCNodeNumber(ctx, id, currentPoCParams, &start); err != nil {
+				if errors.Is(err, errPoCNodeNumberRolloutStage) {
+					logging.Info("Deferring PoC start during node-numbering rollout stage", types.PoC,
+						"node_id", id, "height", currentPoCParams.startPoCBlockHeight)
+					cancel()
+					b.clearReconcileIfSeq(id, capturedSeq)
+					continue
+				}
+				logging.Error("Cannot allocate PoC node number", types.PoC, "node_id", id, "error", err)
+				cancel()
+				b.clearReconcileIfSeq(id, capturedSeq)
+				continue
+			}
+			cmd = start
+		}
 		if cmd != nil {
 			logging.Info("Dispatching reconciliation command", types.Nodes,
 				"node_id", id, "target_status", stateForCmd.IntendedStatus, "target_poc_status", stateForCmd.PocIntendedStatus, "blockHeight", blockHeight)
@@ -1223,8 +1381,13 @@ func (b *Broker) prefetchPocParams(epochState chainphase.EpochState, nodesToDisp
 			params := &pocParams{
 				startPoCBlockHeight: ch.StartHeight(),
 				startPoCBlockHash:   hexEncodeSeed(ch.Seed()),
+				epochModelsOnly:     true,
 			}
-			b.loadPoCModels(params)
+			recipe, err := b.EpochRecipe(ch.Challenge.EpochIndex)
+			if err != nil {
+				return nil, err
+			}
+			applyStageRecipe(params, recipe)
 			return params, nil
 		}
 
@@ -1234,8 +1397,12 @@ func (b *Broker) prefetchPocParams(epochState chainphase.EpochState, nodesToDisp
 			params := &pocParams{
 				startPoCBlockHeight: event.TriggerHeight,
 				startPoCBlockHash:   event.PocSeedBlockHash,
+				epochModelsOnly:     true,
 			}
-			b.loadPoCModels(params)
+			if err := b.applyFrozenRecipe(params); err != nil {
+				logging.Error("Failed to load frozen confirmation PoC recipe", types.PoC, "error", err, "height", event.TriggerHeight)
+				return nil, err
+			}
 			return params, nil
 		}
 
@@ -1250,34 +1417,19 @@ func (b *Broker) prefetchPocParams(epochState chainphase.EpochState, nodesToDisp
 	}
 }
 
-// loadPoCModels fetches current PoC model configs into params.models.
-func (b *Broker) loadPoCModels(params *pocParams) {
-	paramsResp, err := b.chainBridge.GetParams()
-	if err != nil {
-		logging.Warn("Failed to query chain params", types.Nodes, "error", err)
-		return
-	}
-
-	if paramsResp.Params.PocParams != nil {
-		cachedParams := apiconfig.NewPoCParamsCache(paramsResp.Params.PocParams.GetModelConfigs())
-		params.models = make(map[string]apiconfig.PoCModelConfigCache, len(cachedParams.Models))
-		for _, modelConfig := range cachedParams.Models {
-			params.models[modelConfig.ModelId] = modelConfig
-		}
-		if b.configManager != nil {
-			_ = b.configManager.SetPoCParams(cachedParams)
-		}
-		params.pocStrongerRng = paramsResp.Params.PocParams.PocStrongerRngEnabled
-		logging.Info("Using PoC params", types.PoC,
-			"models_count", len(cachedParams.Models),
-			"poc_stronger_rng", params.pocStrongerRng)
-	}
-}
-
 func (b *Broker) resolvePoCModelForNode(
 	nodeState *NodeState,
 	nodeModels map[string]ModelArgs,
 	params *pocParams,
+) (apiconfig.PoCModelConfigCache, bool) {
+	return resolvePoCModelForNodeWithFilter(nodeState, nodeModels, params, b.pocModelFilter(params))
+}
+
+func resolvePoCModelForNodeWithFilter(
+	nodeState *NodeState,
+	nodeModels map[string]ModelArgs,
+	params *pocParams,
+	allowed map[string]bool,
 ) (apiconfig.PoCModelConfigCache, bool) {
 	if nodeState == nil || params == nil || len(params.models) == 0 {
 		return apiconfig.PoCModelConfigCache{}, false
@@ -1285,6 +1437,9 @@ func (b *Broker) resolvePoCModelForNode(
 
 	if len(nodeState.EpochMLNodes) == 1 {
 		for modelID := range nodeState.EpochMLNodes {
+			if allowed != nil && !allowed[modelID] {
+				return apiconfig.PoCModelConfigCache{}, false
+			}
 			modelConfig, ok := params.models[modelID]
 			if ok {
 				return modelConfig, true
@@ -1296,6 +1451,9 @@ func (b *Broker) resolvePoCModelForNode(
 	if len(nodeState.EpochMLNodes) > 1 {
 		return apiconfig.PoCModelConfigCache{}, false
 	}
+	if params.epochModelsOnly && allowed == nil {
+		return apiconfig.PoCModelConfigCache{}, false
+	}
 
 	modelIDs := make([]string, 0, len(nodeModels))
 	for modelID := range nodeModels {
@@ -1303,12 +1461,24 @@ func (b *Broker) resolvePoCModelForNode(
 	}
 	slices.Sort(modelIDs)
 	for _, modelID := range modelIDs {
+		if allowed != nil && !allowed[modelID] {
+			continue
+		}
 		modelConfig, ok := params.models[modelID]
 		if ok {
 			return modelConfig, true
 		}
 	}
 	return apiconfig.PoCModelConfigCache{}, false
+}
+
+func (b *Broker) pocModelFilter(params *pocParams) map[string]bool {
+	if !params.epochModelsOnly {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.ownEpochModels
 }
 
 func filterNodeModelsByPoCParams(nodeModels map[string]ModelArgs, pocParams apiconfig.PoCParamsCache) map[string]ModelArgs {
@@ -1394,11 +1564,13 @@ func (b *Broker) getCommandForState(
 					BlockHeight:          pocGenParams.startPoCBlockHeight,
 					BlockHash:            pocGenParams.startPoCBlockHash,
 					PubKey:               b.participantInfo.GetPubKey(),
-					CallbackUrl:          GetPoCCallbackBaseURLV2(b.callbackUrl),
+					CallbackUrl:          mlnodeclient.PoCCallbackBase(b.callbackUrl, pocGenParams.scheme),
 					TotalNodes:           totalNodes,
 					Model:                modelConfig.ModelId,
 					SeqLen:               modelConfig.SeqLen,
 					PocStrongerRng:       pocGenParams.pocStrongerRng,
+					DecodeSteps:          modelConfig.DecodeSteps,
+					Scheme:               pocGenParams.scheme,
 					WindDown:             windDown,
 					LastPocV2BlockHeight: nodeState.LastPocV2BlockHeight,
 					LastPocV2BlockHash:   nodeState.LastPocV2BlockHash,
@@ -1431,9 +1603,49 @@ func (b *Broker) queryCurrentPoCParams(epochPoCStartHeight int64) (*pocParams, e
 		startPoCBlockHeight: epochPoCStartHeight,
 		startPoCBlockHash:   hash,
 	}
-
-	b.loadPoCModels(params)
+	if err := b.applyFrozenRecipe(params); err != nil {
+		return nil, err
+	}
 	return params, nil
+}
+
+func stagePromptAndSteps(model *types.PoCModelConfig, scheme types.PocScheme) (int64, int64) {
+	if block, ok := model.SchemeParams(scheme); ok && block != nil {
+		if scheme == types.PocScheme_POC_SCHEME_DECODE {
+			return block.SeqLen, block.DecodeSteps
+		}
+		return block.SeqLen, 0
+	}
+	if scheme == types.PocScheme_POC_SCHEME_DECODE {
+		return 0, 0
+	}
+	return model.SeqLen, 0
+}
+
+func applyStageRecipe(params *pocParams, recipe *types.PocStageRecipe) {
+	params.scheme = recipe.Scheme
+	params.pocStrongerRng = recipe.PocStrongerRngEnabled
+	params.models = make(map[string]apiconfig.PoCModelConfigCache, len(recipe.Models))
+	for _, modelConfig := range recipe.Models {
+		if modelConfig == nil {
+			continue
+		}
+		seqLen, decodeSteps := stagePromptAndSteps(modelConfig, recipe.Scheme)
+		params.models[modelConfig.ModelId] = apiconfig.PoCModelConfigCache{
+			ModelId:     modelConfig.ModelId,
+			SeqLen:      seqLen,
+			DecodeSteps: decodeSteps,
+		}
+	}
+}
+
+func (b *Broker) applyFrozenRecipe(params *pocParams) error {
+	recipe, err := b.StageRecipe(params.startPoCBlockHeight)
+	if err != nil {
+		return err
+	}
+	applyStageRecipe(params, recipe)
+	return nil
 }
 
 func nodeStatusQueryWorker(broker *Broker) {
@@ -1663,29 +1875,35 @@ func (b *Broker) UpdateNodeWithEpochData(epochState *chainphase.EpochState) erro
 
 	// 2. Track which nodes are found in epoch data
 	nodesInEpoch := make(map[string]bool)
+	ownModels := make(map[string]bool)
+	ownModelsComplete := true
 
 	// 3. Iterate through each model subgroup
 	for _, modelId := range parentEpochData.SubGroupModels {
 		subgroupResp, err := b.chainBridge.GetEpochGroupDataByModelId(parentEpochData.EpochIndex, modelId)
 		if err != nil {
 			logging.Error("Failed to get subgroup epoch data", types.Nodes, "model_id", modelId, "error", err)
+			ownModelsComplete = false
 			continue
 		}
 		if subgroupResp == nil {
 			logging.Warn("Subgroup epoch data response is nil", types.Nodes, "model_id", modelId)
+			ownModelsComplete = false
 			continue
 		}
 
 		subgroup := subgroupResp.EpochGroupData
 		if subgroup.ModelSnapshot == nil {
 			logging.Error("ModelSnapshot is nil in subgroup", types.Nodes, "model_id", modelId)
+			ownModelsComplete = false
 			continue
 		}
 
 		// 4. Iterate through participants in the subgroup
 		for _, weightInfo := range subgroup.ValidationWeights {
 			// Check if the participant is the one this broker is managing
-			if weightInfo.MemberAddress == b.participantInfo.GetAddress() {
+			if strings.EqualFold(weightInfo.MemberAddress, b.participantInfo.GetAddress()) {
+				ownModels[modelId] = true
 				// 5. Iterate through the ML nodes for this participant in the epoch data
 				b.UpdateNodeEpochData(weightInfo.MlNodes, modelId, *subgroup.ModelSnapshot)
 				// Mark these nodes as found in epoch
@@ -1694,6 +1912,12 @@ func (b *Broker) UpdateNodeWithEpochData(epochState *chainphase.EpochState) erro
 				}
 			}
 		}
+	}
+
+	if ownModelsComplete {
+		b.mu.Lock()
+		b.ownEpochModels = ownModels
+		b.mu.Unlock()
 	}
 
 	// 6. Populate governance models for nodes not in epoch data (disabled nodes)
@@ -1712,8 +1936,10 @@ func (b *Broker) UpdateNodeWithEpochData(epochState *chainphase.EpochState) erro
 		}
 	}
 
-	b.lastEpochIndex = epochState.LatestEpoch.EpochIndex
-	b.lastEpochPhase = epochState.CurrentPhase
+	if ownModelsComplete {
+		b.lastEpochIndex = epochState.LatestEpoch.EpochIndex
+		b.lastEpochPhase = epochState.CurrentPhase
+	}
 	b.mu.RLock()
 	allNodeIDs := make([]string, 0, len(b.nodes))
 	for nodeID := range b.nodes {
@@ -1732,6 +1958,7 @@ func (b *Broker) clearNodeEpochData() {
 	defer b.mu.Unlock()
 
 	logging.Info("Clearing node epoch data", types.Nodes)
+	b.ownEpochModels = nil
 	for _, node := range b.nodes {
 		node.State.EpochModels = make(map[string]types.Model)
 		node.State.EpochMLNodes = make(map[string]types.MLNodeInfo)

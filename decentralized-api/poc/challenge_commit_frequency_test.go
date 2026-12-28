@@ -31,7 +31,7 @@ func newChallengeFrequencyWorker(t *testing.T) (*CommitWorker, *challengeFrequen
 	store.ActivateStage(500)
 	ch := openCh("participant_addr", 500, 2000, true, 1)
 	r := &challengeFrequencyRecorder{failures: map[string]error{}}
-	w := &CommitWorker{store: store, recorder: r, tracker: commitWorkerTestTracker(800), participantAddress: ch.Target()}
+	w := &CommitWorker{store: store, recorder: r, tracker: commitWorkerTestTracker(800), participantAddress: ch.Target(), epochModels: map[string]bool{"a": true, "b": true}}
 	r.worker = w
 	return w, r, ch
 }
@@ -40,7 +40,8 @@ func growChallengeModel(t *testing.T, w *CommitWorker, model string, count uint3
 	t.Helper()
 	s, err := w.store.GetOrCreateStore(500, model)
 	require.NoError(t, err)
-	current, _ := s.GetFlushedRoot()
+	current, _, _, err := s.GetFlushedSnapshot()
+	require.NoError(t, err)
 	for n := current + 1; n <= count; n++ {
 		require.NoError(t, s.AddWithNode(int32(n), []byte(fmt.Sprint(n)), "node-1"))
 	}
@@ -77,14 +78,22 @@ func TestChallengeCommitGrowthUsesLatestConfirmedCountPerModel(t *testing.T) {
 	sendChallengeAt(w, ch, 800)
 	require.Len(t, r.submissions, 1)
 	require.Len(t, r.submissions[0].entries, 2)
-	ch.Commits = []*types.PoCV2StoreCommit{{ModelId: "a", Count: 100}, {ModelId: "b", Count: 100}}
+	ch.Commits = nil
+	for _, entry := range r.submissions[0].entries {
+		ch.Commits = append(ch.Commits, &types.PoCV2StoreCommit{ModelId: entry.ModelId, Count: entry.Count, RootHash: entry.RootHash, TreeDepth: entry.TreeDepth})
+	}
 	growChallengeModel(t, w, "a", 103)
 	growChallengeModel(t, w, "b", 104)
 	sendChallengeAt(w, ch, 801)
 	require.Len(t, r.submissions, 2)
 	require.Len(t, r.submissions[1].entries, 1)
 	require.Equal(t, "b", r.submissions[1].entries[0].ModelId)
-	ch.Commits[1] = &types.PoCV2StoreCommit{ModelId: "b", Count: 104}
+	entry := r.submissions[1].entries[0]
+	for i, c := range ch.Commits {
+		if c.ModelId == "b" {
+			ch.Commits[i] = &types.PoCV2StoreCommit{ModelId: "b", Count: 104, RootHash: entry.RootHash, TreeDepth: entry.TreeDepth}
+		}
+	}
 	growChallengeModel(t, w, "a", 104)
 	growChallengeModel(t, w, "b", 107)
 	sendChallengeAt(w, ch, 802)
@@ -119,7 +128,7 @@ func TestChallengeCommitFinalWindowRetriesPendingBatchSeparately(t *testing.T) {
 	sendChallengeAt(w, ch, 1995)
 	require.Len(t, r.submissions, 1)
 	require.Len(t, r.submissions[0].entries, 2)
-	require.Equal(t, uint64(1998), r.submissions[0].timeout)
+	require.Equal(t, uint64(1996), r.submissions[0].timeout)
 	// An older count lands while count 104 is still pending.
 	ch.Commits[0] = &types.PoCV2StoreCommit{ModelId: "a", Count: 103}
 	for h := int64(1996); h <= 1998; h++ {
@@ -127,7 +136,7 @@ func TestChallengeCommitFinalWindowRetriesPendingBatchSeparately(t *testing.T) {
 		require.Len(t, r.submissions, 1+2*int(h-1995))
 		for _, sub := range r.submissions[len(r.submissions)-2:] {
 			require.Len(t, sub.entries, 1)
-			require.Equal(t, uint64(1999), sub.timeout)
+			require.Equal(t, uint64(h+1), sub.timeout, "valid for the next block only")
 			require.Equal(t, h, sub.height)
 		}
 		require.Equal(t, uint32(103), w.challengeLastCommitted[commitKey{500, "a"}].count)

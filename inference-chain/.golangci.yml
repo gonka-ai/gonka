@@ -12,6 +12,9 @@ linters:
   enable:
     - forbidigo
   settings:
+    govet:
+      disable:
+        - inline
     forbidigo:
       forbid:
         - pattern: ^panic$

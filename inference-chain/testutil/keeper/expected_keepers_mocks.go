@@ -14,14 +14,14 @@ import (
 	reflect "reflect"
 
 	math "cosmossdk.io/math"
-	types "cosmossdk.io/x/upgrade/types"
-	types0 "github.com/CosmWasm/wasmd/x/wasm/types"
-	types1 "github.com/cosmos/cosmos-sdk/types"
+	types "github.com/CosmWasm/wasmd/x/wasm/types"
+	types0 "github.com/cosmos/cosmos-sdk/types"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
-	types2 "github.com/cosmos/cosmos-sdk/x/bank/types"
+	types1 "github.com/cosmos/cosmos-sdk/x/bank/types"
 	group "github.com/cosmos/cosmos-sdk/x/group"
 	keeper "github.com/cosmos/cosmos-sdk/x/staking/keeper"
-	types3 "github.com/cosmos/cosmos-sdk/x/staking/types"
+	types2 "github.com/cosmos/cosmos-sdk/x/staking/types"
+	types3 "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	types4 "github.com/productscience/inference/x/bls/types"
 	types5 "github.com/productscience/inference/x/inference/types"
 	gomock "go.uber.org/mock/gomock"
@@ -52,10 +52,10 @@ func (m *MockAccountKeeper) EXPECT() *MockAccountKeeperMockRecorder {
 }
 
 // GetAccount mocks base method.
-func (m *MockAccountKeeper) GetAccount(arg0 context.Context, arg1 types1.AccAddress) types1.AccountI {
+func (m *MockAccountKeeper) GetAccount(arg0 context.Context, arg1 types0.AccAddress) types0.AccountI {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetAccount", arg0, arg1)
-	ret0, _ := ret[0].(types1.AccountI)
+	ret0, _ := ret[0].(types0.AccountI)
 	return ret0
 }
 
@@ -66,10 +66,10 @@ func (mr *MockAccountKeeperMockRecorder) GetAccount(arg0, arg1 any) *gomock.Call
 }
 
 // GetModuleAccount mocks base method.
-func (m *MockAccountKeeper) GetModuleAccount(ctx context.Context, moduleName string) types1.ModuleAccountI {
+func (m *MockAccountKeeper) GetModuleAccount(ctx context.Context, moduleName string) types0.ModuleAccountI {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetModuleAccount", ctx, moduleName)
-	ret0, _ := ret[0].(types1.ModuleAccountI)
+	ret0, _ := ret[0].(types0.ModuleAccountI)
 	return ret0
 }
 
@@ -80,10 +80,10 @@ func (mr *MockAccountKeeperMockRecorder) GetModuleAccount(ctx, moduleName any) *
 }
 
 // GetModuleAddress mocks base method.
-func (m *MockAccountKeeper) GetModuleAddress(moduleName string) types1.AccAddress {
+func (m *MockAccountKeeper) GetModuleAddress(moduleName string) types0.AccAddress {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetModuleAddress", moduleName)
-	ret0, _ := ret[0].(types1.AccAddress)
+	ret0, _ := ret[0].(types0.AccAddress)
 	return ret0
 }
 
@@ -94,7 +94,7 @@ func (mr *MockAccountKeeperMockRecorder) GetModuleAddress(moduleName any) *gomoc
 }
 
 // HasAccount mocks base method.
-func (m *MockAccountKeeper) HasAccount(ctx context.Context, addr types1.AccAddress) bool {
+func (m *MockAccountKeeper) HasAccount(ctx context.Context, addr types0.AccAddress) bool {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "HasAccount", ctx, addr)
 	ret0, _ := ret[0].(bool)
@@ -108,10 +108,10 @@ func (mr *MockAccountKeeperMockRecorder) HasAccount(ctx, addr any) *gomock.Call 
 }
 
 // NewAccountWithAddress mocks base method.
-func (m *MockAccountKeeper) NewAccountWithAddress(arg0 context.Context, arg1 types1.AccAddress) types1.AccountI {
+func (m *MockAccountKeeper) NewAccountWithAddress(arg0 context.Context, arg1 types0.AccAddress) types0.AccountI {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "NewAccountWithAddress", arg0, arg1)
-	ret0, _ := ret[0].(types1.AccountI)
+	ret0, _ := ret[0].(types0.AccountI)
 	return ret0
 }
 
@@ -122,7 +122,7 @@ func (mr *MockAccountKeeperMockRecorder) NewAccountWithAddress(arg0, arg1 any) *
 }
 
 // SetAccount mocks base method.
-func (m *MockAccountKeeper) SetAccount(ctx context.Context, acc types1.AccountI) {
+func (m *MockAccountKeeper) SetAccount(ctx context.Context, acc types0.AccountI) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetAccount", ctx, acc)
 }
@@ -157,11 +157,25 @@ func (m *MockBankKeeper) EXPECT() *MockBankKeeperMockRecorder {
 	return m.recorder
 }
 
+// BlockedAddr mocks base method.
+func (m *MockBankKeeper) BlockedAddr(addr types0.AccAddress) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlockedAddr", addr)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// BlockedAddr indicates an expected call of BlockedAddr.
+func (mr *MockBankKeeperMockRecorder) BlockedAddr(addr any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlockedAddr", reflect.TypeOf((*MockBankKeeper)(nil).BlockedAddr), addr)
+}
+
 // GetAllBalances mocks base method.
-func (m *MockBankKeeper) GetAllBalances(ctx context.Context, addr types1.AccAddress) types1.Coins {
+func (m *MockBankKeeper) GetAllBalances(ctx context.Context, addr types0.AccAddress) types0.Coins {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetAllBalances", ctx, addr)
-	ret0, _ := ret[0].(types1.Coins)
+	ret0, _ := ret[0].(types0.Coins)
 	return ret0
 }
 
@@ -172,10 +186,10 @@ func (mr *MockBankKeeperMockRecorder) GetAllBalances(ctx, addr any) *gomock.Call
 }
 
 // GetDenomMetaData mocks base method.
-func (m *MockBankKeeper) GetDenomMetaData(ctx context.Context, denom string) (types2.Metadata, bool) {
+func (m *MockBankKeeper) GetDenomMetaData(ctx context.Context, denom string) (types1.Metadata, bool) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetDenomMetaData", ctx, denom)
-	ret0, _ := ret[0].(types2.Metadata)
+	ret0, _ := ret[0].(types1.Metadata)
 	ret1, _ := ret[1].(bool)
 	return ret0, ret1
 }
@@ -187,7 +201,7 @@ func (mr *MockBankKeeperMockRecorder) GetDenomMetaData(ctx, denom any) *gomock.C
 }
 
 // IterateAllBalances mocks base method.
-func (m *MockBankKeeper) IterateAllBalances(ctx context.Context, cb func(types1.AccAddress, types1.Coin) bool) {
+func (m *MockBankKeeper) IterateAllBalances(ctx context.Context, cb func(types0.AccAddress, types0.Coin) bool) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "IterateAllBalances", ctx, cb)
 }
@@ -199,7 +213,7 @@ func (mr *MockBankKeeperMockRecorder) IterateAllBalances(ctx, cb any) *gomock.Ca
 }
 
 // SetDenomMetaData mocks base method.
-func (m *MockBankKeeper) SetDenomMetaData(ctx context.Context, denomMetaData types2.Metadata) {
+func (m *MockBankKeeper) SetDenomMetaData(ctx context.Context, denomMetaData types1.Metadata) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetDenomMetaData", ctx, denomMetaData)
 }
@@ -211,10 +225,10 @@ func (mr *MockBankKeeperMockRecorder) SetDenomMetaData(ctx, denomMetaData any) *
 }
 
 // SpendableCoin mocks base method.
-func (m *MockBankKeeper) SpendableCoin(ctx context.Context, addr types1.AccAddress, denom string) types1.Coin {
+func (m *MockBankKeeper) SpendableCoin(ctx context.Context, addr types0.AccAddress, denom string) types0.Coin {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SpendableCoin", ctx, addr, denom)
-	ret0, _ := ret[0].(types1.Coin)
+	ret0, _ := ret[0].(types0.Coin)
 	return ret0
 }
 
@@ -225,10 +239,10 @@ func (mr *MockBankKeeperMockRecorder) SpendableCoin(ctx, addr, denom any) *gomoc
 }
 
 // SpendableCoins mocks base method.
-func (m *MockBankKeeper) SpendableCoins(arg0 context.Context, arg1 types1.AccAddress) types1.Coins {
+func (m *MockBankKeeper) SpendableCoins(arg0 context.Context, arg1 types0.AccAddress) types0.Coins {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SpendableCoins", arg0, arg1)
-	ret0, _ := ret[0].(types1.Coins)
+	ret0, _ := ret[0].(types0.Coins)
 	return ret0
 }
 
@@ -470,7 +484,7 @@ func (m *MockStakingHooks) EXPECT() *MockStakingHooksMockRecorder {
 }
 
 // AfterDelegationModified mocks base method.
-func (m *MockStakingHooks) AfterDelegationModified(ctx context.Context, delAddr types1.AccAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) AfterDelegationModified(ctx context.Context, delAddr types0.AccAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AfterDelegationModified", ctx, delAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -484,7 +498,7 @@ func (mr *MockStakingHooksMockRecorder) AfterDelegationModified(ctx, delAddr, va
 }
 
 // AfterValidatorBeginUnbonding mocks base method.
-func (m *MockStakingHooks) AfterValidatorBeginUnbonding(ctx context.Context, consAddr types1.ConsAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) AfterValidatorBeginUnbonding(ctx context.Context, consAddr types0.ConsAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AfterValidatorBeginUnbonding", ctx, consAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -498,7 +512,7 @@ func (mr *MockStakingHooksMockRecorder) AfterValidatorBeginUnbonding(ctx, consAd
 }
 
 // AfterValidatorBonded mocks base method.
-func (m *MockStakingHooks) AfterValidatorBonded(ctx context.Context, consAddr types1.ConsAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) AfterValidatorBonded(ctx context.Context, consAddr types0.ConsAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AfterValidatorBonded", ctx, consAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -512,7 +526,7 @@ func (mr *MockStakingHooksMockRecorder) AfterValidatorBonded(ctx, consAddr, valA
 }
 
 // AfterValidatorCreated mocks base method.
-func (m *MockStakingHooks) AfterValidatorCreated(ctx context.Context, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) AfterValidatorCreated(ctx context.Context, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AfterValidatorCreated", ctx, valAddr)
 	ret0, _ := ret[0].(error)
@@ -526,7 +540,7 @@ func (mr *MockStakingHooksMockRecorder) AfterValidatorCreated(ctx, valAddr any) 
 }
 
 // AfterValidatorRemoved mocks base method.
-func (m *MockStakingHooks) AfterValidatorRemoved(ctx context.Context, consAddr types1.ConsAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) AfterValidatorRemoved(ctx context.Context, consAddr types0.ConsAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AfterValidatorRemoved", ctx, consAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -540,7 +554,7 @@ func (mr *MockStakingHooksMockRecorder) AfterValidatorRemoved(ctx, consAddr, val
 }
 
 // BeforeDelegationCreated mocks base method.
-func (m *MockStakingHooks) BeforeDelegationCreated(ctx context.Context, delAddr types1.AccAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) BeforeDelegationCreated(ctx context.Context, delAddr types0.AccAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BeforeDelegationCreated", ctx, delAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -554,7 +568,7 @@ func (mr *MockStakingHooksMockRecorder) BeforeDelegationCreated(ctx, delAddr, va
 }
 
 // BeforeDelegationRemoved mocks base method.
-func (m *MockStakingHooks) BeforeDelegationRemoved(ctx context.Context, delAddr types1.AccAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) BeforeDelegationRemoved(ctx context.Context, delAddr types0.AccAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BeforeDelegationRemoved", ctx, delAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -568,7 +582,7 @@ func (mr *MockStakingHooksMockRecorder) BeforeDelegationRemoved(ctx, delAddr, va
 }
 
 // BeforeDelegationSharesModified mocks base method.
-func (m *MockStakingHooks) BeforeDelegationSharesModified(ctx context.Context, delAddr types1.AccAddress, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) BeforeDelegationSharesModified(ctx context.Context, delAddr types0.AccAddress, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BeforeDelegationSharesModified", ctx, delAddr, valAddr)
 	ret0, _ := ret[0].(error)
@@ -582,7 +596,7 @@ func (mr *MockStakingHooksMockRecorder) BeforeDelegationSharesModified(ctx, delA
 }
 
 // BeforeValidatorModified mocks base method.
-func (m *MockStakingHooks) BeforeValidatorModified(ctx context.Context, valAddr types1.ValAddress) error {
+func (m *MockStakingHooks) BeforeValidatorModified(ctx context.Context, valAddr types0.ValAddress) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BeforeValidatorModified", ctx, valAddr)
 	ret0, _ := ret[0].(error)
@@ -596,7 +610,7 @@ func (mr *MockStakingHooksMockRecorder) BeforeValidatorModified(ctx, valAddr any
 }
 
 // BeforeValidatorSlashed mocks base method.
-func (m *MockStakingHooks) BeforeValidatorSlashed(ctx context.Context, valAddr types1.ValAddress, fraction math.LegacyDec) error {
+func (m *MockStakingHooks) BeforeValidatorSlashed(ctx context.Context, valAddr types0.ValAddress, fraction math.LegacyDec) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BeforeValidatorSlashed", ctx, valAddr, fraction)
 	ret0, _ := ret[0].(error)
@@ -634,7 +648,7 @@ func (m *MockValidatorSet) EXPECT() *MockValidatorSetMockRecorder {
 }
 
 // IterateValidators mocks base method.
-func (m *MockValidatorSet) IterateValidators(arg0 context.Context, arg1 func(int64, types3.ValidatorI) bool) error {
+func (m *MockValidatorSet) IterateValidators(arg0 context.Context, arg1 func(int64, types2.ValidatorI) bool) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "IterateValidators", arg0, arg1)
 	ret0, _ := ret[0].(error)
@@ -672,10 +686,10 @@ func (m *MockStakingKeeper) EXPECT() *MockStakingKeeperMockRecorder {
 }
 
 // GetAllValidators mocks base method.
-func (m *MockStakingKeeper) GetAllValidators(ctx context.Context) ([]types3.Validator, error) {
+func (m *MockStakingKeeper) GetAllValidators(ctx context.Context) ([]types2.Validator, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetAllValidators", ctx)
-	ret0, _ := ret[0].([]types3.Validator)
+	ret0, _ := ret[0].([]types2.Validator)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -702,10 +716,10 @@ func (mr *MockStakingKeeperMockRecorder) GetLastTotalPower(ctx any) *gomock.Call
 }
 
 // GetValidator mocks base method.
-func (m *MockStakingKeeper) GetValidator(ctx context.Context, addr types1.ValAddress) (types3.Validator, error) {
+func (m *MockStakingKeeper) GetValidator(ctx context.Context, addr types0.ValAddress) (types2.Validator, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetValidator", ctx, addr)
-	ret0, _ := ret[0].(types3.Validator)
+	ret0, _ := ret[0].(types2.Validator)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -717,10 +731,10 @@ func (mr *MockStakingKeeperMockRecorder) GetValidator(ctx, addr any) *gomock.Cal
 }
 
 // GetValidatorByConsAddr mocks base method.
-func (m *MockStakingKeeper) GetValidatorByConsAddr(ctx context.Context, consAddr types1.ConsAddress) (types3.Validator, error) {
+func (m *MockStakingKeeper) GetValidatorByConsAddr(ctx context.Context, consAddr types0.ConsAddress) (types2.Validator, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetValidatorByConsAddr", ctx, consAddr)
-	ret0, _ := ret[0].(types3.Validator)
+	ret0, _ := ret[0].(types2.Validator)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -732,10 +746,10 @@ func (mr *MockStakingKeeperMockRecorder) GetValidatorByConsAddr(ctx, consAddr an
 }
 
 // SetComputeValidators mocks base method.
-func (m *MockStakingKeeper) SetComputeValidators(ctx context.Context, computeResults []keeper.ComputeResult, isTestnet bool) ([]types3.Validator, error) {
+func (m *MockStakingKeeper) SetComputeValidators(ctx context.Context, computeResults []keeper.ComputeResult, isTestnet bool) ([]types2.Validator, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SetComputeValidators", ctx, computeResults, isTestnet)
-	ret0, _ := ret[0].([]types3.Validator)
+	ret0, _ := ret[0].([]types2.Validator)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -785,10 +799,10 @@ func (mr *MockCollateralKeeperMockRecorder) AdvanceEpoch(ctx, completedEpoch any
 }
 
 // GetCollateral mocks base method.
-func (m *MockCollateralKeeper) GetCollateral(ctx context.Context, participant types1.AccAddress) (types1.Coin, bool) {
+func (m *MockCollateralKeeper) GetCollateral(ctx context.Context, participant types0.AccAddress) (types0.Coin, bool) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetCollateral", ctx, participant)
-	ret0, _ := ret[0].(types1.Coin)
+	ret0, _ := ret[0].(types0.Coin)
 	ret1, _ := ret[1].(bool)
 	return ret0, ret1
 }
@@ -800,10 +814,10 @@ func (mr *MockCollateralKeeperMockRecorder) GetCollateral(ctx, participant any) 
 }
 
 // Slash mocks base method.
-func (m *MockCollateralKeeper) Slash(ctx context.Context, participant types1.AccAddress, slashFraction math.LegacyDec, reason string, requiredCollateral math.Int) (types1.Coin, error) {
+func (m *MockCollateralKeeper) Slash(ctx context.Context, participant types0.AccAddress, slashFraction math.LegacyDec, reason string, requiredCollateral math.Int) (types0.Coin, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Slash", ctx, participant, slashFraction, reason, requiredCollateral)
-	ret0, _ := ret[0].(types1.Coin)
+	ret0, _ := ret[0].(types0.Coin)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -839,7 +853,7 @@ func (m *MockStreamVestingKeeper) EXPECT() *MockStreamVestingKeeperMockRecorder 
 }
 
 // AddVestedRewards mocks base method.
-func (m *MockStreamVestingKeeper) AddVestedRewards(ctx context.Context, participantAddress, fundingModule string, amount types1.Coins, vestingEpochs *uint64, memo string) error {
+func (m *MockStreamVestingKeeper) AddVestedRewards(ctx context.Context, participantAddress, fundingModule string, amount types0.Coins, vestingEpochs *uint64, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "AddVestedRewards", ctx, participantAddress, fundingModule, amount, vestingEpochs, memo)
 	ret0, _ := ret[0].(error)
@@ -1101,7 +1115,7 @@ func (m *MockBookkeepingBankKeeper) EXPECT() *MockBookkeepingBankKeeperMockRecor
 }
 
 // BurnCoins mocks base method.
-func (m *MockBookkeepingBankKeeper) BurnCoins(ctx context.Context, moduleName string, amt types1.Coins, memo string) error {
+func (m *MockBookkeepingBankKeeper) BurnCoins(ctx context.Context, moduleName string, amt types0.Coins, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "BurnCoins", ctx, moduleName, amt, memo)
 	ret0, _ := ret[0].(error)
@@ -1115,7 +1129,7 @@ func (mr *MockBookkeepingBankKeeperMockRecorder) BurnCoins(ctx, moduleName, amt,
 }
 
 // LogSubAccountTransaction mocks base method.
-func (m *MockBookkeepingBankKeeper) LogSubAccountTransaction(ctx context.Context, recipient, sender, subAccount string, amt types1.Coin, memo string) {
+func (m *MockBookkeepingBankKeeper) LogSubAccountTransaction(ctx context.Context, recipient, sender, subAccount string, amt types0.Coin, memo string) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "LogSubAccountTransaction", ctx, recipient, sender, subAccount, amt, memo)
 }
@@ -1127,7 +1141,7 @@ func (mr *MockBookkeepingBankKeeperMockRecorder) LogSubAccountTransaction(ctx, r
 }
 
 // MintCoins mocks base method.
-func (m *MockBookkeepingBankKeeper) MintCoins(ctx context.Context, moduleName string, amt types1.Coins, memo string) error {
+func (m *MockBookkeepingBankKeeper) MintCoins(ctx context.Context, moduleName string, amt types0.Coins, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "MintCoins", ctx, moduleName, amt, memo)
 	ret0, _ := ret[0].(error)
@@ -1141,7 +1155,7 @@ func (mr *MockBookkeepingBankKeeperMockRecorder) MintCoins(ctx, moduleName, amt,
 }
 
 // SendCoinsFromAccountToModule mocks base method.
-func (m *MockBookkeepingBankKeeper) SendCoinsFromAccountToModule(ctx context.Context, senderAddr types1.AccAddress, recipientModule string, amt types1.Coins, memo string) error {
+func (m *MockBookkeepingBankKeeper) SendCoinsFromAccountToModule(ctx context.Context, senderAddr types0.AccAddress, recipientModule string, amt types0.Coins, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SendCoinsFromAccountToModule", ctx, senderAddr, recipientModule, amt, memo)
 	ret0, _ := ret[0].(error)
@@ -1155,7 +1169,7 @@ func (mr *MockBookkeepingBankKeeperMockRecorder) SendCoinsFromAccountToModule(ct
 }
 
 // SendCoinsFromModuleToAccount mocks base method.
-func (m *MockBookkeepingBankKeeper) SendCoinsFromModuleToAccount(ctx context.Context, senderModule string, recipientAddr types1.AccAddress, amt types1.Coins, memo string) error {
+func (m *MockBookkeepingBankKeeper) SendCoinsFromModuleToAccount(ctx context.Context, senderModule string, recipientAddr types0.AccAddress, amt types0.Coins, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SendCoinsFromModuleToAccount", ctx, senderModule, recipientAddr, amt, memo)
 	ret0, _ := ret[0].(error)
@@ -1169,7 +1183,7 @@ func (mr *MockBookkeepingBankKeeperMockRecorder) SendCoinsFromModuleToAccount(ct
 }
 
 // SendCoinsFromModuleToModule mocks base method.
-func (m *MockBookkeepingBankKeeper) SendCoinsFromModuleToModule(ctx context.Context, senderModule, recipientModule string, amt types1.Coins, memo string) error {
+func (m *MockBookkeepingBankKeeper) SendCoinsFromModuleToModule(ctx context.Context, senderModule, recipientModule string, amt types0.Coins, memo string) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SendCoinsFromModuleToModule", ctx, senderModule, recipientModule, amt, memo)
 	ret0, _ := ret[0].(error)
@@ -1315,7 +1329,7 @@ func (m *MockBlsKeeper) EXPECT() *MockBlsKeeperMockRecorder {
 }
 
 // CancelThresholdSignature mocks base method.
-func (m *MockBlsKeeper) CancelThresholdSignature(ctx types1.Context, requestID []byte) error {
+func (m *MockBlsKeeper) CancelThresholdSignature(ctx types0.Context, requestID []byte) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CancelThresholdSignature", ctx, requestID)
 	ret0, _ := ret[0].(error)
@@ -1329,7 +1343,7 @@ func (mr *MockBlsKeeperMockRecorder) CancelThresholdSignature(ctx, requestID any
 }
 
 // GetActiveEpochID mocks base method.
-func (m *MockBlsKeeper) GetActiveEpochID(ctx types1.Context) (uint64, bool) {
+func (m *MockBlsKeeper) GetActiveEpochID(ctx types0.Context) (uint64, bool) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetActiveEpochID", ctx)
 	ret0, _ := ret[0].(uint64)
@@ -1344,7 +1358,7 @@ func (mr *MockBlsKeeperMockRecorder) GetActiveEpochID(ctx any) *gomock.Call {
 }
 
 // GetCurrentSigningEpochID mocks base method.
-func (m *MockBlsKeeper) GetCurrentSigningEpochID(ctx types1.Context) (uint64, bool) {
+func (m *MockBlsKeeper) GetCurrentSigningEpochID(ctx types0.Context) (uint64, bool) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetCurrentSigningEpochID", ctx)
 	ret0, _ := ret[0].(uint64)
@@ -1359,7 +1373,7 @@ func (mr *MockBlsKeeperMockRecorder) GetCurrentSigningEpochID(ctx any) *gomock.C
 }
 
 // GetEpochBLSData mocks base method.
-func (m *MockBlsKeeper) GetEpochBLSData(ctx types1.Context, epochID uint64) (types4.EpochBLSData, error) {
+func (m *MockBlsKeeper) GetEpochBLSData(ctx types0.Context, epochID uint64) (types4.EpochBLSData, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetEpochBLSData", ctx, epochID)
 	ret0, _ := ret[0].(types4.EpochBLSData)
@@ -1389,7 +1403,7 @@ func (mr *MockBlsKeeperMockRecorder) GetParams(ctx any) *gomock.Call {
 }
 
 // GetSigningStatus mocks base method.
-func (m *MockBlsKeeper) GetSigningStatus(ctx types1.Context, requestID []byte) (*types4.ThresholdSigningRequest, error) {
+func (m *MockBlsKeeper) GetSigningStatus(ctx types0.Context, requestID []byte) (*types4.ThresholdSigningRequest, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetSigningStatus", ctx, requestID)
 	ret0, _ := ret[0].(*types4.ThresholdSigningRequest)
@@ -1404,7 +1418,7 @@ func (mr *MockBlsKeeperMockRecorder) GetSigningStatus(ctx, requestID any) *gomoc
 }
 
 // InitiateKeyGenerationForEpoch mocks base method.
-func (m *MockBlsKeeper) InitiateKeyGenerationForEpoch(ctx types1.Context, epochID uint64, finalizedParticipants []types4.ParticipantWithWeightAndKey) error {
+func (m *MockBlsKeeper) InitiateKeyGenerationForEpoch(ctx types0.Context, epochID uint64, finalizedParticipants []types4.ParticipantWithWeightAndKey) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InitiateKeyGenerationForEpoch", ctx, epochID, finalizedParticipants)
 	ret0, _ := ret[0].(error)
@@ -1418,7 +1432,7 @@ func (mr *MockBlsKeeperMockRecorder) InitiateKeyGenerationForEpoch(ctx, epochID,
 }
 
 // ListActiveSigningRequests mocks base method.
-func (m *MockBlsKeeper) ListActiveSigningRequests(ctx types1.Context, currentEpochID uint64) ([]*types4.ThresholdSigningRequest, error) {
+func (m *MockBlsKeeper) ListActiveSigningRequests(ctx types0.Context, currentEpochID uint64) ([]*types4.ThresholdSigningRequest, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ListActiveSigningRequests", ctx, currentEpochID)
 	ret0, _ := ret[0].([]*types4.ThresholdSigningRequest)
@@ -1433,7 +1447,7 @@ func (mr *MockBlsKeeperMockRecorder) ListActiveSigningRequests(ctx, currentEpoch
 }
 
 // ReissueThresholdSignature mocks base method.
-func (m *MockBlsKeeper) ReissueThresholdSignature(ctx types1.Context, requestID []byte, newEpoch uint64) error {
+func (m *MockBlsKeeper) ReissueThresholdSignature(ctx types0.Context, requestID []byte, newEpoch uint64) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ReissueThresholdSignature", ctx, requestID, newEpoch)
 	ret0, _ := ret[0].(error)
@@ -1447,7 +1461,7 @@ func (mr *MockBlsKeeperMockRecorder) ReissueThresholdSignature(ctx, requestID, n
 }
 
 // RequestThresholdSignature mocks base method.
-func (m *MockBlsKeeper) RequestThresholdSignature(ctx types1.Context, signingData types4.SigningData) error {
+func (m *MockBlsKeeper) RequestThresholdSignature(ctx types0.Context, signingData types4.SigningData) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RequestThresholdSignature", ctx, signingData)
 	ret0, _ := ret[0].(error)
@@ -1461,7 +1475,7 @@ func (mr *MockBlsKeeperMockRecorder) RequestThresholdSignature(ctx, signingData 
 }
 
 // SetActiveEpochID mocks base method.
-func (m *MockBlsKeeper) SetActiveEpochID(ctx types1.Context, epochID uint64) {
+func (m *MockBlsKeeper) SetActiveEpochID(ctx types0.Context, epochID uint64) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetActiveEpochID", ctx, epochID)
 }
@@ -1473,7 +1487,7 @@ func (mr *MockBlsKeeperMockRecorder) SetActiveEpochID(ctx, epochID any) *gomock.
 }
 
 // SetCurrentSigningEpochID mocks base method.
-func (m *MockBlsKeeper) SetCurrentSigningEpochID(ctx types1.Context, epochID uint64) {
+func (m *MockBlsKeeper) SetCurrentSigningEpochID(ctx types0.Context, epochID uint64) {
 	m.ctrl.T.Helper()
 	m.ctrl.Call(m, "SetCurrentSigningEpochID", ctx, epochID)
 }
@@ -1509,10 +1523,10 @@ func (m *MockUpgradeKeeper) EXPECT() *MockUpgradeKeeperMockRecorder {
 }
 
 // GetUpgradePlan mocks base method.
-func (m *MockUpgradeKeeper) GetUpgradePlan(ctx context.Context) (types.Plan, error) {
+func (m *MockUpgradeKeeper) GetUpgradePlan(ctx context.Context) (types3.Plan, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetUpgradePlan", ctx)
-	ret0, _ := ret[0].(types.Plan)
+	ret0, _ := ret[0].(types3.Plan)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -1548,10 +1562,10 @@ func (m *MockWasmKeeper) EXPECT() *MockWasmKeeperMockRecorder {
 }
 
 // GetContractInfo mocks base method.
-func (m *MockWasmKeeper) GetContractInfo(ctx context.Context, contractAddress types1.AccAddress) *types0.ContractInfo {
+func (m *MockWasmKeeper) GetContractInfo(ctx context.Context, contractAddress types0.AccAddress) *types.ContractInfo {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetContractInfo", ctx, contractAddress)
-	ret0, _ := ret[0].(*types0.ContractInfo)
+	ret0, _ := ret[0].(*types.ContractInfo)
 	return ret0
 }
 

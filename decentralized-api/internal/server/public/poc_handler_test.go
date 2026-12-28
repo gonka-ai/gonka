@@ -7,41 +7,64 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"decentralized-api/cosmosclient"
 	"decentralized-api/internal/authzcache"
 	"decentralized-api/poc/artifacts"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/labstack/echo/v4"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
 type proofQueryServer struct {
 	types.UnimplementedQueryServer
-	pubkeyB64 string
+	pubkeyB64     string
+	unknown       bool
+	unavailable   bool
+	accountCalls  atomic.Int64
+	granteesCalls atomic.Int64
 }
 
 func (s *proofQueryServer) GranteesByMessageType(context.Context, *types.QueryGranteesByMessageTypeRequest) (*types.QueryGranteesByMessageTypeResponse, error) {
+	s.granteesCalls.Add(1)
 	return &types.QueryGranteesByMessageTypeResponse{}, nil
 }
 
 func (s *proofQueryServer) AccountByAddress(_ context.Context, req *types.QueryAccountByAddressRequest) (*types.QueryAccountByAddressResponse, error) {
+	s.accountCalls.Add(1)
+	if s.unavailable {
+		return nil, status.Error(codes.Unavailable, "node down")
+	}
+	if s.unknown {
+		return nil, status.Error(codes.NotFound, "account not found")
+	}
 	return &types.QueryAccountByAddressResponse{Pubkey: s.pubkeyB64}, nil
 }
 
-func newProofQueryClient(t *testing.T, server *proofQueryServer) (types.QueryClient, func()) {
+func newProofQueryClient(t *testing.T, server types.QueryServer) (types.QueryClient, func()) {
 	t.Helper()
 
 	listener := bufconn.Listen(1024 * 1024)
@@ -363,6 +386,130 @@ func TestGetPocArtifactsState_UsesModelScopedStore(t *testing.T) {
 	assert.NotEmpty(t, resp.RootHash)
 }
 
+func TestGetPocArtifactsState_ReportsTreeDepth25(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-prefill"), ""))
+	assert.NoError(t, modelStore.AddWithNode(1<<24, []byte("artifact-depth-25"), ""))
+	assert.NoError(t, modelStore.Flush())
+
+	_, _, depth, err := modelStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
+	assert.Equal(t, uint32(25), depth)
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+
+	err = server.getPocArtifactsState(e.NewContext(req, rec))
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var resp PocArtifactsStateResponse
+	assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, uint32(25), resp.TreeDepth)
+}
+
+func TestGetPocArtifactsState_MissingFlushedSnapshotReturns500(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-a"), ""))
+	assert.NoError(t, modelStore.Flush())
+
+	smstStore, ok := modelStore.(*artifacts.SMSTArtifactStore)
+	assert.True(t, ok)
+	deletePublishedFlushedRoot(t, smstStore)
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_RestartEmptyArtifactsDataReturns500(t *testing.T) {
+	dir := t.TempDir()
+	store := artifacts.NewManagedArtifactStore(dir, 3)
+	store.ActivateStage(100)
+
+	modelStore, err := store.GetOrCreateStore(100, "org/model-a")
+	assert.NoError(t, err)
+	assert.NoError(t, modelStore.AddWithNode(1, []byte("artifact-a"), ""))
+	assert.NoError(t, modelStore.Flush())
+	assert.NoError(t, store.Close())
+
+	dataPath := filepath.Join(dir, "100", url.PathEscape("org/model-a"), "artifacts.data")
+	assert.NoError(t, os.Truncate(dataPath, 0))
+
+	restarted := artifacts.NewManagedArtifactStore(dir, 3)
+	defer restarted.Close()
+
+	server := &Server{artifactStore: restarted}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmodel-a", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestGetPocArtifactsState_MissingModelDirectoryReturns404(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	server := &Server{artifactStore: store}
+	e := echo.New()
+	e.GET("/v1/poc/artifacts/state", server.getPocArtifactsState)
+	req := httptest.NewRequest(http.MethodGet, "/v1/poc/artifacts/state?height=100&model_id=org%2Fmissing-model", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func deletePublishedFlushedRoot(t *testing.T, store *artifacts.SMSTArtifactStore) {
+	t.Helper()
+	v := reflect.ValueOf(store).Elem()
+
+	publishedField := v.FieldByName("publishedCount")
+	if !publishedField.IsValid() {
+		t.Fatal("publishedCount field missing")
+	}
+	publishedCount := *(*uint32)(unsafe.Pointer(publishedField.UnsafeAddr()))
+	if publishedCount == 0 {
+		t.Fatal("publishedCount is 0; nothing to delete")
+	}
+
+	rootsField := v.FieldByName("flushedRoots")
+	if !rootsField.IsValid() {
+		t.Fatal("flushedRoots field missing")
+	}
+	roots := reflect.NewAt(rootsField.Type(), unsafe.Pointer(rootsField.UnsafeAddr())).Elem()
+	key := reflect.ValueOf(publishedCount)
+	if !roots.MapIndex(key).IsValid() {
+		t.Fatalf("flushedRoots[%d] missing before delete", publishedCount)
+	}
+	roots.SetMapIndex(key, reflect.Value{})
+	if roots.MapIndex(key).IsValid() {
+		t.Fatalf("flushedRoots[%d] still present after delete", publishedCount)
+	}
+}
+
 func TestPostPocProofs_UsesModelScopedStore(t *testing.T) {
 	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
 	defer store.Close()
@@ -373,17 +520,20 @@ func TestPostPocProofs_UsesModelScopedStore(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NoError(t, modelAStore.AddWithNode(1, []byte{1, 2, 3, 4}, ""))
 	assert.NoError(t, modelAStore.Flush())
-	modelACount, modelARoot := modelAStore.GetFlushedRoot()
+	modelACount, modelARoot, _, err := modelAStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 
 	modelBStore, err := store.GetOrCreateStore(100, "model-b")
 	assert.NoError(t, err)
 	assert.NoError(t, modelBStore.AddWithNode(2, []byte{5, 6, 7, 8}, ""))
 	assert.NoError(t, modelBStore.Flush())
-	_, modelBRoot := modelBStore.GetFlushedRoot()
+	_, modelBRoot, _, err := modelBStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 	assert.False(t, bytes.Equal(modelARoot, modelBRoot))
 
 	privKey := secp256k1.GenPrivKey()
 	pubKeyB64 := base64.StdEncoding.EncodeToString(privKey.PubKey().Bytes())
+	validatorAddress := sdk.AccAddress(privKey.PubKey().Address()).String()
 	queryClient, cleanup := newProofQueryClient(t, &proofQueryServer{pubkeyB64: pubKeyB64})
 	defer cleanup()
 
@@ -404,8 +554,8 @@ func TestPostPocProofs_UsesModelScopedStore(t *testing.T) {
 		RootHash:                 base64.StdEncoding.EncodeToString(modelARoot),
 		Count:                    StringUint32(modelACount),
 		LeafIndices:              []StringUint32{0},
-		ValidatorAddress:         "validator-address",
-		ValidatorSignerAddress:   "validator-address",
+		ValidatorAddress:         validatorAddress,
+		ValidatorSignerAddress:   validatorAddress,
 		Timestamp:                StringInt64(time.Now().UnixNano()),
 	}
 	signature, err := privKey.Sign(buildPocProofsSignPayload(reqBody, modelARoot))
@@ -442,17 +592,20 @@ func TestPostPocProofsByNonce_UsesModelScopedStore(t *testing.T) {
 	assert.NoError(t, modelAStore.AddWithNode(10, []byte{1, 2, 3, 4}, ""))
 	assert.NoError(t, modelAStore.AddWithNode(30, []byte{5, 6, 7, 8}, ""))
 	assert.NoError(t, modelAStore.Flush())
-	modelACount, modelARoot := modelAStore.GetFlushedRoot()
+	modelACount, modelARoot, _, err := modelAStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 
 	modelBStore, err := store.GetOrCreateStore(100, "model-b")
 	assert.NoError(t, err)
 	assert.NoError(t, modelBStore.AddWithNode(10, []byte{9, 10, 11, 12}, ""))
 	assert.NoError(t, modelBStore.Flush())
-	_, modelBRoot := modelBStore.GetFlushedRoot()
+	_, modelBRoot, _, err := modelBStore.GetFlushedSnapshot()
+	assert.NoError(t, err)
 	assert.False(t, bytes.Equal(modelARoot, modelBRoot))
 
 	privKey := secp256k1.GenPrivKey()
 	pubKeyB64 := base64.StdEncoding.EncodeToString(privKey.PubKey().Bytes())
+	validatorAddress := sdk.AccAddress(privKey.PubKey().Address()).String()
 	queryClient, cleanup := newProofQueryClient(t, &proofQueryServer{pubkeyB64: pubKeyB64})
 	defer cleanup()
 
@@ -473,8 +626,8 @@ func TestPostPocProofsByNonce_UsesModelScopedStore(t *testing.T) {
 		RootHash:                 base64.StdEncoding.EncodeToString(modelARoot),
 		Count:                    StringUint32(modelACount),
 		Nonces:                   []StringInt32{10, 99},
-		ValidatorAddress:         "validator-address",
-		ValidatorSignerAddress:   "validator-address",
+		ValidatorAddress:         validatorAddress,
+		ValidatorSignerAddress:   validatorAddress,
 		Timestamp:                StringInt64(time.Now().UnixNano()),
 	}
 	signature, err := privKey.Sign(buildPocProofsByNonceSignPayload(reqBody, modelARoot))
@@ -499,4 +652,140 @@ func TestPostPocProofsByNonce_UsesModelScopedStore(t *testing.T) {
 	assert.Equal(t, int32(10), resp.Proofs[0].NonceValue)
 	assert.Equal(t, uint32(0), resp.Proofs[0].LeafIndex)
 	mockRecorder.AssertExpectations(t)
+}
+
+func postProofsForTest(t *testing.T, server *Server, reqBody *PocProofsRequest) int {
+	t.Helper()
+	body, err := json.Marshal(reqBody)
+	assert.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/v1/poc/proofs", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	err = server.postPocProofs(echo.New().NewContext(req, rec))
+	var httpErr *echo.HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.Code
+	}
+	assert.NoError(t, err)
+	return rec.Code
+}
+
+func unsignedProofsRequest(validatorAddress string) *PocProofsRequest {
+	return &PocProofsRequest{
+		PocStageStartBlockHeight: 100,
+		ModelId:                  "model-a",
+		RootHash:                 base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		Count:                    1,
+		LeafIndices:              []StringUint32{0},
+		ValidatorAddress:         validatorAddress,
+		ValidatorSignerAddress:   validatorAddress,
+		Timestamp:                StringInt64(time.Now().UnixNano()),
+		Signature:                base64.StdEncoding.EncodeToString(make([]byte, 64)),
+	}
+}
+
+func TestPostPocProofs_UnknownValidatorCostsOneChainQuery(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	queryServer := &proofQueryServer{unknown: true}
+	queryClient, cleanup := newProofQueryClient(t, queryServer)
+	defer cleanup()
+
+	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
+	mockRecorder.On("NewInferenceQueryClient").Return(queryClient)
+
+	server := &Server{
+		artifactStore: store,
+		recorder:      mockRecorder,
+		authzCache:    authzcache.NewAuthzCache(mockRecorder),
+	}
+
+	unknown := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address()).String()
+	for i := 0; i < 5; i++ {
+		assert.Equal(t, http.StatusUnauthorized, postProofsForTest(t, server, unsignedProofsRequest(unknown)))
+	}
+	assert.Equal(t, int64(1), queryServer.accountCalls.Load())
+	assert.Equal(t, int64(0), queryServer.granteesCalls.Load())
+}
+
+func TestPostPocProofs_MalformedRequestSkipsChain(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	queryServer := &proofQueryServer{unknown: true}
+	queryClient, cleanup := newProofQueryClient(t, queryServer)
+	defer cleanup()
+
+	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
+	mockRecorder.On("NewInferenceQueryClient").Return(queryClient)
+
+	server := &Server{
+		artifactStore: store,
+		recorder:      mockRecorder,
+		authzCache:    authzcache.NewAuthzCache(mockRecorder),
+	}
+
+	valid := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address()).String()
+
+	badValidator := unsignedProofsRequest("not-an-address")
+	badValidator.ValidatorSignerAddress = valid
+	assert.Equal(t, http.StatusBadRequest, postProofsForTest(t, server, badValidator))
+
+	badSigner := unsignedProofsRequest(valid)
+	badSigner.ValidatorSignerAddress = strings.ToUpper(valid)
+	assert.Equal(t, http.StatusBadRequest, postProofsForTest(t, server, badSigner))
+
+	badSignature := unsignedProofsRequest(valid)
+	badSignature.Signature = base64.StdEncoding.EncodeToString([]byte("short"))
+	assert.Equal(t, http.StatusBadRequest, postProofsForTest(t, server, badSignature))
+
+	assert.Equal(t, int64(0), queryServer.accountCalls.Load())
+	assert.Equal(t, int64(0), queryServer.granteesCalls.Load())
+}
+
+func TestPostPocProofs_ChainLookupFailureIsRetryable(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	queryServer := &proofQueryServer{unavailable: true}
+	queryClient, cleanup := newProofQueryClient(t, queryServer)
+	defer cleanup()
+
+	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
+	mockRecorder.On("NewInferenceQueryClient").Return(queryClient)
+
+	server := &Server{
+		artifactStore: store,
+		recorder:      mockRecorder,
+		authzCache:    authzcache.NewAuthzCache(mockRecorder),
+	}
+
+	address := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address()).String()
+	assert.Equal(t, http.StatusServiceUnavailable, postProofsForTest(t, server, unsignedProofsRequest(address)))
+	assert.Equal(t, http.StatusServiceUnavailable, postProofsForTest(t, server, unsignedProofsRequest(address)))
+	assert.Equal(t, int64(2), queryServer.accountCalls.Load())
+}
+
+func TestPostPocProofs_ForeignPrefixAddressSkipsChain(t *testing.T) {
+	store := artifacts.NewManagedArtifactStore(t.TempDir(), 3)
+	defer store.Close()
+
+	queryServer := &proofQueryServer{unknown: true}
+	queryClient, cleanup := newProofQueryClient(t, queryServer)
+	defer cleanup()
+
+	mockRecorder := &cosmosclient.MockCosmosMessageClient{}
+	mockRecorder.On("NewInferenceQueryClient").Return(queryClient)
+
+	server := &Server{
+		artifactStore: store,
+		recorder:      mockRecorder,
+		authzCache:    authzcache.NewAuthzCache(mockRecorder),
+	}
+
+	foreign, err := sdk.Bech32ifyAddressBytes("other", secp256k1.GenPrivKey().PubKey().Address())
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusBadRequest, postProofsForTest(t, server, unsignedProofsRequest(foreign)))
+	assert.Equal(t, int64(0), queryServer.accountCalls.Load())
 }

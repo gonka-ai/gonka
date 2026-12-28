@@ -61,6 +61,12 @@ func (s *Server) getIdentity(ctx echo.Context) error {
 		return ctx.JSON(http.StatusOK, cached)
 	}
 
+	hold := s.chainReadGate(ctx).acquire(ctx.Request().Context().Done())
+	if hold == nil {
+		return chainBusy(ctx)
+	}
+	defer hold.release()
+
 	response, err := s.generateIdentityResponse()
 	if err != nil {
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{

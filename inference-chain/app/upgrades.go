@@ -6,12 +6,15 @@ import (
 	"context"
 	"fmt"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
+	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	districutiontypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	ibctransfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
+	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	"github.com/productscience/inference/app/upgrades/v0_2_10"
 	"github.com/productscience/inference/app/upgrades/v0_2_11"
 	"github.com/productscience/inference/app/upgrades/v0_2_12"
@@ -42,11 +45,6 @@ func CreateEmptyUpgradeHandler(
 		}
 		fmt.Printf("OrderMigrations: %v\n", mm.OrderMigrations)
 
-		// For some reason, the capability module doesn't have a version set, but it DOES exist, causing
-		// the `InitGenesis` to panic.
-		if _, ok := vm["capability"]; !ok {
-			vm["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
-		}
 		return mm.RunMigrations(ctx, configurator, vm)
 	}
 }
@@ -59,6 +57,9 @@ func (app *App) setupUpgradeHandlers() {
 		return
 	}
 	app.Logger().Info("Applying upgrade", "upgradeInfo", upgradeInfo)
+	if upgradeInfo.Name == v0_2_18.UpgradeName {
+		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, v0_2_18.RemovedModuleStores()))
+	}
 
 	app.setTrackedUpgradeHandler(v0_2_2.UpgradeName, v0_2_2.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper))
 	app.setTrackedUpgradeHandler(v0_2_3.UpgradeName, v0_2_3.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper))
@@ -75,8 +76,18 @@ func (app *App) setupUpgradeHandlers() {
 	app.setTrackedUpgradeHandler(v0_2_14.UpgradeName, v0_2_14.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.GenesistransferKeeper, app.MintKeeper))
 	app.setTrackedUpgradeHandler(v0_2_15.UpgradeName, v0_2_15.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.AuthzKeeper))
 	app.setTrackedUpgradeHandler(v0_2_16.UpgradeName, v0_2_16.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.AuthzKeeper))
-	app.setTrackedUpgradeHandler(v0_2_17.UpgradeName, v0_2_17.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper))
-	app.setTrackedUpgradeHandler(v0_2_18.UpgradeName, v0_2_18.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper))
+	app.setTrackedUpgradeHandler(v0_2_17.UpgradeName, v0_2_17.CreateUpgradeHandler(app.ModuleManager, app.Configurator(), app.InferenceKeeper, app.BlsKeeper, app.CircuitBreakerKeeper.DisableList, app.ICAHostKeeper))
+	app.setTrackedUpgradeHandler(v0_2_18.UpgradeName, v0_2_18.CreateUpgradeHandler(
+		app.ModuleManager,
+		app.Configurator(),
+		app.InferenceKeeper,
+		app.IBCKeeper.ChannelKeeper,
+		runtime.NewKVStoreService(app.GetKey(ibcexported.StoreKey)),
+		runtime.NewKVStoreService(app.GetKey(ibctransfertypes.StoreKey)),
+		app.BankKeeper,
+		app.DistrKeeper,
+		app.InferenceKeeper,
+	))
 }
 
 func (app *App) registerMigrations() {
@@ -138,5 +149,12 @@ func (app *App) registerMigrations() {
 
 	app.Configurator().RegisterMigration(inferencetypes.ModuleName, 14, func(ctx sdk.Context) error {
 		return app.InferenceKeeper.MigrateFeeParamsToTree(ctx)
+	})
+
+	// Consensus version 16: the warm-key log. Only read grants from the
+	// selected participants, including an upcoming set already formed.
+	app.Configurator().RegisterMigration(inferencetypes.ModuleName, 15, func(ctx sdk.Context) error {
+		_, err := app.InferenceKeeper.SeedWarmKeyLog(ctx)
+		return err
 	})
 }
