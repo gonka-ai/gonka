@@ -438,14 +438,15 @@ type fixedOwedVotes struct{ stats store.OwedVoteStats }
 func (f fixedOwedVotes) Stats() store.OwedVoteStats { return f.stats }
 
 // Test flow:
-//  1. Register an `OwedVotesCollector` backed by a `fixedOwedVotes` reporting dropped and failed counts.
-//  2. Assert the writes-lost counter reports the dropped count under cause "shed" and the failed count under cause "write_failed".
+//  1. Register an `OwedVotesCollector` backed by a `fixedOwedVotes` reporting dropped, failed and refused-prune counts.
+//  2. Assert the writes-lost counter reports the dropped count under cause "shed" and the failed count under cause "write_failed", and the refused prunes have their own counter.
 func TestTheOwedVotesCollectorReportsEveryWriteTheStoreLost(t *testing.T) {
 	telemetry := New()
-	telemetry.Register(NewOwedVotesCollector(fixedOwedVotes{stats: store.OwedVoteStats{Dropped: 5, Failed: 3}}))
+	telemetry.Register(NewOwedVotesCollector(fixedOwedVotes{stats: store.OwedVoteStats{Dropped: 5, Failed: 3, PruneFailed: 2}}))
 
 	expectCounter(t, telemetry, "devshard_gateway_owed_vote_writes_lost_total", labels{"cause": "shed"}, 5)
 	expectCounter(t, telemetry, "devshard_gateway_owed_vote_writes_lost_total", labels{"cause": "write_failed"}, 3)
+	expectCounter(t, telemetry, "devshard_gateway_owed_vote_prunes_failed_total", labels{}, 2)
 }
 
 // Test flow:

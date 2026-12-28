@@ -313,10 +313,7 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 		Kind:        reason,
 		HoldRetries: refusal,
 		Run: func(ctx context.Context) timeouts.Result {
-			_, err := p.SettleTimeout(ctx, step)
-			if refusal && err == nil && ctx.Err() == nil {
-				call(pay)
-			}
+			_, _ = p.SettleTimeout(ctx, step)
 			return timeouts.Result{Outcome: timeouts.Done}
 		},
 		Tried: func() {
@@ -330,6 +327,7 @@ func (p *simPoster) ScheduleVote(step TimeoutStep, _ bool, tried, release, pay f
 				call(release)
 			}
 		},
+		NoLongerOwed: pay,
 	})
 }
 

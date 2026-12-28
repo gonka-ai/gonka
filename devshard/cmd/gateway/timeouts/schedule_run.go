@@ -168,6 +168,9 @@ func (s *Schedule) dropLocked(e *entry) {
 	if e.cancelled {
 		return
 	}
+	if !s.stopping {
+		s.noLongerOwedLocked(e)
+	}
 	s.syncHoldLocked(e, false)
 	s.triedLocked(e)
 	s.callLocked(e.settled...)
@@ -179,6 +182,11 @@ func (s *Schedule) dropLocked(e *entry) {
 	}
 	s.takeLocked(e)
 	s.forgetLocked(e)
+}
+
+func (s *Schedule) noLongerOwedLocked(e *entry) {
+	s.callLocked(e.noLongerOwed...)
+	e.noLongerOwed = nil
 }
 
 func (s *Schedule) forgetLocked(e *entry) {
@@ -256,6 +264,7 @@ func (s *Schedule) finishLocked(e *entry, result Result) {
 		s.queueLocked(e)
 		s.syncHoldLocked(e, true)
 	default:
+		s.noLongerOwedLocked(e)
 		s.dropLocked(e)
 	}
 }

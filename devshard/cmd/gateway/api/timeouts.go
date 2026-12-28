@@ -91,10 +91,14 @@ func (v escrowVotes) ScheduleVote(step engine.TimeoutStep, escrowMissing bool, t
 	}
 	switch v.VoteKind(step) {
 	case engine.ScheduleExecution:
-		return v.registerExecution(step, func() {
+		isRegistered := v.registerExecution(step, func() {
 			call(tried)
 			call(release)
 		})
+		if isRegistered {
+			call(pay)
+		}
+		return isRegistered
 	case engine.ScheduleRefusal:
 		return v.registerRefusal(step, escrowMissing, tried, release, pay)
 	default:
@@ -131,21 +135,15 @@ func (v escrowVotes) registerRefusal(step engine.TimeoutStep, escrowMissing bool
 		return false
 	}
 	escrowID := v.escrowOf(step)
-	run := v.registry.RefusalRun(escrowID, step.Nonce, v.prompt, escrowMissing)
 	return v.schedule.Register(timeouts.Action{
-		EscrowID:    escrowID,
-		Nonce:       step.Nonce,
-		Kind:        types.TimeoutReason_TIMEOUT_REASON_REFUSED,
-		HoldRetries: true,
-		Run: func(ctx context.Context) timeouts.Result {
-			result := run(ctx)
-			if result.Outcome == timeouts.Done && result.Next == nil && ctx.Err() == nil {
-				call(pay)
-			}
-			return result
-		},
-		Tried:   tried,
-		Settled: release,
+		EscrowID:     escrowID,
+		Nonce:        step.Nonce,
+		Kind:         types.TimeoutReason_TIMEOUT_REASON_REFUSED,
+		HoldRetries:  true,
+		Run:          v.registry.RefusalRun(escrowID, step.Nonce, v.prompt, escrowMissing),
+		Tried:        tried,
+		Settled:      release,
+		NoLongerOwed: pay,
 	})
 }
 
