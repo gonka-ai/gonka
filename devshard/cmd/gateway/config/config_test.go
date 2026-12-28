@@ -99,7 +99,7 @@ func TestDefaultsMatchSpec(t *testing.T) {
 		{"Engine.MaxAttemptsPerRequest", configuration.Engine.MaxAttemptsPerRequest, int64(2)},
 		{"Engine.MaxStartedAttemptsPerRequest", configuration.Engine.MaxStartedAttemptsPerRequest, int64(3)},
 		{"Engine.HedgeFirstTokenFloorMS", configuration.Engine.HedgeFirstTokenFloorMS, int64(1_500)},
-		{"Engine.MidAnswerStallMS", configuration.Engine.MidAnswerStallMS, int64(0)},
+		{"Engine.MidAnswerStallMS", configuration.Engine.MidAnswerStallMS, int64(30_000)},
 		{"Engine.MaxConcurrentTimeoutVotes", configuration.Engine.MaxConcurrentTimeoutVotes, int64(64)},
 		{"TimeoutSweep.BudgetPerTick", configuration.TimeoutSweep.BudgetPerTick, int64(8)},
 		{"TimeoutSweep.GraceSeconds", configuration.TimeoutSweep.GraceSeconds, int64(120)},
