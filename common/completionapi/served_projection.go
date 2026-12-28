@@ -92,6 +92,80 @@ func (hasher *ReceivedResponseHasher) Sums() [][32]byte {
 	return sums
 }
 
+// CutLogprobs cuts the logprobs members out of the text of a stored stream without decoding its frames.
+// A member spelled in any way the executor does not write, with a space before the colon for one, stays in the text.
+// It reports false for a record that is not a stream and for a member it cannot cut whole, and StripForGateway decides.
+// Only { and , may stand before a member name: after any other byte the quote may be escaped, inside a longer name.
+func CutLogprobs(stored []byte) ([]byte, bool) {
+	const key = `\"logprobs\":`
+	if !bytes.HasPrefix(stored, []byte(`{"events":[`)) {
+		return nil, false
+	}
+	served := make([]byte, 0, len(stored)/2)
+	for rest := stored; ; {
+		prefix, value, found := bytes.Cut(rest, []byte(key))
+		served = append(served, prefix...)
+		if !found {
+			return served, true
+		}
+		if served[len(served)-1] != '{' && served[len(served)-1] != ',' {
+			return nil, false
+		}
+		size := cutValueSize(value)
+		if size == 0 || size == len(value) || value[size] != ',' && value[size] != '}' {
+			return nil, false
+		}
+		rest = value[size:]
+		if served[len(served)-1] == ',' {
+			served = served[:len(served)-1]
+		} else if rest[0] == ',' {
+			rest = rest[1:]
+		}
+	}
+}
+
+func cutValueSize(text []byte) int {
+	if bytes.HasPrefix(text, []byte("null")) {
+		return len("null")
+	}
+	if len(text) == 0 || text[0] != '{' {
+		return 0
+	}
+	depth, quoted, escaped := 0, false, false
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		switch b {
+		case '"':
+			return 0
+		case '\\':
+			i++
+			if i == len(text) || text[i] != '\\' && text[i] != '"' {
+				return 0
+			}
+			b = text[i]
+		}
+		switch {
+		case escaped:
+			escaped = false
+		case b == '\\':
+			if !quoted {
+				return 0
+			}
+			escaped = true
+		case b == '"':
+			quoted = !quoted
+		case !quoted && b == '{':
+			depth++
+		case !quoted && b == '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
 func StripForGateway(stored []byte) ([]byte, error) {
 	if events, isEnvelope := envelopeEvents(stored); isEnvelope {
 		served := make([]json.RawMessage, 0, len(events))

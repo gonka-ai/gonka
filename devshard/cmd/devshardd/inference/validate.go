@@ -185,6 +185,12 @@ func verifyFetchedPayloadHashes(req devshardpkg.ValidateRequest, promptPayload, 
 		return tagExecutorPayloadFault(fmt.Errorf("%w: response expected %x got %x", commonvalidation.ErrHashMismatch, req.ResponseHash, responseHash[:]))
 	}
 
+	if served, ok := completionapi.CutLogprobs(responsePayload); ok {
+		servedHash := sha256.Sum256(served)
+		if bytes.Equal(servedHash[:], req.ServedHash) {
+			return nil
+		}
+	}
 	served, err := completionapi.StripForGateway(responsePayload)
 	if err != nil {
 		return tagExecutorPayloadFault(fmt.Errorf("%w: served view: %w", commonvalidation.ErrHashMismatch, err))

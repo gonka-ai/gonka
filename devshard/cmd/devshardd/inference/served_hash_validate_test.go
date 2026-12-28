@@ -92,3 +92,70 @@ func TestFetchedPayloadHashesPassWhateverTheExecutorForwarded(t *testing.T) {
 		})
 	}
 }
+
+// Test flow:
+//  1. Supply a valid record whose literal field name contains an escaped quote before logprobs.
+//  2. Bind the served hash to the bytes an unchecked cut would produce.
+//  3. Require the validator to report a served hash mismatch.
+func TestFetchedPayloadHashesRejectCutInFieldName(t *testing.T) {
+	prompt := []byte(streamingPrompt)
+	stored := []byte(`{"events":["data: {\"name\u005c\"logprobs\":{},\"id\":\"x\"}"]}`)
+	_, err := completionapi.NewCompletionResponseFromLinesFromResponsePayload(stored)
+	require.NoError(t, err)
+	request := validateRequestFor(t, prompt, stored)
+	cutHash := sha256.Sum256([]byte(`{"events":["data: {\"name\u005c\"id\":\"x\"}"]}`))
+	request.ServedHash = cutHash[:]
+
+	err = verifyFetchedPayloadHashes(request, prompt, stored)
+	require.ErrorIs(t, err, commonvalidation.ErrHashMismatch)
+	require.ErrorIs(t, err, errExecutorPayloadFault)
+}
+
+// Test flow:
+//  1. Supply a stream and a served hash that preserve the executor's field order.
+//  2. Verify the hashes even though the full projection sorts the fields.
+func TestFetchedPayloadHashesUseCutView(t *testing.T) {
+	prompt := []byte(streamingPrompt)
+	stored := []byte(`{"events":["data: {\"model\":\"m\",\"logprobs\":null,\"id\":\"x\"}"]}`)
+	request := validateRequestFor(t, prompt, stored)
+	cutHash := sha256.Sum256([]byte(`{"events":["data: {\"model\":\"m\",\"id\":\"x\"}"]}`))
+	require.NotEqual(t, request.ServedHash, cutHash[:])
+	request.ServedHash = cutHash[:]
+
+	require.NoError(t, verifyFetchedPayloadHashes(request, prompt, stored))
+}
+
+// Test flow:
+//  1. Supply a record whose cut bytes differ from the full projection the served hash was computed over.
+//  2. Require the validator to fall back to the full projection.
+func TestFetchedPayloadHashesFallBackWhenCutDiffers(t *testing.T) {
+	prompt := []byte(streamingPrompt)
+	stored := []byte(`{"events":["{\"id\":\"x\",\"logprobs\":null}"]}`)
+	cut, ok := completionapi.CutLogprobs(stored)
+	require.True(t, ok)
+	request := validateRequestFor(t, prompt, stored)
+	cutHash := sha256.Sum256(cut)
+	require.NotEqual(t, request.ServedHash, cutHash[:])
+
+	require.NoError(t, verifyFetchedPayloadHashes(request, prompt, stored))
+}
+
+// Test flow:
+//  1. Execute an inference the ML node answers with one JSON body, which the cut does not take.
+//  2. Hand the validator the executor's own hashes.
+//  3. Require the full projection to accept them.
+func TestFetchedPayloadHashesFallBackWhenCutRefuses(t *testing.T) {
+	body := `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"logprobs":{"content":[{"token":"Hi","logprob":-0.1,"top_logprobs":[]}]}}],"usage":{"prompt_tokens":10,"completion_tokens":1}}`
+	inference := runServedInference(t, streamingPrompt, "application/json", true, body)
+	require.Contains(t, string(inference.stored), `"logprobs"`)
+	_, ok := completionapi.CutLogprobs(inference.stored)
+	require.False(t, ok)
+	promptHash := sha256.Sum256([]byte(streamingPrompt))
+	request := devshardpkg.ValidateRequest{
+		PromptHash:   promptHash[:],
+		ResponseHash: inference.result.ResponseHash,
+		ServedHash:   inference.result.ServedHash,
+	}
+
+	require.NoError(t, verifyFetchedPayloadHashes(request, []byte(streamingPrompt), inference.stored))
+}
