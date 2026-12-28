@@ -42,7 +42,16 @@ prod-local/
 /inference-chain/junit-report.xml
 /deploy/**/config.env
 /deploy/join/pool-postgres.env
-/deploy/join/devshards/postgres/
+/deploy/join/config.devshard.env
+/deploy/join/versiond-endpoints.json
+/deploy/join/.dapi/
+/deploy/join/.tmkms/
+/deploy/join/.inference-eth/
+/deploy/join/.devshardctl/
+/deploy/join/devshards*/
+/deploy/join/postgres/
+/deploy/join/backups/
+/deploy/join/secrets/
 /testermint/reboot.txt
 /local-test-net/node_payload_2.json
 /testermint/downloads/

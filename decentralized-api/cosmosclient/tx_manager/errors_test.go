@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 )
 
 func TestClassifyBroadcastResponse(t *testing.T) {
@@ -87,6 +88,10 @@ func TestClassifyBroadcastResponse(t *testing.T) {
 	}
 }
 
+// Test flow:
+// 1. Map admission results (code 0 and 19) and expect no error.
+// 2. Expect a retryable error for a full mempool and a missed timeout height, a permanent one for a business error, and the fee error for a low fee.
+// 3. Pass an RPC error through unchanged.
 func TestErrorFromCheckTx(t *testing.T) {
 	if err := errorFromCheckTx(&sdk.TxResponse{Code: 0, TxHash: "ok"}, nil); err != nil {
 		t.Fatalf("code 0: %v", err)
@@ -120,6 +125,15 @@ func TestErrorFromCheckTx(t *testing.T) {
 	}
 	if !IsInsufficientFeeCheckTxError(err) {
 		t.Fatal("insufficient fee sentinel not detected")
+	}
+
+	timeoutHeightErr := sdkerrors.ErrTxTimeoutHeight.Wrapf("block height: %d, timeout height: %d", 248, 248)
+	err = errorFromCheckTx(&sdk.TxResponse{Code: sdkerrors.ErrTxTimeoutHeight.ABCICode(), Codespace: sdkerrors.RootCodespace, RawLog: timeoutHeightErr.Error()}, nil)
+	if !errors.Is(err, ErrTxCheckTxRetry) {
+		t.Fatalf("timeout height: got %v, want ErrTxCheckTxRetry", err)
+	}
+	if IsPermanentCheckTxError(err) {
+		t.Fatal("timeout height must not be permanent")
 	}
 
 	rpcErr := errors.New("connection refused")

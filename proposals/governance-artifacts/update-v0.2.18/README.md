@@ -64,7 +64,6 @@ A session key can also help keep requests from the same conversation on one node
 - Hosts can [increase the depth of a PoC commitment tree](https://github.com/gonka-ai/gonka/pull/2537) as they generate more artifacts. Proofs for earlier commitments remain valid at their original depth.
 - [Late PoC commitments](https://github.com/gonka-ai/gonka/pull/2476) can no longer displace newer ones in the final blocks before the exchange deadline.
 - The API caches frequently requested chain data to reduce load on the chain node. [#2525](https://github.com/gonka-ai/gonka/pull/2525)
-- The deployment examples include prefill and decode configurations for DeepSeek V4 Flash 0731 on B200 and B300 GPUs. [#2092](https://github.com/gonka-ai/gonka/pull/2092)
 - [MLNode](https://github.com/gonka-ai/gonka/pull/2547) enables prompt token details by default so hosts can see how many prompt tokens vLLM served from cache.
 - The [release workflow](https://github.com/gonka-ai/gonka/pull/2437) now builds and signs container images with Cosign.
 
