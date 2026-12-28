@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"sync"
@@ -36,9 +37,11 @@ const maxAcquireAttempts = 10
 // local capacity bound before retrying PickNode.
 const fallbackSlotWait = 100 * time.Millisecond
 
-// fallbackReacquireAfter is how long a request looks for a free local slot in
-// fallback before it asks dapi again.
-const fallbackReacquireAfter = 2 * time.Second
+// Spread retries around 2s so requests waiting for local slots don't all hit dapi together.
+const (
+	fallbackReacquireAfter  = 2 * time.Second
+	fallbackReacquireJitter = 500 * time.Millisecond
+)
 
 // errFallbackFull means that every known node stayed at its local capacity bound.
 var errFallbackFull = errors.New("mlnode fallback: every known node is at its local bound")
@@ -352,7 +355,7 @@ func (e *Engine) releaseNode(
 // When capacity has been observed, each attempt takes a local in-flight slot
 // for (nodeID, model), held until the body of a returned response ends (see
 // holdSlot); old DAPI / never-observed capacity is unbounded. Returns
-// errFallbackFull when no slot is free after fallbackReacquireAfter.
+// errFallbackFull when no slot is free by the next jittered Acquire.
 func (e *Engine) doWithFallbackNodes(
 	ctx context.Context,
 	path observability.Path,
@@ -375,7 +378,7 @@ func (e *Engine) doWithFallbackNodes(
 
 	lastErr := fmt.Errorf("acquire: %w", acquireErr)
 	lastReason := observability.ReasonAcquireErr
-	reacquireAt := time.Now().Add(fallbackReacquireAfter)
+	reacquireAt := time.Now().Add(fallbackReacquireAfter - fallbackReacquireJitter + rand.N(2*fallbackReacquireJitter))
 
 	for {
 		if ctx.Err() != nil {
@@ -392,7 +395,8 @@ func (e *Engine) doWithFallbackNodes(
 		if !ok {
 			if limit && len(capacityExcluded) > 0 {
 				// Every known node is at its local bound — wait and retry.
-				if !time.Now().Before(reacquireAt) {
+				remaining := time.Until(reacquireAt)
+				if remaining <= 0 {
 					return nil, errFallbackFull
 				}
 				clear(capacityExcluded)
@@ -400,7 +404,7 @@ func (e *Engine) doWithFallbackNodes(
 				case <-ctx.Done():
 					lastReason = observability.ReasonTimeout
 					return nil, observability.Classify(lastReason, observability.WhereEngineMLNodeCall, ctx.Err())
-				case <-time.After(fallbackSlotWait):
+				case <-time.After(min(fallbackSlotWait, remaining)):
 				}
 				continue
 			}
