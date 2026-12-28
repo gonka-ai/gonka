@@ -26,8 +26,17 @@ func (msg *MsgRegisterModel) ValidateBasic() error {
 	if err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid proposedBy address (%s)", err)
 	}
-	if err := msg.ValidationThreshold.Validate(); err != nil {
-		return err
+	for _, d := range []*Decimal{msg.ValidationThreshold, msg.TapeFlipRate, msg.TapeEndGapLimit} {
+		if err := d.Validate(); err != nil {
+			return err
+		}
+	}
+	// The bounds devshard holds an operator's settings to.
+	if d := msg.TapeFlipRate; d != nil && (d.Value < 0 || d.ToFloat() >= 1) {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "tape_flip_rate must be in [0, 1)")
+	}
+	if d := msg.TapeEndGapLimit; d != nil && d.Value < 0 {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "tape_end_gap_limit must not be negative")
 	}
 	return nil
 }

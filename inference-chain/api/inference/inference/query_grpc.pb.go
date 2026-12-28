@@ -72,6 +72,7 @@ const (
 	Query_BridgeTransaction_FullMethodName                         = "/inference.inference.Query/BridgeTransaction"
 	Query_BridgeTransactions_FullMethodName                        = "/inference.inference.Query/BridgeTransactions"
 	Query_BridgeAddressesByChain_FullMethodName                    = "/inference.inference.Query/BridgeAddressesByChain"
+	Query_BridgeKeyLink_FullMethodName                             = "/inference.inference.Query/BridgeKeyLink"
 	Query_LiquidityPool_FullMethodName                             = "/inference.inference.Query/LiquidityPool"
 	Query_WrappedTokenBalances_FullMethodName                      = "/inference.inference.Query/WrappedTokenBalances"
 	Query_ValidateWrappedTokenForTrade_FullMethodName              = "/inference.inference.Query/ValidateWrappedTokenForTrade"
@@ -94,6 +95,7 @@ const (
 	Query_ListRandomSeeds_FullMethodName                           = "/inference.inference.Query/ListRandomSeeds"
 	Query_ParticipantsWithBalances_FullMethodName                  = "/inference.inference.Query/ParticipantsWithBalances"
 	Query_PoCValidationSnapshot_FullMethodName                     = "/inference.inference.Query/PoCValidationSnapshot"
+	Query_PocStageRecipe_FullMethodName                            = "/inference.inference.Query/PocStageRecipe"
 	Query_DevshardEscrow_FullMethodName                            = "/inference.inference.Query/DevshardEscrow"
 	Query_PreservedNodesSnapshot_FullMethodName                    = "/inference.inference.Query/PreservedNodesSnapshot"
 	Query_DevshardHostEpochStats_FullMethodName                    = "/inference.inference.Query/DevshardHostEpochStats"
@@ -106,6 +108,8 @@ const (
 	Query_MaintenanceSchedulability_FullMethodName                 = "/inference.inference.Query/MaintenanceSchedulability"
 	Query_ListClaimRecipients_FullMethodName                       = "/inference.inference.Query/ListClaimRecipients"
 	Query_DevshardApprovedVersions_FullMethodName                  = "/inference.inference.Query/DevshardApprovedVersions"
+	Query_WarmKeyEntry_FullMethodName                              = "/inference.inference.Query/WarmKeyEntry"
+	Query_WarmKeyLog_FullMethodName                                = "/inference.inference.Query/WarmKeyLog"
 	Query_OpenPoCChallenges_FullMethodName                         = "/inference.inference.Query/OpenPoCChallenges"
 )
 
@@ -200,6 +204,12 @@ type QueryClient interface {
 	BridgeTransactions(ctx context.Context, in *QueryAllBridgeTransactionsRequest, opts ...grpc.CallOption) (*QueryAllBridgeTransactionsResponse, error)
 	// Queries bridge addresses by chain
 	BridgeAddressesByChain(ctx context.Context, in *QueryBridgeAddressesByChainRequest, opts ...grpc.CallOption) (*QueryBridgeAddressesByChainResponse, error)
+	// Queries the bridge key link for a receipt owner address.
+	// owner_address is the Gonka address derived from the compressed external
+	// public key, the same value MsgBridgeExchange stores as ownerAddress.
+	// found is false when no link is stored. Settlement then pays owner_address.
+	// nonce is the last accepted Ethereum authorization for that owner.
+	BridgeKeyLink(ctx context.Context, in *QueryBridgeKeyLinkRequest, opts ...grpc.CallOption) (*QueryBridgeKeyLinkResponse, error)
 	// Queries the singleton liquidity pool
 	LiquidityPool(ctx context.Context, in *QueryLiquidityPoolRequest, opts ...grpc.CallOption) (*QueryLiquidityPoolResponse, error)
 	// Queries all wrapped token balances for a specific address
@@ -240,6 +250,9 @@ type QueryClient interface {
 	ParticipantsWithBalances(ctx context.Context, in *QueryParticipantsWithBalancesRequest, opts ...grpc.CallOption) (*QueryParticipantsWithBalancesResponse, error)
 	// Queries PoC validation snapshot for deterministic sampling synchronization.
 	PoCValidationSnapshot(ctx context.Context, in *QueryPoCValidationSnapshotRequest, opts ...grpc.CallOption) (*QueryPoCValidationSnapshotResponse, error)
+	// Frozen generate/validate/evaluate snapshot for a PoC stage height
+	// (regular PocStartBlockHeight or CPoC trigger height).
+	PocStageRecipe(ctx context.Context, in *QueryPocStageRecipeRequest, opts ...grpc.CallOption) (*QueryPocStageRecipeResponse, error)
 	DevshardEscrow(ctx context.Context, in *QueryGetDevshardEscrowRequest, opts ...grpc.CallOption) (*QueryGetDevshardEscrowResponse, error)
 	// Queries preserved nodes snapshot for the active PoC episode.
 	PreservedNodesSnapshot(ctx context.Context, in *QueryPreservedNodesSnapshotRequest, opts ...grpc.CallOption) (*QueryPreservedNodesSnapshotResponse, error)
@@ -260,6 +273,11 @@ type QueryClient interface {
 	// Lists the scheduled per-epoch claim recipient overrides for a participant.
 	ListClaimRecipients(ctx context.Context, in *QueryListClaimRecipientsRequest, opts ...grpc.CallOption) (*QueryListClaimRecipientsResponse, error)
 	DevshardApprovedVersions(ctx context.Context, in *QueryDevshardApprovedVersionsRequest, opts ...grpc.CallOption) (*QueryDevshardApprovedVersionsResponse, error)
+	// Queries one entry of a participant's warm-key log by id. The answer never
+	// changes once the entry exists.
+	WarmKeyEntry(ctx context.Context, in *QueryWarmKeyEntryRequest, opts ...grpc.CallOption) (*QueryWarmKeyEntryResponse, error)
+	// Queries a participant's whole warm-key log, live and ended entries, in id order.
+	WarmKeyLog(ctx context.Context, in *QueryWarmKeyLogRequest, opts ...grpc.CallOption) (*QueryWarmKeyLogResponse, error)
 	OpenPoCChallenges(ctx context.Context, in *QueryOpenPoCChallengesRequest, opts ...grpc.CallOption) (*QueryOpenPoCChallengesResponse, error)
 }
 
@@ -748,6 +766,15 @@ func (c *queryClient) BridgeAddressesByChain(ctx context.Context, in *QueryBridg
 	return out, nil
 }
 
+func (c *queryClient) BridgeKeyLink(ctx context.Context, in *QueryBridgeKeyLinkRequest, opts ...grpc.CallOption) (*QueryBridgeKeyLinkResponse, error) {
+	out := new(QueryBridgeKeyLinkResponse)
+	err := c.cc.Invoke(ctx, Query_BridgeKeyLink_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *queryClient) LiquidityPool(ctx context.Context, in *QueryLiquidityPoolRequest, opts ...grpc.CallOption) (*QueryLiquidityPoolResponse, error) {
 	out := new(QueryLiquidityPoolResponse)
 	err := c.cc.Invoke(ctx, Query_LiquidityPool_FullMethodName, in, out, opts...)
@@ -946,6 +973,15 @@ func (c *queryClient) PoCValidationSnapshot(ctx context.Context, in *QueryPoCVal
 	return out, nil
 }
 
+func (c *queryClient) PocStageRecipe(ctx context.Context, in *QueryPocStageRecipeRequest, opts ...grpc.CallOption) (*QueryPocStageRecipeResponse, error) {
+	out := new(QueryPocStageRecipeResponse)
+	err := c.cc.Invoke(ctx, Query_PocStageRecipe_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *queryClient) DevshardEscrow(ctx context.Context, in *QueryGetDevshardEscrowRequest, opts ...grpc.CallOption) (*QueryGetDevshardEscrowResponse, error) {
 	out := new(QueryGetDevshardEscrowResponse)
 	err := c.cc.Invoke(ctx, Query_DevshardEscrow_FullMethodName, in, out, opts...)
@@ -1054,6 +1090,24 @@ func (c *queryClient) DevshardApprovedVersions(ctx context.Context, in *QueryDev
 	return out, nil
 }
 
+func (c *queryClient) WarmKeyEntry(ctx context.Context, in *QueryWarmKeyEntryRequest, opts ...grpc.CallOption) (*QueryWarmKeyEntryResponse, error) {
+	out := new(QueryWarmKeyEntryResponse)
+	err := c.cc.Invoke(ctx, Query_WarmKeyEntry_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *queryClient) WarmKeyLog(ctx context.Context, in *QueryWarmKeyLogRequest, opts ...grpc.CallOption) (*QueryWarmKeyLogResponse, error) {
+	out := new(QueryWarmKeyLogResponse)
+	err := c.cc.Invoke(ctx, Query_WarmKeyLog_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *queryClient) OpenPoCChallenges(ctx context.Context, in *QueryOpenPoCChallengesRequest, opts ...grpc.CallOption) (*QueryOpenPoCChallengesResponse, error) {
 	out := new(QueryOpenPoCChallengesResponse)
 	err := c.cc.Invoke(ctx, Query_OpenPoCChallenges_FullMethodName, in, out, opts...)
@@ -1154,6 +1208,12 @@ type QueryServer interface {
 	BridgeTransactions(context.Context, *QueryAllBridgeTransactionsRequest) (*QueryAllBridgeTransactionsResponse, error)
 	// Queries bridge addresses by chain
 	BridgeAddressesByChain(context.Context, *QueryBridgeAddressesByChainRequest) (*QueryBridgeAddressesByChainResponse, error)
+	// Queries the bridge key link for a receipt owner address.
+	// owner_address is the Gonka address derived from the compressed external
+	// public key, the same value MsgBridgeExchange stores as ownerAddress.
+	// found is false when no link is stored. Settlement then pays owner_address.
+	// nonce is the last accepted Ethereum authorization for that owner.
+	BridgeKeyLink(context.Context, *QueryBridgeKeyLinkRequest) (*QueryBridgeKeyLinkResponse, error)
 	// Queries the singleton liquidity pool
 	LiquidityPool(context.Context, *QueryLiquidityPoolRequest) (*QueryLiquidityPoolResponse, error)
 	// Queries all wrapped token balances for a specific address
@@ -1194,6 +1254,9 @@ type QueryServer interface {
 	ParticipantsWithBalances(context.Context, *QueryParticipantsWithBalancesRequest) (*QueryParticipantsWithBalancesResponse, error)
 	// Queries PoC validation snapshot for deterministic sampling synchronization.
 	PoCValidationSnapshot(context.Context, *QueryPoCValidationSnapshotRequest) (*QueryPoCValidationSnapshotResponse, error)
+	// Frozen generate/validate/evaluate snapshot for a PoC stage height
+	// (regular PocStartBlockHeight or CPoC trigger height).
+	PocStageRecipe(context.Context, *QueryPocStageRecipeRequest) (*QueryPocStageRecipeResponse, error)
 	DevshardEscrow(context.Context, *QueryGetDevshardEscrowRequest) (*QueryGetDevshardEscrowResponse, error)
 	// Queries preserved nodes snapshot for the active PoC episode.
 	PreservedNodesSnapshot(context.Context, *QueryPreservedNodesSnapshotRequest) (*QueryPreservedNodesSnapshotResponse, error)
@@ -1214,6 +1277,11 @@ type QueryServer interface {
 	// Lists the scheduled per-epoch claim recipient overrides for a participant.
 	ListClaimRecipients(context.Context, *QueryListClaimRecipientsRequest) (*QueryListClaimRecipientsResponse, error)
 	DevshardApprovedVersions(context.Context, *QueryDevshardApprovedVersionsRequest) (*QueryDevshardApprovedVersionsResponse, error)
+	// Queries one entry of a participant's warm-key log by id. The answer never
+	// changes once the entry exists.
+	WarmKeyEntry(context.Context, *QueryWarmKeyEntryRequest) (*QueryWarmKeyEntryResponse, error)
+	// Queries a participant's whole warm-key log, live and ended entries, in id order.
+	WarmKeyLog(context.Context, *QueryWarmKeyLogRequest) (*QueryWarmKeyLogResponse, error)
 	OpenPoCChallenges(context.Context, *QueryOpenPoCChallengesRequest) (*QueryOpenPoCChallengesResponse, error)
 	mustEmbedUnimplementedQueryServer()
 }
@@ -1381,6 +1449,9 @@ func (UnimplementedQueryServer) BridgeTransactions(context.Context, *QueryAllBri
 func (UnimplementedQueryServer) BridgeAddressesByChain(context.Context, *QueryBridgeAddressesByChainRequest) (*QueryBridgeAddressesByChainResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method BridgeAddressesByChain not implemented")
 }
+func (UnimplementedQueryServer) BridgeKeyLink(context.Context, *QueryBridgeKeyLinkRequest) (*QueryBridgeKeyLinkResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method BridgeKeyLink not implemented")
+}
 func (UnimplementedQueryServer) LiquidityPool(context.Context, *QueryLiquidityPoolRequest) (*QueryLiquidityPoolResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method LiquidityPool not implemented")
 }
@@ -1447,6 +1518,9 @@ func (UnimplementedQueryServer) ParticipantsWithBalances(context.Context, *Query
 func (UnimplementedQueryServer) PoCValidationSnapshot(context.Context, *QueryPoCValidationSnapshotRequest) (*QueryPoCValidationSnapshotResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PoCValidationSnapshot not implemented")
 }
+func (UnimplementedQueryServer) PocStageRecipe(context.Context, *QueryPocStageRecipeRequest) (*QueryPocStageRecipeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PocStageRecipe not implemented")
+}
 func (UnimplementedQueryServer) DevshardEscrow(context.Context, *QueryGetDevshardEscrowRequest) (*QueryGetDevshardEscrowResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DevshardEscrow not implemented")
 }
@@ -1482,6 +1556,12 @@ func (UnimplementedQueryServer) ListClaimRecipients(context.Context, *QueryListC
 }
 func (UnimplementedQueryServer) DevshardApprovedVersions(context.Context, *QueryDevshardApprovedVersionsRequest) (*QueryDevshardApprovedVersionsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DevshardApprovedVersions not implemented")
+}
+func (UnimplementedQueryServer) WarmKeyEntry(context.Context, *QueryWarmKeyEntryRequest) (*QueryWarmKeyEntryResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WarmKeyEntry not implemented")
+}
+func (UnimplementedQueryServer) WarmKeyLog(context.Context, *QueryWarmKeyLogRequest) (*QueryWarmKeyLogResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method WarmKeyLog not implemented")
 }
 func (UnimplementedQueryServer) OpenPoCChallenges(context.Context, *QueryOpenPoCChallengesRequest) (*QueryOpenPoCChallengesResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method OpenPoCChallenges not implemented")
@@ -2453,6 +2533,24 @@ func _Query_BridgeAddressesByChain_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Query_BridgeKeyLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryBridgeKeyLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).BridgeKeyLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Query_BridgeKeyLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).BridgeKeyLink(ctx, req.(*QueryBridgeKeyLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Query_LiquidityPool_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(QueryLiquidityPoolRequest)
 	if err := dec(in); err != nil {
@@ -2849,6 +2947,24 @@ func _Query_PoCValidationSnapshot_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Query_PocStageRecipe_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryPocStageRecipeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).PocStageRecipe(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Query_PocStageRecipe_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).PocStageRecipe(ctx, req.(*QueryPocStageRecipeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Query_DevshardEscrow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(QueryGetDevshardEscrowRequest)
 	if err := dec(in); err != nil {
@@ -3061,6 +3177,42 @@ func _Query_DevshardApprovedVersions_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QueryServer).DevshardApprovedVersions(ctx, req.(*QueryDevshardApprovedVersionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Query_WarmKeyEntry_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryWarmKeyEntryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).WarmKeyEntry(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Query_WarmKeyEntry_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).WarmKeyEntry(ctx, req.(*QueryWarmKeyEntryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Query_WarmKeyLog_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryWarmKeyLogRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).WarmKeyLog(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Query_WarmKeyLog_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).WarmKeyLog(ctx, req.(*QueryWarmKeyLogRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -3303,6 +3455,10 @@ var Query_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Query_BridgeAddressesByChain_Handler,
 		},
 		{
+			MethodName: "BridgeKeyLink",
+			Handler:    _Query_BridgeKeyLink_Handler,
+		},
+		{
 			MethodName: "LiquidityPool",
 			Handler:    _Query_LiquidityPool_Handler,
 		},
@@ -3391,6 +3547,10 @@ var Query_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Query_PoCValidationSnapshot_Handler,
 		},
 		{
+			MethodName: "PocStageRecipe",
+			Handler:    _Query_PocStageRecipe_Handler,
+		},
+		{
 			MethodName: "DevshardEscrow",
 			Handler:    _Query_DevshardEscrow_Handler,
 		},
@@ -3437,6 +3597,14 @@ var Query_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DevshardApprovedVersions",
 			Handler:    _Query_DevshardApprovedVersions_Handler,
+		},
+		{
+			MethodName: "WarmKeyEntry",
+			Handler:    _Query_WarmKeyEntry_Handler,
+		},
+		{
+			MethodName: "WarmKeyLog",
+			Handler:    _Query_WarmKeyLog_Handler,
 		},
 		{
 			MethodName: "OpenPoCChallenges",

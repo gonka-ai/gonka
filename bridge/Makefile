@@ -30,21 +30,21 @@ all: build-docker
 build-docker:
 	$(eval PLATFORM=$(DOCKER_PLATFORM))
 	$(eval DOCKER_FILE=Dockerfile)
-	$(eval DOCKER_TAG=ghcr.io/product-science/bridge:$(VERSION))
+	$(eval DOCKER_TAG=ghcr.io/gonka-ai/bridge:$(VERSION))
 	$(DOCKER_BUILD)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag $(DOCKER_TAG) ghcr.io/product-science/bridge:latest; \
+		docker tag $(DOCKER_TAG) ghcr.io/gonka-ai/bridge:latest; \
 	fi
 
 docker-push:
 	@echo "--> pushing bridge docker image"
 	@echo "pushing to GitHub Container Registry"
-	@docker push ghcr.io/product-science/bridge:$(VERSION)
+	@docker push ghcr.io/gonka-ai/bridge:$(VERSION)
 	@if [ "$(SET_LATEST)" = "1" ]; then \
 		echo "Setting latest tag..."; \
-		docker tag ghcr.io/product-science/bridge:$(VERSION) ghcr.io/product-science/bridge:latest; \
-		docker push ghcr.io/product-science/bridge:latest; \
+		docker tag ghcr.io/gonka-ai/bridge:$(VERSION) ghcr.io/gonka-ai/bridge:latest; \
+		docker push ghcr.io/gonka-ai/bridge:latest; \
 	fi
 
 release: build-docker

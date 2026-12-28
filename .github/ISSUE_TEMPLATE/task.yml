@@ -1,0 +1,33 @@
+name: Task
+description: A scoped piece of work such as a refactor, a test, a doc or a chore, with a done criterion.
+title: "[TASK] "
+type: Task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues:** do not use this form. Submit privately through the [HackerOne form](https://gonka.ai/docs/report-vulnerability/).
+  - type: textarea
+    id: what-and-why
+    attributes:
+      label: What and why
+      description: The work to do and the reason it is worth doing now. Name the components and files if you know them.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done criteria
+      description: Checkable statements that show the task is finished, such as a command that passes or a document that exists.
+      placeholder: |
+        - [ ] `go test ./...` passes in devshard
+        - [ ] the doc lists the new setting
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Links to related issues, pull requests, specs or discussions.
+    validations:
+      required: false

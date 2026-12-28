@@ -13,6 +13,7 @@ import (
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/stretchr/testify/require"
 
 	"cosmossdk.io/collections"
@@ -20,13 +21,6 @@ import (
 	"github.com/productscience/inference/app"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
-
-// Tests for #1539: the network-duty fee bypass waives fees for ~12 message
-// types based on the Go type alone, and it runs before signature verification.
-// The real authorization lives in the message handlers, which SDK 0.53 only
-// runs in DeliverTx — after mempool admission and block inclusion. These tests
-// prove the wired ante chain (not the decorator in isolation) now rejects
-// duty-typed transactions from unauthorized actors at CheckTx.
 
 type dutyCheckTxFixture struct {
 	testApp *app.App
@@ -81,8 +75,7 @@ func setupDutyCheckTx(t *testing.T) dutyCheckTxFixture {
 	previousPriv := secp256k1.GenPrivKey()
 	previous := sdk.AccAddress(previousPriv.PubKey().Address())
 
-	// All three are funded: the report's point is that funding is not
-	// authorization, so a funded outsider must still be rejected.
+	// Fund every actor so a balance error cannot mask an authorization failure.
 	fundAccount(t, ctx, testApp, participant, partPriv.PubKey())
 	fundAccount(t, ctx, testApp, outsider, outsiderPriv.PubKey())
 	fundAccount(t, ctx, testApp, grantee, granteePriv.PubKey())
@@ -186,9 +179,7 @@ func TestNetworkDuty_CheckTx_RejectsUnregisteredActor(t *testing.T) {
 
 	require.NotEqual(t, uint32(0), resp.Code,
 		"CheckTx must reject a zero-fee duty tx from an unregistered actor (got code=0 log=%q)", resp.Log)
-	require.True(t,
-		strings.Contains(strings.ToLower(resp.Log), strings.ToLower(inferencetypes.ErrParticipantNotFound.Error())),
-		"log must carry the registered ErrParticipantNotFound message; got code=%d log=%q", resp.Code, resp.Log)
+	require.Contains(t, resp.Log, "must be signed by a registered participant")
 }
 
 // TestNetworkDuty_CheckTx_AdmitsRegisteredActor guards against over-rejection:
@@ -290,4 +281,16 @@ func TestNetworkDuty_CheckTx_ClaimRewards_RequiresActiveEpoch(t *testing.T) {
 	resp = runDutyCheckTx(t, f, []sdk.Msg{claimRewardsFor(f.previous)}, f.previous, f.previousPriv)
 	require.Equal(t, uint32(0), resp.Code,
 		"account active in the previous epoch must still be admitted; log=%q", resp.Log)
+}
+
+func TestNetworkDuty_CheckTx_MixedDutyRequiresGrant(t *testing.T) {
+	f := setupDutyCheckTx(t)
+	exec := authztypes.NewMsgExec(f.outsider, []sdk.Msg{claimRewardsFor(f.participant)})
+	send := &banktypes.MsgSend{
+		FromAddress: f.outsider.String(), ToAddress: f.participant.String(),
+		Amount: sdk.NewCoins(sdk.NewInt64Coin(inferencetypes.BaseCoin, 1)),
+	}
+	resp := runDutyCheckTx(t, f, []sdk.Msg{send, &exec}, f.outsider, f.outsiderPriv)
+	require.NotZero(t, resp.Code)
+	require.Contains(t, resp.Log, authztypes.ErrNoAuthorizationFound.Error())
 }

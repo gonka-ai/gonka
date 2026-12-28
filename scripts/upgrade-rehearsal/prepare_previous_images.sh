@@ -15,9 +15,9 @@ pull_and_tag() {
   docker tag "${source_image}" "${target_image}"
 }
 
-pull_and_tag "${PREVIOUS_NODE_IMAGE:-}" "${TARGET_NODE_IMAGE:-ghcr.io/product-science/inferenced}"
-pull_and_tag "${PREVIOUS_API_IMAGE:-}" "${TARGET_API_IMAGE:-ghcr.io/product-science/api}"
-pull_and_tag "${PREVIOUS_PROXY_IMAGE:-}" "${TARGET_PROXY_IMAGE:-ghcr.io/product-science/proxy:latest}"
+pull_and_tag "${PREVIOUS_NODE_IMAGE:-}" "${TARGET_NODE_IMAGE:-ghcr.io/gonka-ai/inferenced}"
+pull_and_tag "${PREVIOUS_API_IMAGE:-}" "${TARGET_API_IMAGE:-ghcr.io/gonka-ai/api}"
+pull_and_tag "${PREVIOUS_PROXY_IMAGE:-}" "${TARGET_PROXY_IMAGE:-ghcr.io/gonka-ai/proxy:latest}"
 pull_and_tag "${PREVIOUS_VERSIOND_IMAGE:-}" "${TARGET_VERSIOND_IMAGE:-versiond:latest}"
 
 echo "Prepared previous release images:"

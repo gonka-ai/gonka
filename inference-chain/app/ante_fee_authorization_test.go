@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"cosmossdk.io/math"
-	storetypes "cosmossdk.io/store/types"
 	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
@@ -85,9 +85,9 @@ func TestGonkaFeeChecker_DutyAuthorization(t *testing.T) {
 						msgs = []sdk.Msg{&exec}
 					}
 					tx := testFeeTx{msgs: msgs, fee: tc.fee, gas: 100_000}
-					decorator := NetworkDutyFeeBypassDecorator{InferenceKeeper: ik, GasCap: 1_000_000}
+					decorator := NetworkDutyFeeBypassDecorator{InferenceKeeper: ik, Codec: testMsgCodec(t), GasCap: 1_000_000}
 					_, err = decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, _ bool) (sdk.Context, error) {
-						fees, _, feeErr := GonkaFeeChecker(ik)(ctx, tx)
+						fees, _, feeErr := GonkaFeeChecker(ik, testMsgCodec(t))(ctx, tx)
 						if !tc.wantError && feeErr == nil {
 							require.Equal(t, tc.fee.String(), fees.String())
 						}

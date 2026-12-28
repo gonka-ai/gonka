@@ -5,6 +5,8 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
+	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/x/auth/ante"
@@ -12,8 +14,6 @@ import (
 
 	inferencemodulekeeper "github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
-
-	blstypes "github.com/productscience/inference/x/bls/types"
 )
 
 const MaxTxFeeNgonka = int64(100_000_000_000) // 100 GNK
@@ -54,8 +54,9 @@ func IsNetworkDutyBypassed(ctx sdk.Context) bool {
 // Follows the same pattern as LiquidityPoolFeeBypassDecorator.
 type NetworkDutyFeeBypassDecorator struct {
 	InferenceKeeper *inferencemodulekeeper.Keeper
-	GasCap          uint64 // maximum gas for bypassed txs to prevent block-space abuse
-	Priority        int64  // priority boost so zero-fee duty txs aren't starved
+	Codec           codec.Codec // resolves message signers for the participant check
+	GasCap          uint64      // maximum gas for bypassed txs to prevent block-space abuse
+	Priority        int64       // priority boost so zero-fee duty txs aren't starved
 }
 
 func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
@@ -64,22 +65,27 @@ func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, si
 		return next(ctx, tx, simulate)
 	}
 
-	// Check if ALL messages are fee-exempt network duties performed by an
-	// authorized actor. An unauthorized actor simply does not get the waiver, so
-	// GonkaFeeChecker goes on to enforce the enabled fee groups against the tx.
-	//
-	// Withholding rather than rejecting here keeps a false negative from
-	// turning into a liveness failure for consensus-critical PoC / BLS traffic;
-	// NetworkDutySignerDecorator is what rejects unauthorized duty txs outright.
+	// Check if ALL messages are fee-exempt network duties.
 	allExempt := true
 	for _, msg := range msgs {
-		if !isNetworkDuty(ctx, msg, d.InferenceKeeper) {
+		if !isNetworkDuty(msg, d.InferenceKeeper) {
 			allExempt = false
 			break
 		}
 	}
 
 	if !allExempt {
+		return next(ctx, tx, simulate)
+	}
+
+	// The bypass is a participant privilege, not a property of the message
+	// type. A duty tx from a non-participant falls through to GonkaFeeChecker,
+	// which rejects it.
+	isParticipant, err := d.signersAreParticipants(ctx, tx)
+	if err != nil {
+		return ctx, err
+	}
+	if !isParticipant {
 		return next(ctx, tx, simulate)
 	}
 
@@ -105,18 +111,112 @@ func (d NetworkDutyFeeBypassDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, si
 	return next(ctx, tx, simulate)
 }
 
-// isNetworkDuty checks if a message is a fee-exempt network duty whose actor is
-// authorized to claim the exemption. It unwraps x/authz MsgExec exactly one
-// level (the DAPI's normal use case), then checks the inner messages. Nested
-// MsgExec wrappers are not allowed — they fail closed. Real-world use has no
-// need for nested MsgExec and allowing arbitrary recursion is unnecessary
-// complexity.
-//
-// Not recursing is safe here because the failure mode is withholding the waiver,
-// never granting it. Nested wrappers cannot be used to smuggle a duty past this
-// function into a free transaction. NetworkDutySignerDecorator does descend
-// (see checkMessage), because there the failure mode is admitting a tx.
-func isNetworkDuty(ctx sdk.Context, msg sdk.Msg, ik *inferencemodulekeeper.Keeper) bool {
+// signersAreParticipants reports whether every message in the tx is signed by a
+// registered participant. Fails closed on any error.
+func (d NetworkDutyFeeBypassDecorator) signersAreParticipants(ctx sdk.Context, tx sdk.Tx) (bool, error) {
+	if d.InferenceKeeper == nil || d.Codec == nil {
+		return false, nil // fail closed
+	}
+	for _, msg := range tx.GetMsgs() {
+		ok, err := d.msgSignerIsParticipant(ctx, msg)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// msgSignerIsParticipant unwraps one level of authz MsgExec (nested MsgExec fails
+// closed, as in isNetworkDuty) and checks the signer of each resulting message.
+func (d NetworkDutyFeeBypassDecorator) msgSignerIsParticipant(ctx sdk.Context, msg sdk.Msg) (bool, error) {
+	if execMsg, ok := msg.(*authztypes.MsgExec); ok {
+		if len(execMsg.Msgs) == 0 {
+			return false, nil
+		}
+		for _, innerAny := range execMsg.Msgs {
+			var inner sdk.Msg
+			if err := d.Codec.UnpackAny(innerAny, &inner); err != nil {
+				return false, err // fail closed
+			}
+			if _, nested := inner.(*authztypes.MsgExec); nested {
+				return false, nil // one level only
+			}
+			if ok, err := d.participantSigner(ctx, inner); err != nil || !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	return d.participantSigner(ctx, msg)
+}
+
+func (d NetworkDutyFeeBypassDecorator) participantSigner(ctx sdk.Context, msg sdk.Msg) (bool, error) {
+	registered, err := dutySignerIsParticipant(ctx, d.InferenceKeeper, d.Codec, msg)
+	if err != nil || !registered {
+		return false, err
+	}
+	return eligibleForDutyWaiver(ctx, d.InferenceKeeper, msg), nil
+}
+
+// A registered claimant must also satisfy the claim handler's current-or-previous epoch rule.
+func eligibleForDutyWaiver(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, msg sdk.Msg) bool {
+	if !inferencetypes.IsNetworkDuty(msg) || ik == nil {
+		return false
+	}
+	claim, ok := msg.(*inferencetypes.MsgClaimRewards)
+	if !ok {
+		return true
+	}
+	return requireClaimEligibility(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), ik, claim) == nil
+}
+
+// dutySignerIsParticipant reports whether msg has exactly one signer and that
+// signer is a registered participant. Shared by the bypass decorator and
+// GonkaFeeChecker.
+func dutySignerIsParticipant(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, cdc codec.Codec, msg sdk.Msg) (bool, error) {
+	signers, _, err := cdc.GetMsgV1Signers(msg)
+	if err != nil {
+		return false, err
+	}
+	if len(signers) != 1 {
+		return false, nil
+	}
+	// Unmetered: charging this read would change gas_used of every duty tx and
+	// break consensus against nodes without the check.
+	unmetered := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	return ik.Participants.Has(unmetered, sdk.AccAddress(signers[0]))
+}
+
+// rejectNonParticipantDuties fails when any message is a network duty whose
+// signer is not a registered participant. Duty types are fee-exempt by type, so
+// without this a non-participant denied the bypass would still ride for free.
+func rejectNonParticipantDuties(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, cdc codec.Codec, msgs []sdk.Msg) error {
+	for _, msg := range msgs {
+		if !inferencetypes.IsNetworkDuty(msg) {
+			continue
+		}
+		if cdc == nil { // fail closed
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest,
+				"network-duty message %s: codec is required for the participant check", sdk.MsgTypeURL(msg))
+		}
+		ok, err := dutySignerIsParticipant(ctx, ik, cdc, msg)
+		if err != nil {
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest,
+				"network-duty message %s: resolving signer: %s", sdk.MsgTypeURL(msg), err)
+		}
+		if !ok {
+			return errorsmod.Wrapf(sdkerrors.ErrUnauthorized,
+				"network-duty message %s must be signed by a registered participant", sdk.MsgTypeURL(msg))
+		}
+	}
+	return nil
+}
+
+// isNetworkDuty checks if a message is a fee-exempt network duty. It unwraps
+// x/authz MsgExec exactly one level (the DAPI's normal use case), then calls
+// inferencetypes.IsNetworkDuty on the inner messages. Nested MsgExec wrappers
+// are not allowed — they fail closed.
+func isNetworkDuty(msg sdk.Msg, ik *inferencemodulekeeper.Keeper) bool {
 	if execMsg, ok := msg.(*authztypes.MsgExec); ok {
 		if ik == nil {
 			return false // fail closed
@@ -134,123 +234,13 @@ func isNetworkDuty(ctx sdk.Context, msg sdk.Msg, ik *inferencemodulekeeper.Keepe
 			if _, isNestedExec := unwrapped.(*authztypes.MsgExec); isNestedExec {
 				return false
 			}
-			if !isAuthorizedNetworkDuty(ctx, unwrapped, ik) {
+			if !inferencetypes.IsNetworkDuty(unwrapped) {
 				return false
 			}
 		}
 		return true
 	}
-	return isAuthorizedNetworkDuty(ctx, msg, ik)
-}
-
-// isAuthorizedNetworkDuty reports whether msg is an exempt duty type AND its
-// protocol actor is authorized to perform that duty.
-//
-// The type check alone is not sufficient (#1539): the ante chain waives fees at
-// index 11 but only verifies signatures at index 19, so a type-only exemption
-// hands any funded account free, unauthenticated block space. The real
-// authorization for these types runs in the message handlers, i.e. in
-// DeliverTx — after mempool admission and block inclusion.
-//
-// The actor is read from the message body, never from the tx signer: in
-// warm-key mode the DAPI wraps duty messages in authz MsgExec signed by the
-// grantee while the Creator/Settler field names the cold account that is the
-// actual protocol participant (tx_manager.go broadcastMessagesAtAttempt).
-// Checking the signer would reject that production path.
-//
-// Fails closed on a nil keeper so a misconfigured ante chain cannot grant the
-// waiver.
-func isAuthorizedNetworkDuty(ctx sdk.Context, msg sdk.Msg, ik *inferencemodulekeeper.Keeper) bool {
-	auth, exempt := dutyAuthorizationFor(msg)
-	if !exempt {
-		return false
-	}
-	if ik == nil {
-		return false // fail closed
-	}
-	if auth.escrowAllowList {
-		return ik.IsAllowedEscrowCreator(ctx, auth.actor)
-	}
-	if !ik.IsRegisteredParticipant(ctx, auth.actor) {
-		return false
-	}
-	// Mirror NetworkDutySignerDecorator: that check only runs in CheckTx, while
-	// GonkaFeeChecker also runs in DeliverTx, so a claim included without
-	// passing CheckTx must not get the waiver on registration alone.
-	if auth.activeOrPreviousEpoch {
-		addr, err := sdk.AccAddressFromBech32(auth.actor)
-		return err == nil && ik.RequireActiveOrPreviousActiveParticipant(ctx, addr) == nil
-	}
-	return true
-}
-
-// dutyAuthorization describes who must be authorized for a fee-exempt duty and
-// against which registry, mirroring the handler's own permission requirement.
-type dutyAuthorization struct {
-	// actor is the address named in the message body as the protocol
-	// participant performing the duty (Creator, or Settler for escrow
-	// settlement) — not the tx signer.
-	actor string
-	// escrowAllowList selects the devshard escrow allowlist instead of the
-	// participant registry, matching EscrowAllowListPermission.
-	escrowAllowList bool
-	// activeOrPreviousEpoch additionally requires the actor to be in the
-	// current or previous epoch's ActiveParticipantsSet, matching the
-	// Active | PreviousActive permission of the claim handler.
-	activeOrPreviousEpoch bool
-}
-
-// dutyAuthorizationFor returns the authorization requirement for a fee-exempt
-// duty message, and whether the type is exempt at all.
-//
-// The exempt set here must stay identical to inferencetypes.IsNetworkDuty,
-// which is the single source of truth for *which types* are fee-exempt duties.
-// This function only adds *who* may claim the waiver for each. In particular
-// MsgSubmitHardwareDiff is deliberately NOT here: IsNetworkDuty excludes it
-// (it belongs to the paid "epoch" fee group), so it must not receive the
-// waiver even from an authorized participant.
-func dutyAuthorizationFor(msg sdk.Msg) (dutyAuthorization, bool) {
-	switch m := msg.(type) {
-	// Participant-gated duties. Handlers require ParticipantPermission
-	// (PoC batch / seed / challenge validations), ActiveParticipantPermission OR
-	// PreviousActiveParticipantPermission (claim rewards), or a blocklist
-	// check on Creator (PoC V2 validations, weight distribution — declared
-	// NoPermission). Registration is a superset of all of these.
-	case *inferencetypes.MsgSubmitPocBatch:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *inferencetypes.MsgSubmitPocValidationsV2:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *inferencetypes.MsgSubmitPoCChallengeValidations:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *inferencetypes.MsgMLNodeWeightDistribution:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *inferencetypes.MsgSubmitSeed:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *inferencetypes.MsgClaimRewards:
-		return dutyAuthorization{actor: m.Creator, activeOrPreviousEpoch: true}, true
-
-	// Devshard escrow settlement is allowlist-restricted rather than
-	// participant-gated (EscrowAllowListPermission).
-	case *inferencetypes.MsgSettleDevshardEscrow:
-		return dutyAuthorization{actor: m.Settler, escrowAllowList: true}, true
-
-	// BLS DKG duties. Each handler scans the epoch's own participant list for
-	// Creator; requiring registration is weaker and cannot reject a member of
-	// that list, while still excluding arbitrary accounts.
-	case *blstypes.MsgSubmitDealerPart:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *blstypes.MsgSubmitVerificationVector:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *blstypes.MsgSubmitGroupKeyValidationSignature:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *blstypes.MsgSubmitPartialSignature:
-		return dutyAuthorization{actor: m.Creator}, true
-	case *blstypes.MsgRespondDealerComplaints:
-		return dutyAuthorization{actor: m.Creator}, true
-
-	default:
-		return dutyAuthorization{}, false
-	}
+	return inferencetypes.IsNetworkDuty(msg)
 }
 
 // unwrapFeeMsgs expands MsgExec wrappers so fee-group classification sees
@@ -324,30 +314,14 @@ func (d FeeGroupRepeatedLenDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, sim
 
 // GonkaFeeChecker returns a TxFeeChecker that enforces a consensus-level minimum
 // gas price read from on-chain FeeParams. It respects the bypass flag set by
-// NetworkDutyFeeBypassDecorator. This checker runs inside DeductFeeDecorator
-// during both CheckTx and DeliverTx.
-func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper) ante.TxFeeChecker {
+// NetworkDutyFeeBypassDecorator and rejects network-duty messages that did not
+// get the bypass because their signer is not a registered participant. This
+// checker runs inside DeductFeeDecorator during both CheckTx and DeliverTx.
+func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper, cdc codec.Codec) ante.TxFeeChecker {
 	return func(ctx sdk.Context, tx sdk.Tx) (sdk.Coins, int64, error) {
-		// If bypass flag is set, allow zero fees but preserve priority
-		// set by the bypass decorator.
-		if IsNetworkDutyBypassed(ctx) {
-			return sdk.Coins{}, ctx.Priority(), nil
-		}
-
 		feeTx, ok := tx.(sdk.FeeTx)
 		if !ok {
 			return nil, 0, errorsmod.Wrap(sdkerrors.ErrTxDecode, "Tx must implement FeeTx")
-		}
-
-		feeCoins := feeTx.GetFee()
-		gas := feeTx.GetGas()
-
-		var fp *inferencetypes.FeeParams
-		if inferenceKeeper != nil {
-			params, err := inferenceKeeper.GetParams(ctx)
-			if err == nil {
-				fp = params.FeeParams
-			}
 		}
 
 		inners, err := unwrapFeeMsgs(tx.GetMsgs(), inferenceKeeper)
@@ -355,14 +329,40 @@ func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper) ante.TxFeeCh
 			return nil, 0, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
 		}
 
+		var fp *inferencetypes.FeeParams
+		if inferenceKeeper != nil {
+			params, err := inferenceKeeper.GetParams(ctx)
+			if err != nil {
+				return nil, 0, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, err.Error())
+			}
+			fp = params.FeeParams
+		}
+		if err := enforceDeclaredGroupGas(ctx, inferenceKeeper, fp, inners, feeTx.GetGas()); err != nil {
+			return nil, 0, err
+		}
+
+		// If bypass flag is set, allow zero fees but preserve priority
+		// set by the bypass decorator. The declared-gas ceiling above still
+		// applies to a bypassed transaction.
+		if IsNetworkDutyBypassed(ctx) {
+			return sdk.Coins{}, ctx.Priority(), nil
+		}
+
+		// Bypass was not granted: reject duty messages from non-participants,
+		// which are price-exempt by type and would otherwise pass fee-free.
+		if inferenceKeeper != nil {
+			if err := rejectNonParticipantDuties(ctx, inferenceKeeper, cdc, inners); err != nil {
+				return nil, 0, err
+			}
+		}
+
+		feeCoins := feeTx.GetFee()
+		gas := feeTx.GetGas()
+
 		price := uint64(0)
 		if fp != nil {
-			// A duty type alone does not earn an exemption. The transaction-wide
-			// bypass can be withheld for an unauthorized actor, or for a mixed
-			// transaction. In either case, exempt only its authorized duties;
-			// otherwise this would undo the bypass decorator's authorization check.
 			price = fp.EnabledPayingPrice(inners, func(msg sdk.Msg) bool {
-				return isAuthorizedNetworkDuty(ctx, msg, inferenceKeeper)
+				return eligibleForDutyWaiver(ctx, inferenceKeeper, msg)
 			})
 		}
 

@@ -101,6 +101,7 @@ var MessagePermissions = map[reflect.Type][]Permission{
 
 	reflect.TypeOf((*types.MsgBridgeExchange)(nil)):                  {ActiveParticipantPermission, PreviousActiveParticipantPermission},
 	reflect.TypeOf((*types.MsgRequestBridgeMint)(nil)):               {AccountPermission},
+	reflect.TypeOf((*types.MsgRegisterBridgeKeyLink)(nil)):           {AccountPermission},
 	reflect.TypeOf((*types.MsgCancelBridgeOperation)(nil)):           {AccountPermission},
 	reflect.TypeOf((*types.MsgGovernanceCancelBridgeOperation)(nil)): {GovernancePermission},
 
@@ -119,9 +120,12 @@ var MessagePermissions = map[reflect.Type][]Permission{
 	reflect.TypeOf((*types.MsgSubmitSeed)(nil)):                       {ParticipantPermission},
 	reflect.TypeOf((*types.MsgSubmitUnitOfComputePriceProposal)(nil)): {ActiveParticipantPermission},
 
+	reflect.TypeOf((*types.MsgFundAdditionalWorkCoins)(nil)):    {AccountPermission},
 	reflect.TypeOf((*types.MsgCreateDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSettleDevshardEscrow)(nil)):       {EscrowAllowListPermission},
 	reflect.TypeOf((*types.MsgSetDevshardRequestsEnabled)(nil)): {GuardianPermission},
+	reflect.TypeOf((*types.MsgSetApplySampledPassCount)(nil)):   {GovernancePermission},
+	reflect.TypeOf((*types.MsgSetHeightsyncTimeoutClock)(nil)):  {GovernancePermission},
 
 	reflect.TypeOf((*types.MsgScheduleMaintenance)(nil)): {AccountPermission},
 	reflect.TypeOf((*types.MsgCancelMaintenance)(nil)):   {AccountPermission},

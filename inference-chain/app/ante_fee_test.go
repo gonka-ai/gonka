@@ -1,29 +1,27 @@
 package app
 
 import (
-	"reflect"
 	"testing"
 
 	"cosmossdk.io/collections"
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
-	storetypes "cosmossdk.io/store/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
-	gogoproto "github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 	protov2 "google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
 
-	testkeeper "github.com/productscience/inference/testutil/keeper"
 	inferencemodulekeeper "github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 
+	"github.com/productscience/inference/testutil"
 	keepertest "github.com/productscience/inference/testutil/keeper"
 
 	blstypes "github.com/productscience/inference/x/bls/types"
@@ -51,185 +49,40 @@ func (t testFeeTx) FeeGranter() []byte                    { return nil }
 
 // --- NetworkDutyFeeBypassDecorator tests ---
 
-// exemptDutyMsgs is the full fee-exempt duty set, each with its protocol actor
-// field populated so the message is well-formed rather than merely well-typed.
-func exemptDutyMsgs(actor string) map[string]sdk.Msg {
-	return map[string]sdk.Msg{
-		"MsgSubmitPocBatch":                    &inferencetypes.MsgSubmitPocBatch{Creator: actor},
-		"MsgSubmitSeed":                        &inferencetypes.MsgSubmitSeed{Creator: actor},
-		"MsgMLNodeWeightDistribution":          &inferencetypes.MsgMLNodeWeightDistribution{Creator: actor},
-		"MsgSubmitPocValidationsV2":            &inferencetypes.MsgSubmitPocValidationsV2{Creator: actor},
-		"MsgSubmitPoCChallengeValidations":     &inferencetypes.MsgSubmitPoCChallengeValidations{Creator: actor},
-		"MsgClaimRewards":                      &inferencetypes.MsgClaimRewards{Creator: actor},
-		"MsgSettleDevshardEscrow":              &inferencetypes.MsgSettleDevshardEscrow{Settler: actor},
-		"MsgSubmitDealerPart":                  &blstypes.MsgSubmitDealerPart{Creator: actor},
-		"MsgSubmitVerificationVector":          &blstypes.MsgSubmitVerificationVector{Creator: actor},
-		"MsgSubmitGroupKeyValidationSignature": &blstypes.MsgSubmitGroupKeyValidationSignature{Creator: actor},
-		"MsgSubmitPartialSignature":            &blstypes.MsgSubmitPartialSignature{Creator: actor},
-		"MsgRespondDealerComplaints":           &blstypes.MsgRespondDealerComplaints{Creator: actor},
+func TestNetworkDutyBypass_AllExemptMessages(t *testing.T) {
+	// All creator-signed duty types get the bypass when signed by a registered
+	// participant.
+	exemptMsgs := func(c string) map[string]sdk.Msg {
+		return map[string]sdk.Msg{
+			"MsgSubmitPocBatch":                    &inferencetypes.MsgSubmitPocBatch{Creator: c},
+			"MsgSubmitSeed":                        &inferencetypes.MsgSubmitSeed{Creator: c},
+			"MsgMLNodeWeightDistribution":          &inferencetypes.MsgMLNodeWeightDistribution{Creator: c},
+			"MsgSubmitPocValidationsV2":            &inferencetypes.MsgSubmitPocValidationsV2{Creator: c},
+			"MsgClaimRewards":                      &inferencetypes.MsgClaimRewards{Creator: c},
+			"MsgSubmitPoCChallengeValidations":     &inferencetypes.MsgSubmitPoCChallengeValidations{Creator: c},
+			"MsgSubmitDealerPart":                  &blstypes.MsgSubmitDealerPart{Creator: c},
+			"MsgSubmitVerificationVector":          &blstypes.MsgSubmitVerificationVector{Creator: c},
+			"MsgSubmitGroupKeyValidationSignature": &blstypes.MsgSubmitGroupKeyValidationSignature{Creator: c},
+			"MsgSubmitPartialSignature":            &blstypes.MsgSubmitPartialSignature{Creator: c},
+			"MsgRespondDealerComplaints":           &blstypes.MsgRespondDealerComplaints{Creator: c},
+		}
 	}
-}
-
-// TestNetworkDutyBypass_NilKeeperFailsClosed asserts that a well-formed duty
-// message does NOT receive the fee waiver when the keeper is absent: without a
-// keeper the actor's authorization cannot be established, and #1539 requires
-// the waiver be withheld rather than granted on type alone.
-func TestNetworkDutyBypass_NilKeeperFailsClosed(t *testing.T) {
-	for name, msg := range exemptDutyMsgs("gonka1duty") {
+	for name, msg := range exemptMsgs(testutil.Creator) {
 		t.Run(name, func(t *testing.T) {
-			decorator := NetworkDutyFeeBypassDecorator{
-				InferenceKeeper: nil,
-				GasCap:          10_000_000,
-				Priority:        500_000,
-			}
-			tx := testFeeTx{msgs: []sdk.Msg{msg}, gas: 100_000}
-			ctx := newTestContext().WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
-
-			nextCalled := false
-			_, err := decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
-				nextCalled = true
-				require.False(t, IsNetworkDutyBypassed(ctx), "bypass flag must not be set without a keeper")
-				require.NotEmpty(t, ctx.MinGasPrices(), "min gas prices must not be cleared without a keeper")
-				return ctx, nil
-			})
-			require.NoError(t, err, "the tx still passes through; it just pays fees")
-			require.True(t, nextCalled, "next handler should be called")
+			k, ctx := keepertest.InferenceKeeper(t)
+			ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
+			dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
+			called, seen, err := runBypass(dec, ctx, msg)
+			require.NoError(t, err)
+			require.True(t, called)
+			require.True(t, IsNetworkDutyBypassed(seen), "%s from a participant must be bypassed", name)
+			require.Empty(t, seen.MinGasPrices())
 		})
 	}
-}
-
-// TestDutyAuthorizationFor asserts the actor is read from the message body and
-// that escrow settlement is routed to the allowlist rather than the participant
-// registry. Reading the signer instead of the body would break the DAPI's
-// warm-key authz path, where the grantee signs but Creator names the cold
-// account (tx_manager.go broadcastMessagesAtAttempt).
-func TestDutyAuthorizationFor(t *testing.T) {
-	const actor = "gonka1actor"
-
-	for name, msg := range exemptDutyMsgs(actor) {
-		t.Run(name, func(t *testing.T) {
-			auth, exempt := dutyAuthorizationFor(msg)
-			require.True(t, exempt, "%s must be recognised as a duty", name)
-			require.Equal(t, actor, auth.actor, "actor must come from the message body")
-			require.Equal(t, name == "MsgSettleDevshardEscrow", auth.escrowAllowList,
-				"only escrow settlement uses the allowlist registry")
-			require.Equal(t, name == "MsgClaimRewards", auth.activeOrPreviousEpoch,
-				"only claim rewards uses the current-or-previous active check")
-		})
-	}
-
-	// The exempt set here must match inferencetypes.IsNetworkDuty exactly:
-	// that function is the single source of truth for which types are
-	// fee-exempt duties, and dutyAuthorizationFor only adds who may claim it.
-	for name, msg := range exemptDutyMsgs(actor) {
-		_, exempt := dutyAuthorizationFor(msg)
-		require.Equal(t, inferencetypes.IsNetworkDuty(msg), exempt,
-			"dutyAuthorizationFor and inferencetypes.IsNetworkDuty disagree on %s", name)
-	}
-
-	for _, msg := range []sdk.Msg{
-		&banktypes.MsgSend{},
-		&inferencetypes.MsgPoCV2StoreCommit{},
-		&inferencetypes.MsgCreateDevshardEscrow{},
-		&blstypes.MsgRequestThresholdSignature{},
-	} {
-		_, exempt := dutyAuthorizationFor(msg)
-		require.False(t, exempt, "%T must not be a duty", msg)
-	}
-}
-
-// gonkaMsgTypes returns every message type defined by the gonka modules
-// (inference.inference and inference.bls), freshly allocated, keyed by proto full
-// name.
-//
-// The candidate universe is enumerated from the compiled-in protobuf
-// descriptors rather than from a hand-written list. That is the whole point:
-// exemptDutyMsgs is itself a list, so asserting the two against each other can
-// only confirm that the list agrees with itself — it stayed green while
-// MsgSubmitPoCChallengeValidations sat in inferencetypes.IsNetworkDuty with no
-// case in dutyAuthorizationFor. Walking the descriptors means a newly added
-// message type is checked the moment it is registered, with no list to update.
-//
-// Descriptor names are resolved to Go types through cosmos/gogoproto's registry,
-// not google.golang.org/protobuf: these are gogo-generated messages, so they have
-// no ProtoReflect and are absent from the protobuf-go type registry. gogoproto
-// exposes no enumeration of its own, so GlobalFiles provides the names and
-// gogoproto.MessageType does the lookup — each package needs exactly one.
-func gonkaMsgTypes(t *testing.T) map[string]sdk.Msg {
-	t.Helper()
-
-	// gonka's proto packages. Anything outside these is another module's
-	// message and cannot be a gonka network duty.
-	const inferencePkg = "inference.inference"
-	const blsPkg = "inference.bls"
-
-	types := make(map[string]sdk.Msg)
-	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
-		pkg := string(fd.Package())
-		if pkg != inferencePkg && pkg != blsPkg {
-			return true
-		}
-		msgs := fd.Messages()
-		for i := 0; i < msgs.Len(); i++ {
-			name := string(msgs.Get(i).FullName())
-			rt := gogoproto.MessageType(name)
-			if rt == nil || rt.Kind() != reflect.Ptr {
-				continue
-			}
-			msg, ok := reflect.New(rt.Elem()).Interface().(sdk.Msg)
-			if !ok {
-				continue
-			}
-			types[name] = msg
-		}
-		return true
-	})
-
-	// A guard against the enumeration silently collapsing (e.g. descriptors no
-	// longer registered): the assertion below is only meaningful over the real
-	// universe, and an empty map would pass vacuously.
-	require.Greater(t, len(types), 50,
-		"expected to enumerate gonka's message types from the protobuf descriptors")
-	require.Contains(t, types, "inference.inference.MsgSubmitPoCChallengeValidations",
-		"enumeration must reach the inference module's duty messages")
-
-	return types
-}
-
-// TestDutyAuthorizationForMatchesIsNetworkDuty is the drift guard for the fee
-// waiver. dutyAuthorizationFor and inferencetypes.IsNetworkDuty are two halves
-// of one rule — the second says which types are exempt duties, the first says who
-// may claim the exemption — and a type present in the first but missing from the
-// second falls into a middle zone: it gets no waiver and no rejection, and
-// GonkaFeeChecker's EnabledPayingPrice still skips it as exempt, which is the
-// free-unsigned-block-space hole of #1539 reopened.
-//
-// This iterates every gonka message type, so a duty added to IsNetworkDuty
-// without a matching case in dutyAuthorizationFor fails here.
-func TestDutyAuthorizationForMatchesIsNetworkDuty(t *testing.T) {
-	types := gonkaMsgTypes(t)
-
-	duties := 0
-	for name, msg := range types {
-		_, authorized := dutyAuthorizationFor(msg)
-		exempt := inferencetypes.IsNetworkDuty(msg)
-
-		require.Equal(t, exempt, authorized,
-			"%s: inferencetypes.IsNetworkDuty=%v but dutyAuthorizationFor=%v — "+
-				"a type exempt from fees must have a dutyAuthorizationFor case, and "+
-				"a non-exempt type must not", name, exempt, authorized)
-
-		if exempt {
-			duties++
-		}
-	}
-
-	// Pin the size of the duty set as well. Without this the test would still
-	// pass if IsNetworkDuty were emptied of every duty and dutyAuthorizationFor
-	// emptied to match — agreement is what matters, but silently losing the
-	// whole exemption list is a different bug.
-	require.GreaterOrEqual(t, duties, 11,
-		"the exempt duty set should cover the PoC, BLS and escrow duties")
 }
 
 func TestNetworkDutyBypass_NonExemptMessages(t *testing.T) {
@@ -292,175 +145,17 @@ func TestNetworkDutyBypass_MixedMessages_NoBypass(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// dutyActor is a deterministic 20-byte address used as the protocol actor in
-// bypass tests.
-func dutyActor() sdk.AccAddress { return sdk.AccAddress([]byte("duty-actor-000000000")) }
-
-const dutyTestEpoch = uint64(400)
-
-// registeredDutyKeeper returns a real inference keeper with actor registered as
-// a participant and active in the current epoch. After #1539 the waiver depends
-// on the actor's authorization, so tests that exercise the bypass path (rather
-// than the fail-closed path) need real keeper state instead of a nil keeper.
-func registeredDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
-	t.Helper()
-	k, ctx := registeredInactiveDutyKeeper(t, actor)
-	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, actor)))
-	return k, ctx
-}
-
-// registeredInactiveDutyKeeper registers actor without making it active in any
-// epoch. Registration is open and free, so any account can reach this state.
-func registeredInactiveDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
-	t.Helper()
-	k, ctx := testkeeper.InferenceKeeper(t)
-	require.NoError(t, k.Participants.Set(ctx, actor, inferencetypes.Participant{
-		Index:   actor.String(),
-		Address: actor.String(),
-	}))
-	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
-	return &k, ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
-}
-
-// TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch: the fee waiver for
-// MsgClaimRewards follows the same Active | PreviousActive check as
-// NetworkDutySignerDecorator. The waiver is also consulted in DeliverTx, where
-// the signer decorator does not run, so the two layers must agree.
-func TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch(t *testing.T) {
-	actor := dutyActor()
-	cases := []struct {
-		name      string
-		active    []uint64
-		wantClaim bool
-	}{
-		{name: "registered only", wantClaim: false},
-		{name: "active current epoch", active: []uint64{dutyTestEpoch}, wantClaim: true},
-		{name: "active previous epoch", active: []uint64{dutyTestEpoch - 1}, wantClaim: true},
-		{name: "active two epochs ago", active: []uint64{dutyTestEpoch - 2}, wantClaim: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Build bech32 strings only after the keeper fixture has set the
-			// gonka prefix: AccAddress.String() caches its first result.
-			ik, ctx := registeredInactiveDutyKeeper(t, actor)
-			for _, epoch := range tc.active {
-				require.NoError(t, ik.ActiveParticipantsSet.Set(ctx, collections.Join(epoch, actor)))
-			}
-			claim := &inferencetypes.MsgClaimRewards{Creator: actor.String()}
-			seed := &inferencetypes.MsgSubmitSeed{Creator: actor.String()}
-
-			require.Equal(t, tc.wantClaim, isAuthorizedNetworkDuty(ctx, claim, ik),
-				"claim waiver must follow the handler's current-or-previous check")
-			require.True(t, isAuthorizedNetworkDuty(ctx, seed, ik),
-				"other duties keep the registration predicate")
-		})
-	}
-}
-
-// TestNetworkDutyBypass_RegisteredActorIsBypassed asserts the intended
-// behaviour is preserved: a duty message whose actor is a registered
-// participant still gets the fee waiver and the priority boost.
-func TestNetworkDutyBypass_RegisteredActorIsBypassed(t *testing.T) {
-	actor := dutyActor()
-	ik, ctx := registeredDutyKeeper(t, actor)
-	decorator := NetworkDutyFeeBypassDecorator{
-		InferenceKeeper: ik,
-		GasCap:          10_000_000,
-		Priority:        500_000,
-	}
-
-	tx := testFeeTx{msgs: []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: actor.String()}}, gas: 100_000}
-
-	nextCalled := false
-	_, err := decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
-		nextCalled = true
-		require.True(t, IsNetworkDutyBypassed(ctx), "registered actor should keep the waiver")
-		require.Empty(t, ctx.MinGasPrices(), "min gas prices should be cleared")
-		require.Equal(t, int64(500_000), ctx.Priority(), "priority boost should be applied")
-		return ctx, nil
-	})
-	require.NoError(t, err)
-	require.True(t, nextCalled)
-}
-
-// TestNetworkDutyBypass_UnregisteredActorNotBypassed is the #1539 fix: a
-// structurally valid duty message from an account that is not a participant
-// does not get the waiver, so GonkaFeeChecker goes on to enforce
-// MinGasPriceNgonka and a zero-fee spam tx fails CheckTx instead of occupying
-// block space for free.
-func TestNetworkDutyBypass_UnregisteredActorNotBypassed(t *testing.T) {
-	actor := dutyActor()
-	ik, ctx := registeredDutyKeeper(t, actor)
-	decorator := NetworkDutyFeeBypassDecorator{
-		InferenceKeeper: ik,
-		GasCap:          10_000_000,
-		Priority:        500_000,
-	}
-
-	attacker := sdk.AccAddress([]byte("attacker-00000000000"))
-	for name, msg := range exemptDutyMsgs(attacker.String()) {
-		if name == "MsgSettleDevshardEscrow" {
-			// Escrow settlement is allowlist-gated, and an empty allowlist
-			// means "everyone" for both ante and handler. Covered separately.
-			continue
-		}
-		t.Run(name, func(t *testing.T) {
-			tx := testFeeTx{msgs: []sdk.Msg{msg}, gas: 100_000}
-			_, err := decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
-				require.False(t, IsNetworkDutyBypassed(ctx), "unregistered actor must not get the waiver")
-				require.NotEmpty(t, ctx.MinGasPrices(), "min gas prices must stay enforced")
-				return ctx, nil
-			})
-			require.NoError(t, err, "the tx passes through the decorator; it just pays fees")
-		})
-	}
-}
-
-// TestNetworkDutyBypass_EscrowAllowList asserts escrow settlement is checked
-// against the devshard allowlist, matching EscrowAllowListPermission. With an
-// empty allowlist IsAllowedEscrowCreator admits everyone — the same answer the
-// handler gives — so ante and DeliverTx cannot disagree.
-func TestNetworkDutyBypass_EscrowAllowList(t *testing.T) {
-	actor := dutyActor()
-	ik, ctx := registeredDutyKeeper(t, actor)
-	decorator := NetworkDutyFeeBypassDecorator{
-		InferenceKeeper: ik,
-		GasCap:          10_000_000,
-		Priority:        500_000,
-	}
-
-	settler := sdk.AccAddress([]byte("settler-000000000000"))
-	require.True(t, ik.IsAllowedEscrowCreator(ctx, settler.String()),
-		"precondition: empty allowlist admits everyone, as the handler does")
-
-	tx := testFeeTx{
-		msgs: []sdk.Msg{&inferencetypes.MsgSettleDevshardEscrow{Settler: settler.String()}},
-		gas:  100_000,
-	}
-	_, err := decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
-		require.True(t, IsNetworkDutyBypassed(ctx), "allowlisted settler keeps the waiver")
-		return ctx, nil
-	})
-	require.NoError(t, err)
-}
-
 func TestNetworkDutyBypass_GasCapEnforced(t *testing.T) {
-	actor := dutyActor()
-	ik, ctx := registeredDutyKeeper(t, actor)
-	decorator := NetworkDutyFeeBypassDecorator{
-		InferenceKeeper: ik,
-		GasCap:          10_000_000,
-		Priority:        500_000,
-	}
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
+	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
 
-	// Gas exceeds cap: should reject. The cap only applies to txs that qualify
-	// for the bypass, so the actor must be authorized to reach this check.
-	tx := testFeeTx{
-		msgs: []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: actor.String()}},
-		gas:  20_000_000, // exceeds 10M cap
-	}
-
-	_, err := decorator.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
+	// Gas exceeds cap: should reject (participant passes the gate, then hits the cap).
+	tx := testFeeTx{msgs: []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: testutil.Creator}}, gas: 20_000_000}
+	_, err := dec.AnteHandle(ctx, tx, false, func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
 		t.Fatal("next should not be called when gas exceeds cap")
 		return ctx, nil
 	})
@@ -482,12 +177,12 @@ func TestIsExemptMessageType(t *testing.T) {
 	require.True(t, inferencetypes.IsNetworkDuty(&blstypes.MsgSubmitPartialSignature{}))
 	require.True(t, inferencetypes.IsNetworkDuty(&blstypes.MsgRespondDealerComplaints{}))
 	require.True(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgClaimRewards{}))
-	require.True(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSettleDevshardEscrow{}))
 
 	// Not exempt
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSubmitHardwareDiff{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgPoCV2StoreCommit{}))     // intentional sybil-defense fee via chargePoCV2StoreCommitGas
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgCreateDevshardEscrow{})) // user-driven, paid
+	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSettleDevshardEscrow{})) // signed by the escrow creator, priced by the devshard group
 	require.False(t, inferencetypes.IsNetworkDuty(&inferencetypes.MsgSubmitNewParticipant{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&banktypes.MsgSend{}))
 	require.False(t, inferencetypes.IsNetworkDuty(&stakingtypes.MsgDelegate{}))
@@ -527,7 +222,7 @@ func TestIsNetworkDuty_MsgExec_FailsClosed(t *testing.T) {
 	execMsg := &authztypes.MsgExec{Grantee: "cosmos1test"}
 
 	// nil keeper: fail closed
-	require.False(t, isNetworkDuty(newTestContext(), execMsg, nil),
+	require.False(t, isNetworkDuty(execMsg, nil),
 		"MsgExec should fail closed with nil keeper")
 }
 
@@ -537,7 +232,7 @@ func TestIsNetworkDuty_EmptyMsgExec_NotDuty(t *testing.T) {
 	authztypes.RegisterInterfaces(ir)
 
 	empty := &authztypes.MsgExec{Grantee: "cosmos1test"}
-	require.False(t, isNetworkDuty(newTestContext(), empty, &k),
+	require.False(t, isNetworkDuty(empty, &k),
 		"empty MsgExec must not be treated as an all-exempt network duty")
 
 	decorator := NetworkDutyFeeBypassDecorator{
@@ -573,59 +268,38 @@ func TestUnwrapFeeMsgs_EmptyMsgExecRejected(t *testing.T) {
 }
 
 func TestIsNetworkDuty_MsgExec_OneLevelDuty(t *testing.T) {
-	k, ctx := keepertest.InferenceKeeper(t)
+	k, _ := keepertest.InferenceKeeper(t)
 	ir := k.Codec().(codec.ProtoCodecMarshaler).InterfaceRegistry()
 	authztypes.RegisterInterfaces(ir)
 	inferencetypes.RegisterInterfaces(ir)
 
-	// The inner duty's actor must be a registered participant for the waiver to
-	// apply (#1539): classification now requires authorization, not the type
-	// alone.
-	actorAddr := sdk.AccAddress("duty-actor-address__")
-	actor := actorAddr.String()
-	require.NoError(t, k.SetParticipant(ctx, inferencetypes.Participant{
-		Index:   actor,
-		Address: actor,
-		Weight:  10,
-	}))
-	// MsgClaimRewards additionally requires current-or-previous activity.
-	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
-	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, actorAddr)))
-
 	grantee := sdk.AccAddress("granteeaddr________")
-	exec := authztypes.NewMsgExec(grantee, []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: actor}})
-	require.True(t, isNetworkDuty(ctx, &exec, &k), "one-level DAPI MsgExec of an authorized duty must classify as duty")
+	exec := authztypes.NewMsgExec(grantee, []sdk.Msg{&inferencetypes.MsgClaimRewards{}})
+	require.True(t, isNetworkDuty(&exec, &k), "one-level DAPI MsgExec of a duty must still classify as duty")
 
 	mixed := authztypes.NewMsgExec(grantee, []sdk.Msg{
-		&inferencetypes.MsgClaimRewards{Creator: actor},
+		&inferencetypes.MsgClaimRewards{},
 		&inferencetypes.MsgPoCV2StoreCommit{},
 	})
-	require.False(t, isNetworkDuty(ctx, &mixed, &k), "mixed duty+paying MsgExec must not bypass")
+	require.False(t, isNetworkDuty(&mixed, &k), "mixed duty+paying MsgExec must not bypass")
 }
 
 func TestIsNetworkDuty_NonExecNonExempt(t *testing.T) {
 	// Non-MsgExec, non-exempt message
-	require.False(t, isNetworkDuty(newTestContext(), &banktypes.MsgSend{}, nil))
-	require.False(t, isNetworkDuty(newTestContext(), &inferencetypes.MsgPoCV2StoreCommit{}, nil))
+	require.False(t, isNetworkDuty(&banktypes.MsgSend{}, nil))
+	require.False(t, isNetworkDuty(&inferencetypes.MsgPoCV2StoreCommit{}, nil))
 }
 
-// TestIsNetworkDuty_ExemptTypeAloneIsNotEnough is the regression guard for
-// #1539: an exempt *type* no longer implies the waiver. Authorization of the
-// actor must be established, so a nil keeper fails closed even for a duty type
-// that would previously have been bypassed on type alone.
-func TestIsNetworkDuty_ExemptTypeAloneIsNotEnough(t *testing.T) {
-	require.False(t, isNetworkDuty(newTestContext(), &blstypes.MsgSubmitDealerPart{Creator: "gonka1duty"}, nil),
-		"exempt type must not be bypassed without an authorized actor")
-	_, exempt := dutyAuthorizationFor(&blstypes.MsgSubmitDealerPart{})
-	require.True(t, exempt,
-		"the type itself is still a duty type")
+func TestIsNetworkDuty_ExemptDirectMessage(t *testing.T) {
+	// Direct exempt message (not wrapped in MsgExec)
+	require.True(t, isNetworkDuty(&blstypes.MsgSubmitDealerPart{}, nil))
 }
 
 // --- GonkaFeeChecker tests ---
 
 func TestGonkaFeeChecker_SufficientFee(t *testing.T) {
 	// nil keeper = 0 min gas price = any fee accepted
-	checker := GonkaFeeChecker(nil)
+	checker := GonkaFeeChecker(nil, nil)
 
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&banktypes.MsgSend{}},
@@ -641,7 +315,7 @@ func TestGonkaFeeChecker_SufficientFee(t *testing.T) {
 }
 
 func TestGonkaFeeChecker_BypassFlag(t *testing.T) {
-	checker := GonkaFeeChecker(nil)
+	checker := GonkaFeeChecker(nil, nil)
 
 	// Zero fee tx with bypass flag: should pass
 	tx := testFeeTx{
@@ -657,7 +331,7 @@ func TestGonkaFeeChecker_BypassFlag(t *testing.T) {
 }
 
 func TestGonkaFeeChecker_BypassPreservesPriority(t *testing.T) {
-	checker := GonkaFeeChecker(nil)
+	checker := GonkaFeeChecker(nil, nil)
 
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&banktypes.MsgSend{}},
@@ -675,7 +349,7 @@ func TestGonkaFeeChecker_BypassPreservesPriority(t *testing.T) {
 }
 
 func TestGonkaFeeChecker_Priority(t *testing.T) {
-	checker := GonkaFeeChecker(nil)
+	checker := GonkaFeeChecker(nil, nil)
 
 	// Higher fee = higher priority
 	tx := testFeeTx{
@@ -755,7 +429,7 @@ func TestGonkaFeeChecker_GroupPolarity(t *testing.T) {
 }
 
 func TestGonkaFeeChecker_MsgExecWithoutCodecRejected(t *testing.T) {
-	checker := GonkaFeeChecker(nil)
+	checker := GonkaFeeChecker(nil, nil)
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&authztypes.MsgExec{Grantee: "cosmos1test"}},
 		fee:  sdk.Coins{},
@@ -785,7 +459,7 @@ func TestGonkaFeeChecker_NestedMsgExecPaysInner(t *testing.T) {
 	inner := authztypes.NewMsgExec(grantee, []sdk.Msg{&inferencetypes.MsgPoCV2StoreCommit{}})
 	outer := authztypes.NewMsgExec(grantee, []sdk.Msg{&inner})
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&outer},
 		fee:  sdk.Coins{},
@@ -804,7 +478,7 @@ func TestGonkaFeeChecker_EmptyMsgExecRejected(t *testing.T) {
 	ir := k.Codec().(codec.ProtoCodecMarshaler).InterfaceRegistry()
 	authztypes.RegisterInterfaces(ir)
 
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&authztypes.MsgExec{Grantee: "cosmos1test"}},
 		fee:  sdk.Coins{},
@@ -832,7 +506,7 @@ func TestGonkaFeeChecker_OneLevelMsgExecPaysInner(t *testing.T) {
 
 	grantee := sdk.AccAddress("granteeaddr________")
 	exec := authztypes.NewMsgExec(grantee, []sdk.Msg{&inferencetypes.MsgPoCV2StoreCommit{}})
-	checker := GonkaFeeChecker(&k)
+	checker := GonkaFeeChecker(&k, testMsgCodec(t))
 	tx := testFeeTx{
 		msgs: []sdk.Msg{&exec},
 		fee:  sdk.Coins{},
@@ -845,8 +519,14 @@ func TestGonkaFeeChecker_OneLevelMsgExecPaysInner(t *testing.T) {
 	_, _, err = checker(ctx, tx)
 	require.NoError(t, err)
 
+	// The duty inner must come from a registered participant, otherwise the
+	// checker rejects the tx outright instead of pricing it.
+	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 	mixed := authztypes.NewMsgExec(grantee, []sdk.Msg{
-		&inferencetypes.MsgClaimRewards{},
+		&inferencetypes.MsgClaimRewards{Creator: testutil.Creator},
 		&inferencetypes.MsgPoCV2StoreCommit{},
 	})
 	tx.msgs = []sdk.Msg{&mixed}
@@ -965,5 +645,259 @@ func TestMaxTxFeeDecorator(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// --- participant-gated bypass tests ---
+
+func runBypass(dec NetworkDutyFeeBypassDecorator, ctx sdk.Context, msgs ...sdk.Msg) (bool, sdk.Context, error) {
+	called := false
+	var seen sdk.Context
+	_, err := dec.AnteHandle(ctx, testFeeTx{msgs: msgs, gas: 100_000}, false,
+		func(c sdk.Context, _ sdk.Tx, _ bool) (sdk.Context, error) { called = true; seen = c; return c, nil })
+	return called, seen, err
+}
+
+func TestNetworkDutyBypass_NonParticipant_NoBypass(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+	// testutil.Executor is NOT registered as a participant.
+	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
+	called, seen, err := runBypass(dec, ctx, &inferencetypes.MsgClaimRewards{Creator: testutil.Executor})
+	require.NoError(t, err)
+	require.True(t, called, "non-participant falls through to normal fee handling")
+	require.False(t, IsNetworkDutyBypassed(seen), "non-participant must NOT be bypassed")
+	require.NotEmpty(t, seen.MinGasPrices(), "min gas must NOT be cleared for a non-participant")
+}
+
+func TestNetworkDutyBypass_AuthzMsgExec_Participant_GetsBypass(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
+	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
+
+	inner, err := codectypes.NewAnyWithValue(&inferencetypes.MsgClaimRewards{Creator: testutil.Creator})
+	require.NoError(t, err)
+	exec := &authztypes.MsgExec{Grantee: testutil.Executor, Msgs: []*codectypes.Any{inner}}
+	called, seen, err := runBypass(dec, ctx, exec)
+	require.NoError(t, err)
+	require.True(t, called)
+	require.True(t, IsNetworkDutyBypassed(seen), "authz exec on behalf of a participant must be bypassed")
+}
+
+func TestNetworkDutyBypass_AuthzMsgExec_NonParticipant_NoBypass(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
+
+	inner, err := codectypes.NewAnyWithValue(&inferencetypes.MsgClaimRewards{Creator: testutil.Executor})
+	require.NoError(t, err)
+	exec := &authztypes.MsgExec{Grantee: testutil.Executor, Msgs: []*codectypes.Any{inner}}
+	called, seen, err := runBypass(dec, ctx, exec)
+	require.NoError(t, err)
+	require.True(t, called)
+	require.False(t, IsNetworkDutyBypassed(seen), "authz exec for a non-participant must NOT be bypassed")
+}
+
+// --- GonkaFeeChecker: non-participant duties are rejected, not free ---
+
+func TestGonkaFeeChecker_NonParticipantDuty(t *testing.T) {
+	execOf := func(t *testing.T, grantee string, inner sdk.Msg) sdk.Msg {
+		t.Helper()
+		anyMsg, err := codectypes.NewAnyWithValue(inner)
+		require.NoError(t, err)
+		return &authztypes.MsgExec{Grantee: grantee, Msgs: []*codectypes.Any{anyMsg}}
+	}
+	// testutil.Creator is registered as a participant; testutil.Executor is not.
+	tests := []struct {
+		name    string
+		msgs    func(t *testing.T) []sdk.Msg
+		wantErr error
+	}{
+		{
+			name: "epoch duty from non-participant",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: testutil.Executor}}
+			},
+			wantErr: sdkerrors.ErrUnauthorized,
+		},
+		{
+			name: "bls duty from non-participant (group disabled)",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{&blstypes.MsgSubmitDealerPart{Creator: testutil.Executor}}
+			},
+			wantErr: sdkerrors.ErrUnauthorized,
+		},
+		{
+			name: "ungrouped duty from non-participant",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{&inferencetypes.MsgSubmitPocBatch{Creator: testutil.Executor}}
+			},
+			wantErr: sdkerrors.ErrUnauthorized,
+		},
+		{
+			name: "authz exec for non-participant",
+			msgs: func(t *testing.T) []sdk.Msg {
+				return []sdk.Msg{execOf(t, testutil.Executor, &inferencetypes.MsgSubmitSeed{Creator: testutil.Executor})}
+			},
+			wantErr: sdkerrors.ErrUnauthorized,
+		},
+		{
+			name: "participant duty mixed with non-participant duty",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{
+					&inferencetypes.MsgSubmitSeed{Creator: testutil.Creator},
+					&inferencetypes.MsgSubmitSeed{Creator: testutil.Executor},
+				}
+			},
+			wantErr: sdkerrors.ErrUnauthorized,
+		},
+		{
+			name: "duty from participant without bypass flag",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{&inferencetypes.MsgClaimRewards{Creator: testutil.Creator}}
+			},
+			wantErr: nil,
+		},
+		{
+			name: "authz exec for participant",
+			msgs: func(t *testing.T) []sdk.Msg {
+				return []sdk.Msg{execOf(t, testutil.Executor, &inferencetypes.MsgSubmitSeed{Creator: testutil.Creator})}
+			},
+			wantErr: nil,
+		},
+		{
+			name: "settle-escrow from non-participant settler",
+			msgs: func(*testing.T) []sdk.Msg {
+				return []sdk.Msg{&inferencetypes.MsgSettleDevshardEscrow{Settler: testutil.Executor}}
+			},
+			wantErr: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ctx := keepertest.InferenceKeeper(t)
+			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
+
+			_, _, err := GonkaFeeChecker(&k, testMsgCodec(t))(ctx, testFeeTx{msgs: tc.msgs(t), fee: sdk.Coins{}, gas: 100_000})
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+// End to end through the decorator and the checker: a zero-fee duty tx from a
+// non-participant is denied the bypass and then rejected by the fee checker.
+func TestNetworkDutyBypass_NonParticipant_RejectedByFeeChecker(t *testing.T) {
+	k, ctx := keepertest.InferenceKeeper(t)
+	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
+	tx := testFeeTx{msgs: []sdk.Msg{&blstypes.MsgSubmitDealerPart{Creator: testutil.Executor}}, fee: sdk.Coins{}, gas: 100_000}
+
+	_, err := dec.AnteHandle(ctx, tx, false, func(c sdk.Context, tx sdk.Tx, _ bool) (sdk.Context, error) {
+		_, _, err := GonkaFeeChecker(&k, testMsgCodec(t))(c, tx)
+		return c, err
+	})
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+}
+
+// The participant check must not consume gas: metering it would change gas_used
+// of every legitimate duty tx and split consensus with nodes that lack the check.
+func TestNetworkDutyParticipantCheck_ConsumesNoGas(t *testing.T) {
+	tests := []struct {
+		name    string
+		creator string
+	}{
+		{name: "participant", creator: testutil.Creator},
+		{name: "non-participant", creator: testutil.Executor},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			k, ctx := keepertest.InferenceKeeper(t)
+			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
+				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
+			ctx = ctx.WithGasMeter(storetypes.NewGasMeter(1_000_000))
+			msg := &inferencetypes.MsgClaimRewards{Creator: tc.creator}
+			cdc := testMsgCodec(t)
+
+			dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: cdc, GasCap: 10_000_000, Priority: 500_000}
+			_, _, err := runBypass(dec, ctx, msg)
+			require.NoError(t, err)
+			require.Zero(t, ctx.GasMeter().GasConsumed(), "bypass decorator must not meter the participant lookup")
+
+			_ = rejectNonParticipantDuties(ctx, &k, cdc, []sdk.Msg{msg}) // outcome covered elsewhere; only gas matters here
+			require.Zero(t, ctx.GasMeter().GasConsumed(), "fee checker must not meter the participant lookup")
+		})
+	}
+}
+
+func dutyActor() sdk.AccAddress { return sdk.AccAddress([]byte("duty-actor-000000000")) }
+
+const dutyTestEpoch = uint64(400)
+
+func registeredDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
+	t.Helper()
+	k, ctx := registeredInactiveDutyKeeper(t, actor)
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, actor)))
+	return k, ctx
+}
+
+// registeredInactiveDutyKeeper registers actor without making it active in any
+// epoch. Registration is open and free, so any account can reach this state.
+func registeredInactiveDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
+	t.Helper()
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.Participants.Set(ctx, actor, inferencetypes.Participant{
+		Index:   actor.String(),
+		Address: actor.String(),
+	}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	return &k, ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+}
+
+// TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch: the fee waiver for
+// MsgClaimRewards follows the same Active | PreviousActive check as
+// NetworkDutySignerDecorator. The waiver is also consulted in DeliverTx, where
+// the signer decorator does not run, so the two layers must agree.
+func TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch(t *testing.T) {
+	actor := dutyActor()
+	cases := []struct {
+		name      string
+		active    []uint64
+		wantClaim bool
+	}{
+		{name: "registered only", wantClaim: false},
+		{name: "active current epoch", active: []uint64{dutyTestEpoch}, wantClaim: true},
+		{name: "active previous epoch", active: []uint64{dutyTestEpoch - 1}, wantClaim: true},
+		{name: "active two epochs ago", active: []uint64{dutyTestEpoch - 2}, wantClaim: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Build bech32 strings only after the keeper fixture has set the
+			// gonka prefix: AccAddress.String() caches its first result.
+			ik, ctx := registeredInactiveDutyKeeper(t, actor)
+			for _, epoch := range tc.active {
+				require.NoError(t, ik.ActiveParticipantsSet.Set(ctx, collections.Join(epoch, actor)))
+			}
+			claim := &inferencetypes.MsgClaimRewards{Creator: actor.String()}
+			seed := &inferencetypes.MsgSubmitSeed{Creator: actor.String()}
+
+			dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: ik, Codec: testMsgCodec(t)}
+			for _, msg := range []sdk.Msg{claim, seed} {
+				_, seen, err := runBypass(dec, ctx, msg)
+				require.NoError(t, err)
+				require.Equal(t, msg == seed || tc.wantClaim, IsNetworkDutyBypassed(seen))
+			}
+		})
 	}
 }
