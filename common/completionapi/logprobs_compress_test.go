@@ -375,6 +375,27 @@ func TestStreamedLineBodyOnlyClaimsRealDataLines(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Ask streamedLineBody for a JSON data line written without a space after data:, for exact data:[DONE] and data: [DONE], and for a padded marker.
+//  2. Assert the JSON body is returned, the exact terminators are not a JSON body, and the padded marker stays a data payload.
+func TestStreamedLineBodyAcceptsADataLineWithoutASpace(t *testing.T) {
+	t.Parallel()
+	body, isData := streamedLineBody(`data:{"choices":[{"delta":{"content":"hi"}}]}`)
+	if !isData || body != `{"choices":[{"delta":{"content":"hi"}}]}` {
+		t.Fatalf("streamedLineBody missing space = %q, %v", body, isData)
+	}
+	if _, isData := streamedLineBody(`data:[DONE]`); isData {
+		t.Fatal("data:[DONE] must not be a JSON body")
+	}
+	if _, isData := streamedLineBody(`data: [DONE]`); isData {
+		t.Fatal("data: [DONE] must not be a JSON body")
+	}
+	body, isData = streamedLineBody(`data:  [DONE]`)
+	if !isData || body != "[DONE]" {
+		t.Fatalf("streamedLineBody padded marker = %q, %v, want the padded payload kept", body, isData)
+	}
+}
+
 // A host's malformed chunk must reach the gateway as malformed, not as empty or rewritten.
 func TestSlimStreamedLineForwardsWhatItCannotParse(t *testing.T) {
 	t.Parallel()

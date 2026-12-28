@@ -87,7 +87,8 @@ dev-logs: ## Follow dev overlay logs.
 	docker compose $(DEV_OVERLAY) logs -f
 
 .PHONY: citest-images citest-stack citest-baseline-smoke citest-stack-build list-citest-targets
-.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-timeout-evidence
+.PHONY: citest-validation-lease-race citest-escrow-longpoll citest-block-feed citest-timeout-evidence
+.PHONY: citest-unjoined-router-fleet
 .PHONY: citest-versiond-rolling-update citest-versiond-host-evacuation citest-adversarial citest-payload-withholding
 .PHONY: citest-observability citest-dapi-correlation citest-ml-nodes citest-grpc-transport citest-force-upstream-streaming citest-height-sync citest-height-sync-dapi-compat citest-host-ping citest-retired-session-http citest-peerrpc-chat citest-peerrpc-ha-session citest-proxy-h2-idle citest-peerrpc-overlay citest-peerrpc-parity citest-peerrpc-limits citest-mixed-fleet citest-peerrpc-cross-version-compat test-gateway-smoke
 .PHONY: build-baseline-infra fetch-limits-pin build-limits-pin
@@ -184,6 +185,11 @@ citest-baseline-smoke: ## Pinned 0.2.15-v5 versiond/router, this child, Connect 
 	TESTENV_VERSIOND_ROUTER_IMAGE=$(BASELINE_VERSIOND_ROUTER_IMAGE) \
 		go test -tags=testenvci ./citest/ -run '^TestBaselineSmoke$$' -count=1 -v -timeout 30m
 
+citest-unjoined-router-fleet: gen-compose ## Two real routers agree on file-backed versiond membership across disjoint networks (#1733).
+	docker compose $(COMPOSE_BASE) pull devshard-postgres
+	docker compose $(COMPOSE_BASE) build mock-chain mock-dapi mock-openai-0 $(CITEST_BUILD_INFRA)
+	TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run '^TestUnjoinedRouterFleet$$' -count=1 -v -timeout 20m
+
 citest-validation-lease-race: citest-images ## Validation lease race, pending stretch, and stale reclaim.
 	$(CITEST_RPC_RUN) -run '^TestValidationLeaseRace' -count=1 -v -timeout 45m
 
@@ -198,6 +204,10 @@ citest-timeout-evidence: citest-images ## Refusal and execution timeouts against
 citest-escrow-longpoll: citest-images ## Escrow long-poll warm; first inference without live escrow fetch (v4-deploy-test-plan §6).
 	$(MAKE) build-devshardd
 	$(CITEST_RPC_RUN) -run '^TestEscrowLongPollWarm' -count=1 -v -timeout 30m
+
+citest-block-feed: citest-images ## Block-change feed: live heights, catch-up, stall, reset, warm-key, bad header.
+	$(MAKE) build-devshardd
+	$(CITEST_RPC_RUN) -run '^TestBlockFeed_' -count=1 -v -timeout 45m
 
 citest-escrow-funding-fallback: citest-images ## Escrow funding fallback: an oversized request moves to another escrow; 503 only once every escrow refuses.
 	$(CITEST_RPC_RUN) -run '^TestGateway(MovesOversizedRequest|ReturnsRetryable503)' -count=1 -v -timeout 30m

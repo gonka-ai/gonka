@@ -42,6 +42,7 @@ func (l *ParticipantLimiter) ResetAll() (pairs, cutOff int) {
 	for tracked, state := range l.states {
 		state.input.reopen(state.bounds.Input.Initial)
 		state.output.reopen(state.bounds.Output.Initial)
+		state.input.epochPeak, state.output.epochPeak = state.input.inflight, state.output.inflight
 		if !state.openUntil.IsZero() {
 			cutOff++
 			if l.narrator != nil {
@@ -114,8 +115,8 @@ func (l *ParticipantLimiter) CountRefusal(participant, model string, launchedAt 
 
 // growLocked widens each window whose peak earned it. See README.md, "Additive increase".
 func (l *ParticipantLimiter) growLocked(state *hostState, carried TokenCost) {
-	state.input.growIfEarned(carried.Input, state.bounds.Input.Step)
-	state.output.growIfEarned(carried.Output, state.bounds.Output.Step)
+	state.input.growIfEarned(carried.Input, state.bounds.Input.Step, state.bounds.Input.Max)
+	state.output.growIfEarned(carried.Output, state.bounds.Output.Step, state.bounds.Output.Max)
 }
 
 // narrowLocked applies one signal's factors to the two windows.

@@ -6,9 +6,9 @@ import (
 )
 
 // Test flow:
-//  1. Build a table of weight and per-10000-weight-share combinations, including zero, negative, NaN and Inf inputs.
-//  2. For each case, call `weightConcurrencyLimit` and assert it returns the expected concurrency, flooring fractional results and disabling on invalid input.
-func TestWeightConcurrencyLimit(t *testing.T) {
+//  1. Build a table of weight and per-10000-weight token combinations, including zero, negative, NaN and Inf inputs.
+//  2. For each case, call `tokensForWeight` and assert it returns the expected tokens, rounding fractional results, never going below one token for a positive weight and disabling on invalid input.
+func TestTokensForWeight(t *testing.T) {
 	tests := []struct {
 		name     string
 		weight   float64
@@ -19,8 +19,10 @@ func TestWeightConcurrencyLimit(t *testing.T) {
 		{"disabled when per10000 is negative", 30000, -5, 0},
 		{"disabled when weight is zero", 0, 5, 0},
 		{"disabled when weight is negative", -10, 5, 0},
-		{"normal case", 30000, 5, 15},
-		{"floors a fractional result", 1000, 15, 1},
+		{"normal case", 30000, 131_072, 393_216},
+		{"rounds a fractional result up", 2100, 32_768, 6_881},
+		{"rounds a fractional result down", 1000, 4_096, 410},
+		{"a tiny weight still earns one token", 1, 1, 1},
 		{"NaN weight disables", math.NaN(), 5, 0},
 		{"Inf per10000 disables", 30000, math.Inf(1), 0},
 		{"Inf weight disables", math.Inf(1), 5, 0},
@@ -29,8 +31,8 @@ func TestWeightConcurrencyLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := weightConcurrencyLimit(tt.weight, tt.per10000); got != tt.want {
-				t.Errorf("weightConcurrencyLimit(%v, %v) = %d, want %d", tt.weight, tt.per10000, got, tt.want)
+			if got := tokensForWeight(tt.weight, tt.per10000); got != tt.want {
+				t.Errorf("tokensForWeight(%v, %v) = %d, want %d", tt.weight, tt.per10000, got, tt.want)
 			}
 		})
 	}

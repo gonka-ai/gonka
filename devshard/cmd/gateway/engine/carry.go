@@ -70,6 +70,11 @@ func (b *carryBudget) refund(participant *atomic.Int64, n int64) {
 	b.global.Add(-n)
 }
 
+const (
+	carryHeldShrinkMinCapacity    = 4096
+	carryHeldShrinkCapacityFactor = 4
+)
+
 // carryBuffer reassembles SSE events for one attempt and belongs to that attempt's goroutine alone.
 type carryBuffer struct {
 	budget      *carryBudget
@@ -127,6 +132,15 @@ func (c *carryBuffer) replace(tail []byte) bool {
 	}
 	if delta < 0 {
 		c.budget.refund(c.participant, -delta)
+	}
+	if len(tail) == 0 {
+		c.held = nil
+		return true
+	}
+	// A short tail must not keep the backing array of a megabyte line.
+	if cap(c.held) > carryHeldShrinkMinCapacity && cap(c.held) > carryHeldShrinkCapacityFactor*len(tail) {
+		c.held = append([]byte(nil), tail...)
+		return true
 	}
 	c.held = append(c.held[:0], tail...)
 	return true

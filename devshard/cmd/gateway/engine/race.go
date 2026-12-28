@@ -82,6 +82,9 @@ type raceDeps struct {
 	ModelContextLength uint64
 
 	Hold func(release func())
+	// Claim keeps a nonce off the schedule until settle has registered its vote.
+	Claim     func(escrowID string, nonce uint64) (release func())
+	KeepClaim func(nonce uint64, release func())
 
 	Report func(RaceOutcome)
 }
@@ -94,10 +97,11 @@ type raceRequest struct {
 const (
 	triggerNone deadlineTrigger = iota
 	triggerHardTimeout
+	triggerSlowOutput
 	triggerEscalation
 	triggerMissedDeadline
 	triggerPick
-	triggerStall
+	triggerWriteOff
 )
 
 const (
@@ -117,21 +121,22 @@ type liveAttempt struct {
 	catchUpFault time.Time
 	sendTime     time.Time
 	receiptTime  time.Time
-	firstToken   time.Time
 	firstContent time.Time
-	lastChunk    time.Time
+	lastContent  time.Time
 	completed    time.Time
 
-	observedFirst time.Duration
-	fleetScale    float64
-	escalated     bool
-	done          bool
-	abandoned     bool
-	stalled       bool
-	backstopped   bool
-	nonceFinished bool
-	finishApplied bool
-	inInference   bool
+	observedFirst   time.Duration
+	fleetScale      float64
+	escalated       bool
+	done            bool
+	abandoned       bool
+	backstopped     bool
+	slowTripped     bool
+	underFloorSince time.Time
+	slowOutputDue   time.Time
+	nonceFinished   bool
+	finishApplied   bool
+	inInference     bool
 
 	receiptDeadline    deadlineJudgement
 	firstTokenDeadline deadlineJudgement
@@ -380,6 +385,10 @@ func (c *raceCoordinator) detach() {
 	c.handedOff = true
 	c.clientGoneAt = c.deps.Now()
 	c.stopPicking()
+	if c.winner != nil {
+		c.armDepartedSlowOutput(c.winner)
+		c.armSilentDepartedWinner(c.winner)
+	}
 }
 
 func (c *raceCoordinator) clientGone() <-chan struct{} {

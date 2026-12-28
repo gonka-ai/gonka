@@ -107,6 +107,8 @@ type refusingSession struct {
 	log      *advanceLog
 }
 
+func (s refusingSession) SealedInferences() int { return 1 }
+
 func (s refusingSession) PrepareInferenceFn(user.ParamsForHost) (*user.PreparedInference, error) {
 	s.log.record(s.escrowID)
 	return nil, errors.New("test session commits nothing")

@@ -32,8 +32,8 @@ func TestTheCutoffCountIsTheModelsOwn(t *testing.T) {
 func TestTheWindowsAreSizedFromTheModelsOwnPricing(t *testing.T) {
 	configuration := testConfig()
 	own := testConfig()
-	own.Pricing.Input = RequestBounds{Min: 1, Initial: 2}
-	own.Pricing.Output = RequestBounds{Min: 1, Initial: 2}
+	own.Pricing.FallbackContextTokens = 2
+	own.Pricing.FallbackOutputTokens = 2
 	configuration.ByModel = map[string]ParticipantConfig{"model-b": own}
 	limiter := newTestLimiter(configuration, fixedNow(testEpoch))
 

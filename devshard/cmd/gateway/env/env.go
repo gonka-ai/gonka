@@ -77,7 +77,6 @@ type Values struct {
 	HeightSyncEnabled            *bool
 	HeightSyncRequireSeed        *bool
 	HeightSyncChainOracle        *bool
-	HeightSyncHeartbeat          *bool
 	HeightSyncAnchorK            *int64
 	HeightSyncAnchorSlots        *int64
 	HeightSyncQuietSettleDelayMS *int64
@@ -95,6 +94,9 @@ type Values struct {
 	ChainVersionsPollIntervalSeconds *int64
 
 	ContentionProfiles *bool
+
+	ChatFramesEnabled       *bool
+	ChatFramesSamplePercent *int64
 }
 
 // See README.md, "The values it names".
@@ -151,6 +153,33 @@ func lookup(names ...string) string {
 		}
 	}
 	return ""
+}
+
+func readChatFrames(name string, target **bool) {
+	raw := lookup(name)
+	if raw == "" {
+		return
+	}
+	enabled, err := boolvalue.Parse(raw)
+	if err != nil {
+		logging.Warn("environment value disables chat frames: it is not a recognized switch",
+			logkey.Subsystem, "env", logkey.Recorded, name, logkey.Used, raw)
+		enabled = false
+	}
+	*target = &enabled
+}
+
+func readChatFrameSample(name string, target **int64) {
+	raw := lookup(name)
+	if raw == "" {
+		return
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed < 0 || parsed > 100 {
+		ignoreUnusableValue(name, raw)
+		return
+	}
+	*target = &parsed
 }
 
 func ignoreUnusableValue(name, raw string) {
@@ -292,8 +321,10 @@ func Load() (Values, error) {
 	readLenientInt("GATEWAY_DEFAULT_MAX_TOKENS", 1, &values.DefaultMaxTokens)
 	readLenientInt("GATEWAY_MAX_TOKENS_CAP", 1, &values.MaxTokensCap)
 	readLenientInt("GATEWAY_MAX_CONCURRENT_REQUESTS", 0, &values.MaxConcurrentRequests)
-	readLenientPositiveFloat("GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.MaxConcurrentRequestsPer10000Weight)
-	readLenientPositiveFloat("GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT", &values.PoCMaxConcurrentRequestsPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_INPUT_TOKENS_PER_10000_WEIGHT", &values.InputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.OutputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_INPUT_TOKENS_PER_10000_WEIGHT", &values.PoCInputTokensPer10000Weight)
+	readLenientPositiveFloat("GATEWAY_POC_OUTPUT_TOKENS_PER_10000_WEIGHT", &values.PoCOutputTokensPer10000Weight)
 	readLenientInt("GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT", 0, &values.MaxInputTokensInFlight)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_WAIT_MS", &values.AdmissionQueueWaitMS)
 	readStrictInt("GATEWAY_ADMISSION_QUEUE_PER_SLOT", &values.AdmissionQueuePerSlot)
@@ -323,6 +354,10 @@ func Load() (Values, error) {
 	readStrictBool("GATEWAY_LOGPROBS_OPTIMIZATION_OVERRIDE", &values.LogprobsOptimization)
 	readStrictInt("GATEWAY_MAX_BUFFERED_RESPONSE_BYTES", &values.MaxBufferedResponseBytes)
 	readStrictInt("GATEWAY_MAX_BUFFERED_REQUEST_BYTES", &values.MaxBufferedRequestBytes)
+	readStrictInt("GATEWAY_MAX_BUFFERED_REQUEST_BYTES_PER_CALLER", &values.MaxBufferedRequestBytesPerCaller)
+	readStrictInt("GATEWAY_RESERVED_BUFFERED_REQUEST_BYTES", &values.ReservedBufferedRequestBytes)
+	readStrictInt("GATEWAY_MAX_CONCURRENT_NORMALIZATIONS", &values.MaxConcurrentNormalizations)
+	readStrictInt("GATEWAY_MAX_QUEUED_REQUEST_BYTES", &values.MaxQueuedRequestBytes)
 	readStrictInt("GATEWAY_MIN_CLIENT_READ_BYTES_PER_SECOND", &values.MinClientReadBytesPerSecond)
 	readStrictBool("GATEWAY_WARM_NEW_ESCROWS", &values.WarmNewEscrows)
 	readStrictBool("GATEWAY_PEER_LOAD_SHARING_ENABLED", &values.PeerLoadSharingEnabled)
@@ -352,7 +387,6 @@ func Load() (Values, error) {
 		}
 	}
 	readOnOnlySwitch("DEVSHARD_GATEWAY_CHAIN_ORACLE", &values.HeightSyncChainOracle)
-	readOnOnlySwitch("DEVSHARD_HEIGHTSYNC_HEARTBEAT", &values.HeightSyncHeartbeat)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_K", 0, &values.HeightSyncAnchorK)
 	readLenientInt("DEVSHARD_HEIGHTSYNC_SLOTS", 0, &values.HeightSyncAnchorSlots)
 	readDurationAsMilliseconds("DEVSHARD_QUIET_SETTLE_DELAY", &values.HeightSyncQuietSettleDelayMS)
@@ -394,6 +428,8 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_DRAIN_TIMEOUT_SECONDS", &values.DrainTimeoutSeconds)
 
 	readLenientBool("DEVSHARD_ENABLE_CONTENTION_PROFILES", &values.ContentionProfiles)
+	readChatFrames("GATEWAY_CHAT_FRAMES_ENABLED", &values.ChatFramesEnabled)
+	readChatFrameSample("GATEWAY_CHAT_FRAMES_SAMPLE_PERCENT", &values.ChatFramesSamplePercent)
 
 	if len(problems) > 0 {
 		return Values{}, fmt.Errorf("reading environment: %w", errors.Join(problems...))

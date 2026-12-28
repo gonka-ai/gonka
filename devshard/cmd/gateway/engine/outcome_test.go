@@ -31,8 +31,6 @@ var probeAttempt = limits.TokenCost{Input: probeStartingWindow, Output: probeSta
 func limiterConfig(tripThreshold int64) limits.ParticipantConfig {
 	return limits.ParticipantConfig{
 		Pricing: limits.WindowPricing{
-			Input:                 limits.RequestBounds{Min: 1, Initial: probeStartingRequests},
-			Output:                limits.RequestBounds{Min: 1, Initial: probeStartingRequests},
 			FallbackContextTokens: probeRequestTokens,
 			FallbackOutputTokens:  probeRequestTokens,
 		},
@@ -47,7 +45,7 @@ func limiterConfig(tripThreshold int64) limits.ParticipantConfig {
 func observedWindows(t *testing.T, verdict limits.Verdict, recorded bool) (input, output float64) {
 	t.Helper()
 
-	limiter := limits.NewParticipantLimiter(limiterConfig(1000), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1000)
 	release, _ := limiter.Acquire(testParticipant, testModel, probeAttempt)
 	if recorded {
 		limiter.OnResult(probeResult(verdict))
@@ -55,6 +53,20 @@ func observedWindows(t *testing.T, verdict limits.Verdict, recorded bool) (input
 	release()
 
 	return trackedWindows(t, limiter)
+}
+
+func earnedLimiter(tripThreshold int64) *limits.ParticipantLimiter {
+	limiter := limits.NewParticipantLimiter(limiterConfig(tripThreshold), func() time.Time { return testEpoch })
+	growToStartingWindow(limiter)
+	return limiter
+}
+
+func growToStartingWindow(limiter *limits.ParticipantLimiter) {
+	for window := int64(probeRequestTokens); window < probeStartingWindow; window += probeRequestTokens {
+		release, _ := limiter.Overdraft(testParticipant, testModel, limits.TokenCost{Input: window, Output: window})
+		limiter.OnResult(limits.Result{Participant: testParticipant, Model: testModel, Verdict: limits.Success, Carried: limits.TokenCost{Input: 1, Output: 1}})
+		release()
+	}
 }
 
 func trackedWindows(t *testing.T, limiter *limits.ParticipantLimiter) (input, output float64) {
@@ -68,7 +80,7 @@ func trackedWindows(t *testing.T, limiter *limits.ParticipantLimiter) (input, ou
 }
 
 func observedCutoffOpen(verdict limits.Verdict, recorded bool) bool {
-	limiter := limits.NewParticipantLimiter(limiterConfig(1), func() time.Time { return testEpoch })
+	limiter := earnedLimiter(1)
 	if recorded {
 		limiter.OnResult(probeResult(verdict))
 	}
@@ -142,17 +154,17 @@ func race(attempt AttemptOutcome) RaceOutcome {
 }
 
 // Test flow:
-//  1. Build a table covering every upstream condition the verdict specification classifies: a clean finish by the winner and by a loser, missed first-token and receipt deadlines, overload (429/503), transport faults (404/403/401-drift/dial-failure/unexpected-EOF/truncated-stream), on-path and off-path rejections, an empty stream that never finished its nonce versus one that did (a finished nonce still counts as an answer; an unfinished one keeps its reserve parked for the timeout vote), a burned-token empty stream, an error-stream and a capability refusal, a stalled winner, a long response past the exemption (marked by ContentSource so it reads as a long response rather than a silent error-only attempt), the PoC bypass, a phase-transition abort, an escrow-missing signal, state-root divergence, and a still-unfinished clean attempt.
+//  1. Build a table covering every upstream condition the verdict specification classifies: a clean finish by the winner and by a loser, missed first-token and receipt deadlines, overload (429/503), transport faults (404/403/401-drift/dial-failure/unexpected-EOF/truncated-stream), on-path and off-path rejections, an empty stream that never finished its nonce versus one that did (a finished nonce still counts as an answer; an unfinished one keeps its reserve parked for the timeout vote), a burned-token empty stream, an error-stream and a capability refusal, a stalled winner, a long unfinished won stream (Finish-await / ModelOutcome while open), the PoC bypass, a phase-transition abort, an escrow-missing signal, state-root divergence, and a still-unfinished clean attempt.
 //  2. For each case, assert Verdict() returns the table's verdict and recorded flag.
 //  3. Drive that verdict through a real limiter and assert the resulting input/output windows and cutoff state match the table.
 func TestVerdictTable(t *testing.T) {
 	stalled := failedAttempt(TerminalStalled)
 	stalled.ContentChunks = 5
 
-	longResponse := cleanAttempt()
-	longResponse.NonceFinished = false
-	longResponse.ContentSource = "delta.content"
-	longResponse.Completed = testEpoch.Add(longResponseExemption)
+	longUnfinished := cleanAttempt()
+	longUnfinished.NonceFinished = false
+	longUnfinished.ContentSource = "delta.content"
+	longUnfinished.Completed = testEpoch.Add(5 * time.Minute)
 
 	unfinished := cleanAttempt()
 	unfinished.NonceFinished = false
@@ -219,7 +231,7 @@ func TestVerdictTable(t *testing.T) {
 		{"error event inside the SSE stream", race(cleanAttempt()), failedAttempt(TerminalErrorStream), limits.ModelOutcome, true, 256, 256, false},
 		{"capability refusal another host can serve", race(cleanAttempt()), failedAttempt(TerminalCapabilityRefused), limits.ModelOutcome, true, 256, 256, false},
 		{"winner stalled after content", race(stalled), stalled, limits.DecodeStalled, true, 230.4, 128, false},
-		{"content produced, past the exemption, nonce unfinished", race(longResponse), longResponse, limits.ModelOutcome, false, 256, 256, false},
+		{"content produced, nonce unfinished (Finish-await; no congestion move)", race(longUnfinished), longUnfinished, limits.ModelOutcome, false, 256, 256, false},
 		{"empty stream that held the request past the refusal point without finishing its nonce", race(heldEmpty), heldEmpty, limits.EmptyAnswerLeftOpen, true, 128, 128, true},
 		{"empty stream that finished its nonce and held the request past the refusal point", race(heldFinishedEmpty), heldFinishedEmpty, limits.EmptyAnswer, true, 179.2, 179.2, false},
 		{"empty stream that burned tokens and held the request", race(heldBurnEmpty), heldBurnEmpty, limits.Overload, true, 217.6, 217.6, false},
@@ -299,14 +311,14 @@ func TestMissedDeadlineVerdictTable(t *testing.T) {
 }
 
 // Test flow:
-//  1. Build a table of every exemption rung: a healthy attempt, a phase-transition abort, an error stream, a capability refusal, state-root divergence, a long response past the exemption (marked by ContentSource, distinct from a silent error-only attempt), an empty stream under the PoC bypass, an empty stream in a race nobody won, an empty stream in a race someone else won, a client-cancelled loser, and an assignment no attempt could spend.
+//  1. Build a table of every exemption rung: a healthy attempt, a phase-transition abort, an error stream, a capability refusal, state-root divergence, an unfinished won stream (SampleRecorded + FinishAwaited, not long-response exempt), an empty stream under the PoC bypass, an empty stream in a race nobody won, an empty stream in a race someone else won, a client-cancelled loser, and an assignment no attempt could spend.
 //  2. For each case, assert sampleExemption returns the table's exemption.
 //  3. Assert Sample reports a sample only for the cases the table expects SampleRecorded.
 func TestSampleExemptionLadderRungs(t *testing.T) {
-	longResponse := cleanAttempt()
-	longResponse.NonceFinished = false
-	longResponse.ContentSource = "delta.content"
-	longResponse.Completed = testEpoch.Add(longResponseExemption)
+	unfinishedWon := cleanAttempt()
+	unfinishedWon.NonceFinished = false
+	unfinishedWon.ContentSource = "delta.content"
+	unfinishedWon.Completed = testEpoch.Add(5 * time.Minute)
 
 	tests := []struct {
 		name    string
@@ -327,7 +339,7 @@ func TestSampleExemptionLadderRungs(t *testing.T) {
 			attempt.StateDivergent = true
 			return attempt
 		}(), ExemptStateDivergent},
-		{"long response", race(longResponse), longResponse, ExemptLongResponse},
+		{"unfinished won (Finish-await, not long-response exempt)", race(unfinishedWon), unfinishedWon, SampleRecorded},
 		{"empty stream under the PoC bypass", func() RaceOutcome {
 			outcome := race(failedAttempt(TerminalEmptyStream))
 			outcome.PoCBypassActive = true
@@ -959,5 +971,65 @@ func TestWinnerReturnsTheCrownedAttempt(t *testing.T) {
 	}
 	if winner := (RaceOutcome{Attempts: []AttemptOutcome{{Nonce: 1}}}).Winner(); winner != nil {
 		t.Fatalf("Winner = %+v, want nil", winner)
+	}
+}
+
+// Test flow:
+//  1. Build confirmed Won and Lost attempts with open nonces.
+//  2. Assert FinishAwaited holds both; a cancelled loser is not held.
+func TestFinishAwaitedHoldsWonAndLost(t *testing.T) {
+	t.Parallel()
+	won := cleanAttempt()
+	won.NonceFinished = false
+	lost := cleanAttempt()
+	lost.Terminal = TerminalLost
+	lost.NonceFinished = false
+	cancelled := failedAttempt(TerminalClientCancelled)
+	cancelled.Confirmed = true
+	cancelled.ContentSource = "delta.content"
+
+	outcome := race(won)
+	if !outcome.FinishAwaited(won) {
+		t.Fatal("FinishAwaited(Won) = false, want hold until Finish")
+	}
+	if !outcome.FinishAwaited(lost) {
+		t.Fatal("FinishAwaited(Lost) = false, want same hold as Won")
+	}
+	if outcome.FinishAwaited(cancelled) {
+		t.Fatal("FinishAwaited(ClientCancelled) = true, want false")
+	}
+}
+
+// Test flow:
+//  1. Build a TerminalStalled attempt past five minutes with content and an open nonce.
+//  2. Assert Verdict is DecodeStalled and the sample is recorded.
+func TestStalledLoserIsDecodeStalledWithoutLongResponseExempt(t *testing.T) {
+	t.Parallel()
+	stalled := failedAttempt(TerminalStalled)
+	stalled.ContentChunks = 5
+	stalled.ContentSource = "delta.content"
+	stalled.Completed = testEpoch.Add(5 * time.Minute)
+
+	verdict, moves := race(stalled).Verdict(stalled)
+	if !moves || verdict != limits.DecodeStalled {
+		t.Fatalf("Verdict = (%v, %v), want (DecodeStalled, true)", verdict, moves)
+	}
+	if exemption := race(stalled).sampleExemption(stalled); exemption != SampleRecorded {
+		t.Fatalf("sampleExemption() = %v, want SampleRecorded", exemption)
+	}
+}
+
+// Test flow:
+//  1. Rewrite a client cancel that both backstopped and tripped SlowOutput.
+//  2. Assert TerminalStalled wins over HardTimeout.
+func TestRacedTerminalPrefersStalledOverHardTimeoutWhenTripped(t *testing.T) {
+	t.Parallel()
+	coordinator := &raceCoordinator{deps: raceDeps{Policy: EscalationPolicy{InterChunkStall: 30 * time.Second}}}
+	attempt := &liveAttempt{backstopped: true, slowTripped: true}
+	got := coordinator.racedTerminal(attempt, AttemptOutcome{
+		Terminal: TerminalClientCancelled, SlowOutput: true, ContentChunks: 1,
+	})
+	if got != TerminalStalled {
+		t.Fatalf("racedTerminal = %v, want stalled over hard_timeout", got)
 	}
 }

@@ -316,9 +316,17 @@ func NewCompletionResponseFromBytes(bytes []byte) (CompletionResponse, error) {
 func NewCompletionResponseFromLines(lines []string) (CompletionResponse, error) {
 	data := make([]Response, 0)
 	for _, event := range lines {
-		trimmedEvent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(event), "data:"))
-		if trimmedEvent == "[DONE]" || trimmedEvent == "" {
+		line := strings.TrimRight(event, "\r")
+		payload, isData := CutDataPayload(line)
+		if !isData {
+			payload = line
+		}
+		if isData && IsExactDonePayload(payload) {
 			// TODO: should we make sure somehow that [DONE] was indeed received?
+			continue
+		}
+		trimmedEvent := TrimJSONSpace(payload)
+		if trimmedEvent == "" {
 			continue
 		}
 

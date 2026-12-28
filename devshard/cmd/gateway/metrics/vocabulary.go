@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"devshard/heightsync"
+	"devshard/host"
 	"devshard/types"
 )
 
@@ -22,6 +23,12 @@ const (
 const (
 	sweepOutcomeApplied = "applied"
 	sweepOutcomeFailed  = "failed"
+)
+
+// Which token window a per-model limiter gauge counts.
+const (
+	directionInput  = "input"
+	directionOutput = "output"
 )
 
 // Why a store writer lost a row: shed on a full queue or a closed writer, or refused by the database.
@@ -45,6 +52,19 @@ func unopenedReasonLabel(reason string) string {
 		return reason
 	}
 	return UnopenedOther
+}
+
+// What a verifier's error-miss reject cause is folded to. See README.md, "Cardinality in practice".
+const missRejectOther = "other"
+
+func missRejectCauseLabel(cause string) string {
+	label := metricLabel(cause, labelUnknown)
+	switch label {
+	case host.ErrorTimeoutRejectNoFinishTx, host.ErrorTimeoutRejectNoPayload, host.ErrorTimeoutRejectSig,
+		host.ErrorTimeoutRejectHashMismatch, host.ErrorTimeoutRejectNotErrorBody, labelUnknown:
+		return label
+	}
+	return missRejectOther
 }
 
 // What a probe wave did.

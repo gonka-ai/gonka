@@ -180,9 +180,8 @@ func TestPeerCannotAddModelSeriesBeyondTheLocalModels(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			capacity := limits.NewCapacity(nil)
 			capacity.Update(snapshot)
-			holder := config.NewHolder(&config.Config{Limits: config.Limits{Concurrency: config.Concurrency{RequestsPer10000Weight: 5}}})
 			now := time.UnixMilli(1_800_000_000_000)
-			concurrency := peerDeps(config.Peer{}, nil, peerChannelSources{capacity: capacity, configHolder: holder}).Concurrency
+			concurrency := peerDeps(config.Peer{}, nil, peerChannelSources{capacity: capacity}).Concurrency
 			view := peerload.NewView(30*time.Second, concurrency, func() time.Time { return now })
 
 			view.Store(peerload.PeerID{Address: "gonka1peer", Instance: "one"}, []peerload.HostLoad{
@@ -208,27 +207,28 @@ func TestPeerCannotAddModelSeriesBeyondTheLocalModels(t *testing.T) {
 }
 
 // Test flow:
-//  1. Resolve a config whose network prices 5 requests per 10000 weight and whose model-a prices 20.
-//  2. Give one host a weight of 10000 on model-a and on a model without settings of its own.
-//  3. Assert the channel's concurrency is 20 for model-a and 5 for the other model.
-func TestPeerConcurrencyFollowsTheModelsOwnPrice(t *testing.T) {
-	const networkModel = "model-b"
-	ownPrice := 20.0
-	configuration := config.Defaults()
-	configuration.Limits.Concurrency.RequestsPer10000Weight = 5
-	if err := configuration.ResolveModels(map[string]config.ModelSettings{peerTestModel: {MaxConcurrentRequestsPer10000Weight: &ownPrice}}); err != nil {
-		t.Fatalf("ResolveModels() = %v", err)
-	}
-	weights := map[string]map[string]float64{peerTestModel: {peerTestHost: 10000}, networkModel: {peerTestHost: 10000}}
+//  1. List one model in a capacity whose hosts have large, small and zero weights.
+//  2. Ask for each host's concurrency on that model, and for a weighted host's on a model the chain does not name.
+//  3. Assert 5 requests per 10000 weight, rounded, at least 1 for a positive weight, and 0 for no weight or an unknown model.
+func TestPeerConcurrencyIsNominalPerHostWeight(t *testing.T) {
+	weights := map[string]float64{"rounds-up": 27_400, "rounds-down": 26_400, "small": 1, "zero": 0}
 	capacity := limits.NewCapacity(nil)
-	capacity.Update(chain.PhaseSnapshot{CurrentWeightsByModel: weights, FullWeightsByModel: weights})
-	sources := peerChannelSources{capacity: capacity, configHolder: config.NewHolder(&configuration)}
+	capacity.Update(chain.PhaseSnapshot{CurrentWeights: weights, FullWeights: weights, Models: map[string]chain.ModelParams{peerTestModel: {}}})
+	sources := peerChannelSources{capacity: capacity}
 
-	if got := peerConcurrency(sources, peerTestHost, peerTestModel); got != 20 {
-		t.Errorf("peerConcurrency(%s) = %d, want the model's own 20", peerTestModel, got)
-	}
-	if got := peerConcurrency(sources, peerTestHost, networkModel); got != 5 {
-		t.Errorf("peerConcurrency(%s) = %d, want the network's 5", networkModel, got)
+	for _, test := range []struct {
+		host, model string
+		want        int64
+	}{
+		{"rounds-up", peerTestModel, 14},
+		{"rounds-down", peerTestModel, 13},
+		{"small", peerTestModel, 1},
+		{"zero", peerTestModel, 0},
+		{"rounds-up", "invented", 0},
+	} {
+		if got := peerConcurrency(sources, test.host, test.model); got != test.want {
+			t.Errorf("peerConcurrency(%s, %s) = %d, want %d", test.host, test.model, got, test.want)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"time"
 
@@ -23,6 +24,9 @@ import (
 const (
 	peerSubsystem      = "peerload"
 	unknownConcurrency = int64(0)
+
+	peerRequestsPer10000Weight = 5
+	peerWeightBase             = 10_000
 )
 
 type contractRegistry interface {
@@ -44,7 +48,6 @@ type peerChannelSources struct {
 	participants *limits.ParticipantLimiter
 	hosts        *perf.Tracker
 	capacity     *limits.Capacity
-	configHolder *config.Holder
 	commitPoll   time.Duration
 	now          func() time.Time
 }
@@ -122,7 +125,11 @@ func peerConcurrency(sources peerChannelSources, participant, model string) int6
 	if !sources.capacity.ModelKnown(model) {
 		return unknownConcurrency
 	}
-	return limits.EarnedConcurrency(sources.configHolder.Load().For(model).Limits.Concurrency.RequestsPer10000Weight, sources.capacity.ParticipantWeight(participant, model))
+	weight := sources.capacity.ParticipantWeight(participant, model)
+	if weight <= 0 {
+		return unknownConcurrency
+	}
+	return max(int64(math.Round(weight*peerRequestsPer10000Weight/peerWeightBase)), 1)
 }
 
 func localLoadSamples(sources peerChannelSources) []peerload.LoadSample {

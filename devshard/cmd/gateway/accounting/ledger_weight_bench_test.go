@@ -58,7 +58,7 @@ func weightRecordNonce(book *Book, escrow *weightEscrow, nonce uint64) {
 			Usage: UsageUnknown, Terminal: engine.TerminalNameUnnamed, Phase: PhaseNormal,
 		}})
 		_ = book.RecordTimeout(escrow.escrowID, nonce, engine.TimeoutKindExecution, engine.TimeoutActionCompleted, engine.TimeoutReasonNotApplied)
-		_ = book.RecordAppliedTimeout(escrow.escrowID, nonce)
+		_ = book.RecordAppliedTimeout(escrow.escrowID, nonce, engine.TimeoutKindExecution)
 		status = types.StatusTimedOut
 	default:
 		attempt := Attempt{

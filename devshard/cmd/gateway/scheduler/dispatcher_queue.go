@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"devshard/cmd/gateway/limits"
 )
 
 type armedTimer struct {
@@ -55,10 +57,14 @@ func (d *dispatcher) drain() (time.Time, bool) {
 		case serve:
 			cost := slotCost(decided.waiter.profile)
 			waived := gates.throttlingWaived(binding.Participant)
-			release, refused := acquire(binding.Participant, cost, waived)
+			release, refused, _ := acquire(binding.Participant, cost, waived)
 			if refused != blockNone && forcingDue && !waived {
-				release, refused = acquire(binding.Participant, cost, true)
+				var forcedVerdict limits.Admission
+				release, refused, forcedVerdict = acquire(binding.Participant, cost, true)
 				offered.forced = refused == blockNone
+				if forcedVerdict == limits.AdmissionPoCCeiling {
+					d.recordForcedSendRefusedAtCeiling(binding.Participant, d.burnsInARow)
+				}
 			}
 			if refused != blockNone {
 				refusedWaiter = decided.waiter
@@ -211,13 +217,19 @@ func (d *dispatcher) spendBurnBudget(budget *int) (tripped bool) {
 func (d *dispatcher) burnSpentNonce(offered offer, spent *SpentNonceError) {
 	d.giveBack(offered.taken)
 	charged := offered.chargedWaiter
+	var failed *waiter
 	if served, serving := offered.decision.(serve); serving {
 		charged = served.waiter
+		failed = served.waiter
 		d.dequeue(served.waiter)
-		served.waiter.deliver(pickResult{err: fmt.Errorf("escrow %s: %w", d.escrowID, spent)})
 	}
+	// Record the burn before deliver. deliver wakes the request, and the
+	// caller can read the observer as soon as that reply arrives.
 	chargeBurn(charged)
 	d.recordGhost(Burn{Nonce: spent.Nonce, Participant: offered.taken.participant, Reason: ghostPrepareFailed.reason(), RequestID: requestIDOf(charged)})
+	if failed != nil {
+		failed.deliver(pickResult{err: fmt.Errorf("escrow %s: %w", d.escrowID, spent)})
+	}
 }
 
 // sweepExhausted drops waiters no available participant can serve, instantly and without touching the nonce.

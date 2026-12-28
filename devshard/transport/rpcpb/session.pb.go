@@ -243,10 +243,33 @@ func (x *InferenceRequest) GetForceHeightSyncAnchor() bool {
 }
 
 type ChatFrame struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Chunk         []byte                 `protobuf:"bytes,1,opt,name=chunk,proto3" json:"chunk,omitempty"` // opaque gzip-stream bytes, sync-flushed per event
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Chunk []byte                 `protobuf:"bytes,1,opt,name=chunk,proto3" json:"chunk,omitempty"` // opaque gzip-stream bytes; one scheduled chunk (Join content tokens after the first, or an unsigned mid-event spill)
+	// sig is the executor's 64-byte R||S signature over
+	// ChatFrameSignatureContent, outside the gzip body. Empty on a frame the
+	// schedule does not sign and on hosts that predate signed frames.
+	Sig []byte `protobuf:"bytes,2,opt,name=sig,proto3" json:"sig,omitempty"`
+	// stream_bytes is how many uncompressed bytes of the stream this frame
+	// ends at. It is a cursor, not part of the signature. Every frame sets it
+	// so the verifier can hash one chunk at a time. A trailer with no new
+	// bytes repeats the previous cursor.
+	StreamBytes uint64 `protobuf:"varint,3,opt,name=stream_bytes,json=streamBytes,proto3" json:"stream_bytes,omitempty"`
+	// token_count is the content tokens in the prefix sig covers. Set only
+	// with sig. The signature binds it; changing it without re-signing fails
+	// verification.
+	TokenCount uint64 `protobuf:"varint,4,opt,name=token_count,json=tokenCount,proto3" json:"token_count,omitempty"`
+	// timestamp_unix_ms is when this frame was emitted, unix milliseconds.
+	// It is transport metadata. Event attestation hashes finished SSE event
+	// bytes only; this field is not part of the signed preimage.
+	TimestampUnixMs int64 `protobuf:"varint,5,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	// event_token_counts is the 0/1 content-token claim for each finished
+	// SSE event since the previous signature. Set only with sig, same window
+	// as content_hash. Cleartext so the verifier can rebuild the preimage;
+	// the signature binds the sequence. sum(event_token_counts) equals the
+	// window (token_count minus the previous signed count).
+	EventTokenCounts []uint64 `protobuf:"varint,6,rep,packed,name=event_token_counts,json=eventTokenCounts,proto3" json:"event_token_counts,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ChatFrame) Reset() {
@@ -282,6 +305,41 @@ func (*ChatFrame) Descriptor() ([]byte, []int) {
 func (x *ChatFrame) GetChunk() []byte {
 	if x != nil {
 		return x.Chunk
+	}
+	return nil
+}
+
+func (x *ChatFrame) GetSig() []byte {
+	if x != nil {
+		return x.Sig
+	}
+	return nil
+}
+
+func (x *ChatFrame) GetStreamBytes() uint64 {
+	if x != nil {
+		return x.StreamBytes
+	}
+	return 0
+}
+
+func (x *ChatFrame) GetTokenCount() uint64 {
+	if x != nil {
+		return x.TokenCount
+	}
+	return 0
+}
+
+func (x *ChatFrame) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
+func (x *ChatFrame) GetEventTokenCounts() []uint64 {
+	if x != nil {
+		return x.EventTokenCounts
 	}
 	return nil
 }
@@ -1201,6 +1259,7 @@ func (*GetMempoolRequest) Descriptor() ([]byte, []int) {
 type GetMempoolResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Txs           [][]byte               `protobuf:"bytes,1,rep,name=txs,proto3" json:"txs,omitempty"` // proto bytes of types.DevshardTx
+	NextAfter     string                 `protobuf:"bytes,2,opt,name=next_after,json=nextAfter,proto3" json:"next_after,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1240,6 +1299,13 @@ func (x *GetMempoolResponse) GetTxs() [][]byte {
 		return x.Txs
 	}
 	return nil
+}
+
+func (x *GetMempoolResponse) GetNextAfter() string {
+	if x != nil {
+		return x.NextAfter
+	}
+	return ""
 }
 
 type GetStateRequest struct {
@@ -1441,9 +1507,15 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"\x05nonce\x18\x02 \x01(\x04R\x05nonce\x128\n" +
 	"\apayload\x18\x03 \x01(\v2\x1e.devshard.transport.v1.PayloadR\apayload\x12\x16\n" +
 	"\x06stream\x18\x04 \x01(\bR\x06stream\x127\n" +
-	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"!\n" +
+	"\x18force_height_sync_anchor\x18\x05 \x01(\bR\x15forceHeightSyncAnchor\"\xd1\x01\n" +
 	"\tChatFrame\x12\x14\n" +
-	"\x05chunk\x18\x01 \x01(\fR\x05chunk\"\xbe\x03\n" +
+	"\x05chunk\x18\x01 \x01(\fR\x05chunk\x12\x10\n" +
+	"\x03sig\x18\x02 \x01(\fR\x03sig\x12!\n" +
+	"\fstream_bytes\x18\x03 \x01(\x04R\vstreamBytes\x12\x1f\n" +
+	"\vtoken_count\x18\x04 \x01(\x04R\n" +
+	"tokenCount\x12*\n" +
+	"\x11timestamp_unix_ms\x18\x05 \x01(\x03R\x0ftimestampUnixMs\x12,\n" +
+	"\x12event_token_counts\x18\x06 \x03(\x04R\x10eventTokenCounts\"\xbe\x03\n" +
 	"\x11HeightSyncSection\x12\x19\n" +
 	"\bchain_id\x18\x01 \x01(\tR\achainId\x12\x1d\n" +
 	"\n" +
@@ -1517,9 +1589,11 @@ const file_devshard_transport_v1_session_proto_rawDesc = "" +
 	"state_hash\x18\x02 \x01(\fR\tstateHash\"O\n" +
 	"\x10GetDiffsResponse\x12;\n" +
 	"\arecords\x18\x01 \x03(\v2!.devshard.transport.v1.DiffRecordR\arecords\"\x13\n" +
-	"\x11GetMempoolRequest\"&\n" +
+	"\x11GetMempoolRequest\"E\n" +
 	"\x12GetMempoolResponse\x12\x10\n" +
-	"\x03txs\x18\x01 \x03(\fR\x03txs\"\x11\n" +
+	"\x03txs\x18\x01 \x03(\fR\x03txs\x12\x1d\n" +
+	"\n" +
+	"next_after\x18\x02 \x01(\tR\tnextAfter\"\x11\n" +
 	"\x0fGetStateRequest\"G\n" +
 	"\x10GetStateResponse\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\x04R\x05nonce\x12\x1d\n" +

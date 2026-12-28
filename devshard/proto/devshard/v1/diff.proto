@@ -56,6 +56,7 @@ message MsgHeartbeat {
   uint64 slots_num                     = 4;
   string reason                        = 5; // height_cadence|quiet_session|forced|cpoc_band
   repeated SyncVectorEntry sync_vector = 6; // status of the preceding turn
+  int64  observed_time_ms              = 7;
 }
 
 // MsgHeightAck is the host-signed answer to a heartbeat (mempool → Diff).
@@ -70,7 +71,8 @@ message MsgHeightAck {
   bytes     observed_block_hash = 5;
   SyncState sync_state          = 6;
   bytes     peer_seen           = 7; // bitmap, bit j = "slot j fresh within F"
-  bytes     host_sig            = 8; // over fields 2–7, domain heightsync.ack.v1
+  bytes     host_sig            = 8; // over all fields except host_sig, domain heightsync.ack.v1
+  int64     observed_time_ms    = 9;
 }
 
 message SyncVectorEntry {
@@ -103,11 +105,15 @@ message ExecutorReceiptContent {
   string model = 3;
   uint64 input_length = 4;
   uint64 max_tokens = 5;
-  reserved 6, 8;
-  reserved "started_at", "confirmed_at";
+  // Wall clocks (Unix seconds) bound into executor_sig for legacy timeout mode.
+  // Restored at original field numbers (same type/meaning as before the
+  // stamp-only tombstone).
+  int64 started_at = 6;
   string escrow_id = 7;
+  int64 confirmed_at = 8;
   uint64 observed_height = 9;
   bytes  observed_block_hash = 10;
+  int64  observed_time_ms = 11;
 }
 
 // TimeoutVoteContent is what a host signs for a TimeoutVote.
@@ -128,6 +134,25 @@ message ErrorMissVoteContent {
   uint64 inference_id = 2;
   bool   accept = 3;
   bytes  response_hash = 4;
+}
+
+// ChatFrameSignatureContent is what the executor signs on a peer RPC
+// ChatFrame. content_hash is ChatFrameCombine of the previous content hash
+// (or the stream seed) and the hash of each finished SSE event since that
+// signature. Gzip frames are transport only; attestation is per finished
+// event. The newest valid signature still covers the whole prefix. A proof
+// opens one event and carries the others as 32-byte hashes.
+// token_count is the content tokens in that prefix. event_token_counts is
+// 1 for each content-token event and 0 for every other finished SSE event
+// in the window; their sum must equal the window (token_count minus the
+// previous signed count). Each event hash is SHA-256 of the event bytes.
+// CanonicalSignedBytes prefixes "devshard.chatframe.v1".
+message ChatFrameSignatureContent {
+  string escrow_id    = 1;
+  uint64 inference_id = 2;
+  bytes  content_hash = 3; // chain of per-event hashes since the previous signature
+  uint64 token_count  = 4; // content tokens in that prefix
+  repeated uint64 event_token_counts = 5; // per-event 0/1 counts since previous signature
 }
 
 // StateSignatureContent is what a host signs for state attestation.

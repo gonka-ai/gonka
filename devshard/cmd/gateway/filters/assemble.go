@@ -21,7 +21,6 @@ const (
 	maxAssembledEvents = 65_536
 )
 
-// growingText keeps the join off the per-chunk path, where it would be quadratic in the answer's length.
 type growingText struct{ parts strings.Builder }
 
 func newGrowingText(head string) *growingText {
@@ -32,33 +31,34 @@ func newGrowingText(head string) *growingText {
 
 func (t *growingText) String() string { return t.parts.String() }
 
-// MarshalJSON encodes rather than Marshals: Marshal always escapes HTML, the very thing encodeCompact turns off.
+// MarshalJSON encodes without escaping HTML, which encodeCompact also turns off.
 func (t *growingText) MarshalJSON() ([]byte, error) {
 	return encodeCompact(t.parts.String())
 }
 
-// assembleSSEBody merges the streamed chunks into the single JSON body a non-streaming caller expects.
 func assembleSSEBody(body []byte) []byte {
 	var merged map[string]any
 	var complete []byte
 	framed, assembled, truncated := false, 0, false
-	forEachSSEEvent(body, func(event []byte) bool {
+	ForEachSSEEvent(body, func(event []byte) bool {
 		if assembled >= maxAssembledEvents {
 			truncated = true
 			return true
 		}
-		// Joined the way a client joins them: a host may split one object across two data lines.
-		_, payload, held := eventPayload(event)
-		if !held {
+		eventFramed, payload, heldPayload := framedDecodedEvent(event)
+		if !eventFramed {
 			return false
 		}
 		framed = true
-		payload = bytes.TrimSpace(payload)
-		if len(payload) == 0 || bytes.Equal(payload, sseDoneMarker) {
+		if !heldPayload {
 			return false
 		}
-		decoded, parsed := decodeStreamedEvent(payload)
-		if !parsed {
+		decoded, outcome := decodeStreamedEvent(payload)
+		switch outcome {
+		case decodeShapeExceeded:
+			truncated = true
+			return true
+		case decodeMalformed:
 			return false
 		}
 		if name, isString := decoded["object"].(string); isString && name == completionObject {
@@ -79,23 +79,25 @@ func assembleSSEBody(body []byte) []byte {
 		return complete
 	case merged != nil:
 		return encodeCompletion(merged)
-	case framed || len(bytes.TrimSpace(body)) == 0:
+	case framed || len(bytes.TrimSpace(body)) == 0 || looksLikeSSE(body):
 		return NoResponseDataBody
 	default:
 		return body
 	}
 }
 
-func decodeStreamedEvent(payload []byte) (map[string]any, bool) {
-	decoded, _, ok := decodePayload(payload)
-	if !ok {
-		return nil, false
+func decodeStreamedEvent(payload []byte) (map[string]any, decodeOutcome) {
+	decoded, _, outcome := decodePayload(payload)
+	if outcome != decodeParsed {
+		return nil, outcome
 	}
 	object, isObject := decoded.(map[string]any)
-	return object, isObject
+	if !isObject {
+		return nil, decodeMalformed
+	}
+	return object, decodeParsed
 }
 
-// encodeCompletion turns each choice's accumulated delta into its message, ordered by index.
 func encodeCompletion(merged map[string]any) []byte {
 	finalizeCompletion(merged)
 	encoded, err := encodeCompact(merged)
@@ -105,7 +107,6 @@ func encodeCompletion(merged map[string]any) []byte {
 	return encoded
 }
 
-// finalizeCompletion rewrites the accumulator in place, so it runs once at the end, never as part of measuring it.
 func finalizeCompletion(merged map[string]any) {
 	choices, _ := merged["choices"].([]any)
 	if _, carriesError := merged["error"]; carriesError && len(choices) == 0 {
@@ -137,7 +138,6 @@ func finalizeCompletion(merged map[string]any) {
 	})
 }
 
-// mergeChunk folds one chunk in. Everything outside choices is a restated header, so it replaces.
 func mergeChunk(accumulated, chunk map[string]any) map[string]any {
 	if accumulated == nil {
 		accumulated = make(map[string]any, len(chunk))
@@ -182,7 +182,6 @@ func mergeChoice(target, incoming map[string]any) {
 	}
 }
 
-// mergeStreamedValue accumulates by field name, never by Go type: growing a restated identity field breaks a tool call.
 func mergeStreamedValue(field string, accumulated, incoming any) any {
 	switch typed := incoming.(type) {
 	case nil:
@@ -214,7 +213,6 @@ func mergeStreamedValue(field string, accumulated, incoming any) any {
 	return incoming
 }
 
-// growText appends to the accumulator, and replaces instead when a host re-sends arguments whole.
 func growText(field string, accumulated any, incoming string) any {
 	switch previous := accumulated.(type) {
 	case *growingText:
@@ -232,7 +230,6 @@ func growText(field string, accumulated any, incoming string) any {
 	return newGrowingText(incoming)
 }
 
-// finalizeMessage gives the folded message the shape a non-streamed OpenAI answer has. See README.md, "What the fold returns".
 func finalizeMessage(message map[string]any) {
 	if role, _ := message["role"].(string); role == noText {
 		message["role"] = assistantRole
@@ -277,7 +274,6 @@ func mergeDeltaElement(target, incoming map[string]any) {
 	}
 }
 
-// mergeIndexedElements folds incoming into existing by index, appending the unclaimed ones.
 func mergeIndexedElements(existing, incoming []any, merge func(target, incoming map[string]any)) []any {
 	for _, entry := range incoming {
 		if len(existing) >= maxIndexedElements {
@@ -314,7 +310,6 @@ func elementAtIndex(elements []any, wanted any) map[string]any {
 	return nil
 }
 
-// leadsWithAnIndex decides by the first element: scanning all of it per chunk was what made the merge quadratic.
 func leadsWithAnIndex(elements []any) bool {
 	if len(elements) == 0 {
 		return false

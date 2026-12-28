@@ -344,6 +344,9 @@ func TestPostgresLease_Describe(t *testing.T) {
 	runLeaseDescribeTests(t, newTestPostgres(t))
 }
 
+// leaseClockSkew bounds how far the database's now() may sit from this host's clock: the test Postgres runs in a container whose clock can drift by seconds.
+const leaseClockSkew = time.Minute
+
 // runLeaseDescribeTests covers the read that explains a refused Acquire. It is
 // the only lease call that reports a row it does not own, so the assertions are
 // about reporting the row faithfully rather than about ownership.
@@ -367,7 +370,8 @@ func runLeaseDescribeTests(t *testing.T, store LeaseStore) {
 	require.Equal(t, "instance-1", info.InstanceID)
 	require.Equal(t, "host-instance-1", info.Hostname)
 	require.Equal(t, LeaseStatusPending, info.Status)
-	require.False(t, info.ClaimedAt.Before(before.Truncate(time.Second)), "claimed_at must be populated")
+	require.False(t, info.ClaimedAt.IsZero(), "claimed_at must be populated")
+	require.WithinDuration(t, before, info.ClaimedAt, leaseClockSkew, "claimed_at is the database's now(), whose clock may drift from this host's")
 
 	// A second acquire is refused; describing it must report the holder rather
 	// than the caller, which is the whole point of the call.

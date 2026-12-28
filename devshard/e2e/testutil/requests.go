@@ -216,7 +216,10 @@ type TimeoutInferenceTransaction struct {
 	VoterSlots  []uint32
 }
 
-func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL, routePrefix, escrowID string, toNonce uint64) (TimeoutInferenceTransaction, bool) {
+// FindTimeoutInferenceTransaction scans host diffs for a MsgTimeoutInference.
+// When inferenceID is non-zero, only a timeout for that inference matches — the
+// first timeout in storage can belong to a different hung/failover nonce.
+func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL, routePrefix, escrowID string, toNonce, inferenceID uint64) (TimeoutInferenceTransaction, bool) {
 	t.Helper()
 	for from := uint64(1); from <= toNonce; {
 		to := from + uint64(storage.DiffPageMaxNonces) - 1
@@ -224,7 +227,7 @@ func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL,
 			to = toNonce
 		}
 		diffs := GetJSONArray(t, client, fmt.Sprintf("%s%s/sessions/%s/diffs?from=%d&to=%d", hostURL, routePrefix, escrowID, from, to))
-		if tx, found := timeoutInferenceInDiffs(t, diffs); found {
+		if tx, found := timeoutInferenceInDiffs(t, diffs, inferenceID); found {
 			return tx, true
 		}
 		if to == toNonce {
@@ -235,7 +238,7 @@ func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL,
 	return TimeoutInferenceTransaction{}, false
 }
 
-func timeoutInferenceInDiffs(t *testing.T, diffs []any) (TimeoutInferenceTransaction, bool) {
+func timeoutInferenceInDiffs(t *testing.T, diffs []any, inferenceID uint64) (TimeoutInferenceTransaction, bool) {
 	t.Helper()
 	for _, raw := range diffs {
 		record, ok := raw.(map[string]any)
@@ -252,6 +255,9 @@ func timeoutInferenceInDiffs(t *testing.T, diffs []any) (TimeoutInferenceTransac
 		for _, tx := range content.Txs {
 			timeout := tx.GetTimeoutInference()
 			if timeout == nil {
+				continue
+			}
+			if inferenceID != 0 && timeout.InferenceId != inferenceID {
 				continue
 			}
 			voterSlots := make([]uint32, len(timeout.Votes))
@@ -354,14 +360,24 @@ func FinalizeSession(t *testing.T, client *http.Client, escrowURL string) map[st
 	deadline := time.Now().Add(finalizeBusyWait)
 	for {
 		resp := PostJSONRaw(t, client, escrowURL+"/v1/finalize", map[string]any{}, AdminAPIKey)
-		if resp.StatusCode != http.StatusConflict || !time.Now().Before(deadline) {
+		if !finalizeRetryable(resp) || !time.Now().Before(deadline) {
 			require.Less(t, resp.StatusCode, http.StatusMultipleChoices, "POST finalize returned %d: %s", resp.StatusCode, resp.Body)
 			require.NotNil(t, resp.JSON, "finalize answer should be JSON: %s", resp.Body)
 			return resp.JSON
 		}
-		DebugLogf(t, "finalize refused with 409, retrying: %s", resp.Body)
+		DebugLogf(t, "finalize refused with %d, retrying: %s", resp.StatusCode, resp.Body)
 		time.Sleep(finalizeBusyPoll)
 	}
+}
+
+// finalizeRetryable is a drain the next call can still finish. 409 is work
+// still in flight. 503 is a journaled nonce whose timeout attempt ended with
+// the 30s budget while the protocol deadline was still ahead.
+func finalizeRetryable(resp RawResponse) bool {
+	if resp.StatusCode == http.StatusConflict {
+		return true
+	}
+	return resp.StatusCode == http.StatusServiceUnavailable && strings.Contains(resp.Body, "inference completion pending")
 }
 
 // RequireFinalized asserts the escrow left the active phase at a finalize nonce its slots reached quorum on.

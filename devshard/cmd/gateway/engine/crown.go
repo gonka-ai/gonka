@@ -1,5 +1,7 @@
 package engine
 
+import "time"
+
 // answer settles one claim; a suspicious host's is held rather than refused, because a refusal is permanent. See race.md, "Crowning".
 func (c *raceCoordinator) answer(claim crownRequest) {
 	switch attempt := c.byNonce[claim.Nonce]; {
@@ -28,11 +30,14 @@ func (c *raceCoordinator) settleClaims() {
 			c.crownWinner(c.byNonce[c.claims[0].Nonce], crownNoRival)
 		}
 	}
+	released := c.deps.Now()
 	for _, claim := range c.claims {
 		verdict := streamSuppressed
-		if c.byNonce[claim.Nonce] == c.winner {
+		attempt := c.byNonce[claim.Nonce]
+		if attempt == c.winner {
 			verdict = streamWinner
 		}
+		attempt.touchContent(released)
 		claim.Reply <- verdict
 	}
 	c.claims = c.claims[:0]
@@ -81,15 +86,25 @@ func (c *raceCoordinator) rivalPossible() bool {
 type attemptSink struct {
 	winner     *winnerWriter
 	hasContent bool
+	now        func() time.Time
+	onHold     func(time.Duration)
+}
+
+func (s *attemptSink) bindClientHold(now func() time.Time, onHold func(time.Duration)) {
+	s.now, s.onHold = now, onHold
 }
 
 func (s *attemptSink) Write(chunk []byte) (int, error) {
+	s.winner.bindClientHold(s.now, s.onHold)
 	if err := s.winner.Write(chunk, s.hasContent); err != nil {
 		return 0, err
 	}
 	return len(chunk), nil
 }
-func (s *attemptSink) Flush() { s.winner.Flush() }
+func (s *attemptSink) Flush() {
+	s.winner.bindClientHold(s.now, s.onHold)
+	s.winner.Flush()
+}
 
 func (s *attemptSink) releasePrefix() { s.winner.releasePrefix() }
 

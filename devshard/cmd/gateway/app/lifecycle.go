@@ -143,6 +143,15 @@ type stopperFunc func()
 
 func (stop stopperFunc) Stop() { stop() }
 
+// stopInOrder is one shutdown step over several stoppers. See operations.md, "Shutdown".
+type stopInOrder []stopper
+
+func (all stopInOrder) Stop() {
+	for _, each := range all {
+		each.Stop()
+	}
+}
+
 // idleConnections is satisfied by *http.Client, whose pooled sockets nothing above it closes.
 type idleConnections interface{ CloseIdleConnections() }
 
@@ -160,11 +169,12 @@ type shutdownParts struct {
 	nonceLedger     io.Closer
 	governanceFeed  io.Closer
 	heightFollower  io.Closer
+	chainConnection io.Closer
 	storage         io.Closer
 	publicAPI       idleConnections
 }
 
-// shutdownOrder is the fourteen-step contract every shutdown follows. See operations.md, "Shutdown".
+// shutdownOrder is the fifteen-step contract every shutdown follows. See operations.md, "Shutdown".
 func shutdownOrder(parts shutdownParts) []shutdownStep {
 	return []shutdownStep{
 		{name: "http server", stop: stopListener(parts.listener, parts.endRequests)},
@@ -182,8 +192,10 @@ func shutdownOrder(parts shutdownParts) []shutdownStep {
 		// After the sessions that carried its readings, before the store they persisted into.
 		{name: "height follower", stop: closeOf(parts.heightFollower)},
 		{name: "store", stop: closeOf(parts.storage)},
-		// Last: every step above can still reach the public API. See README.md, "Shutdown".
+		// After the store: every step above can still reach the public API. See README.md, "Shutdown".
 		{name: "public api connections", stop: closeIdle(parts.publicAPI)},
+		// After every shutdown step that reads the chain; the client closes its own connection and is nil-safe for sources that dialed nothing.
+		{name: "chain connection", stop: closeOf(parts.chainConnection)},
 	}
 }
 
@@ -285,7 +297,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		endRequests:     g.endRequests,
 		races:           g.races,
 		dispatchers:     g.router,
-		escrowLifecycle: g.manager,
+		escrowLifecycle: stopInOrder{g.manager, g.warmup, g.shadow},
 		chainObserver:   g.observer,
 		peerChannel:     stopperFunc(g.peers.Wait),
 		nonceSweep:      g.nonces,
@@ -294,6 +306,7 @@ func (g *gateway) partsToStop() shutdownParts {
 		nonceLedger:     g.nonces,
 		governanceFeed:  g.governance,
 		heightFollower:  g.heights,
+		chainConnection: g.chain,
 		storage:         g.store,
 		publicAPI:       g.publicAPI,
 	}

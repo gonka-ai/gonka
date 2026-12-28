@@ -1,5 +1,7 @@
 package accounting
 
+import "devshard/cmd/gateway/engine"
+
 // DiffFactKind names what a composed diff told the ledger.
 type DiffFactKind uint8
 
@@ -16,4 +18,5 @@ type DiffFact struct {
 	Nonce         uint64
 	ValidatorSlot uint32
 	Purpose       ServicePurpose
+	TimeoutKind   engine.TimeoutKind
 }

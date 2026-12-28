@@ -32,6 +32,7 @@ type RaceRecorder struct {
 	attemptsStarted  *prometheus.CounterVec
 	attemptsTerminal *prometheus.CounterVec
 	attemptFailures  *prometheus.CounterVec
+	writtenOff       *prometheus.CounterVec
 	transportErrors  *prometheus.CounterVec
 	missedDeadlines  *prometheus.CounterVec
 	requests         *prometheus.CounterVec
@@ -87,6 +88,10 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 			Name: "devshard_gateway_attempt_failures_total",
 			Help: "Total failed gateway attempts by bounded failure reason and visibility.",
 		}, []string{"participant_key", "model", "role", "reason", "visibility"}),
+		writtenOff: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "devshard_gateway_attempts_written_off_total",
+			Help: "Total gateway attempts that ended without content after the race stopped counting them toward its attempt budget, by model.",
+		}, []string{"model"}),
 		transportErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_participant_transport_errors_total",
 			Help: "Total participant-bound request errors by participant, model, and upstream status.",
@@ -105,7 +110,7 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 		}, []string{"model", "reason"}),
 		sweeps: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_timeout_sweep_total",
-			Help: "Total execution-timeout votes the escrow tick's sweep applied and failed to apply.",
+			Help: "Total execution-timeout votes the pre-finalize flush applied and failed to apply.",
 		}, []string{"outcome"}),
 		timeoutActions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_timeout_actions_total",
@@ -165,7 +170,7 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 
 func (r *RaceRecorder) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
-		r.attemptsStarted, r.attemptsTerminal, r.attemptFailures, r.transportErrors, r.missedDeadlines, r.requests,
+		r.attemptsStarted, r.attemptsTerminal, r.attemptFailures, r.writtenOff, r.transportErrors, r.missedDeadlines, r.requests,
 		r.hiddenFailures, r.timeoutActions, r.missRejects, r.carryOverflows, r.sweeps,
 		r.receiptSeconds, r.firstContent, r.prefillPerToken, r.outputTokens, r.totalAttempt,
 		r.maxChunkGap, r.meanChunkGap,
@@ -199,6 +204,9 @@ func (r *RaceRecorder) RecordRace(outcome engine.RaceOutcome) {
 			}
 		}
 		r.countMissedDeadlines(participant, model, attempt)
+		if !attempt.WrittenOffAt.IsZero() {
+			r.writtenOff.WithLabelValues(model).Inc()
+		}
 		r.observeAttemptLatency(participant, model, outcome.InputTokens, attempt)
 	}
 	r.recordRequest(model, outcome, firstFailure)
@@ -326,7 +334,7 @@ func (r *RaceRecorder) RecordTimeout(event engine.TimeoutEvent) {
 	).Inc()
 	completeness := metricLabel(string(event.Completeness), labelUnknown)
 	for _, cause := range event.VerifyRejects {
-		r.missRejects.WithLabelValues(metricLabel(cause, labelUnknown), completeness).Inc()
+		r.missRejects.WithLabelValues(missRejectCauseLabel(cause), completeness).Inc()
 	}
 }
 

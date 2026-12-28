@@ -118,6 +118,9 @@ func everyProducer() map[string]func(events *Journal) {
 		"RequestThrottled": func(events *Journal) {
 			events.RequestThrottled(RequestLine{RequestID: "request-4", Model: "qwen", LimiterReason: "queue_depth"})
 		},
+		"RequestRefused": func(events *Journal) {
+			events.RequestRefused(RequestLine{RequestID: "request-7", TraceID: "trace-7", Model: "qwen", APIKeyID: "0a1b2c3d", Status: 400, RefusalReason: "filter_rejected"})
+		},
 		"RequestBodyUnread": func(events *Journal) {
 			events.RequestBodyUnread(RequestLine{RequestID: "request-6", BodyErr: errors.New("read tcp: i/o timeout")})
 		},
@@ -133,11 +136,17 @@ func everyProducer() map[string]func(events *Journal) {
 		"HostWithheld": func(events *Journal) {
 			events.HostWithheld(perf.Withholding{Participant: hostAlpha, Model: "qwen", Reason: "failure_rate", EjectionCount: 1, ConsecutiveFailures: 1, FailureRate: 0.5, FailureVolume: 20, WithheldFor: time.Minute})
 		},
-		"HostReturned":           func(events *Journal) { events.HostReturned(hostAlpha, "qwen", 1) },
-		"HostStatsReset":         func(events *Journal) { events.HostStatsReset(464, 40, 3, 2) },
-		"HostContextLimit":       func(events *Journal) { events.HostContextLimit(hostAlpha, "qwen", 4096, 8192) },
-		"HostToolsUnsupported":   func(events *Journal) { events.HostToolsUnsupported(hostAlpha, "qwen") },
-		"HostVersionUnsupported": func(events *Journal) { events.HostVersionUnsupported(hostAlpha) },
+		"HostReturned":    func(events *Journal) { events.HostReturned(hostAlpha, "qwen", 1) },
+		"HostStatsReset":  func(events *Journal) { events.HostStatsReset(464, 40, 3, 2) },
+		"PoCCeilingArmed": func(events *Journal) { events.PoCCeilingArmed("poc", "preserved", 12) },
+		"PoCCeilingSourceChanged": func(events *Journal) {
+			events.PoCCeilingSourceChanged("preserved", "floor_only", "fetch preserved snapshot: stale")
+		},
+		"PoCCeilingLifted":           func(events *Journal) { events.PoCCeilingLifted("poc") },
+		"ForcedSendRefusedAtCeiling": func(events *Journal) { events.ForcedSendRefusedAtCeiling("escrow-1", hostAlpha, "qwen", 3) },
+		"HostContextLimit":           func(events *Journal) { events.HostContextLimit(hostAlpha, "qwen", 4096, 8192) },
+		"HostToolsUnsupported":       func(events *Journal) { events.HostToolsUnsupported(hostAlpha, "qwen") },
+		"HostVersionUnsupported":     func(events *Journal) { events.HostVersionUnsupported(hostAlpha) },
 		"HostCutOff": func(events *Journal) {
 			events.HostCutOff(hostAlpha, "qwen", "consecutive_transport_faults", 1, 5*time.Second)
 		},
@@ -186,6 +195,7 @@ func everyProducer() map[string]func(events *Journal) {
 		"SettledRecordDropped":        func(events *Journal) { events.SettledRecordDropped("5") },
 		"EscrowTickFailed":            func(events *Journal) { events.EscrowTickFailed(failure) },
 		"TimeoutsSwept":               func(events *Journal) { events.TimeoutsSwept(4, 3, 1) },
+		"SweepGraceIgnored":           func(events *Journal) { events.SweepGraceIgnored(90) },
 		"EscrowSettledPastUnresolved": func(events *Journal) { events.EscrowSettledPastUnresolved("7", []uint64{5, 6}) },
 		"EscrowPlanned": func(events *Journal) {
 			events.EscrowPlanned("qwen", 2, 1, "guard,idle_starved", false, 131_112, 974_444, 1)

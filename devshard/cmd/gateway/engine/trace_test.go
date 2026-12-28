@@ -74,7 +74,7 @@ func TestAFailedPickIsTracedUnlessTheRaceCancelledIt(t *testing.T) {
 			pickErr: scheduler.ErrNoAvailableHost,
 			want: []RaceStep{{
 				Kind: RaceStepEscalationUnfilled, RequestID: "request-1", EscrowID: "escrow-1",
-				Reason: "receipt_timeout", Attempts: 2, Err: scheduler.ErrNoAvailableHost,
+				Reason: "receipt_timeout", Attempts: 2, Contenders: 1, Err: scheduler.ErrNoAvailableHost,
 			}},
 		},
 		{name: "the race's own cancellation", pickErr: context.Canceled},
@@ -118,6 +118,6 @@ func TestAPinnedEscrowTooShortForAHedgeLeavesTheRaceRunning(t *testing.T) {
 	require.Equal(t, 1, coordinator.pending, "the attempt already running keeps the race alive")
 	require.Equal(t, []RaceStep{{
 		Kind: RaceStepEscalationUnfilled, RequestID: "request-1", EscrowID: "escrow-1",
-		Reason: "first_token_floor", Attempts: 1, Err: short,
+		Reason: "first_token_floor", Attempts: 1, Contenders: 1, Err: short,
 	}}, steps.recorded())
 }

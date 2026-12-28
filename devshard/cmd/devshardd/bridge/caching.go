@@ -123,6 +123,9 @@ func EscrowCacheFromInfo(e *bridge.EscrowInfo) storage.EscrowCacheInfo {
 		VoteThresholdFactor:       e.VoteThresholdFactor,
 		RefusalTimeout:            e.RefusalTimeout,
 		ExecutionTimeout:          e.ExecutionTimeout,
+		HeightsyncTimeoutClock:    e.HeightsyncTimeoutClock,
+		ChatFrameJoin:             e.ChatFrameJoin,
+		ChatFrameSignEvery:        e.ChatFrameSignEvery,
 		EpochID:                   e.EpochID,
 	}
 }
@@ -145,6 +148,9 @@ func EscrowInfoFromCache(c *storage.EscrowCacheInfo) *bridge.EscrowInfo {
 		VoteThresholdFactor:       c.VoteThresholdFactor,
 		RefusalTimeout:            c.RefusalTimeout,
 		ExecutionTimeout:          c.ExecutionTimeout,
+		HeightsyncTimeoutClock:    c.HeightsyncTimeoutClock,
+		ChatFrameJoin:             c.ChatFrameJoin,
+		ChatFrameSignEvery:        c.ChatFrameSignEvery,
 		EpochID:                   c.EpochID,
 	}
 }

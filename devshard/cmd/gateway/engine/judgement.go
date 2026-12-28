@@ -16,7 +16,6 @@ const (
 	ExemptStateDivergent
 	ExemptLocalFault
 	ExemptGatewayPressure
-	ExemptLongResponse
 	ExemptPoCSuppressed
 	ExemptRequestTooLarge
 	ExemptEscrowLookupLimited
@@ -35,22 +34,15 @@ type AttemptLabels struct {
 	Reason      FailureReason
 }
 
-// longResponseExempt gates on ContentSource, not ContentChunks, which counts error events too. See rules.md, "1. A committed nonce is always settled".
-func (o RaceOutcome) longResponseExempt(a AttemptOutcome) bool {
-	if a.Terminal == TerminalHardTimeout {
-		return false
-	}
-	return !a.NonceFinished && a.ContentSource != "" && a.elapsed() >= longResponseExemption
-}
-
 // responsive decides whether a host earns a positive perf sample. See race.md, "The exemption ladder".
 func (o RaceOutcome) responsive(a AttemptOutcome) bool {
 	return a.Confirmed && a.NonceFinished && !a.emptyStream()
 }
 
-// FinishAwaited reports the served winner whose perf sample and metric labels wait for its nonce's finish. See race.md, "A served winner's sample waits for its finish".
+// FinishAwaited reports a won or lost attempt whose perf sample and metric labels wait for its nonce's finish.
+// See race.md, "A won or lost attempt's sample waits for its finish".
 func (o RaceOutcome) FinishAwaited(a AttemptOutcome) bool {
-	return a.Terminal == TerminalWon && a.Confirmed && !a.NonceFinished && o.sampleExemption(a) == SampleRecorded
+	return a.wonOrLost() && a.Confirmed && !a.NonceFinished && o.sampleExemption(a) == SampleRecorded
 }
 
 func (o RaceOutcome) served(a AttemptOutcome) bool {
@@ -70,7 +62,7 @@ func (o RaceOutcome) emptyOnAnotherHost(a AttemptOutcome) bool {
 
 // exemptOnBothLadders holds the rungs the verdict ladder shares with the sample ladder. See race.md, "The exemption ladder".
 func (o RaceOutcome) exemptOnBothLadders(a AttemptOutcome) bool {
-	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.longResponseExempt(a) || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a)
+	return a.PhaseTransitionAborted || a.StateDivergent || a.LocalFault || a.GatewayPressure || o.emptyStreamUnderPoCBypass(a) || o.emptyOnAnotherHost(a)
 }
 
 // sampleExemption is the whole ladder of reasons an attempt contributes no perf sample. See README, "The exemption ladder".
@@ -90,8 +82,6 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 		return ExemptLocalFault
 	case a.GatewayPressure:
 		return ExemptGatewayPressure
-	case o.longResponseExempt(a):
-		return ExemptLongResponse
 	case o.emptyStreamUnderPoCBypass(a):
 		return ExemptPoCSuppressed
 	case a.Terminal == TerminalRequestTooLarge:
@@ -109,7 +99,7 @@ func (o RaceOutcome) sampleExemption(a AttemptOutcome) SampleExemption {
 // silentPastDeadline is a loser of a served race that missed an unexcused deadline with no token before the race cancelled it; the cancellation does not excuse that miss.
 func (o RaceOutcome) silentPastDeadline(a AttemptOutcome) bool {
 	return o.Succeeded && !o.Lifecycle.ClientGone && !o.PoCBypassActive && !o.IsWinner(a) &&
-		!a.NonceFinished && a.FirstToken.IsZero() && a.missedADeadline()
+		!a.NonceFinished && a.FirstContent.IsZero() && a.missedADeadline()
 }
 
 func (o RaceOutcome) Sample(a AttemptOutcome) (perf.Sample, SampleExemption) {
