@@ -230,7 +230,9 @@ func isNetworkDuty(msg sdk.Msg, ik *inferencemodulekeeper.Keeper) bool {
 // unwrapFeeMsgs expands MsgExec wrappers so fee-group classification sees
 // inner messages. Nested MsgExec is recursed up to maxFeeExecDepth. Unpack
 // failure, a missing codec, or depth overflow returns an error — never a
-// leftover MsgExec (ungrouped would be free).
+// leftover MsgExec (ungrouped would be free). A network duty inside a nested
+// MsgExec is an error too: the bypass decorator skips it, so it would stay
+// fee-exempt by type without the duty gas cap.
 const maxFeeExecDepth = 4
 
 func unwrapFeeMsgs(msgs []sdk.Msg, ik *inferencemodulekeeper.Keeper) ([]sdk.Msg, error) {
@@ -242,6 +244,9 @@ func unwrapFeeMsgsAt(msgs []sdk.Msg, ik *inferencemodulekeeper.Keeper, depth int
 	for _, msg := range msgs {
 		execMsg, ok := msg.(*authztypes.MsgExec)
 		if !ok {
+			if depth > 1 && inferencetypes.IsNetworkDuty(msg) {
+				return nil, fmt.Errorf("network-duty message %s inside nested MsgExec", sdk.MsgTypeURL(msg))
+			}
 			out = append(out, msg)
 			continue
 		}
