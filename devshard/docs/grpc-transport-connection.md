@@ -124,7 +124,7 @@ The attach loop does not start at registry insert. `SelectTransport` /
 `acquirePeerConn` only takes a ref. `NewRPCClient` registers that client's
 escrow as an **attach door**, then `Start`s so the first Attach already has a
 real id. The last `RPCClient.Close` drops that door and `Release`s the
-`PeerConn`. `_` (`HostRPCEscrowID`) is never a door.
+`PeerConn`. `_` (`HostRPCEscrowID`) is never a door. A clone or an admission-free copy of a client holds the door too and must be closed; a repair probe closes its clone when the probe ends.
 
 The token is keyed to **peer identity**, not to a TCP socket — HTTP/1.1 may open
 several pooled connections and they all carry the same token.
