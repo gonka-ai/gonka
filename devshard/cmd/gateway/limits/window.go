@@ -47,11 +47,11 @@ func (w *window) lowerTo(ceiling int64) {
 	w.tokens = min(w.tokens, float64(ceiling))
 }
 
-func (w *window) growIfEarned(carried, step int64) {
+func (w *window) growIfEarned(carried, step, ceiling int64) {
 	if float64(w.peak) < w.tokens*growthEarnedAtPeakShare {
 		return
 	}
-	w.tokens = grownBy(w.tokens, carried, float64(step))
+	w.tokens = grownBy(w.tokens, carried, float64(step), ceiling)
 	w.peak = w.inflight
 }
 

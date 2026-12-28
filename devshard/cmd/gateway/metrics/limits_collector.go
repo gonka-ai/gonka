@@ -18,6 +18,7 @@ type CapacitySource interface {
 
 type ParticipantSource interface {
 	Snapshot() []limits.HostWindow
+	PoCCeilingSource() limits.PoCCeilingSource
 }
 
 // LimitsSources is everything the limits collector reads; Models covers those no request has touched yet.
@@ -28,6 +29,7 @@ type LimitsSources struct {
 	Models        func() []string
 	BufferedBytes func() int64
 	OwedVotes     func() int64
+	PoCRefusals   func() []limits.PoCRefusal
 }
 
 type LimitsCollector struct {
@@ -56,6 +58,10 @@ type LimitsCollector struct {
 	participantsTracked            *prometheus.Desc
 	participantsExhausted          *prometheus.Desc
 	cutoffState                    *prometheus.Desc
+	pocCeilingSource               *prometheus.Desc
+	pocCeilingTokens               *prometheus.Desc
+	pocCeilingHostsAtCeiling       *prometheus.Desc
+	pocCeilingRefusals             *prometheus.Desc
 }
 
 func NewLimitsCollector(sources LimitsSources) *LimitsCollector {
@@ -87,6 +93,11 @@ func NewLimitsCollector(sources LimitsSources) *LimitsCollector {
 		participantsTracked:   gaugeDesc("devshard_gateway_participants_tracked", "Participant/model pairs the per-host limiter is tracking."),
 		participantsExhausted: gaugeDesc("devshard_gateway_participants_exhausted", "Tracked participant/model pairs that would currently refuse an attempt."),
 		cutoffState:           gaugeDesc("devshard_gateway_participant_breaker_state", "Whether a host is currently cut off after repeated faults it never answered, or a failed half-open probe (1 for the current state).", "participant_key", "model", "state"),
+
+		pocCeilingSource:         gaugeDesc("devshard_gateway_poc_ceiling_source_by_model", "1 for the source pricing a model's per-host PoC ceilings: off, preserved weight, or one request per host.", "model", "source"),
+		pocCeilingTokens:         gaugeDesc("devshard_gateway_poc_ceiling_tokens_by_model", "Sum of the armed per-host PoC ceilings of a model's hosts, in input or output tokens.", "model", "direction"),
+		pocCeilingHostsAtCeiling: gaugeDesc("devshard_gateway_poc_ceiling_hosts_at_ceiling_by_model", "Hosts of a model whose window equals its PoC ceiling.", "model"),
+		pocCeilingRefusals:       counterDesc("devshard_gateway_poc_ceiling_refusals_total", "Attempts a host refused at its PoC ceiling, by the path that asked: acquire or overdraft.", "model", "path"),
 	}
 }
 
@@ -97,6 +108,7 @@ func (c *LimitsCollector) Describe(ch chan<- *prometheus.Desc) {
 		c.enforcedMaxConcurrentByModel, c.enforcedMaxTokensByModel, c.enforcedMaxOutputTokensByModel,
 		c.capacityScale, c.capacityTotalWeight, c.capacityBaselineWeight, c.capacityWeightsUnobserved,
 		c.participantsTracked, c.participantsExhausted, c.cutoffState,
+		c.pocCeilingSource, c.pocCeilingTokens, c.pocCeilingHostsAtCeiling, c.pocCeilingRefusals,
 	} {
 		ch <- desc
 	}
@@ -147,6 +159,45 @@ func (c *LimitsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	gauge(ch, c.participantsTracked, float64(len(windows)))
 	gauge(ch, c.participantsExhausted, float64(exhausted))
+	c.collectPoCCeilings(ch, c.reportedModels(snapshot), windows, c.sources.Participants.PoCCeilingSource())
+}
+
+func (c *LimitsCollector) collectPoCCeilings(ch chan<- prometheus.Metric, models []string, windows []limits.HostWindow, phaseSource limits.PoCCeilingSource) {
+	type ceilings struct {
+		input, output  int64
+		hostsAtCeiling int
+	}
+	byModel := make(map[string]*ceilings, len(models))
+	for _, window := range windows {
+		total, seen := byModel[window.Model]
+		if !seen {
+			total = &ceilings{}
+			byModel[window.Model] = total
+		}
+		total.input += window.PoCCeilingInputTokens
+		total.output += window.PoCCeilingOutputTokens
+		if window.AtPoCCeiling() {
+			total.hostsAtCeiling++
+		}
+	}
+	for _, model := range models {
+		total, tracked := byModel[model]
+		if !tracked {
+			total = &ceilings{}
+		}
+		for _, source := range limits.AllPoCCeilingSources() {
+			gauge(ch, c.pocCeilingSource, boolGauge(phaseSource == source), model, string(source))
+		}
+		gauge(ch, c.pocCeilingTokens, float64(total.input), model, directionInput)
+		gauge(ch, c.pocCeilingTokens, float64(total.output), model, directionOutput)
+		gauge(ch, c.pocCeilingHostsAtCeiling, float64(total.hostsAtCeiling), model)
+	}
+	if c.sources.PoCRefusals == nil {
+		return
+	}
+	for _, refusal := range c.sources.PoCRefusals() {
+		counter(ch, c.pocCeilingRefusals, float64(refusal.Count), refusal.Model, string(refusal.Path))
+	}
 }
 
 // reportedModels folds the configured list into the live one, so an idle model still reports its capacity.

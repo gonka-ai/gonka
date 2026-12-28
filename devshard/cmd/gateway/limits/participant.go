@@ -36,6 +36,8 @@ type ParticipantLimiter struct {
 	reportedContext map[string]int64
 	observedContext map[string]int64
 	observedWeights map[string]map[string]float64
+	pocPhase        PoCPhase
+	ceilingRefusals map[refusalKey]int64
 	states          map[key]*hostState
 	now             func() time.Time
 	jitter          func(time.Duration) time.Duration
@@ -84,6 +86,7 @@ func (l *ParticipantLimiter) Reconfigure(cfg ParticipantConfig) {
 		state.bounds = l.windowsForLocked(tracked.participant, tracked.model)
 		state.input.raiseTo(liftedFloor(previous.Input, state.bounds.Input))
 		state.output.raiseTo(liftedFloor(previous.Output, state.bounds.Output))
+		state.lowerToCeiling()
 	}
 }
 
@@ -103,13 +106,13 @@ func (l *ParticipantLimiter) stateLocked(k key) *hostState {
 	return state
 }
 
-// ObserveWeights takes the weight the chain gave each host for each model, which is what its windows are
-// sized on. See capacity.md, "What a host's weight buys".
-func (l *ParticipantLimiter) ObserveWeights(byModel map[string]map[string]float64) {
+// ObserveWeights takes the weight the chain gave each host for each model, which sizes its windows, and the PoC phase that caps them. See capacity.md, "What a host's weight buys" and "The PoC ceiling".
+func (l *ParticipantLimiter) ObserveWeights(byModel map[string]map[string]float64, poc PoCPhase) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	l.observedWeights = byModel
+	l.pocPhase = poc
 	for tracked, state := range l.states {
 		l.rebaseLocked(tracked, state)
 	}
@@ -127,6 +130,7 @@ func (l *ParticipantLimiter) rebaseLocked(tracked key, state *hostState) {
 	if bounds.Output.Initial < previous.Output.Initial {
 		state.output.lowerTo(bounds.Output.Initial)
 	}
+	state.lowerToCeiling()
 }
 
 // ObserveModels takes the context length governance reports for each model.
@@ -151,6 +155,7 @@ func (l *ParticipantLimiter) ObserveModels(contextTokens map[string]int64) {
 		state.bounds = l.windowsForLocked(tracked.participant, tracked.model)
 		state.input.raiseTo(state.bounds.Input.Min)
 		state.output.raiseTo(state.bounds.Output.Min)
+		state.lowerToCeiling()
 	}
 }
 
@@ -196,7 +201,7 @@ func (l *ParticipantLimiter) Acquire(participant, model string, cost TokenCost) 
 	return l.take(participant, model, cost, false)
 }
 
-// Overdraft takes the tokens whether or not they fit, and is refused only by a cut-off. See routing.md, "The forced send".
+// Overdraft takes the tokens whether or not they fit, and is refused only by a cut-off or the PoC ceiling. See routing.md, "The forced send".
 func (l *ParticipantLimiter) Overdraft(participant, model string, cost TokenCost) (func(), Admission) {
 	return l.take(participant, model, cost, true)
 }
@@ -215,7 +220,11 @@ func (l *ParticipantLimiter) take(participant, model string, cost TokenCost, ove
 	case AdmissionCutOff:
 		return nil, refusedBy
 	case AdmissionWindowFull:
-		if !overFullWindow {
+		if refusedBy = l.refusalAtFullWindowLocked(state, model, cost, overFullWindow); refusedBy != AdmissionOpen {
+			return nil, refusedBy
+		}
+	case AdmissionOpen:
+		if refusedBy = l.refusalOfOpenHostLocked(state, model, cost, overFullWindow); refusedBy != AdmissionOpen {
 			return nil, refusedBy
 		}
 	}

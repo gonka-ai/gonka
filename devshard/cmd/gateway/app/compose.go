@@ -384,6 +384,7 @@ func compose(ctx context.Context, values env.Values, storageDir string, gatewayS
 			Models:        escrows.Models,
 			BufferedBytes: buffers.Held,
 			OwedVotes:     races.OwedTimeoutVotes,
+			PoCRefusals:   participants.PoCRefusals,
 		}),
 		metrics.NewPerfCollector(hosts),
 		metrics.NewRegistryCollector(metrics.RegistrySources{

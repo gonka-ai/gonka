@@ -39,7 +39,7 @@ func chatBudgetSpent(escrow Escrow) func(participant string) bool {
 // blockForAdmission maps the limiter's verdict onto the drain's ladder, so only a full window is ever forced through. See routing.md, "The forced send".
 func blockForAdmission(admission limits.Admission) blockReason {
 	switch admission {
-	case limits.AdmissionWindowFull:
+	case limits.AdmissionWindowFull, limits.AdmissionPoCCeiling:
 		return blockWindowFull
 	case limits.AdmissionCutOff:
 		return blockCutOff

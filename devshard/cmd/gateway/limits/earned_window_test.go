@@ -51,7 +51,7 @@ func TestAHostsWindowIsSizedByTheWeightItEarned(t *testing.T) {
 	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {
 		"strong": 40_000,
 		"weak":   10_000,
-	}})
+	}}, PoCPhaseOff)
 
 	strong, weak := concurrentRequests(t, limiter, "strong"), concurrentRequests(t, limiter, "weak")
 
@@ -85,7 +85,7 @@ func TestAHostWithNoWeightTakesOneRequestAtATime(t *testing.T) {
 func TestAHostHoldsTheMoreOfItsWeightAndOneFullRequest(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"zero": 0, "small": 1_000, "large": 40_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"zero": 0, "small": 1_000, "large": 40_000}}, PoCPhaseOff)
 	for _, host := range []string{"zero", "small", "large"} {
 		limiter.admitOne(host, earnedModel)
 	}
@@ -111,7 +111,7 @@ func TestAHostHoldsTheMoreOfItsWeightAndOneFullRequest(t *testing.T) {
 func TestAHostWithNoWeightGrowsByTheSameStepAsAWeightedOne(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weighted": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weighted": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("weighted", earnedModel)
 	limiter.admitOne("unweighed", earnedModel)
 
@@ -149,7 +149,7 @@ func TestAHostWithNoWeightGrowsByAnswering(t *testing.T) {
 func TestAHostWithNoWeightGetsANarrowerWindowThanAWeightedOne(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(shortContextConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weighted": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weighted": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("weighted", earnedModel)
 	limiter.admitOne("unweighed", earnedModel)
 
@@ -169,11 +169,11 @@ func TestAHostWithNoWeightGetsANarrowerWindowThanAWeightedOne(t *testing.T) {
 func TestAWindowIsNarrowerAfterTheWeightDropsToZero(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(shortContextConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("host", earnedModel)
 	before, _ := limiter.WindowFor("host", earnedModel)
 
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 0}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 0}}, PoCPhaseOff)
 
 	after, _ := limiter.WindowFor("host", earnedModel)
 	if after.InputWindowTokens >= before.InputWindowTokens || after.OutputWindowTokens >= before.OutputWindowTokens {
@@ -189,12 +189,12 @@ func TestAWindowIsNarrowerAfterTheWeightDropsToZero(t *testing.T) {
 func TestTheModelRoomShrinksWhenAHostLosesItsWeight(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(shortContextConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("a", earnedModel)
 	limiter.admitOne("b", earnedModel)
 	before := limiter.ModelRoom(earnedModel)
 
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 0}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 0}}, PoCPhaseOff)
 
 	after := limiter.ModelRoom(earnedModel)
 	if after.Input >= before.Input || after.Output >= before.Output {
@@ -209,12 +209,12 @@ func TestTheModelRoomShrinksWhenAHostLosesItsWeight(t *testing.T) {
 func TestAWindowFollowsTheWeightDown(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 40_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 40_000}}, PoCPhaseOff)
 	if admitted := concurrentRequests(t, limiter, "host"); admitted != 32 {
 		t.Fatalf("the host took %d requests at full weight, want 32", admitted)
 	}
 
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 
 	window, tracked := limiter.WindowFor("host", earnedModel)
 	if !tracked {
@@ -233,7 +233,7 @@ func TestAWindowFollowsTheWeightDown(t *testing.T) {
 func TestTheTwoWindowsArePricedOnWhatARequestCosts(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 
 	limiter.admitOne("host", earnedModel)
 	bounds := limiter.states[key{participant: "host", model: earnedModel}].bounds
@@ -260,7 +260,7 @@ func TestTheTwoWindowsArePricedOnWhatARequestCosts(t *testing.T) {
 func TestAHostWhoseWindowIsSmallerThanARequestStillTakesOneAtATime(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"tiny": 100}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"tiny": 100}}, PoCPhaseOff)
 	oversized := TokenCost{Input: 80_000, Output: 4_096}
 
 	if _, admission := limiter.Acquire("tiny", earnedModel, oversized); admission != AdmissionOpen {
@@ -331,7 +331,7 @@ func TestTheFrontDoorTakesTheHostWindowsWithoutAWeight(t *testing.T) {
 func TestTheFleetsRoomIsTheSumOfItsHostsWindows(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 20_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"a": 10_000, "b": 20_000}}, PoCPhaseOff)
 	limiter.admitOne("a", earnedModel)
 	limiter.admitOne("b", earnedModel)
 	limiter.admitOne("c", "other-model")
@@ -402,7 +402,7 @@ func TestTheConfiguredRequestMaximumStaysACeilingOverATokenDoorTheHostsLifted(t 
 func TestAGrownWindowSurvivesAWeightSnapshotThatChangedNothing(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 100}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 100}}, PoCPhaseOff)
 
 	cost := TokenCost{Input: 40_000, Output: 4_096}
 	release, admission := limiter.Acquire("host", earnedModel, cost)
@@ -417,7 +417,7 @@ func TestAGrownWindowSurvivesAWeightSnapshotThatChangedNothing(t *testing.T) {
 		t.Fatalf("output window = %v after one answer, want %v: a success buys a whole request", grown, 4_096+4_096)
 	}
 
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 100}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 100}}, PoCPhaseOff)
 
 	if _, after := limiter.windowsOf(t, "host", earnedModel); after != grown {
 		t.Fatalf("output window = %v after a snapshot that moved no weight, want the %v it earned", after, grown)
@@ -431,7 +431,7 @@ func TestAGrownWindowSurvivesAWeightSnapshotThatChangedNothing(t *testing.T) {
 func TestAWeightIsPricedInExactTokensNotWholeRequests(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 2_100}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 2_100}}, PoCPhaseOff)
 	limiter.admitOne("host", earnedModel)
 
 	input, output := limiter.windowsOf(t, "host", earnedModel)
@@ -449,7 +449,7 @@ func TestAWeightIsPricedInExactTokensNotWholeRequests(t *testing.T) {
 func TestEarningMoreWeightDoesNotTakeBackAGrownWindow(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 
 	cost := TokenCost{Input: 40_000, Output: 4_096}
 	held := make([]func(), 0, 8)
@@ -472,7 +472,7 @@ func TestEarningMoreWeightDoesNotTakeBackAGrownWindow(t *testing.T) {
 		t.Fatalf("output window = %v after two answers on a full window, want %v", grown, 10*4_096)
 	}
 
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 11_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 11_000}}, PoCPhaseOff)
 
 	if _, after := limiter.windowsOf(t, "host", earnedModel); after != grown {
 		t.Fatalf("output window = %v after the host earned more weight, want the %v it had", after, grown)
@@ -492,7 +492,7 @@ func TestOneSuccessGrowsTheInputWindowByTheStepThatKeepsItsRatioToTheBudget(t *t
 	settings.Pricing.ContextTokensByModel = map[string]int64{earnedModel: 1_000_000}
 	settings.Pricing.OutputTokensByModel = map[string]int64{earnedModel: 16_384}
 	limiter := newTestLimiter(settings, fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 13_016}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 13_016}}, PoCPhaseOff)
 	cost := TokenCost{Input: 600_000, Output: 16_384}
 	release, admission := limiter.Acquire("host", earnedModel, cost)
 	if admission != AdmissionOpen {
@@ -522,7 +522,7 @@ func TestEachHostWindowIsSizedFromItsOwnConfiguredBudget(t *testing.T) {
 	configured.Concurrency.Budget = config.TokenBudget{InputTokensPer10000Weight: 320_000, OutputTokensPer10000Weight: 32_768}
 	configured.FallbackMaxModelLen = 100_000
 	limiter := newTestLimiter(ParticipantConfigFromLimits(configured), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("host", earnedModel)
 
 	input, output := limiter.windowsOf(t, "host", earnedModel)
@@ -539,7 +539,7 @@ func TestEachHostWindowIsSizedFromItsOwnConfiguredBudget(t *testing.T) {
 func TestAHostOpenedOnTheFallbackContextIsNarrowedWhenTheContextIsKnown(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(ParticipantConfigFromLimits(config.Defaults().Limits), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 	limiter.admitOne("host", earnedModel)
 	_, outputBefore := limiter.windowsOf(t, "host", earnedModel)
 
@@ -594,7 +594,7 @@ func TestTheInputStepIsTheOutputCapScaledByTheBudgetRatioAndHeldWithinOneContext
 func TestAHostReportsItsFloorsAndTheMostItHeldSinceTheEpochBegan(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"host": 10_000}}, PoCPhaseOff)
 	held := TokenCost{Input: 100, Output: 10}
 	releaseFirst, _ := limiter.Acquire("host", earnedModel, held)
 	_, _ = limiter.Acquire("host", earnedModel, held)

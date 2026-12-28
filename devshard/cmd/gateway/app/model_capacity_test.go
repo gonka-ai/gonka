@@ -16,7 +16,7 @@ const (
 func capacityWithAHostWindow(t *testing.T, configuration config.Config) modelCapacity {
 	t.Helper()
 	participants := limits.NewParticipantLimiter(limits.ParticipantConfigFromLimits(configuration.Limits), fixedClock)
-	participants.ObserveWeights(map[string]map[string]float64{capacityModel: {capacityHost: capacityHostWeight}})
+	participants.ObserveWeights(map[string]map[string]float64{capacityModel: {capacityHost: capacityHostWeight}}, limits.PoCPhaseOff)
 	if _, admission := participants.Acquire(capacityHost, capacityModel, limits.TokenCost{Input: 1, Output: 1}); admission != limits.AdmissionOpen {
 		t.Fatalf("Acquire(%q) = %v, want the host's window open so the model has room", capacityHost, admission)
 	}

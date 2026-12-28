@@ -1272,7 +1272,7 @@ func openWindow(participant string, inflight int64) HostWindow {
 		InputInitialTokens: 4, OutputInitialTokens: 4, InputStepTokens: 4, OutputStepTokens: 4,
 		InflightRequests: inflight, InflightInputTokens: inflight, InflightOutputTokens: inflight,
 		PeakInputTokens: inflight, PeakOutputTokens: inflight,
-		Cutoff: CutoffClosed, Available: true,
+		Cutoff: CutoffClosed, Available: true, PoCCeilingSource: PoCCeilingOff,
 	}
 }
 
@@ -1349,7 +1349,7 @@ func TestAcquireForgetsAnIdleHalfOpenPairButKeepsARunningCutoff(t *testing.T) {
 			InputWindowTokens: 4, OutputWindowTokens: 4,
 			InputFloorTokens: 4, OutputFloorTokens: 4,
 			InputInitialTokens: 4, OutputInitialTokens: 4, InputStepTokens: 4, OutputStepTokens: 4,
-			Cutoff: CutoffOpen, BackoffCount: 1,
+			Cutoff: CutoffOpen, BackoffCount: 1, PoCCeilingSource: PoCCeilingOff,
 		},
 		openWindow("host-trigger", 1),
 	}, limiter.Snapshot())
@@ -1671,7 +1671,7 @@ func TestAdmitsAnswersAnUntrackedHostLikeAFreshState(t *testing.T) {
 		limiter.ObserveWeights(map[string]map[string]float64{
 			"m":        {"heavy": source.Float64() * 100000},
 			"observed": {"heavy": source.Float64() * 100},
-		})
+		}, PoCPhaseOff)
 
 		for _, participant := range []string{"heavy", "light"} {
 			for _, model := range models {
@@ -1746,7 +1746,7 @@ func TestEarnedTokensSaturateAWeightPastTheInt64Range(t *testing.T) {
 func TestAHostWindowCountsRequestsAndCarriesItsBounds(t *testing.T) {
 	t.Parallel()
 	limiter := newTestLimiter(weightedConfig(), fixedNow(earnedEpoch))
-	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weak": 10_000}})
+	limiter.ObserveWeights(map[string]map[string]float64{earnedModel: {"weak": 10_000}}, PoCPhaseOff)
 	cost := TokenCost{Input: 1_000, Output: 100}
 	first, _ := limiter.Acquire("weak", earnedModel, cost)
 	second, _ := limiter.Acquire("weak", earnedModel, cost)
