@@ -31,6 +31,7 @@ type stallScenario struct {
 	hangs      bool
 	tools      bool
 	slowClient time.Duration
+	bypassOff  bool
 	chargedAt  time.Duration
 	play       func(sim *simulator, write func(string), pause func(time.Duration))
 }
@@ -156,10 +157,15 @@ type stallRun struct {
 
 func newStallSimulator(t *testing.T, hosts int, threshold time.Duration) *simulator {
 	t.Helper()
+	return newStallSimulatorInMode(t, hosts, threshold, config.PoCModeRelaxed)
+}
+
+func newStallSimulatorInMode(t *testing.T, hosts int, threshold time.Duration, pocMode string) *simulator {
+	t.Helper()
 	settings := config.Defaults()
 	policy := EscalationPolicyFromConfig(settings.Engine)
 	policy.MidAnswerStall = threshold
-	sim := newSimulatorInPhase(t, policy, hosts, qwenModel, config.Modes{PoCMode: config.PoCModeRelaxed}, chain.PhaseSnapshot{})
+	sim := newSimulatorInPhase(t, policy, hosts, qwenModel, config.Modes{PoCMode: pocMode}, chain.PhaseSnapshot{})
 	sim.engine.deps.Now = time.Now
 	sim.engine.deps.Timer = newWallTimer
 	sim.perf.health = perf.NewTracker(config.NewHolder(&settings), time.Now)
@@ -189,7 +195,11 @@ func failedSamples(sim *simulator) int {
 
 func runStallScenario(t *testing.T, scenario stallScenario, threshold time.Duration) stallRun {
 	t.Helper()
-	sim := newStallSimulator(t, 1, threshold)
+	pocMode := config.PoCModeRelaxed
+	if scenario.bypassOff {
+		pocMode = config.PoCModeOff
+	}
+	sim := newStallSimulatorInMode(t, 1, threshold, pocMode)
 	run := stallRun{}
 	for round := range stallRounds {
 		for other := range stallHealthyHosts {
@@ -300,49 +310,100 @@ func TestAStalledAnswerIsChargedOncePerRaceAndOnlyWhenTheParameterIsSet(t *testi
 	}
 }
 
-func TestAToolRequestWithToolChoiceNoneIsNotChargedForAStallWithoutLogprobs(t *testing.T) {
-	const emptyDeltaEvent = `data: {"choices":[{"index":0,"delta":{},"finish_reason":null}],"token_ids":[7]}` + "\n\n"
-	synctest.Test(t, func(t *testing.T) {
-		normalized, err := filters.NormalizeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],"tool_choice":"none"}`), filters.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sim := newStallSimulator(t, 1, stallThresholdUnderTest)
-		sim.host(stallFirstNonce, 0, "host-0", &hostScript{receipt: true, confirmed: true, finished: true, drive: func(_ context.Context, write func(string)) error {
-			write(contentEvent("x"))
-			for range 5 {
-				time.Sleep(9 * time.Second)
-				write(emptyDeltaEvent)
-			}
-			write(stallFinishEvent)
-			write(stallDoneEvent)
-			return nil
-		}})
-		request := sim.profile()
-		request.HasTools = normalized.HasTools
+// Test flow:
+//  1. Normalize a request that declares tools under a tool choice of "none", and requests without a tool list whose history calls a tool.
+//  2. Stream an answer for each that goes silent behind empty deltas for 45s, under a 30s stall parameter.
+//  3. Assert the stall is reported as tools without logprobs and the host is not charged.
+func TestARequestWhoseToolCallAParserCanDropIsNotChargedForAStallWithoutLogprobs(t *testing.T) {
+	const (
+		emptyDeltaEvent = `data: {"choices":[{"index":0,"delta":{},"finish_reason":null}],"token_ids":[7]}` + "\n\n"
+		question        = `{"role":"user","content":"hi"}`
+		call            = `{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]}`
+		answer          = `{"role":"tool","tool_call_id":"c1","content":"ok"}`
+	)
+	for name, fields := range map[string]string{
+		"tool choice none":                 `"messages":[` + question + `],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],"tool_choice":"none"`,
+		"tool history without a tool list": `"messages":[` + question + `,` + call + `,` + answer + `]`,
+		"unanswered call in the history":   `"messages":[` + question + `,` + call + `,` + question + `]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				normalized, err := filters.NormalizeRequest([]byte(`{"model":"m",`+fields+`}`), filters.Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sim := newStallSimulator(t, 1, stallThresholdUnderTest)
+				sim.host(stallFirstNonce, 0, "host-0", &hostScript{receipt: true, confirmed: true, finished: true, drive: func(_ context.Context, write func(string)) error {
+					write(contentEvent("x"))
+					for range 5 {
+						time.Sleep(9 * time.Second)
+						write(emptyDeltaEvent)
+					}
+					write(stallFinishEvent)
+					write(stallDoneEvent)
+					return nil
+				}})
+				request := sim.profile()
+				request.HasTools = normalized.HasTools
 
-		_, err = sim.engine.Run(context.Background(), request, &recordingSink{})
-		reported := sim.reported(t)
-		<-sim.ledger.rows
-		_ = sim.timeoutEvents()
-		sim.engine.Stop()
+				_, err = sim.engine.Run(context.Background(), request, &recordingSink{})
+				reported := sim.reported(t)
+				<-sim.ledger.rows
+				_ = sim.timeoutEvents()
+				sim.engine.Stop()
 
-		if err != nil {
-			t.Fatal(err)
-		}
-		attempt := attemptFor(t, reported, stallFirstNonce)
-		if attempt.Stall != StallToolsWithoutLogprobs || attempt.StallCharged {
-			t.Errorf("stall = %q charged %t, want %q uncharged", attempt.Stall, attempt.StallCharged, StallToolsWithoutLogprobs)
-		}
-		for _, move := range sim.windows.recorded() {
-			if move.participant == "host-0" && move.verdict == limits.DecodeStalled {
-				t.Error("the host's window was judged decode stalled")
-			}
-		}
-		if failed := failedSamples(sim); failed != 0 {
-			t.Errorf("failed perf samples = %d, want none", failed)
-		}
-	})
+				if err != nil {
+					t.Fatal(err)
+				}
+				attempt := attemptFor(t, reported, stallFirstNonce)
+				if attempt.Stall != StallToolsWithoutLogprobs || attempt.StallCharged {
+					t.Errorf("stall = %q charged %t, want %q uncharged", attempt.Stall, attempt.StallCharged, StallToolsWithoutLogprobs)
+				}
+				for _, move := range sim.windows.recorded() {
+					if move.participant == "host-0" && move.verdict == limits.DecodeStalled {
+						t.Error("the host's window was judged decode stalled")
+					}
+				}
+				if failed := failedSamples(sim); failed != 0 {
+					t.Errorf("failed perf samples = %d, want none", failed)
+				}
+			})
+		})
+	}
+}
+
+// Test flow:
+//  1. With the proof of compute bypass off, go silent for 40s during generation: once from before the phase into it, once from inside the phase until after it.
+//  2. Assert neither silence is reported or charged.
+func TestASilenceFromProofOfComputeIsExcusedWithTheBypassOff(t *testing.T) {
+	generating := chain.PhaseSnapshot{EpochPhase: chain.EpochPhasePoCGenerate, RequestsBlocked: true}
+	for name, play := range map[string]func(sim *simulator, write func(string), pause func(time.Duration)){
+		"the phase is still on when the silence is judged": func(sim *simulator, write func(string), pause func(time.Duration)) {
+			burst(write, 1)
+			sim.snapshots.set(generating)
+			pause(40 * time.Second)
+			sim.snapshots.set(chain.PhaseSnapshot{})
+			burst(write, 1)
+		},
+		"the phase ended before the silence was judged": func(sim *simulator, write func(string), pause func(time.Duration)) {
+			sim.snapshots.set(generating)
+			burst(write, 1)
+			pause(20 * time.Second)
+			sim.snapshots.set(chain.PhaseSnapshot{})
+			pause(20 * time.Second)
+			burst(write, 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := runStallScenario(t, stallScenario{bypassOff: true, play: play}, stallThresholdUnderTest)
+
+				if run.charged != 0 || run.causes[0] != StallNone {
+					t.Errorf("charged = %d, cause = %q, want nothing", run.charged, run.causes[0])
+				}
+			})
+		})
+	}
 }
 
 // Test flow:

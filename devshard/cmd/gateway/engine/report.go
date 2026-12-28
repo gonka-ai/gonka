@@ -381,13 +381,15 @@ func pocBypassActive(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
 	return modes.PoCMode == config.PoCModeRelaxed && snapshot.RequestsBlocked
 }
 
-// The narrower phase that takes a host away mid-attempt; only the bypass has an attempt running in it.
-func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
-	if modes.PoCMode != config.PoCModeRelaxed {
-		return false
-	}
+// The narrower phase that takes a host away mid-attempt. With the bypass off an attempt launched before it still runs into it.
+func inPoCGeneration(snapshot chain.PhaseSnapshot) bool {
 	return snapshot.EpochPhase == chain.EpochPhasePoCGenerate ||
 		snapshot.ConfirmationPoCPhase == chain.ConfirmationPoCGeneration
+}
+
+// pocGenerating is that phase as the deadlines and the phase abort see it: under the bypass only.
+func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
+	return modes.PoCMode == config.PoCModeRelaxed && inPoCGeneration(snapshot)
 }
 
 // Asked with the phase the coordinator sees, so the log line and the ladders cannot disagree.

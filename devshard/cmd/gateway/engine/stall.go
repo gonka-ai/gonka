@@ -56,7 +56,7 @@ func (c *raceCoordinator) judgeStall(attempt *liveAttempt, at time.Time) {
 		return
 	}
 	attempt.stallJudged = true
-	if pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes) || excusedByPoCStart(silence, cause) {
+	if inPoCGeneration(c.deps.Snapshots.Snapshot()) || excusedByPoCStart(silence, cause) {
 		return
 	}
 	if c.request.HasTools && !silence.sawLogprobs {

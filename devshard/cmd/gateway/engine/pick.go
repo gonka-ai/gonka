@@ -153,7 +153,7 @@ func (c *raceCoordinator) launch(assignment scheduler.Assignment, role AttemptRo
 		participant: assignment.Host,
 		suspicious:  c.denied(assignment.Host),
 		cancel:      cancel,
-		meter:       progressMeter{generating: func() bool { return pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes) }},
+		meter:       progressMeter{generating: func() bool { return inPoCGeneration(c.deps.Snapshots.Snapshot()) }},
 		launchTime:  c.deps.Now(),
 		inInference: !pocGenerating(c.deps.Snapshots.Snapshot(), c.deps.Modes),
 		// Read once: plan() runs on every event, and the quantile cannot move mid-attempt.
