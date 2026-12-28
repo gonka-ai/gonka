@@ -1,8 +1,11 @@
+//go:build devshard_test
+
 package transport_test
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	"devshard/host"
 	"devshard/internal/testutil"
@@ -100,7 +104,11 @@ func startLiveChatRPCPartsObserved(t *testing.T, cfg transport.ClientConfig, obs
 
 func startLiveChatRPCPartsObservedCfg(t *testing.T, cfg transport.ClientConfig, obs *wireObserver, connCfg transport.PeerConnConfig, h2c bool, opts ...transport.ServerOption) (*transport.RPCClient, *signing.Secp256k1Signer, *transport.PeerConn) {
 	t.Helper()
-	hostSigner := testutil.MustGenerateKey(t)
+	return startLiveChatRPCWithHost(t, testutil.MustGenerateKey(t), cfg, obs, connCfg, h2c, opts...)
+}
+
+func startLiveChatRPCWithHost(t *testing.T, hostSigner *signing.Secp256k1Signer, cfg transport.ClientConfig, obs *wireObserver, connCfg transport.PeerConnConfig, h2c bool, opts ...transport.ServerOption) (*transport.RPCClient, *signing.Secp256k1Signer, *transport.PeerConn) {
+	t.Helper()
 	userSigner := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup([]*signing.Secp256k1Signer{hostSigner})
 	config := testutil.DefaultConfig(1)
@@ -203,6 +211,73 @@ func TestRPCClient_SendRoundTrip(t *testing.T) {
 		"token stream should carry the stub completion")
 }
 
+func TestRPCClient_SendVerifiesSignedFrames(t *testing.T) {
+	hostSigner := testutil.MustGenerateKey(t)
+	for _, tc := range []struct {
+		name     string
+		schedule *host.ChatFrameSchedule
+	}{
+		{name: "joined default", schedule: &host.ChatFrameSchedule{}},
+		{name: "join every 2", schedule: &host.ChatFrameSchedule{Join: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc, user, pc := startLiveChatRPCWithHost(t, hostSigner, transport.DefaultClientConfig(), nil, transport.PeerConnConfig{}, false)
+			pc.Start()
+			waitPeerReady(t, pc)
+
+			req := chatHostRequest(t, user)
+			req.ChatFrames = tc.schedule
+			req.PromptHash = testutil.TestPromptHash[:]
+			req.FrameSignerAllowed = func(addr string) bool { return addr == hostSigner.Address() }
+			var stream bytes.Buffer
+			resp, err := rpc.Send(context.Background(), req, &stream, nil)
+			require.NoError(t, err)
+			require.Contains(t, stream.String(), "stub")
+			check := resp.ChatFrames
+			require.Empty(t, check.Invalid)
+			require.NotZero(t, check.Signed, "the executor signs its frames")
+			require.GreaterOrEqual(t, check.Frames, check.Signed)
+		})
+	}
+}
+
+func TestRPCClient_SendLeavesFramesUnsignedWhenGatewayDisables(t *testing.T) {
+	hostSigner := testutil.MustGenerateKey(t)
+	rpc, user, pc := startLiveChatRPCWithHost(t, hostSigner, transport.DefaultClientConfig(), nil, transport.PeerConnConfig{}, false)
+	pc.Start()
+	waitPeerReady(t, pc)
+
+	req := chatHostRequest(t, user)
+	req.ChatFrames = nil
+	req.PromptHash = testutil.TestPromptHash[:]
+	req.FrameSignerAllowed = func(addr string) bool { return addr == hostSigner.Address() }
+	var stream bytes.Buffer
+	resp, err := rpc.Send(context.Background(), req, &stream, nil)
+	require.NoError(t, err)
+	require.Contains(t, stream.String(), "stub")
+	check := resp.ChatFrames
+	require.Empty(t, check.Invalid)
+	require.Zero(t, check.Signed, "nil ChatFrames disables signing")
+	require.Empty(t, check.TokenCounts)
+}
+
+func TestRPCClient_SendReportsFramesFromAnotherKey(t *testing.T) {
+	rpc, user, pc := startLiveChatRPCWithHost(t, testutil.MustGenerateKey(t), transport.DefaultClientConfig(), nil, transport.PeerConnConfig{}, false)
+	pc.Start()
+	waitPeerReady(t, pc)
+
+	req := chatHostRequest(t, user)
+	req.ChatFrames = &host.ChatFrameSchedule{}
+	req.PromptHash = testutil.TestPromptHash[:]
+	someoneElse := testutil.MustGenerateKey(t)
+	req.FrameSignerAllowed = func(addr string) bool { return addr == someoneElse.Address() }
+	var stream bytes.Buffer
+	resp, err := rpc.Send(context.Background(), req, &stream, nil)
+	require.NoError(t, err, "a bad signature is reported, not a failed stream")
+	require.Contains(t, stream.String(), "stub")
+	require.Contains(t, resp.ChatFrames.Invalid, "not the executor")
+}
+
 func TestRPCClient_SendRoundTripGRPCOnH2(t *testing.T) {
 	obs := newWireObserver()
 	rpc, user, pc := startLiveChatRPCPartsObservedCfg(t, transport.DefaultClientConfig(), obs, transport.PeerConnConfig{GRPC: true}, true)
@@ -261,6 +336,40 @@ func TestRPCClient_SendGzipsRequestAndKeepsFramesSingleGzip(t *testing.T) {
 	require.Equal(t, "gzip", obs.requestEncoding(chat), "the prompt envelope must be gzipped on the wire")
 	require.Equal(t, "gzip", obs.responseEncoding(chat),
 		"negotiation still names gzip; ChatFrames carry the application gzip stream")
+}
+
+func TestRPCClient_CatchUpChecksTheSignedEnvelopeSize(t *testing.T) {
+	hostAddr := testutil.MustGenerateKey(t).Address()
+	peer := testutil.MustGenerateKey(t)
+	obs := newWireObserver()
+	srv, _ := startPeerRPCServerObserved(t, hostAddr, rpcserver.PeerAuthConfig{Heartbeat: time.Hour}, chatLookup{core: silentChatCore{}}, obs)
+	pc := newTestPeerConn(t, srv, hostAddr, peer, transport.PeerConnConfig{})
+	pc.Start()
+	waitPeerReady(t, pc)
+	const escrowID = "escrow-1"
+	rpc := transport.NewRPCClient(transport.NewHTTPClient(srv.URL, escrowID, peer), pc, transport.ParseRPCEndpoints(transport.EndpointChat))
+
+	req := host.HostRequest{Nonce: 1, Diffs: []types.Diff{{Nonce: 1, UserSig: make([]byte, 3)}}}
+	encode := func() []byte {
+		t.Helper()
+		wire, err := transport.HostRequestToJSON(req)
+		require.NoError(t, err)
+		body, err := json.Marshal(wire)
+		require.NoError(t, err)
+		return body
+	}
+	const limit = int(transport.DefaultMaxBodySize)
+	baseSize := len(encode())
+	req.Diffs[0].UserSig = make([]byte, 3+(limit-32-baseSize)/4*3)
+	body := encode()
+	require.Less(t, len(body), limit)
+	envelope, err := transport.SignEnvelope(peer, escrowID, body, time.Now().Unix())
+	require.NoError(t, err)
+	require.Greater(t, proto.Size(envelope), limit)
+
+	_, err = rpc.Send(t.Context(), req, nil, nil)
+	require.ErrorIs(t, err, transport.ErrHostRequestTooLarge)
+	require.Empty(t, obs.requestContentType(rpcpbconnect.SessionServiceChatProcedure))
 }
 
 func TestRPCClient_SendHonorsInferenceTimeout(t *testing.T) {

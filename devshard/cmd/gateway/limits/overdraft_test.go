@@ -18,7 +18,7 @@ func inflightInput(l *ParticipantLimiter, participant, model string) int64 {
 }
 
 // Test flow:
-//  1. Build a limiter and fill the input window to `cfg.Pricing.Input.Initial` admitted requests.
+//  1. Build a limiter and fill the input window to `cfg.Pricing.FallbackContextTokens` admitted requests.
 //  2. Assert `Admits` now reports the window full.
 //  3. Call `Overdraft` and assert it is admitted anyway, crossing the full window, and that its token is counted as in flight.
 //  4. Release the overdraft and assert the in-flight count drops back to the window's size.
@@ -27,17 +27,17 @@ func TestAnOverdraftCrossesAFullWindowAndStillCountsItsTokens(t *testing.T) {
 	cfg := testConfig()
 	l := newTestLimiter(cfg, fixedNow(testEpoch))
 
-	for range cfg.Pricing.Input.Initial {
+	for range cfg.Pricing.FallbackContextTokens {
 		require.True(t, l.admits("p", "m"), "the window has to fill before an overdraft means anything")
 	}
 	require.Equal(t, AdmissionWindowFull, l.Admits("p", "m"))
 
 	release, admitted := l.Overdraft("p", "m", oneToken)
 	require.Equal(t, AdmissionOpen, admitted, "an overdraft crosses a full window rather than asking it")
-	require.Equal(t, cfg.Pricing.Input.Initial+1, inflightInput(l, "p", "m"), "an overdraft is in flight like any other request")
+	require.Equal(t, cfg.Pricing.FallbackContextTokens+1, inflightInput(l, "p", "m"), "an overdraft is in flight like any other request")
 
 	release()
-	require.Equal(t, cfg.Pricing.Input.Initial, inflightInput(l, "p", "m"), "an overdraft gives its tokens back")
+	require.Equal(t, cfg.Pricing.FallbackContextTokens, inflightInput(l, "p", "m"), "an overdraft gives its tokens back")
 }
 
 // Test flow:

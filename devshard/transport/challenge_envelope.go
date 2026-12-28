@@ -199,8 +199,6 @@ func (e *challengeEnvelope) appendTo(dst []byte) ([]byte, error) {
 	return dst, nil
 }
 
-// challengeCodec is the proto codec for challengeEnvelope requests. Other
-// messages, including the response, use proto as usual.
 type challengeCodec struct{}
 
 func (challengeCodec) Name() string { return "proto" }
@@ -221,11 +219,7 @@ func (challengeCodec) MarshalAppend(dst []byte, msg any) ([]byte, error) {
 }
 
 func (challengeCodec) Unmarshal(data []byte, msg any) error {
-	m, ok := msg.(proto.Message)
-	if !ok {
-		return fmt.Errorf("challenge codec: unexpected %T", msg)
-	}
-	return proto.Unmarshal(data, m)
+	return txListCodec{}.Unmarshal(data, msg)
 }
 
 type challengeClient = *connect.Client[challengeEnvelope, rpcpb.ChallengeReceiptResponse]

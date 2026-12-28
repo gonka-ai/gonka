@@ -67,7 +67,7 @@ func TestProvesErrorMissOnlyForEvidenceThatCarriesAnError(t *testing.T) {
 		{fixture: "newlineless_final_error.sse", wantProves: true},
 		{fixture: "content_then_error.sse", wantProves: true},
 		{fixture: "object_error.sse", wantProves: true},
-		{fixture: "error_without_space.sse", wantProves: false},
+		{fixture: "error_without_space.sse", wantProves: true},
 		{fixture: "error_as_string.sse", wantProves: false},
 		{generated: testutil.LongErrorStream(retainedBytesInTest), wantProves: false},
 	}

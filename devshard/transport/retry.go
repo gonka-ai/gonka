@@ -58,15 +58,10 @@ func IsStorageBusy(err error) bool {
 	return isUnavailableWithCode(err, DevshardErrorStorageBusy)
 }
 
+// IsHeaderPending reports a legacy header_pending unavailable tag.
+// Deprecated: challenge/apply no longer emit or require this wire code.
 func IsHeaderPending(err error) bool {
 	return isUnavailableWithCode(err, DevshardErrorHeaderPending)
-}
-
-func TagHeaderPending(err error) error {
-	if err == nil || errors.Is(err, types.ErrHeaderPending) || !IsHeaderPending(err) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", types.ErrHeaderPending, err)
 }
 
 func isUnavailableWithCode(err error, code string) bool {
@@ -162,6 +157,20 @@ func isConnectMessageTooLarge(err error) bool {
 		strings.Contains(msg, "http.MaxBytesReader") ||
 		strings.Contains(msg, "bandwidth exhausted") ||
 		strings.Contains(msg, "attach request too large")
+}
+
+func gossipBatchError(err error) error {
+	var status *UpstreamStatusError
+	if errors.As(err, &status) {
+		switch status.StatusCode {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+		}
+	}
+	if connect.CodeOf(err) == connect.CodeInvalidArgument || isConnectMessageTooLarge(err) {
+		return fmt.Errorf("%w: %w", types.ErrGossipBatchRejected, err)
+	}
+	return err
 }
 
 // IsHeightSyncSeedPath reports POST /sessions/:id/height-sync (the cold-start

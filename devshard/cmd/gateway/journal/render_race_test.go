@@ -1,10 +1,12 @@
 package journal
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"devshard/cmd/gateway/engine"
+	"devshard/host"
 )
 
 var renderEpoch = time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC)
@@ -125,7 +127,8 @@ func widestFinishedStep() engine.RaceStep {
 			UsagePromptTokens: 49_019,
 			LogprobTokens:     5,
 
-			ReceiptDeadlineMissed: true, FirstTokenDeadlineMissed: true,
+			ReceiptDeadlineMissed: true, FirstTokenDeadlineMissed: true, WrittenOffAt: renderEpoch.Add(5 * time.Second),
+			ChatFrames: host.ChatFrameCheck{Frames: 3, Signed: 2, TokenCounts: []uint64{5, 8}},
 		},
 	}
 }
@@ -162,3 +165,68 @@ func TestAFinishLineNamesOnlyTheDeadlinesItsHostMissed(t *testing.T) {
 		t.Error("missed_receipt_deadline reported for a deadline the host met")
 	}
 }
+
+// Test flow:
+//  1. Build a `RaceStep` whose outcome was written off, and one whose outcome was not.
+//  2. Render the deadline marks of each via `appendAttemptMarks`.
+//  3. Assert "written_off" is true on the first and absent on the second.
+func TestAFinishLineNamesAWriteOffOnlyWhenTheAttemptHadOne(t *testing.T) {
+	t.Parallel()
+	writtenOff := engine.RaceStep{HasOutcome: true, Outcome: engine.AttemptOutcome{WrittenOffAt: renderEpoch}}
+
+	if got, _ := loggedValue(appendAttemptMarks(nil, &writtenOff), "written_off"); got != true {
+		t.Errorf("written_off = %v, want true", got)
+	}
+	if _, held := loggedValue(appendAttemptMarks(nil, &engine.RaceStep{HasOutcome: true}), "written_off"); held {
+		t.Error("written_off reported for an attempt that was never written off")
+	}
+}
+
+// Test flow:
+//  1. Render an unfilled escalation step that carries two attempts, one of which still contends.
+//  2. Capture the line's fields.
+//  3. Assert the line reports "contenders" beside "attempts".
+func TestAnUnfilledEscalationLineReportsTheContenders(t *testing.T) {
+	t.Parallel()
+	lines := &capturedLines{}
+
+	renderRaceStep(lines, &engine.RaceStep{Kind: engine.RaceStepEscalationUnfilled, Attempts: 2, Contenders: 1})
+
+	if got, _ := loggedValue(lines.fields, "contenders"); got != 1 {
+		t.Errorf("contenders = %v, want 1", got)
+	}
+	if got, _ := loggedValue(lines.fields, "attempts"); got != 2 {
+		t.Errorf("attempts = %v, want 2", got)
+	}
+}
+
+// Test flow:
+//  1. Finish an attempt whose empty-answer finish reason is a megabyte long.
+//  2. Render the finished attempt.
+//  3. Assert the logged finish reason is at most 64 bytes.
+func TestALoggedFinishReasonIsCapped(t *testing.T) {
+	t.Parallel()
+	lines := &capturedLines{}
+	renderAttemptFinished(lines, &engine.RaceStep{
+		HasOutcome: true,
+		Outcome: engine.AttemptOutcome{
+			LastChunkHead: "data: {}",
+			FinishReason:  strings.Repeat("b", 1<<20),
+		},
+	})
+	got, held := loggedValue(lines.fields, "finish_reason")
+	if !held {
+		t.Fatal("finish_reason missing")
+	}
+	reason, ok := got.(string)
+	if !ok || len(reason) > 64 || reason != strings.Repeat("b", 64) {
+		t.Fatalf("finish_reason = %v, want 64 letters", got)
+	}
+}
+
+type capturedLines struct {
+	discardLines
+	fields []any
+}
+
+func (l *capturedLines) Info(_ string, keyvals ...any) { l.fields = keyvals }

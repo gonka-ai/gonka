@@ -23,6 +23,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24.2'
+          cache: false
 
       # Only do aggressive cleanup on trusted pushes
       - name: Free up disk space on runner

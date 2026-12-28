@@ -40,6 +40,10 @@ type hostView struct {
 	VersionRefusals       uint64  `json:"version_refusals"`
 	ToolRefusals          uint64  `json:"tool_refusals"`
 	ContextRefusals       uint64  `json:"context_refusals"`
+
+	PoCCeilingInputTokens  int64  `json:"poc_ceiling_input_tokens"`
+	PoCCeilingOutputTokens int64  `json:"poc_ceiling_output_tokens"`
+	PoCCeilingSource       string `json:"poc_ceiling_source"`
 }
 
 type hostKey struct {
@@ -62,7 +66,7 @@ func (s *Server) hostViews() []hostView {
 		if held, known := views[key]; known {
 			return held
 		}
-		view := &hostView{ParticipantKey: participant, Model: model}
+		view := &hostView{ParticipantKey: participant, Model: model, PoCCeilingSource: string(limits.PoCCeilingOff)}
 		views[key] = view
 		return view
 	}
@@ -88,6 +92,9 @@ func (s *Server) hostViews() []hostView {
 			view.Cutoff = string(window.Cutoff)
 			view.BackoffCount = window.BackoffCount
 			view.Available = window.Available
+			view.PoCCeilingInputTokens = window.PoCCeilingInputTokens
+			view.PoCCeilingOutputTokens = window.PoCCeilingOutputTokens
+			view.PoCCeilingSource = string(window.PoCCeilingSource)
 		}
 	}
 

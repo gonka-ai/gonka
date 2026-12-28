@@ -19,7 +19,7 @@ One contract, two backends: SQLite at `<storageDir>/gateway.db` or a dedicated P
 
 ## Boundaries
 
-- **This is control-plane state, not inference data.** Payloads and the nonce ledger live elsewhere.
+- **This is control-plane state, not inference data.** Payloads and the nonce ledger live elsewhere, except for two tables that must outlive a crash: the owed refusal votes and the completion journal hold prompts.
 - **Retention is enforced on both age and row count**, and a zero on either is rejected at construction, so an unbounded ledger cannot be configured.
 - **A write that must survive a crash is one statement**, not a read-modify-write.
 - **No SQL is shared.** Each backend writes its own statements; nothing is rewritten at run time, and no code outside the factory asks which backend it is running on.
@@ -28,7 +28,7 @@ One contract, two backends: SQLite at `<storageDir>/gateway.db` or a dedicated P
 
 `sqlite.Open` creates the storage dir, opens `gateway.db`, refuses a devshardctl database, and migrates.
 
-The connection pragmas — `journal_mode(WAL)`, `synchronous(NORMAL)`, `busy_timeout(5000)` — travel in the DSN rather than as statements issued after the open. They are per-connection, and a connection the pool recreates would come back without them, silently, with `busy_timeout` at 0 and `synchronous` back at FULL. In the DSN every connection carries them by construction.
+The connection pragmas — `journal_mode(WAL)`, `synchronous(NORMAL)`, `busy_timeout(5000)`, `secure_delete(ON)` — travel in the DSN rather than as statements issued after the open. They are per-connection, and a connection the pool recreates would come back without them, silently, with `busy_timeout` at 0, `synchronous` back at FULL and `secure_delete` off, which leaves a deleted row's bytes in the file. In the DSN every connection carries them by construction.
 
 The pool is one connection, kept for the life of the process. SQLite serializes writes anyway, and a second connection would only add the lock contention a single connection makes impossible.
 
@@ -116,7 +116,14 @@ Its layout is fixed-width where `RFC3339Nano` is not. Retention compares and ord
 
 `NewOwedVotes` registers a single writer with the store, and `Store.Close` drains it, so a vote still owed when the gateway stops is on disk when the store closes. A row holds what a refusal vote needs and the session cannot rebuild — escrow, nonce, start stamp and the prompt — plus the request, participant and model its events carry; the table is keyed by `(escrow_id, nonce)`.
 
-Like the ledger, the writer sits behind a queue of `owedVoteQueueDepth` (1024) and sheds rather than blocks; saves and deletes share the queue, so a delete never runs ahead of its save. A prompt over `maxOwedVotePromptBytes` (1 MiB; a request body may be 10 MiB) is not kept. A shed or failed save, and a prompt over the bound, leave the vote owed in memory only: a restart loses it and finalize pays the nonce in full. A shed or failed delete leaves a row the next boot replays, which the session skips as closed and the engine then deletes. `Stats` counts every shed write, a write after the drain included, as `Dropped` and every write the database refused as `Failed`; a prompt over the bound is not counted. The table holds roughly the refusals of the last minute and a bit, since a vote is deleted once it posts.
+Like the ledger, the writer sits behind a queue of `owedVoteQueueDepth` (1024) and sheds a save rather than blocks. A prompt over `maxOwedVotePromptBytes` (1 MiB; a request body may be 10 MiB) is not kept. A shed or failed save, and a prompt over the bound, leave the vote owed in memory only: a restart loses it and finalize pays the nonce in full. `Stats` counts the shed saves, with every save or payment that came after the drain, as `Dropped`, the saves the database refused as `Failed`, and the prunes it refused as `PruneFailed`; a prompt over the bound is not counted.
+
+**A paid vote's prompt leaves the files, not only the table.** `Paid` marks the vote, whatever the queue holds, and the writer prunes every `owedVotePruneInterval` (15 s) and once more on the drain. A prune takes the marks first and then writes the saves already queued, so the save of every vote it is about to delete is in the table before its delete; then it deletes the marked rows; then, if a row was deleted since the last erase, it calls the backend's `EraseDeletedOwedVotes`. A row the database refused to delete stays marked and an erase it refused stays due, so the next prune tries both again. The first prune after an open erases as well, for a process that crashed between the two.
+
+- **SQLite** zeroes a deleted row's own bytes (`secure_delete`), but a row's first bytes share a page with other rows, and SQLite leaves copies of them behind when it moves rows between pages. So the backend stores each prompt behind a page of zeros: the prompt then lies only on pages of its own, which are never moved and are zeroed whole. `LoadOwedVotes` takes the zeros off, and reads a prompt stored without them as it is. The log keeps a copy of every row that was written, and the erase empties it with a `TRUNCATE` checkpoint. While another process reads the database that checkpoint cannot finish; the erase does not wait for it, because every other write of the store waits behind the one connection, and the next prune tries again.
+- **Postgres** keeps a deleted row until a vacuum, and a vacuum leaves it, without an error, while any older snapshot is open. The erase instead rewrites the table in one transaction: the votes still kept go to a temporary table and back around a `TRUNCATE`, which drops the old files at the commit. It needs the table to itself for that moment, so a running `pg_dump` makes it fail and the next prune tries again, and the role needs the `TEMPORARY` privilege on the database, which every role has by default. The server's write-ahead log, its replicas and its backups keep what they copied for as long as their operator keeps them.
+
+What the table holds is the prompts of votes still owed: the refusals of the last minute and a bit, those being retried or waiting for the proof window to close, the failed shadow probes whose vote is not posted, and, after a stop, those the next boot posts or drops ([`docs/race.md`](../docs/race.md), "Owed refusal votes across a restart"). The completion journal keeps its own copy of a started nonce's prompt, on its own terms (below). A mark lost to a crash leaves its row to the next boot, which replays the vote: a nonce that is closed or started by then is paid at once, and a vote that had been given up gets its rounds again.
 
 ## The completion journal
 

@@ -10,6 +10,7 @@ import (
 	"devshard/cmd/gateway/registry"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
+	"devshard/gatewayprotocol/chatframe"
 	"devshard/types"
 )
 
@@ -232,6 +233,9 @@ type statusSessionConfig struct {
 	InferenceSealGraceNonces  uint32 `json:"inference_seal_grace_nonces"`
 	InferenceSealGraceSeconds uint32 `json:"inference_seal_grace_seconds"`
 	AutoSealEveryNNonces      uint32 `json:"auto_seal_every_n_nonces"`
+	HeightsyncTimeoutClock    bool   `json:"heightsync_timeout_clock"`
+	ChatFrameJoin             uint32 `json:"chat_frame_join"`
+	ChatFrameSignEvery        uint32 `json:"chat_frame_sign_every"`
 }
 
 type sessionConfigReader interface {
@@ -244,6 +248,7 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		return nil
 	}
 	frozen := reader.SessionConfig()
+	chatFrames := chatframe.Schedule(frozen.ChatFrameJoin, frozen.ChatFrameSignEvery)
 	return &statusSessionConfig{
 		RefusalTimeout:            frozen.RefusalTimeout,
 		ExecutionTimeout:          frozen.ExecutionTimeout,
@@ -255,6 +260,9 @@ func sessionConfigView(session registry.EscrowSession) *statusSessionConfig {
 		InferenceSealGraceNonces:  frozen.InferenceSealGraceNonces,
 		InferenceSealGraceSeconds: frozen.InferenceSealGraceSeconds,
 		AutoSealEveryNNonces:      frozen.AutoSealEveryNNonces,
+		HeightsyncTimeoutClock:    frozen.HeightsyncTimeoutClock,
+		ChatFrameJoin:             chatFrames.Join,
+		ChatFrameSignEvery:        chatFrames.SignEvery,
 	}
 }
 
@@ -267,14 +275,15 @@ type limiterStatus struct {
 
 // capacityStatus carries each weight under both spellings. See observability.md, "Reading the gateway's state".
 type capacityStatus struct {
-	Model                       string  `json:"model"`
-	CurrentWeight               float64 `json:"current_weight"`
-	TotalWeight                 float64 `json:"total_weight"`
-	BaselineWeight              float64 `json:"baseline_weight"`
-	FullWeight                  float64 `json:"full_weight"`
-	ScaleFactor                 float64 `json:"scale_factor"`
-	LimitShare                  float64 `json:"limit_share"`
-	MaxConcurrentPer10000Weight float64 `json:"max_concurrent_requests_per_10000_weight"`
+	Model                      string  `json:"model"`
+	CurrentWeight              float64 `json:"current_weight"`
+	TotalWeight                float64 `json:"total_weight"`
+	BaselineWeight             float64 `json:"baseline_weight"`
+	FullWeight                 float64 `json:"full_weight"`
+	ScaleFactor                float64 `json:"scale_factor"`
+	LimitShare                 float64 `json:"limit_share"`
+	InputTokensPer10000Weight  float64 `json:"input_tokens_per_10000_weight"`
+	OutputTokensPer10000Weight float64 `json:"output_tokens_per_10000_weight"`
 }
 
 func (s *Server) status(escrows []scheduler.Escrow) statusResponse {
@@ -292,14 +301,15 @@ func (s *Server) status(escrows []scheduler.Escrow) statusResponse {
 	for _, model := range models {
 		modelCapacity := s.capacity.ForModel(model)
 		capacity = append(capacity, capacityStatus{
-			Model:                       model,
-			CurrentWeight:               modelCapacity.CurrentWeight,
-			TotalWeight:                 modelCapacity.CurrentWeight,
-			BaselineWeight:              modelCapacity.BaselineWeight,
-			FullWeight:                  modelCapacity.BaselineWeight,
-			ScaleFactor:                 modelCapacity.ScaleFactor,
-			LimitShare:                  modelCapacity.ScaleFactor,
-			MaxConcurrentPer10000Weight: modelCapacity.MaxConcurrentPer10000Weight,
+			Model:                      model,
+			CurrentWeight:              modelCapacity.CurrentWeight,
+			TotalWeight:                modelCapacity.CurrentWeight,
+			BaselineWeight:             modelCapacity.BaselineWeight,
+			FullWeight:                 modelCapacity.BaselineWeight,
+			ScaleFactor:                modelCapacity.ScaleFactor,
+			LimitShare:                 modelCapacity.ScaleFactor,
+			InputTokensPer10000Weight:  modelCapacity.InputTokensPer10000Weight,
+			OutputTokensPer10000Weight: modelCapacity.OutputTokensPer10000Weight,
 		})
 	}
 	refusal := admission(snapshot, configuration.Modes, s.now(), configuration.Chain.SnapshotMaxAgeSeconds)

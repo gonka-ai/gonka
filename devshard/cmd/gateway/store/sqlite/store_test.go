@@ -215,7 +215,7 @@ func TestARequestRowFromBeforeTheSourceColumnReadsAsTheByteEstimate(t *testing.T
 }
 
 // Test flow:
-//  1. Query the store's connection for `journal_mode`, `synchronous`, and `busy_timeout`.
+//  1. Query the store's connection for `journal_mode`, `synchronous`, `busy_timeout`, and `secure_delete`.
 //  2. Assert each pragma reports the value the store carries in its DSN for every connection the pool opens, not one applied as a statement that a recreated connection would lose.
 func TestEveryConnectionCarriesThePragmas(t *testing.T) {
 	gatewayStore := openTestStore(t)
@@ -227,6 +227,7 @@ func TestEveryConnectionCarriesThePragmas(t *testing.T) {
 		{pragma: "journal_mode", want: "wal"},
 		{pragma: "synchronous", want: "1"},
 		{pragma: "busy_timeout", want: "5000"},
+		{pragma: "secure_delete", want: "1"},
 	} {
 		var got string
 		if err := gatewayStore.db.QueryRow("PRAGMA " + expected.pragma).Scan(&got); err != nil {

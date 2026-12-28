@@ -17,16 +17,18 @@ type modelCapacity struct {
 func (m modelCapacity) ForModel(model string) limits.ModelCapacity {
 	weights := m.ModelWeights(model)
 	concurrency := m.config.Load().For(model).Limits.Concurrency
-	perWeight := concurrency.RequestsPer10000Weight
+	budget := concurrency.Budget
 	if m.snapshots.Snapshot().RequestsBlocked {
-		perWeight = concurrency.PoCRequestsPer10000Weight
+		budget = concurrency.PoCBudget
 	}
+	room := m.participants.ModelRoom(model)
 	return limits.ModelCapacity{
-		ScaleFactor:                 weights.ScaleFactor,
-		CurrentWeight:               weights.CurrentWeight,
-		BaselineWeight:              weights.BaselineWeight,
-		MaxConcurrentPer10000Weight: perWeight,
-		HostWindowRequests:          m.participants.ModelConcurrency(model),
+		ScaleFactor:                weights.ScaleFactor,
+		CurrentWeight:              weights.CurrentWeight,
+		BaselineWeight:             weights.BaselineWeight,
+		InputTokensPer10000Weight:  budget.InputTokensPer10000Weight,
+		OutputTokensPer10000Weight: budget.OutputTokensPer10000Weight,
+		HostRoom:                   room,
 	}
 }
 
@@ -51,6 +53,32 @@ func participantWeightsOf(snapshot chain.PhaseSnapshot) map[string]map[string]fl
 		weights[model] = earned
 	}
 	return weights
+}
+
+func pocPhaseOf(snapshot chain.PhaseSnapshot) limits.PoCPhase {
+	if !snapshot.RequestsBlocked || (snapshot.BlockReason != chain.BlockReasonPoC && snapshot.BlockReason != chain.BlockReasonConfirmationPoC) {
+		return limits.PoCPhaseOff
+	}
+	switch {
+	case snapshot.Preservation == chain.PreservationSnapshot,
+		snapshot.Preservation == chain.PreservationLegacy && snapshot.BlockReason == chain.BlockReasonPoC:
+		return limits.PoCPhase{Source: limits.PoCCeilingPreserved}
+	case snapshot.Preservation == chain.PreservationLegacy, snapshot.Preservation == chain.PreservationCarried:
+		return limits.PoCPhase{Source: limits.PoCCeilingFloorOnly}
+	}
+	return limits.PoCPhaseOff
+}
+
+func hostsWeighed(weights map[string]map[string]float64) int {
+	hosts := make(map[string]struct{})
+	for _, byHost := range weights {
+		for participant, weight := range byHost {
+			if weight > 0 {
+				hosts[participant] = struct{}{}
+			}
+		}
+	}
+	return len(hosts)
 }
 
 // contextWindowsOf is the context length governance reports per model. See capacity.md, "The participant limiter: IOCW".

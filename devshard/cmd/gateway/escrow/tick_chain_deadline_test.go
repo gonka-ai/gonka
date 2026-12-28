@@ -63,17 +63,7 @@ func (u *unansweredTransport) Escrow(ctx context.Context, _ uint64) (chain.Escro
 	return chain.EscrowInfo{}, false, u.neverAnswer(ctx)
 }
 
-type signallingSweeper struct {
-	swept chan struct{}
-}
-
-func (s *signallingSweeper) SweepExecutionTimeouts(context.Context, time.Duration, int) (int, int, int) {
-	select {
-	case s.swept <- struct{}{}:
-	default:
-	}
-	return 0, 0, 0
-}
+type signallingSweeper struct{}
 
 func (s *signallingSweeper) SweepBeforeFinalize(context.Context, string, int) (int, int, int, error) {
 	return 0, 0, 0, nil
@@ -84,7 +74,6 @@ func (s *signallingSweeper) SweepBeforeFinalize(context.Context, string, int) (i
 //  2. Start the manager on a context with no deadline, as the gateway's boot does, and wait for the first tick to reach the transport through `GetTxEscrowID`.
 //  3. Assert the chain call's context carries a deadline no further away than the call timeout.
 //  4. Assert the call ended with `context.DeadlineExceeded` while the manager was still running.
-//  5. Assert the execution-timeout sweep then runs, although the chain still never answers.
 func TestATickHeldByAChainCallThatNeverAnswersMovesOnAtTheCallDeadline(t *testing.T) {
 	const (
 		waitBound   = 5 * time.Second
@@ -98,10 +87,9 @@ func TestATickHeldByAChainCallThatNeverAnswersMovesOnAtTheCallDeadline(t *testin
 		t.Fatalf("NewTxClient: %v", err)
 	}
 	configuration := config.Defaults()
-	sweeper := &signallingSweeper{swept: make(chan struct{}, 1)}
 	deps := testManagerDeps(t, testStore, &fakeTxClient{}, &fakeSnapshotSource{}, &configuration)
 	deps.Tx = txClient
-	deps.Timeouts = sweeper
+	deps.Timeouts = &signallingSweeper{}
 	manager := mustManager(t, deps)
 
 	manager.Start(context.Background())
@@ -126,10 +114,5 @@ func TestATickHeldByAChainCallThatNeverAnswersMovesOnAtTheCallDeadline(t *testin
 		}
 	case <-time.After(waitBound):
 		t.Fatal("the chain call did not end at its deadline")
-	}
-	select {
-	case <-sweeper.swept:
-	case <-time.After(waitBound):
-		t.Fatal("the execution-timeout sweep never ran after the chain call hit its deadline")
 	}
 }

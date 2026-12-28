@@ -36,6 +36,8 @@ type ParticipantLimiter struct {
 	reportedContext map[string]int64
 	observedContext map[string]int64
 	observedWeights map[string]map[string]float64
+	pocPhase        PoCPhase
+	ceilingRefusals map[refusalKey]int64
 	states          map[key]*hostState
 	now             func() time.Time
 	jitter          func(time.Duration) time.Duration
@@ -84,6 +86,7 @@ func (l *ParticipantLimiter) Reconfigure(cfg ParticipantConfig) {
 		state.bounds = l.windowsForLocked(tracked.participant, tracked.model)
 		state.input.raiseTo(liftedFloor(previous.Input, state.bounds.Input))
 		state.output.raiseTo(liftedFloor(previous.Output, state.bounds.Output))
+		state.lowerToCeiling()
 	}
 }
 
@@ -103,26 +106,31 @@ func (l *ParticipantLimiter) stateLocked(k key) *hostState {
 	return state
 }
 
-// ObserveWeights takes the weight the chain gave each host for each model, which is what its windows are
-// sized on. See capacity.md, "What a host's weight buys".
-func (l *ParticipantLimiter) ObserveWeights(byModel map[string]map[string]float64) {
+// ObserveWeights takes the weight the chain gave each host for each model, which sizes its windows, and the PoC phase that caps them. See capacity.md, "What a host's weight buys" and "The PoC ceiling".
+func (l *ParticipantLimiter) ObserveWeights(byModel map[string]map[string]float64, poc PoCPhase) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	l.observedWeights = byModel
+	l.pocPhase = poc
 	for tracked, state := range l.states {
-		bounds := l.windowsForLocked(tracked.participant, tracked.model)
-		previous := state.bounds
-		state.bounds = bounds
-		state.input.raiseTo(bounds.Input.Min)
-		if bounds.Input.Initial < previous.Input.Initial {
-			state.input.lowerTo(bounds.Input.Initial)
-		}
-		state.output.raiseTo(bounds.Output.Min)
-		if bounds.Output.Initial < previous.Output.Initial {
-			state.output.lowerTo(bounds.Output.Initial)
-		}
+		l.rebaseLocked(tracked, state)
 	}
+}
+
+func (l *ParticipantLimiter) rebaseLocked(tracked key, state *hostState) {
+	bounds := l.windowsForLocked(tracked.participant, tracked.model)
+	previous := state.bounds
+	state.bounds = bounds
+	state.input.raiseTo(bounds.Input.Min)
+	if bounds.Input.Initial < previous.Input.Initial {
+		state.input.lowerTo(bounds.Input.Initial)
+	}
+	state.output.raiseTo(bounds.Output.Min)
+	if bounds.Output.Initial < previous.Output.Initial {
+		state.output.lowerTo(bounds.Output.Initial)
+	}
+	state.lowerToCeiling()
 }
 
 // ObserveModels takes the context length governance reports for each model.
@@ -130,16 +138,30 @@ func (l *ParticipantLimiter) ObserveModels(contextTokens map[string]int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	onFallback := make(map[string]bool)
+	for tracked := range l.states {
+		onFallback[tracked.model] = !l.contextKnownLocked(tracked.model)
+	}
 	if l.observedContext == nil {
 		l.observedContext = make(map[string]int64, len(contextTokens))
 	}
 	maps.Copy(l.observedContext, contextTokens)
 	l.reportedContext = maps.Clone(contextTokens)
 	for tracked, state := range l.states {
+		if onFallback[tracked.model] {
+			l.rebaseLocked(tracked, state)
+			continue
+		}
 		state.bounds = l.windowsForLocked(tracked.participant, tracked.model)
 		state.input.raiseTo(state.bounds.Input.Min)
 		state.output.raiseTo(state.bounds.Output.Min)
+		state.lowerToCeiling()
 	}
+}
+
+func (l *ParticipantLimiter) contextKnownLocked(model string) bool {
+	pricing := l.cfg.forModel(model).Pricing
+	return namedOr(l.reportedContext, model, namedOr(pricing.ContextTokensByModel, model, namedOr(l.observedContext, model, 0))) > 0
 }
 
 func (l *ParticipantLimiter) freshState(participant, model string) *hostState {
@@ -179,7 +201,7 @@ func (l *ParticipantLimiter) Acquire(participant, model string, cost TokenCost) 
 	return l.take(participant, model, cost, false)
 }
 
-// Overdraft takes the tokens whether or not they fit, and is refused only by a cut-off. See routing.md, "The forced send".
+// Overdraft takes the tokens whether or not they fit, and is refused only by a cut-off or the PoC ceiling. See routing.md, "The forced send".
 func (l *ParticipantLimiter) Overdraft(participant, model string, cost TokenCost) (func(), Admission) {
 	return l.take(participant, model, cost, true)
 }
@@ -198,13 +220,18 @@ func (l *ParticipantLimiter) take(participant, model string, cost TokenCost, ove
 	case AdmissionCutOff:
 		return nil, refusedBy
 	case AdmissionWindowFull:
-		if !overFullWindow {
+		if refusedBy = l.refusalAtFullWindowLocked(state, model, cost, overFullWindow); refusedBy != AdmissionOpen {
+			return nil, refusedBy
+		}
+	case AdmissionOpen:
+		if refusedBy = l.refusalOfOpenHostLocked(state, model, cost, overFullWindow); refusedBy != AdmissionOpen {
 			return nil, refusedBy
 		}
 	}
 	ticket := state.probeIfCutOff()
 	state.input.take(max(cost.Input, 0))
 	state.output.take(max(cost.Output, 0))
+	state.requests++
 	return l.releaseFor(tracked, cost, ticket), AdmissionOpen
 }
 
@@ -225,6 +252,7 @@ func (l *ParticipantLimiter) release(tracked key, cost TokenCost, ticket probeTi
 	}
 	state.input.give(max(cost.Input, 0))
 	state.output.give(max(cost.Output, 0))
+	state.requests = max(state.requests-1, 0)
 	state.endProbe(ticket)
 	state.lastUsed = l.now()
 }
@@ -254,7 +282,7 @@ func (l *ParticipantLimiter) forgetIdleLocked(now time.Time) {
 	}
 	l.lastSweep = now
 	for tracked, state := range l.states {
-		if state.idle() && !now.Before(state.openUntil) && now.Sub(state.lastUsed) > idleFor {
+		if state.idle() && state.requests == 0 && !now.Before(state.openUntil) && now.Sub(state.lastUsed) > idleFor {
 			delete(l.states, tracked)
 		}
 	}

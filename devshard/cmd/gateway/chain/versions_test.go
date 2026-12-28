@@ -43,6 +43,14 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.Advance(d)
+	return nil
+}
+
 // newVersionsStub starts an httptest server serving a fixed /v1/versions
 // response; it is closed automatically on test cleanup.
 func newVersionsStub(t *testing.T, status int, body string) *httptest.Server {

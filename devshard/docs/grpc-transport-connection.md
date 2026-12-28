@@ -110,11 +110,15 @@ bind (or a ready PeerConn). Retiring the escrow drops idle `host_rpc` series.
 
 ## Handshake on that path
 
-One `PeerConn` per **(host, version, BaseURL, signer)**, shared across every
+One `PeerConn` per **(host, version, signer)**, shared across every
 escrow that child serves. Version is in the key because `/devshard/{version}/`
 selects a child; a v5 token is not valid on v6. Escrow is **not** in the key:
 Attach authenticates to the host's gonka address, and the same token is sent on
 every `/sessions/{id}/rpc/` path of that child.
+
+The registry key has no URL. A client built for another URL of the same host, version and signer shares the existing `PeerConn` and dials the URL that connection was built with, until the last holder releases it.
+
+A host resolves a peer's URL from the chain, through a one-minute cache, and uses the URL in `escrow_cache` only when the query fails or returns none; a cached URL used because the query failed is logged as `devshard peer url served from escrow_cache (live fetch failed)`. A session keeps the client it has already built for a slot.
 
 The attach loop does not start at registry insert. `SelectTransport` /
 `acquirePeerConn` only takes a ref. `NewRPCClient` registers that client's
@@ -127,7 +131,7 @@ several pooled connections and they all carry the same token.
 
 Two objects share that token:
 
-- **`PeerConn`** — one Attach/Watch per (host, version, URL, signer). Shared
+- **`PeerConn`** — one Attach/Watch per (host, version, signer). Shared
   across every escrow that child serves. First handshake and post-loss
   re-Attach use `/sessions/{door}/rpc` for a **currently bound** live
   `RPCClient` escrow. Live TTL refresh and Watch use `/sessions/_/rpc`.

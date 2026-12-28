@@ -34,7 +34,7 @@ Most of `compose` is a straight line. Six places are not:
 - **Logging is configured before anything else can log**, from `env.LogFormat` and `env.LogLevel`. JSON is the default: a collector reads its fields as labels, while the text line carries `log`'s own date prefix and would have to be re-parsed.
 - **`serve` owns the signal context**, so releasing it survives a panic. `os.Exit` skips a `defer` left in `main`.
 - **Routing joins the escrow set to the picker through the capacity model.** An escrow whose membership never reaches that model scores as weightless, is skipped by every pick, and serves nothing — so the join is not optional wiring. The warmup is handed the registry *after* the registry exists, because the registry publishes to it; and a nil warmup must never be assigned into the interface field, since a typed nil there is non-nil to a nil check.
-- **The engine hears of an applied Finish through a registry built before it.** The registry's served-binding observer forwards every Finish it judges to `finishNotice`, and the engine is stored into that notice once it exists, so a served winner's held sample is decided when its Finish applies ([`docs/race.md`](../docs/race.md), "A served winner's sample waits for its finish"). A Finish judged before the engine exists has no held sample to decide.
+- **The engine hears of an applied Finish through a registry built before it.** The registry's served-binding observer forwards every Finish it judges to `finishNotice`, and the engine is stored into that notice once it exists, so a won or lost attempt's held sample is decided when its Finish applies ([`docs/race.md`](../docs/race.md), "A won or lost attempt's sample waits for its finish"). A Finish judged before the engine exists has no held sample to decide.
 - **The journal and the nonce recorder are built around each other.** The journal takes the recorder as its ledger sink when it is built; the recorder receives the journal as an argument of `Start`, which `serve` calls once both exist; `diffJournal()` wraps it so a negative validation vote also reaches the response cache. `journalSettings` keeps a disabled recorder out of the journal's interface field.
 - **The capture and cache collectors are registered after the server**, which owns both sinks. Nothing evicts capture files, so the refusal count is the only signal that capture has turned itself off at its byte cap.
 
@@ -58,14 +58,14 @@ The per-weight *allowance* is the exception: it follows the raw chain phase rath
 
 ## Shutdown
 
-Thirteen steps, in a fixed order, described in [`docs/operations.md`](../docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
+Fourteen steps, in a fixed order, described in [`docs/operations.md`](../docs/operations.md), "Shutdown". Every step runs even after an earlier one fails, except a step marked as needing a quiesced system — that one is skipped and the skip reported, because it destroys state the steps above it may still be using. A drain step is bounded by the shutdown budget without cancelling the work inside it.
 
-Four positions in that order are load-bearing:
+Five positions in that order are load-bearing:
 
 - **The nonce sweep stops before the escrow sessions close.** The step waits out the sweep in progress, so no sweep reads a closing session, and none runs on the live set `Registry.Close` empties, which would retire every escrow the ledger holds.
 - **The journal closes after the escrow sessions and before nonce accounting.** Every producer that owns a shutdown step has stopped above it, and the ledger it drains into is still open; the warmup, which is only cancelled, and the republish after a devshard write can still narrate after it closes, and such a line is counted as a late event. Its close is bounded by the shutdown budget with a one-second floor, so a stuck sink cannot keep the ledger and the store from closing.
 - **Nonce accounting closes after every emitter above it has stopped**, so the final snapshot holds the counters the run ended with rather than one taken while races were still classifying nonces.
-- **Public-API connections close last.** Every step above can still reach the public API, and an idle socket closed under one of them is a socket the next poll has to re-dial. The chain's own gRPC connection is *not* closed here and cannot be: `common/chain` owns it and exposes no `Close`, so it lives until the process exits. That is why the tests ignore its goroutines rather than waiting for them.
+- **Public-API connections close after the store, and the chain connection closes last.** Every step above can still reach the public API, and an idle socket closed under one of them is a socket the next poll has to re-dial. The chain's gRPC connection closes in the final step through `common/chain`'s `Client.Close`, because every step above can still reach the chain.
 
 Boot has a matching budget: the concurrent-build limit and the idle connection pool those builds reuse are sized together, so the pool is neither starved nor larger than the builders can use.
 

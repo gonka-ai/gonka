@@ -20,29 +20,61 @@ const (
 	ChatTemplateMinimumTokens = 4
 
 	MaxStructuralNodes = 250_000
+
+	MaxContainerMembers = 65536
 )
+
+// Shape is what one request's body holds, counted by the structural pass and the pipeline for the request record. See README.md, "Structural bounds before the decode".
+type Shape struct {
+	Messages   int
+	Nodes      int
+	MaxMembers int
+	Tools      int
+}
 
 // Document wraps a decoded request body. No mutex: the pipeline runs single-goroutine per request.
 type Document struct {
-	raw map[string]any
+	raw      map[string]any
+	patterns *patternBudget
+	shape    Shape
 }
 
-// ParseDocument bounds body's size, nesting depth, and node count, then decodes it into a Document.
-func ParseDocument(body []byte) (*Document, error) {
-	if len(body) > MaxBodyBytes {
-		return nil, Reject("request body size %d exceeds limit %d", len(body), MaxBodyBytes)
+func (d *Document) countMessagesAndTools() {
+	messages, _ := d.Array("messages")
+	tools, _ := d.Array("tools")
+	d.shape.Messages = len(messages)
+	d.shape.Tools = len(tools)
+}
+
+func (d *Document) patternBudget(limit int) *patternBudget {
+	if d.patterns == nil {
+		d.patterns = &patternBudget{limit: limit}
 	}
-	if err := ensureStructuralBounds(body, MaxNestingDepth, MaxStructuralNodes); err != nil {
-		return nil, err
+	return d.patterns
+}
+
+// ParseDocument bounds body's size, nesting depth, node count and members per container, then decodes it into a Document.
+func ParseDocument(body []byte) (*Document, error) {
+	document, _, err := parseDocument(body)
+	return document, err
+}
+
+func parseDocument(body []byte) (*Document, Shape, error) {
+	if len(body) > MaxBodyBytes {
+		return nil, Shape{}, Reject("request body size %d exceeds limit %d", len(body), MaxBodyBytes)
+	}
+	shape, err := ensureStructuralBounds(body, MaxNestingDepth, MaxStructuralNodes, MaxContainerMembers)
+	if err != nil {
+		return nil, shape, err
 	}
 	// Standard library on purpose: its error text reaches the client verbatim and the goldens pin that wording.
 	var raw map[string]any
 	decoder := stdjson.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&raw); err != nil {
-		return nil, Reject("parse request: %v", err)
+		return nil, shape, Reject("parse request: %v", err)
 	}
-	return &Document{raw: raw}, nil
+	return &Document{raw: raw, shape: shape}, shape, nil
 }
 
 func (d *Document) Get(key string) (any, bool) {
@@ -95,9 +127,9 @@ func (d *Document) Raw() map[string]any {
 	return d.raw
 }
 
-// Marshal encodes the document; encoding/json sorts map keys, so output is deterministic.
+// Marshal encodes the document without HTML escaping; map keys are sorted, so output is deterministic.
 func (d *Document) Marshal() ([]byte, error) {
-	body, err := json.Marshal(d.raw)
+	body, err := json.MarshalWithOption(d.raw, json.DisableHTMLEscape())
 	if err != nil {
 		return nil, Reject("marshal request: %v", err)
 	}
@@ -109,10 +141,11 @@ func presentField(value any, exists bool) bool {
 	return exists && value != nil
 }
 
-// ensureStructuralBounds scans body once outside string literals, rejecting it past maxDepth or maxNodes.
-func ensureStructuralBounds(body []byte, maxDepth, maxNodes int) error {
+func ensureStructuralBounds(body []byte, maxDepth, maxNodes, maxMembers int) (Shape, error) {
 	depth := 0
 	nodes := 0
+	mostMembers := 0
+	separators := make([]int, maxDepth+1)
 	for index := 0; index < len(body); index++ {
 		switch body[index] {
 		case '"':
@@ -121,24 +154,48 @@ func ensureStructuralBounds(body []byte, maxDepth, maxNodes int) error {
 		case '{', '[':
 			depth++
 			if depth > maxDepth {
-				return Reject("request nesting depth exceeds limit %d", maxDepth)
+				return Shape{Nodes: nodes, MaxMembers: mostMembers}, Reject("request nesting depth exceeds limit %d", maxDepth)
 			}
+			separators[depth] = 0
 		case '}', ']':
+			if mostMembers == 0 && depth > 0 && !closesEmptyContainer(body, index) {
+				mostMembers = 1
+			}
 			depth--
 			if depth < 0 {
 				depth = 0
 			}
 			continue
 		case ',':
+			separators[depth]++
+			if depth > 0 && separators[depth] >= mostMembers {
+				mostMembers = separators[depth] + 1
+			}
+			if separators[depth] >= maxMembers {
+				return Shape{Nodes: nodes, MaxMembers: mostMembers}, Reject("request container member count exceeds limit %d", maxMembers)
+			}
 		default:
 			continue
 		}
 		nodes++
 		if nodes > maxNodes {
-			return Reject("request node count exceeds limit %d", maxNodes)
+			return Shape{Nodes: nodes, MaxMembers: mostMembers}, Reject("request node count exceeds limit %d", maxNodes)
 		}
 	}
-	return nil
+	return Shape{Nodes: nodes, MaxMembers: mostMembers}, nil
+}
+
+func closesEmptyContainer(body []byte, closer int) bool {
+	for index := closer - 1; index >= 0; index-- {
+		switch body[index] {
+		case ' ', '\t', '\n', '\r':
+		case '{', '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // stringLiteralEnd returns how far past body's start the literal's closing quote sits, or its length when unterminated.

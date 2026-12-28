@@ -7,11 +7,18 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/registry"
+	"devshard/cmd/gateway/timeouts"
 	"devshard/host"
+	"devshard/internal/testutil"
+	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
 	"devshard/user"
 )
@@ -276,5 +283,71 @@ func TestSettleTimeoutReportsAnInsufficientVoteTallyAsAFailure(t *testing.T) {
 	}
 	if got, want := vote.Kind, engine.TimeoutKindRefused; got != want {
 		t.Errorf("vote kind = %q, want %q", got, want)
+	}
+}
+
+func startPendingNonce(t *testing.T, session *user.Session, machine *state.StateMachine, signers []*signing.Secp256k1Signer, nonce uint64) {
+	t.Helper()
+	record, tracked := machine.GetInference(nonce)
+	require.True(t, tracked)
+	stamp := testutil.ReceiptStamp{Height: record.StartedAtHeight, Hash: []byte{dueFloorHash}, TimeMs: record.StartedAtTimeMs, StartedAt: record.StartedAt, ConfirmedAt: record.StartedAt + 1}
+	receipt := testutil.SignExecutorReceipt(t, signers[record.ExecutorSlot], liveEscrowID, nonce, record.PromptHash, record.Model, record.InputLength, record.MaxTokens, stamp)
+	require.NoError(t, session.ProcessResponse(int(record.ExecutorSlot), &host.HostResponse{
+		Nonce: nonce, Receipt: receipt, ConfirmedAt: stamp.ConfirmedAt, ObservedHeight: stamp.Height, ObservedBlockHash: stamp.Hash, ObservedTimeMs: stamp.TimeMs,
+	}, nonce))
+	require.NoError(t, session.SendPendingDiff(context.Background()))
+	record, _ = machine.GetInference(nonce)
+	require.Equal(t, types.StatusStarted, record.Status, "the fixture must start the nonce")
+}
+
+// Test flow:
+//  1. Put a pending nonce's refusal on the schedule of an escrow the registry has not published, so the vote only waits, or start the nonce right before it is put there.
+//  2. End the wait: start the nonce, close it, or close its escrow; a last case leaves the vote waiting, and one more stops the schedule.
+//  3. Assert the book is paid once when no vote can read the prompt again, and not at all while one still can, in this process or the next.
+func TestARefusalIsPaidOnceNoVoteCanReadItsPrompt(t *testing.T) {
+	for _, testCase := range []struct {
+		name           string
+		alreadyStarted bool
+		end            func(schedule *timeouts.Schedule, nonce uint64)
+		wantPaidTimes  int
+	}{
+		{name: "the nonce was started before the vote was put there", alreadyStarted: true, end: func(*timeouts.Schedule, uint64) {}, wantPaidTimes: 1},
+		{name: "a host confirms the nonce", wantPaidTimes: 1, end: func(schedule *timeouts.Schedule, nonce uint64) {
+			schedule.Handoff(types.TimeoutReason_TIMEOUT_REASON_REFUSED, timeouts.Action{
+				EscrowID: liveEscrowID, Nonce: nonce, Kind: types.TimeoutReason_TIMEOUT_REASON_EXECUTION, NotBefore: time.Now().Add(time.Hour),
+			})
+		}},
+		{name: "the nonce is closed", wantPaidTimes: 1, end: func(schedule *timeouts.Schedule, nonce uint64) {
+			schedule.Cancel(liveEscrowID, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
+		}},
+		{name: "the escrow is closed", wantPaidTimes: 1, end: func(schedule *timeouts.Schedule, _ uint64) { schedule.Close(liveEscrowID) }},
+		{name: "the vote still waits", end: func(*timeouts.Schedule, uint64) {}},
+		{name: "the gateway stops", end: func(schedule *timeouts.Schedule, _ uint64) { schedule.Stop(context.Background()) }},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			signers := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+			session, machine, nonce := newDueLiveSessionWithHosts(t, signers, []user.HostClient{&flushingHost{}, &flushingHost{}, &flushingHost{}, &flushingHost{}})
+			if testCase.alreadyStarted {
+				startPendingNonce(t, session, machine, signers, nonce)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				schedule := timeouts.New(timeouts.Config{})
+				defer schedule.Stop(context.Background())
+				schedule.Open(liveEscrowID, timeouts.Lane{})
+				votes := escrowVotes{
+					session: registry.NewSessionHandle(session, machine), prompt: livePrompt, startedAt: liveParams().StartedAt,
+					escrowID: liveEscrowID, schedule: schedule, registry: registry.New(registry.Deps{Timeouts: schedule}),
+				}
+				paidTimes := 0
+
+				placed := votes.ScheduleVote(engine.TimeoutStep{Nonce: nonce, Post: true, Kind: engine.SettleByVote}, false, nil, nil, func() { paidTimes++ })
+				synctest.Wait()
+				testCase.end(schedule, nonce)
+				synctest.Wait()
+
+				require.True(t, placed)
+				require.Equal(t, testCase.wantPaidTimes, paidTimes)
+			})
+		})
 	}
 }

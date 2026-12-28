@@ -16,18 +16,20 @@ import (
 
 func notFinite(value float64) bool { return math.IsNaN(value) || math.IsInf(value, 0) }
 
-func outsideWeightRateRange(requestsPer10000Weight float64) bool {
-	return notFinite(requestsPer10000Weight) || requestsPer10000Weight < 0 || requestsPer10000Weight > maxConcurrentRequests
+func outsideWeightRateRange(tokensPer10000Weight float64) bool {
+	return notFinite(tokensPer10000Weight) || tokensPer10000Weight < 0 || tokensPer10000Weight > maxTokensPer10000Weight
 }
 
-// MaxContextTokens is the longest context a model may be priced at, and MinDrainTimeoutSeconds the shortest drain. See capacity.md, "The participant limiter: IOCW", and race.md, "Client departure and the drain".
+// MaxContextTokens is the longest context a model may be priced at, MinDrainTimeoutSeconds the shortest drain, and MaxChatFramesSamplePercent the largest chat-frame sample. See capacity.md, "The participant limiter: IOCW", and race.md, "Client departure and the drain".
 const (
 	MaxContextTokens       = 100_000_000
 	MinDrainTimeoutSeconds = 1_200
 
-	maxWindowRequests        = 1_000_000
 	maxConcurrentRequests    = 10_000_000
 	maxAdmissionQueuePerSlot = 10_000
+	maxQueuedRequestBytes    = 1 << 40
+
+	maxTokensPer10000Weight = 1_000_000_000
 
 	maxMinClientReadBytesPerSecond = 1 << 30
 
@@ -46,6 +48,8 @@ const (
 
 	maxTCPPort     = 65535
 	maxMatchWaitMS = 5_000
+
+	MaxChatFramesSamplePercent = 100
 )
 
 // ErrInvalid marks a configuration the operator got wrong, so the surface answers 400 rather than 502; ErrAPIKeyModelWithoutKey marks a model on the api_key tier while no client key is active.
@@ -108,6 +112,9 @@ func (c *Config) validateServer(complain func(format string, args ...any)) {
 	if c.Server.SessionRetentionEpochs < 0 {
 		complain("session_retention_epochs: %d must be >= 0", c.Server.SessionRetentionEpochs)
 	}
+	if c.Server.ChatFramesSamplePercent < 0 || c.Server.ChatFramesSamplePercent > MaxChatFramesSamplePercent {
+		complain("chat_frames_sample_percent: %d must be between 0 and %d", c.Server.ChatFramesSamplePercent, MaxChatFramesSamplePercent)
+	}
 	if c.HeightSync.QuietSettleDelayMS < 1 {
 		complain("quiet_settle_delay_ms: %d must be >= 1", c.HeightSync.QuietSettleDelayMS)
 	}
@@ -164,11 +171,18 @@ func (c *Config) validateLimits(complain func(format string, args ...any)) {
 	if c.Limits.AdmissionQueuePerSlot < 0 || c.Limits.AdmissionQueuePerSlot > maxAdmissionQueuePerSlot {
 		complain("admission_queue_per_slot: %d must be between 0 and %d", c.Limits.AdmissionQueuePerSlot, maxAdmissionQueuePerSlot)
 	}
-	if outsideWeightRateRange(c.Limits.Concurrency.RequestsPer10000Weight) {
-		complain("max_concurrent_requests_per_10000_weight: %v must be between 0 and %d", c.Limits.Concurrency.RequestsPer10000Weight, maxConcurrentRequests)
-	}
-	if outsideWeightRateRange(c.Limits.Concurrency.PoCRequestsPer10000Weight) {
-		complain("poc_max_concurrent_requests_per_10000_weight: %v must be between 0 and %d", c.Limits.Concurrency.PoCRequestsPer10000Weight, maxConcurrentRequests)
+	for _, rate := range []struct {
+		name   string
+		tokens float64
+	}{
+		{"input_tokens_per_10000_weight", c.Limits.Concurrency.Budget.InputTokensPer10000Weight},
+		{"output_tokens_per_10000_weight", c.Limits.Concurrency.Budget.OutputTokensPer10000Weight},
+		{"poc_input_tokens_per_10000_weight", c.Limits.Concurrency.PoCBudget.InputTokensPer10000Weight},
+		{"poc_output_tokens_per_10000_weight", c.Limits.Concurrency.PoCBudget.OutputTokensPer10000Weight},
+	} {
+		if outsideWeightRateRange(rate.tokens) {
+			complain("%s: %v must be between 0 and %d", rate.name, rate.tokens, maxTokensPer10000Weight)
+		}
 	}
 	if c.Limits.MaxInputTokensInFlight < 0 {
 		complain("max_input_tokens_in_flight: %d must be >= 0", c.Limits.MaxInputTokensInFlight)
@@ -179,11 +193,21 @@ func (c *Config) validateLimits(complain func(format string, args ...any)) {
 	if c.Limits.MaxBufferedRequestBytes < filters.MaxBodyBytes {
 		complain("max_buffered_request_bytes: %d must be >= %d, the largest body one request may send", c.Limits.MaxBufferedRequestBytes, filters.MaxBodyBytes)
 	}
+	if c.Limits.MaxBufferedRequestBytesPerCaller < filters.MaxBodyBytes {
+		complain("max_buffered_request_bytes_per_caller: %d must be >= %d, the largest body one request may send", c.Limits.MaxBufferedRequestBytesPerCaller, filters.MaxBodyBytes)
+	}
+	if c.Limits.ReservedBufferedRequestBytes < 0 {
+		complain("reserved_buffered_request_bytes: %d must be >= 0", c.Limits.ReservedBufferedRequestBytes)
+	}
+	if c.Limits.MaxConcurrentNormalizations < 0 {
+		complain("max_concurrent_normalizations: %d must be >= 0", c.Limits.MaxConcurrentNormalizations)
+	}
+	if c.Limits.MaxQueuedRequestBytes < filters.MaxBodyBytes || c.Limits.MaxQueuedRequestBytes > maxQueuedRequestBytes {
+		complain("max_queued_request_bytes: %d must be between %d (the largest body one request may send) and %d", c.Limits.MaxQueuedRequestBytes, filters.MaxBodyBytes, maxQueuedRequestBytes)
+	}
 	if c.Limits.MinClientReadBytesPerSecond < 1 || c.Limits.MinClientReadBytesPerSecond > maxMinClientReadBytesPerSecond {
 		complain("min_client_read_bytes_per_second: %d must be between 1 and %d", c.Limits.MinClientReadBytesPerSecond, maxMinClientReadBytesPerSecond)
 	}
-	validateRequestWindow("host_input_window", c.Limits.HostWindows.Input, complain)
-	validateRequestWindow("host_output_window", c.Limits.HostWindows.Output, complain)
 	if c.Limits.FallbackMaxModelLen < 1 || c.Limits.FallbackMaxModelLen > MaxContextTokens {
 		complain("fallback_max_model_len: %d must be between 1 and %d", c.Limits.FallbackMaxModelLen, MaxContextTokens)
 	}
@@ -348,7 +372,7 @@ func (c *Config) validateEngine(complain func(format string, args ...any)) {
 	if c.Engine.InterChunkStallMS > maxEngineTimingMS {
 		complain("engine_inter_chunk_stall_ms: %d must be <= %d", c.Engine.InterChunkStallMS, maxEngineTimingMS)
 	}
-	// A grace under the stall window kills losers that are merely between chunks.
+	// A grace under the pre-content stall window kills losers that have not yet produced a first token.
 	if c.Engine.LoserGraceMS < c.Engine.InterChunkStallMS {
 		complain("engine_loser_grace_ms: %d must be >= engine_inter_chunk_stall_ms %d", c.Engine.LoserGraceMS, c.Engine.InterChunkStallMS)
 	}
@@ -399,21 +423,6 @@ func (c *Config) validateScheduler(complain func(format string, args ...any)) {
 	c.Scheduler.Participants.validate(complain)
 	if len(c.Scheduler.Participants.Shadow) > 0 && c.Limits.MaxTokensCap < ProbeMinOutputTokens {
 		complain("participants.%s: must be empty while max_tokens_cap %d is below %d, the fewest output tokens a probe asks for", listShadow, c.Limits.MaxTokensCap, ProbeMinOutputTokens)
-	}
-}
-
-func validateRequestWindow(name string, window RequestWindow, complain func(string, ...any)) {
-	if window.MinRequests < 1 {
-		complain("%s_min_requests: %d must be >= 1", name, window.MinRequests)
-	}
-	if window.MinRequests > maxWindowRequests {
-		complain("%s_min_requests: %d must be <= %d", name, window.MinRequests, maxWindowRequests)
-	}
-	if window.InitialRequests > maxWindowRequests {
-		complain("%s_initial_requests: %d must be <= %d", name, window.InitialRequests, maxWindowRequests)
-	}
-	if window.InitialRequests < window.MinRequests {
-		complain("%s_initial_requests: %d must be >= %s_min_requests %d", name, window.InitialRequests, name, window.MinRequests)
 	}
 }
 

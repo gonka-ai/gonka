@@ -25,6 +25,16 @@ func owesRefusal(step TimeoutStep) bool {
 	return step.Post && step.Kind == SettleByVote && step.Event.Kind == TimeoutKindRefused
 }
 
+func (e *Engine) oweScheduledRefusal(outcome RaceOutcome, params any, step TimeoutStep) (pay func()) {
+	if e.deps.OwedVotes != nil {
+		e.deps.OwedVotes.Owe(OwedVote{
+			EscrowID: outcome.EscrowID, Nonce: step.Nonce, StartedAt: step.StartedAt,
+			RequestID: outcome.RequestID, Participant: step.Event.Participant, Model: outcome.Model, Params: params,
+		})
+	}
+	return e.payRefusal(outcome.EscrowID, step.Nonce)
+}
+
 func (e *Engine) oweRefusals(outcome RaceOutcome, params any, poster TimeoutPoster, steps []TimeoutStep) {
 	if e.deps.OwedVotes == nil || poster == nil {
 		return
@@ -83,6 +93,24 @@ func (e *Engine) replayOwedVote(vote OwedVote) {
 			Nonce: vote.Nonce, Kind: TimeoutKindRefused, Action: TimeoutActionStarted, Reason: TimeoutReasonNone,
 		},
 	}
-	outcome := RaceOutcome{RequestID: vote.RequestID, EscrowID: vote.EscrowID, Model: vote.Model}
-	e.queueVotes(outcome, poster, registration, []TimeoutStep{step}, func() {}, registration.release, firstVoteRound)
+	if scheduler, ok := poster.(voteScheduler); ok && e.deps.Schedule != nil && scheduler.VoteKind(step) == ScheduleRefusal {
+		pay := e.payRefusal(vote.EscrowID, vote.Nonce)
+		if !poster.Voteable(vote.Nonce) {
+			e.reportUnvoteable(step)
+			pay()
+			registration.release()
+			return
+		}
+		if scheduler.ScheduleVote(step, false, func() {}, registration.release, pay) {
+			registration.releaseBarrier()
+			return
+		}
+		pay()
+		registration.release()
+		return
+	}
+	if e.deps.OwedVotes != nil {
+		e.deps.OwedVotes.Paid(vote.EscrowID, vote.Nonce)
+	}
+	registration.release()
 }

@@ -4,4 +4,4 @@ A timeout is applied only when the accept weight of the voters is strictly above
 
 `Voteable` is that arithmetic and nothing else. It counts by validator address, the key the voter dedup uses, not by participant label, and it reads the escrow's own group and threshold, so it is recomputed per escrow and never cached per host.
 
-The engine reports such a nonce as `skipped` with the reason `unvoteable` instead of posting its vote, and the registry's sweep skips it and counts it. Neither drops a vote that could pass.
+The engine reports such a nonce as `skipped` with the reason `unvoteable` and does not register it. A session open does not hand an unvoteable `Started` record to the schedule. Neither drops a vote that could pass.

@@ -35,7 +35,7 @@ func (m *Manager) applyPlan(ctx context.Context, model ModelConfig, snapshot cha
 			m.breaker.reset(model.ModelID, roleRegular)
 			continue
 		}
-		if !refusedBeforeBroadcast(err) {
+		if !createDeclined(err) {
 			m.breaker.recordFailure(model.ModelID, roleRegular)
 			errs = append(errs, fmt.Errorf("planned %s create for %s: %w", create.Reason, model.ModelID, err))
 		}

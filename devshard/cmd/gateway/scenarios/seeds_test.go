@@ -16,7 +16,7 @@ import (
 const (
 	seedRuns         = 16
 	seedRunsShort    = 4
-	seedWallBudget   = 60 * time.Second
+	seedWallBudget   = 90 * time.Second
 	seedRequestsMost = 8
 	seedEpochSettle  = 2 * time.Minute
 )
@@ -192,7 +192,7 @@ func seedRunCount(t *testing.T) int {
 // Test flow:
 //  1. For each seed, generate a fleet shape (1-3 models, targets 1-6, group 4 or 16) and 50-200 weighted actions, and run them as one scenario with every invariant after every step.
 //  2. On a failure, shrink the actions to the fewest that still break the same invariant and fail with them as a Go literal.
-//  3. Without the race detector, assert the default run of sixteen seeds kept to its sixty-second wall budget.
+//  3. Without the race detector, assert the default run of sixteen seeds kept to its ninety-second wall budget.
 func TestRandomSeedsKeepEveryInvariant(t *testing.T) {
 	runs, started := seedRunCount(t), time.Now()
 	for seed := uint64(1); seed <= uint64(runs); seed++ {

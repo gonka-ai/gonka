@@ -352,7 +352,7 @@ func TestARequestFinishedLineSurvivesAFullProgressBacklogThatDropsARequestThrott
 
 	lines.RequireLine(t, logcapture.Entry{Level: "info", Msg: "request finished", Fields: []any{
 		"request", "request-1", "model", "qwen", "api_key_id", "acf99d94", "stream", false,
-		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0),
+		"input_tokens", uint64(0), "input_tokens_source", string(filters.InputTokensBytesEstimate), "output_tokens", int64(0), "messages", 0, "nodes", 0, "max_members", 0, "tools", 0, "normalize_us", int64(0),
 		"outcome", "served", "bytes", int64(0), "terminated", false, "duration_ms", int64(0),
 	}})
 	_, progressDropped, _ := events.Counts()
@@ -391,7 +391,7 @@ func TestRaceStepKindMapsEveryStepToItsLane(t *testing.T) {
 		{name: "escalation unfilled stays on the progress lane", step: engine.RaceStepEscalationUnfilled, wantKind: KindEscalationUnfilled, money: false},
 		{name: "attempt crowned stays on the progress lane", step: engine.RaceStepAttemptCrowned, wantKind: KindAttemptCrowned, money: false},
 		{name: "attempt finished stays on the progress lane", step: engine.RaceStepAttemptFinished, wantKind: KindAttemptFinished, money: false},
-		{name: "a served winner's late finish stays on the progress lane", step: engine.RaceStepWinnerFinishLanded, wantKind: KindWinnerFinishLanded, money: false},
+		{name: "a served attempt's late finish stays on the progress lane", step: engine.RaceStepFinishLanded, wantKind: KindFinishLanded, money: false},
 		{name: "nonce stranded rides the money lane", step: engine.RaceStepNonceStranded, wantKind: KindNonceStranded, money: true},
 		{name: "host blocked rides the money lane", step: engine.RaceStepHostBlocked, wantKind: KindHostDiverged, money: true},
 		{name: "host rewound rides the money lane", step: engine.RaceStepHostRewound, wantKind: KindHostDiverged, money: true},

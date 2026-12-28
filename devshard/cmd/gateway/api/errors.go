@@ -37,6 +37,7 @@ const (
 	statusClientClosedRequest = 499
 	noHostRetryAfter          = time.Second
 	requestCapRetryAfter      = 30 * time.Second
+	floorClosedRetryAfter     = 5 * time.Second
 	maxHostExcerptBytes       = 512
 	noHostExcerpt             = ""
 	invalidUTF8Replacement    = ""
@@ -195,7 +196,13 @@ func statusForError(err error) int {
 	if _, ours := rateLimited(err); ours {
 		return http.StatusTooManyRequests
 	}
+	if callerOverShare(err) {
+		return http.StatusTooManyRequests
+	}
 	if shardHasNoRoom(err) || requestCapped(err) {
+		return http.StatusServiceUnavailable
+	}
+	if _, closed := floorClosed(err); closed {
 		return http.StatusServiceUnavailable
 	}
 	switch {
@@ -258,6 +265,9 @@ func limiterRefusal(err error) (label string, refused bool) {
 	if errors.Is(err, context.Canceled) {
 		return limits.RejectionClientGone, true
 	}
+	if queuedBytesFull(err) {
+		return limits.RejectionQueueBytes, true
+	}
 	if throttled, ours := rateLimited(err); ours {
 		return throttled.Label(), true
 	}
@@ -293,6 +303,10 @@ func noLiveWeight(err error) bool {
 	return errors.Is(err, limits.ErrNoLiveWeight)
 }
 
+func queuedBytesFull(err error) bool {
+	return errors.Is(err, limits.ErrQueuedBytesFull)
+}
+
 func hostsUnavailable(err error) bool {
 	return errors.Is(err, engine.ErrHostsUnavailable)
 }
@@ -301,12 +315,26 @@ func requestCapped(err error) bool {
 	return errors.Is(err, scheduler.ErrRequestCapped)
 }
 
+func callerOverShare(err error) bool {
+	return errors.Is(err, ErrCallerBodyShareFull)
+}
+
+func floorClosed(err error) (*user.HeightSeedError, bool) {
+	var unopened *user.HeightSeedError
+	if errors.As(err, &unopened) {
+		return unopened, true
+	}
+	return nil, false
+}
+
 func shardHasNoRoom(err error) bool {
 	return errors.Is(err, scheduler.ErrHostsBusy) ||
 		errors.Is(err, scheduler.ErrNoEscrowCapacity) ||
 		errors.Is(err, scheduler.ErrEscrowBusy) ||
 		errors.Is(err, ErrResponseBufferFull) ||
-		errors.Is(err, ErrRequestBodiesFull)
+		errors.Is(err, ErrRequestBodiesFull) ||
+		errors.Is(err, ErrNormalizationsFull) ||
+		queuedBytesFull(err)
 }
 
 func (s *Server) writeErrorFor(w http.ResponseWriter, err error) {
@@ -320,7 +348,11 @@ func (s *Server) writeErrorForModel(w http.ResponseWriter, err error, model stri
 // Retry-After is rounded up: a zero would tell a client to retry immediately, which a queue timeout does not mean.
 func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration *config.Config) {
 	throttled, ours := rateLimited(err)
+	unopened, closed := floorClosed(err)
 	switch {
+	case closed:
+		w.Header().Set(transport.HeaderDevshardError, unopened.Code)
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(floorClosedRetryAfter.Seconds()), 10))
 	case ours && throttled.RetryAfter > 0:
 		seconds := int64(math.Ceil(throttled.RetryAfter.Seconds()))
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
@@ -334,7 +366,7 @@ func (s *Server) writeErrorUnder(w http.ResponseWriter, err error, configuration
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	case requestCapped(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(requestCapRetryAfter.Seconds()), 10))
-	case ours, shardHasNoRoom(err):
+	case ours, callerOverShare(err), shardHasNoRoom(err):
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(noHostRetryAfter.Seconds()), 10))
 	}
 	writeJSON(w, statusForError(err), errorEnvelope{Error: detailForError(err)})

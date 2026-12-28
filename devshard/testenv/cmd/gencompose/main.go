@@ -15,6 +15,7 @@ import (
 	"devshard/signing"
 	"devshard/testenv/config"
 	"devshard/testenv/keymaterial"
+	"devshard/types"
 )
 
 func main() {
@@ -368,6 +369,12 @@ func syncChainSeed(cfg *config.File) {
 		}
 		if e.VoteThresholdFactor == 0 {
 			e.VoteThresholdFactor = cfg.Params.VoteThresholdFactor
+		}
+		if e.ChatFrameJoin == types.ChatFrameUnset {
+			e.ChatFrameJoin = cfg.Params.ChatFrameJoin
+		}
+		if e.ChatFrameSignEvery == types.ChatFrameUnset {
+			e.ChatFrameSignEvery = cfg.Params.ChatFrameSignEvery
 		}
 	}
 

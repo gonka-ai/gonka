@@ -11,6 +11,29 @@ const (
 	AdmissionOpen       Admission = "open"
 	AdmissionWindowFull Admission = "window_full"
 	AdmissionCutOff     Admission = "cut_off"
+	AdmissionPoCCeiling Admission = "poc_ceiling"
+)
+
+// PoCCeilingSource is what prices a host's PoC ceiling. See capacity.md, "The PoC ceiling".
+type PoCCeilingSource string
+
+const (
+	PoCCeilingOff       PoCCeilingSource = "off"
+	PoCCeilingPreserved PoCCeilingSource = "preserved"
+	PoCCeilingFloorOnly PoCCeilingSource = "floor_only"
+)
+
+// AllPoCCeilingSources lets metrics enumerate without restating them. See rules.md, "11. Labels, ordering and determinism".
+func AllPoCCeilingSources() []PoCCeilingSource {
+	return []PoCCeilingSource{PoCCeilingOff, PoCCeilingPreserved, PoCCeilingFloorOnly}
+}
+
+// PoCPath is the admission path that was refused at a PoC ceiling: the plain acquire, or the forced send that crosses a full window.
+type PoCPath string
+
+const (
+	PoCPathAcquire   PoCPath = "acquire"
+	PoCPathOverdraft PoCPath = "overdraft"
 )
 
 // CutoffState is how far a host's cut-off is open. See README.md, "When a host stops taking work".
@@ -27,6 +50,17 @@ func AllCutoffStates() []CutoffState {
 	return []CutoffState{CutoffClosed, CutoffOpen, CutoffHalfOpen}
 }
 
+// CapSource is the term of the admission that sets a limit. See capacity.md, "The gateway limiter".
+type CapSource string
+
+const (
+	CapConfigured  CapSource = "configured_cap"
+	CapScaled      CapSource = "scaled_cap"
+	CapWeight      CapSource = "weight"
+	CapHostWindows CapSource = "host_windows"
+	CapUnlimited   CapSource = "unlimited"
+)
+
 // Which trigger cut a host off.
 const (
 	cutoffReasonConsecutiveFaults = "consecutive_transport_faults"
@@ -37,7 +71,9 @@ const (
 const (
 	RejectionConcurrentRequests = "concurrent_requests"
 	RejectionInputTokens        = "input_tokens"
+	RejectionOutputTokens       = "output_tokens"
 	RejectionQueueDepth         = "queue_depth"
+	RejectionQueueBytes         = "queue_bytes"
 	RejectionNoLiveWeight       = "no_live_weight"
 	RejectionClientGone         = "client_gone"
 	RejectionUnnamed            = "unnamed"

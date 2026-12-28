@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS accounting_escrows (
 	fee_per_nonce  INTEGER NOT NULL,
 	retired        INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounting_limiter_rejections (
+	epoch  INTEGER NOT NULL,
+	model  TEXT    NOT NULL,
+	reason TEXT    NOT NULL,
+	count  INTEGER NOT NULL,
+	PRIMARY KEY (epoch, model, reason)
+);
 CREATE TABLE IF NOT EXISTS accounting_slots (
 	escrow_id         TEXT    NOT NULL,
 	slot_id           INTEGER NOT NULL,
@@ -78,6 +85,22 @@ CREATE TABLE IF NOT EXISTS accounting_first_content (
 	PRIMARY KEY (escrow_id, slot_id)
 );
 CREATE TABLE IF NOT EXISTS accounting_first_content_distribution (
+	escrow_id TEXT    NOT NULL,
+	bucket    INTEGER NOT NULL,
+	attempts  INTEGER NOT NULL,
+	PRIMARY KEY (escrow_id, bucket)
+);
+CREATE TABLE IF NOT EXISTS accounting_response (
+	escrow_id          TEXT    NOT NULL,
+	slot_id            INTEGER NOT NULL,
+	total_milliseconds INTEGER NOT NULL,
+	attempts           INTEGER NOT NULL,
+	output_tokens      INTEGER NOT NULL,
+	first_content_total_milliseconds INTEGER NOT NULL DEFAULT 0,
+	first_content_attempts           INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (escrow_id, slot_id)
+);
+CREATE TABLE IF NOT EXISTS accounting_response_distribution (
 	escrow_id TEXT    NOT NULL,
 	bucket    INTEGER NOT NULL,
 	attempts  INTEGER NOT NULL,
@@ -145,6 +168,8 @@ var (
 	addedColumns = []struct{ table, column, definition, storedRowsValue string }{
 		{"accounting_money", "tokenized_input", "INTEGER", "0"},
 		{"accounting_money", "tokenized_error", "INTEGER", "0"},
+		{"accounting_response", "first_content_total_milliseconds", "INTEGER NOT NULL DEFAULT 0", "0"},
+		{"accounting_response", "first_content_attempts", "INTEGER NOT NULL DEFAULT 0", "0"},
 	}
 	escrowTables = []string{
 		"accounting_input_counts",
@@ -157,19 +182,26 @@ var (
 		"accounting_money",
 		firstContentTable,
 		firstContentDistributionTable,
+		responseTable,
+		responseDistributionTable,
 		"accounting_slots",
 		"accounting_escrows",
 	}
-	clearedTables      = append(slices.Clone(escrowTables), "accounting_meta")
+	clearedTables      = append(slices.Clone(escrowTables), limiterRejectionsTable, "accounting_meta")
 	firstContentTables = []string{firstContentTable, firstContentDistributionTable}
+	responseTables     = []string{responseTable, responseDistributionTable}
 )
 
 const (
 	firstContentTable                     = "accounting_first_content"
 	firstContentDistributionTable         = "accounting_first_content_distribution"
+	limiterRejectionsTable                = "accounting_limiter_rejections"
+	responseTable                         = "accounting_response"
+	responseDistributionTable             = "accounting_response_distribution"
 	metaSchemaVersion                     = "schema_version"
 	metaUpdatedAt                         = "updated_at"
 	metaFirstContentDistributionWrittenAt = "first_content_distribution_written_at"
+	metaResponseDistributionWrittenAt     = "response_distribution_written_at"
 	selectMeta                            = `SELECT value FROM accounting_meta WHERE key = ?`
 )
 
@@ -232,8 +264,16 @@ func addMissingColumns(db *sql.DB) error {
 }
 
 func discardUntrustedFirstContent(db *sql.DB) error {
-	trusted := firstContentWrittenWithLastSave(db)
-	for _, table := range firstContentTables {
+	return discardUntrusted(db, firstContentTables, metaFirstContentDistributionWrittenAt)
+}
+
+func discardUntrustedResponse(db *sql.DB) error {
+	return discardUntrusted(db, responseTables, metaResponseDistributionWrittenAt)
+}
+
+func discardUntrusted(db *sql.DB, tables []string, writtenAtKey string) error {
+	trusted := writtenWithLastSave(db, writtenAtKey)
+	for _, table := range tables {
 		statement := `DELETE FROM ` + table
 		if trusted {
 			statement += ` WHERE escrow_id NOT IN (SELECT escrow_id FROM accounting_escrows)`
@@ -245,11 +285,11 @@ func discardUntrustedFirstContent(db *sql.DB) error {
 	return nil
 }
 
-func firstContentWrittenWithLastSave(db *sql.DB) bool {
-	var updatedAt, distributionWrittenAt string
+func writtenWithLastSave(db *sql.DB, writtenAtKey string) bool {
+	var updatedAt, writtenAt string
 	if db.QueryRow(selectMeta, metaUpdatedAt).Scan(&updatedAt) != nil ||
-		db.QueryRow(selectMeta, metaFirstContentDistributionWrittenAt).Scan(&distributionWrittenAt) != nil {
+		db.QueryRow(selectMeta, writtenAtKey).Scan(&writtenAt) != nil {
 		return false
 	}
-	return updatedAt == distributionWrittenAt
+	return updatedAt == writtenAt
 }
