@@ -243,8 +243,9 @@ func TestStoredWrongRootWarmLookupDoesNotHoldSessionLock(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
 	resolver := func(_, _ string) (bool, error) {
-		calls.Add(1)
-		close(started)
+		if calls.Add(1) == 1 {
+			close(started)
+		}
 		<-release
 		return false, errors.New("chain unavailable")
 	}
@@ -276,7 +277,7 @@ func TestStoredWrongRootWarmLookupDoesNotHoldSessionLock(t *testing.T) {
 	close(release)
 	require.False(t, <-quorumDone)
 	require.False(t, session.HasQuorumAt(1))
-	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, int32(2), calls.Load(), "a lookup error is not cached, so the second check asks again")
 }
 
 func TestWarmKeyBindingOverridesCachedRejection(t *testing.T) {

@@ -100,7 +100,7 @@ func TestTwoUnfinishedLosersRegisterExecutionVotesAndNoQueueTask(t *testing.T) {
 	outcome := race(first)
 	outcome.Attempts = []AttemptOutcome{first, second}
 	for _, nonce := range []uint64{11, 12} {
-		races.heldWinners.hold(heldWinnerKey{escrowID: outcome.EscrowID, nonce: nonce}, heldWinner{outcome: outcome})
+		races.heldFinishes.hold(heldFinishKey{escrowID: outcome.EscrowID, nonce: nonce}, heldFinish{outcome: outcome})
 	}
 	registration := races.admit()
 
@@ -112,7 +112,7 @@ func TestTwoUnfinishedLosersRegisterExecutionVotesAndNoQueueTask(t *testing.T) {
 	awaitReleased(t, registration)
 	require.Equal(t, int32(2), poster.runs.Load())
 	for _, nonce := range []uint64{11, 12} {
-		_, held := races.heldWinners.take(heldWinnerKey{escrowID: outcome.EscrowID, nonce: nonce})
+		_, held := races.heldFinishes.take(heldFinishKey{escrowID: outcome.EscrowID, nonce: nonce})
 		require.False(t, held, "nonce %d's held winner is decided when its vote is tried", nonce)
 	}
 }

@@ -36,6 +36,7 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 			CompletedValidations: stats.CompletedValidations,
 			Validated:            stats.Validated,
 			Finished:             stats.Finished,
+			Assigned:             stats.Assigned,
 		}
 	}
 
@@ -60,6 +61,8 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 			InferenceSealGraceSeconds: cfg.InferenceSealGraceSeconds,
 			AutoSealEveryNNonces:      cfg.AutoSealEveryNNonces,
 			HeightsyncTimeoutClock:    cfg.HeightsyncTimeoutClock,
+			ChatFrameJoin:             cfg.ChatFrameJoin,
+			ChatFrameSignEvery:        cfg.ChatFrameSignEvery,
 		},
 		Group:                         group,
 		Balance:                       state.Balance,
@@ -116,6 +119,7 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 			CompletedValidations: stats.CompletedValidations,
 			Validated:            stats.Validated,
 			Finished:             stats.Finished,
+			Assigned:             stats.Assigned,
 		}
 	}
 
@@ -139,6 +143,8 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 			InferenceSealGraceSeconds: p.InferenceSealGraceSeconds,
 			AutoSealEveryNNonces:      p.AutoSealEveryNNonces,
 			HeightsyncTimeoutClock:    p.HeightsyncTimeoutClock,
+			ChatFrameJoin:             p.ChatFrameJoin,
+			ChatFrameSignEvery:        p.ChatFrameSignEvery,
 		}
 	}
 

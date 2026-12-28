@@ -897,7 +897,8 @@ request-time round-trip through the escrow fetch path.
   from chain and writes `storage.PutEscrowCache`.
 - Lazy bind reads through `CachingEscrowBridge`
   (`cmd/devshardd/bridge/caching.go`): chain-first, with `escrow_cache` fallback
-  when the live query fails.
+  when the live query fails. A cache bind copies that row’s `model_id` into
+  `SessionConfig.Model`. This path is cache fallback, not session recovery.
 
 **Mock support:**
 

@@ -218,7 +218,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	handle, isHandle := session.(sessionHandle)
 	locked := false
 	if isHandle && !timeouts.Flushing(ctx) {
-		if !handle.finalizing.TryLock() {
+		if !handle.finalizing.TryShare() {
 			release()
 			return nil, nil, finish, waitAgain(now, every), false
 		}
@@ -226,7 +226,7 @@ func (r *Registry) beginVote(ctx context.Context, escrowID string, nonce uint64,
 	}
 	finish = func() {
 		if locked {
-			handle.finalizing.Unlock()
+			handle.finalizing.Unshare()
 		}
 		release()
 	}
@@ -300,9 +300,10 @@ func voteSkipped(result user.TimeoutResult) bool {
 
 func (r *Registry) sessionForVote(escrowID string) (EscrowSession, func(), bool) {
 	r.mu.Lock()
-	if session, open := r.ephemeral[escrowID]; open {
+	if temporary, open := r.ephemeral[escrowID]; open {
+		temporary.users.Add(1)
 		r.mu.Unlock()
-		return session, func() {}, true
+		return temporary.session, temporary.users.Done, true
 	}
 	r.mu.Unlock()
 	return r.holdForSweep(escrowID)

@@ -144,6 +144,24 @@ func TestIsTerminalErrorResponse_EmptyPayload(t *testing.T) {
 	require.False(t, ok)
 }
 
+// Test flow:
+//  1. Ask IsTerminalErrorResponse on a missing-space error stream that ends with data:[DONE].
+//  2. Ask the same check on a stream whose only data line is a padded [DONE] marker.
+//  3. Assert the missing-space error is read, and the padded marker is unparseable data rather than the terminator.
+func TestIsTerminalErrorResponse_MissingSpaceAndPaddedDone(t *testing.T) {
+	details, ok := IsTerminalErrorResponse(payloadFromEvents(t, []string{
+		`data:{"error":{"code":500,"message":"boom","type":"InternalServerError"}}`,
+		`data:[DONE]`,
+	}))
+	require.True(t, ok)
+	require.Equal(t, "boom", details.Message)
+
+	_, ok = IsTerminalErrorResponse(payloadFromEvents(t, []string{
+		`data:  [DONE]`,
+	}))
+	require.True(t, ok, "a padded marker is unparseable data, not the terminator")
+}
+
 func TestIsTerminalErrorResponse_MalformedPayload(t *testing.T) {
 	_, ok := IsTerminalErrorResponse([]byte(`not json`))
 	require.False(t, ok)

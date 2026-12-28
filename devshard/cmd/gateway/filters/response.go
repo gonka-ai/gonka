@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"devshard"
+	"devshard/internal/sseclass"
 )
 
 // See README.md, "Response stripping".
@@ -100,7 +101,7 @@ func decodePayload(payload []byte) (decoded any, normalized bool, outcome decode
 		return value, false, decodeParsed
 	}
 	// A backend writes NaN/Infinity as barewords; without this nothing can inspect or forward the body.
-	rewritten, replaced := ReplaceNonFiniteNumbers(payload)
+	rewritten, replaced := sseclass.ReplaceNonFiniteNumbers(payload)
 	if !replaced {
 		return nil, false, decodeMalformed
 	}
@@ -217,51 +218,4 @@ func decodeLogprobIntent(document *Document) LogprobIntent {
 		}
 	}
 	return intent
-}
-
-// nonFiniteLiterals are the barewords a backend writes for a probability of zero; none is valid JSON.
-var nonFiniteLiterals = [][]byte{[]byte("-Infinity"), []byte("Infinity"), []byte("NaN")}
-
-// ReplaceNonFiniteNumbers rewrites the barewords above to null outside strings; ok=false when the body carries none, allocating nothing.
-func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
-	carries := false
-	for _, literal := range nonFiniteLiterals {
-		if bytes.Contains(body, literal) {
-			carries = true
-			break
-		}
-	}
-	if !carries {
-		return nil, false
-	}
-	out := make([]byte, 0, len(body))
-	replaced := false
-	for index := 0; index < len(body); {
-		if body[index] == '"' {
-			// One rule for where a string literal ends, shared with the structural scan.
-			literalEnd := index + 1 + stringLiteralEnd(body[index+1:])
-			out = append(out, body[index:literalEnd]...)
-			index = literalEnd
-			continue
-		}
-		if literal := matchNonFinite(body[index:]); literal > 0 {
-			out = append(out, []byte("null")...)
-			index += literal
-			replaced = true
-			continue
-		}
-		out = append(out, body[index])
-		index++
-	}
-	return out, replaced
-}
-
-// matchNonFinite reports the length of a bareword at the start of tail; longest first, so -Infinity is not read as Infinity.
-func matchNonFinite(tail []byte) int {
-	for _, literal := range nonFiniteLiterals {
-		if bytes.HasPrefix(tail, literal) {
-			return len(literal)
-		}
-	}
-	return 0
 }

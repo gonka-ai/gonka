@@ -49,6 +49,19 @@ func TestCaptureReadsCompletionTokensFromTheUsageEvent(t *testing.T) {
 }
 
 // Test flow:
+//  1. Write a usage event with no space after data:, then a padded [DONE] marker.
+//  2. Assert the completion tokens are still the usage's.
+func TestCaptureReadsUsageWithoutASpaceAndIgnoresAPaddedMarker(t *testing.T) {
+	t.Parallel()
+	answer := newCapture(steppedClock())
+	_, _ = answer.Write([]byte("data:{\"usage\":{\"completion_tokens\":9}}\n\ndata:  [DONE]\n\n"))
+
+	if got := answer.completionTokens(); got != 9 {
+		t.Errorf("completion tokens = %d, want 9", got)
+	}
+}
+
+// Test flow:
 //  1. Write more than the capture's byte ceiling.
 //  2. Assert every byte is reported written, so the transport is never short-written, and only the ceiling is kept.
 func TestCaptureKeepsOnlyItsCeiling(t *testing.T) {

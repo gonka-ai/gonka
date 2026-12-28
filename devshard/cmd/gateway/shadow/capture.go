@@ -2,11 +2,12 @@ package shadow
 
 import (
 	"bytes"
-	"strings"
 	"sync"
 	"time"
 
 	json "github.com/goccy/go-json"
+
+	"devshard/internal/sseclass"
 )
 
 type capture struct {
@@ -58,13 +59,13 @@ func (c *capture) completionTokens() uint64 {
 	defer c.mu.Unlock()
 	var tokens uint64
 	for line := range bytes.Lines(c.body) {
-		payload, isData := strings.CutPrefix(strings.TrimSpace(string(line)), dataPrefix)
-		payload = strings.TrimSpace(payload)
-		if !isData || payload == doneMarker {
+		payload, isData := sseclass.CutDataPayload(bytes.TrimRight(line, "\r\n"))
+		if !isData || sseclass.IsExactDonePayload(payload) {
 			continue
 		}
+		payload = sseclass.TrimJSONSpace(payload)
 		var event usageEvent
-		if json.Unmarshal([]byte(payload), &event) == nil && event.Usage != nil {
+		if json.Unmarshal(payload, &event) == nil && event.Usage != nil {
 			tokens = event.Usage.CompletionTokens
 		}
 	}

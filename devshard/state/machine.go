@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gtank/ristretto255"
+	"github.com/productscience/inference/devshardversion"
 	"google.golang.org/protobuf/proto"
 
 	"devshard/heightsync"
@@ -1284,6 +1285,9 @@ func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *h
 	if state == nil {
 		return nil
 	}
+	if err := validateAssignedSnapshot(state); err != nil {
+		return err
+	}
 	restored := cloneEscrowState(state)
 	hs := foldHeightSync(sm.inferenceStore, restored, sm.heartbeatCfg, floor)
 	sm.mu.Lock()
@@ -1518,6 +1522,14 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	sm.putInferenceLocked(msg.InferenceId, rec)
 	if err := sm.updateCommittedEntryLocked(msg.InferenceId, rec); err != nil {
 		return err
+	}
+	if devshardversion.UsesAssignedCount(sm.state.StateRootAndProtocolVersion) {
+		hs := sm.hostStatsForWriteLocked(executorSlot)
+		next, ok := safeAdd(hs.Assigned, 1)
+		if !ok {
+			return fmt.Errorf("assigned inference count overflow for slot %d", executorSlot)
+		}
+		hs.Assigned = next
 	}
 	logging.Debug("inference -> pending", "subsystem", "state",
 		"inference_id", msg.InferenceId,
@@ -2460,13 +2472,20 @@ func (sm *StateMachine) InjectWarmKeys(delta map[uint32]string) {
 
 // CheckWarmKey checks if warmAddr is authorized to act on behalf of coldAddr
 // without caching the result in state. Use for slot discovery at host startup
-// to avoid mutating state before any diffs are applied.
+// to avoid mutating state before any diffs are applied. A lookup error is a
+// denial.
 func (sm *StateMachine) CheckWarmKey(warmAddr, coldAddr string) bool {
-	if sm.warmResolver == nil {
-		return false
-	}
-	ok, err := sm.warmResolver(warmAddr, coldAddr)
+	ok, err := sm.CheckWarmKeyResult(warmAddr, coldAddr)
 	return err == nil && ok
+}
+
+// CheckWarmKeyResult is CheckWarmKey with a failed lookup reported as an
+// error rather than a denial.
+func (sm *StateMachine) CheckWarmKeyResult(warmAddr, coldAddr string) (bool, error) {
+	if sm.warmResolver == nil {
+		return false, nil
+	}
+	return sm.warmResolver(warmAddr, coldAddr)
 }
 
 func (sm *StateMachine) TotalSlots() uint32 {

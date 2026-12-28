@@ -81,10 +81,10 @@ func (j *Journal) EscrowCreated(escrowID, model string, role store.Role, reason 
 	})
 }
 
-// EscrowCreateUnderfunded renders a create refused before broadcast because the wallet cannot pay for it.
+// EscrowCreateUnderfunded renders a create the wallet cannot pay for, refused before broadcast or failed on chain for funds.
 func (j *Journal) EscrowCreateUnderfunded(model string, role store.Role, have, need uint64) {
 	j.emitLine(KindEscrowTransition, func(lines logSink) {
-		lines.Warn("escrow create refused: wallet underfunded", logkey.Model, model, logkey.Role, string(role), logkey.Have, have, logkey.Need, need)
+		lines.Error("escrow create refused: wallet underfunded", logkey.Model, model, logkey.Role, string(role), logkey.Have, have, logkey.Need, need)
 	})
 }
 

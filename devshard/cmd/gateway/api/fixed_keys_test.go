@@ -25,7 +25,7 @@ func TestRoutesAnswerUnderTheFixedKeyNames(t *testing.T) {
 	}{
 		{
 			name: "status names each escrow by id and counts its active requests", method: http.MethodGet, target: "/v1/status", liveEscrow: true,
-			presentKeys: [][]string{{"mode"}, {"poc_mode"}, {"devshards", "0", "id"}, {"devshards", "0", "active_requests"}, {"devshards", "0", "config", "refusal_timeout"}, {"devshards", "0", "config", "auto_seal_every_n_nonces"}, {"devshards", "0", "config", "heightsync_timeout_clock"}, {"capacity", "0", "input_tokens_per_10000_weight"}, {"capacity", "0", "output_tokens_per_10000_weight"}},
+			presentKeys: [][]string{{"mode"}, {"poc_mode"}, {"devshards", "0", "id"}, {"devshards", "0", "active_requests"}, {"devshards", "0", "config", "refusal_timeout"}, {"devshards", "0", "config", "auto_seal_every_n_nonces"}, {"devshards", "0", "config", "heightsync_timeout_clock"}, {"devshards", "0", "config", "chat_frame_join"}, {"devshards", "0", "config", "chat_frame_sign_every"}, {"capacity", "0", "input_tokens_per_10000_weight"}, {"capacity", "0", "output_tokens_per_10000_weight"}},
 			absentKeys:  [][]string{{"devshards", "0", "escrow_id"}, {"devshards", "0", "active_users"}, {"devshards", "0", "config", "RefusalTimeout"}, {"devshards", "0", "config", "HeightsyncTimeoutClock"}},
 		},
 		{

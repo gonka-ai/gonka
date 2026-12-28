@@ -3,9 +3,11 @@ package chain
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -58,9 +60,13 @@ type InferenceClient interface {
 // queryConn serves the module query clients and may be a fallback connection;
 // conn is always the direct gRPC connection and is what Conn() exposes for
 // transaction signing and broadcasting.
+//
+// direct is the connection this client dialed and owns (nil when the caller supplied conn); rpcHTTP is the RPC fallback's connection pool (nil without a fallback).
 type Client struct {
 	conn      grpc.ClientConnInterface
 	queryConn grpc.ClientConnInterface
+	direct    *grpc.ClientConn
+	rpcHTTP   *http.Client
 }
 
 // TLSEnabled reports whether CHAIN_GRPC_TLS requests TLS for chain gRPC dials.
@@ -111,11 +117,11 @@ func DialOption() grpc.DialOption {
 // cfg is assumed valid — config.Load guarantees this.
 // Transport is plaintext unless CHAIN_GRPC_TLS is truthy.
 func New(grpcURL string) (*Client, error) {
-	conn, err := dialDirect(grpcURL)
+	conn, direct, err := dialDirect(grpcURL)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, queryConn: conn}, nil
+	return &Client{conn: conn, queryConn: conn, direct: direct}, nil
 }
 
 // NewWithRPCFallback dials the chain gRPC endpoint and prepares a CometBFT RPC
@@ -126,16 +132,16 @@ func New(grpcURL string) (*Client, error) {
 // Conn() still returns the direct gRPC connection. Unordered gateway
 // transactions opt into one-shot fallback through UnorderedTxConn.
 func NewWithRPCFallback(grpcURL, rpcURL string) (*Client, error) {
-	conn, err := dialDirect(grpcURL)
+	conn, direct, err := dialDirect(grpcURL)
 	if err != nil {
 		return nil, err
 	}
-	rpcConn, err := newRPCQueryConn(rpcURL)
+	rpcConn, rpcHTTP, err := newRPCQueryConn(rpcURL)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, direct.Close())
 	}
 	fallback := newFallbackConn(conn, rpcConn, DefaultRPCProbeInterval, time.Now)
-	return &Client{conn: conn, queryConn: fallback}, nil
+	return &Client{conn: conn, queryConn: fallback, direct: direct, rpcHTTP: rpcHTTP}, nil
 }
 
 // ResolveRPCURL is the CometBFT RPC endpoint a service uses: rpcURL when set, otherwise the one derived from the gRPC host, or "" when neither exists.
@@ -164,18 +170,32 @@ func NewWithQueryFallback(grpcURL, rpcURL string) (*Client, error) {
 	return NewWithRPCFallback(grpcURL, resolved)
 }
 
-func dialDirect(grpcURL string) (grpc.ClientConnInterface, error) {
+func dialDirect(grpcURL string) (grpc.ClientConnInterface, *grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(grpcURL, DialOption())
 	if err != nil {
-		return nil, fmt.Errorf("chain: dial %s: %w", grpcURL, err)
+		return nil, nil, fmt.Errorf("chain: dial %s: %w", grpcURL, err)
 	}
-	return observability.NewObservedConn(conn), nil
+	return observability.NewObservedConn(conn), conn, nil
 }
 
 // NewFromConn creates a Client from an existing connection.
 // Intended for tests that use in-process gRPC servers.
 func NewFromConn(conn grpc.ClientConnInterface) *Client {
 	return &Client{conn: conn, queryConn: conn}
+}
+
+// Close releases the gRPC connection and the RPC fallback's idle HTTP connections this client created. It is a no-op on a nil Client and on one built with NewFromConn, whose connection belongs to the caller.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	if c.rpcHTTP != nil {
+		c.rpcHTTP.CloseIdleConnections()
+	}
+	if c.direct == nil {
+		return nil
+	}
+	return c.direct.Close()
 }
 
 // Conn returns the direct gRPC connection for ordered transactions and callers

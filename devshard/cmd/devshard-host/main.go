@@ -557,6 +557,8 @@ func sessionConfigFromEnv(groupSize int) (types.SessionConfig, error) {
 		RefusalTimeout:            int64(uintEnv("DEVSHARD_REFUSAL_TIMEOUT", 0)),
 		ExecutionTimeout:          int64(uintEnv("DEVSHARD_EXECUTION_TIMEOUT", 0)),
 		HeightsyncTimeoutClock:    clock,
+		ChatFrameJoin:             uint32(min(uintEnv("DEVSHARD_CHAT_FRAME_JOIN", 0), uint64(types.MaxChatFrameJoin))),
+		ChatFrameSignEvery:        uint32(min(uintEnv("DEVSHARD_CHAT_FRAME_SIGN_EVERY", 0), uint64(types.MaxChatFrameSignEvery))),
 	})
 	overrides, err := e2econfig.SessionTimeoutOverridesFromEnv()
 	if err != nil {

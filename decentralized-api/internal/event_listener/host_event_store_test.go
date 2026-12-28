@@ -978,12 +978,19 @@ func TestHostEventFeed_StoreRetryBackoff(t *testing.T) {
 	f.retryMin = 15 * time.Millisecond
 	f.retryMax = 15 * time.Millisecond
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go f.Run(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	bo.updateStatus(9, true)
 	require.Eventually(t, func() bool { return ring.Head() > 0 }, 2*time.Second, 10*time.Millisecond)
 	require.Equal(t, []int64{9}, heightsOf(ringEvents(t, ring)))
-	require.False(t, f.Stalled())
+	require.Eventually(t, func() bool { return !f.Stalled() }, 2*time.Second, 10*time.Millisecond)
 }
 
 func runHostEventStoreSuite(t *testing.T, open func(t *testing.T, writer string) *dbStore) {

@@ -53,12 +53,12 @@ func failingVoteEscrow(t *testing.T) (longResponseEscrow, *timeouts.Schedule, *p
 }
 
 // Test flow:
-//  1. Publish an escrow whose verifiers error on every timeout, and confirm a nonce two hours ago so its execution vote is due.
+//  1. Publish an escrow whose verifiers error on every timeout, claim a nonce, and confirm it two hours ago so its execution vote is due and the schedule does not post it.
 //  2. Run the execution vote voteRoundLimit times.
-//  3. Assert it retries until the last round, then gives up, and reports its start and one exhausted give-up naming the failed collection; the confirm also registered the nonce with the escrow's schedule, whose own run reports a start too.
+//  3. Assert it retries until the last round, then gives up, and reports its start and one exhausted give-up naming the failed collection.
 func TestAnExecutionVoteGivesUpAfterItsLastRoundAndReportsIt(t *testing.T) {
-	escrow, _, log := failingVoteEscrow(t)
-	nonce := startedTwoHoursAgo(t, escrow)
+	escrow, schedule, log := failingVoteEscrow(t)
+	nonce := startedTwoHoursAgoClaimed(t, escrow, schedule)
 	run := escrow.registry.ExecutionRun(longResponseEscrowID, nonce, []byte("prompt"))
 
 	for range voteRoundLimit - 1 {

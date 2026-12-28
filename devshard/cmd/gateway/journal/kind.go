@@ -27,7 +27,7 @@ const (
 	KindEscrowTransition
 	KindChainTransition
 	KindFundingTransition
-	KindWinnerFinishLanded
+	KindFinishLanded
 	KindRaceStepUnnamed
 	KindShadowProbe
 	kindCount
@@ -57,7 +57,7 @@ var kindNames = [kindCount]string{
 	KindEscrowTransition:    "escrow_transition",
 	KindChainTransition:     "chain_transition",
 	KindFundingTransition:   "funding_transition",
-	KindWinnerFinishLanded:  "winner_finish_landed",
+	KindFinishLanded:        "finish_landed",
 	KindRaceStepUnnamed:     "race_step_unnamed",
 	KindShadowProbe:         "shadow_probe",
 }

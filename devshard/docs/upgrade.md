@@ -122,6 +122,18 @@ version-mixing session cannot gather the threshold needed to settle.
 The bound version is recorded in shard state / storage (`sessions.version`).
 Use the `<version>` segment from `/devshard/<version>/*` for protocol traffic only.
 
+## Fixes across protocol versions
+
+The preferred path for a fix is to ship it in a new protocol version, approve
+that version, and then discard the previous one. Governance removes the old
+name from `approved_versions` after the voting window in which users settle
+in-flight sessions.
+
+A backport of the same fix onto a previous protocol version is an extra case.
+Use it only when that previous version must stay approved and the new version
+cannot yet take its traffic. A previous version that stays approved without a
+backport keeps its own rules until it is discarded.
+
 ## Deprecation
 
 In the target design, governance removes a version from `approved_versions`.
@@ -215,6 +227,10 @@ Two strings, same governance slot:
 | Binary build id | `0.2.14-v4-r2` | Link-time build stamp: logs, `--print-binary-version`, versiond `/healthz`, and `GET …/stats/shards` `binary_version` |
 
 Unstamped source / local `go test` defaults to `types.DevshardStateRootAndProtocolVersion` (`v7`). Release builds set the same string via `DEVSHARD_VERSION` so it matches `approved_versions.name`. `v7` requires a floor on start (`StartRequiresFloor`) and non-zero `observed_time_ms` on stamped messages (`StampRequiresTime`); `v6` still accepts an empty first start and zero stamp times. See [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).
+
+Before v7, a session did not store the escrow's model. An escrow could be opened for one model, and an inference could then be started for a different one. The hosts in that session might not serve the requested model, so the inference timed out and the host was recorded as having missed it.
+
+From v7, a session stores the escrow's model when it is created, and a start for a different model is rejected. This is part of v7 from its first release: every released v7 build saves the model with the session and in its snapshots. Sessions created by earlier versions have no model, and v7 does not recover them. The bind and restore rules are in [params-dataflow.md](./params-dataflow.md).
 
 Protocol name is what binds sessions and settlements. Binary build id is what
 distinguishes two artifacts that share the same protocol name (same-name SHA

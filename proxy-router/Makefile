@@ -731,4 +731,4 @@ release:
 
 .PHONY: test-rpc-upgrade
 test-rpc-upgrade:
-	cd ../devshard && go test -tags=ingressintegration ./testenv/ingress -count=1 -timeout=10m
+	cd ../devshard && go test -tags=ingressintegration,devshard_test ./testenv/ingress -count=1 -timeout=10m

@@ -6,6 +6,7 @@ seed: 1515
 # budget is the hosts' real default (6000 weight a minute, Chat weight 1
 # since #1988: about 100 Chats a second per sender), so no host gets a tight
 # budget here and the fan-out is the timeout votes, capped at 64 by #1988.
+# The gateway schedule allows each escrow at most half that limit, or 32 concurrent votes.
 # The hang starts 30 s into the 32 rps stage, as in prod-like-15m, and lasts
 # 1m45s: a hung nonce times out 90–95 s (the execution timeout, plus up to the
 # refusal timeout) after it starts, so the first timeouts fire 10–15 s before

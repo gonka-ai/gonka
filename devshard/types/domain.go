@@ -132,6 +132,9 @@ type InferenceRecord struct {
 
 // HostStats tracks per-host performance metrics within a session.
 type HostStats struct {
+	// Assigned counts accepted StartInference messages routed to this slot.
+	// It is cumulative across sealing and is populated by v7+ protocols only.
+	Assigned             uint64
 	Missed               uint32
 	Invalid              uint32
 	Cost                 uint64
@@ -177,6 +180,14 @@ type SessionConfig struct {
 	// False (default / missing on-chain field) = legacy wall started_at /
 	// confirmed_at. True = stamp / header-time. Frozen from the escrow at bind.
 	HeightsyncTimeoutClock bool
+	// ChatFrameJoin is how many content tokens share one gzip chunk after the
+	// first chunk. Frozen from the escrow at bind.
+	ChatFrameJoin uint32
+	// ChatFrameSignEvery is how many content tokens share one signature.
+	// Frozen from the escrow at bind. The integer is a token count, not a
+	// chunk count. A stored value below MinChatFrameSignEvery is raised to
+	// it when the schedule is applied.
+	ChatFrameSignEvery uint32
 }
 
 // EscrowState is the full state of a devshard session.
