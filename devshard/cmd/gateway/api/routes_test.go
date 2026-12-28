@@ -898,8 +898,8 @@ func TestChatServesABodyThatStillFitsOnceEncoded(t *testing.T) {
 
 // Test flow:
 //  1. POST chat completions that offer tools, offer tools under a tool choice of "none", and offer none.
-//  2. Assert the request handed to the engine is tools-callable only for the first.
-func TestChatTellsTheEngineWhetherToolsAreCallable(t *testing.T) {
+//  2. Assert the request handed to the engine declares tools for the first two and not for the last.
+func TestChatTellsTheEngineWhetherTheRequestDeclaresTools(t *testing.T) {
 	const tools = `,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]`
 	for _, testCase := range []struct {
 		name   string
@@ -907,7 +907,7 @@ func TestChatTellsTheEngineWhetherToolsAreCallable(t *testing.T) {
 		want   bool
 	}{
 		{name: "tools", fields: tools, want: true},
-		{name: "tool choice none", fields: tools + `,"tool_choice":"none"`},
+		{name: "tool choice none", fields: tools + `,"tool_choice":"none"`, want: true},
 		{name: "no tools"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -919,8 +919,8 @@ func TestChatTellsTheEngineWhetherToolsAreCallable(t *testing.T) {
 			if raced == nil {
 				t.Fatalf("the request never reached the race: status %d (%s)", recorder.Code, recorder.Body.String())
 			}
-			if raced.ToolsCallable != testCase.want {
-				t.Fatalf("ToolsCallable = %t, want %t", raced.ToolsCallable, testCase.want)
+			if raced.HasTools != testCase.want {
+				t.Fatalf("HasTools = %t, want %t", raced.HasTools, testCase.want)
 			}
 		})
 	}

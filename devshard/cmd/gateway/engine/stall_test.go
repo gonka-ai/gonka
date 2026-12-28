@@ -9,6 +9,7 @@ import (
 
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
+	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/limits"
 	"devshard/cmd/gateway/perf"
 )
@@ -223,7 +224,7 @@ func runStallScenario(t *testing.T, scenario stallScenario, threshold time.Durat
 			return nil
 		}})
 		request := sim.profile()
-		request.ToolsCallable = scenario.tools
+		request.HasTools = scenario.tools
 		_, _ = sim.engine.Run(context.Background(), request, &slowClient{hold: scenario.slowClient})
 		reported := sim.reported(t)
 		<-sim.ledger.rows
@@ -297,6 +298,51 @@ func TestAStalledAnswerIsChargedOncePerRaceAndOnlyWhenTheParameterIsSet(t *testi
 			})
 		}
 	}
+}
+
+func TestAToolRequestWithToolChoiceNoneIsNotChargedForAStallWithoutLogprobs(t *testing.T) {
+	const emptyDeltaEvent = `data: {"choices":[{"index":0,"delta":{},"finish_reason":null}],"token_ids":[7]}` + "\n\n"
+	synctest.Test(t, func(t *testing.T) {
+		normalized, err := filters.NormalizeRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}],"tool_choice":"none"}`), filters.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sim := newStallSimulator(t, 1, stallThresholdUnderTest)
+		sim.host(stallFirstNonce, 0, "host-0", &hostScript{receipt: true, confirmed: true, finished: true, drive: func(_ context.Context, write func(string)) error {
+			write(contentEvent("x"))
+			for range 5 {
+				time.Sleep(9 * time.Second)
+				write(emptyDeltaEvent)
+			}
+			write(stallFinishEvent)
+			write(stallDoneEvent)
+			return nil
+		}})
+		request := sim.profile()
+		request.HasTools = normalized.HasTools
+
+		_, err = sim.engine.Run(context.Background(), request, &recordingSink{})
+		reported := sim.reported(t)
+		<-sim.ledger.rows
+		_ = sim.timeoutEvents()
+		sim.engine.Stop()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := attemptFor(t, reported, stallFirstNonce)
+		if attempt.Stall != StallToolsWithoutLogprobs || attempt.StallCharged {
+			t.Errorf("stall = %q charged %t, want %q uncharged", attempt.Stall, attempt.StallCharged, StallToolsWithoutLogprobs)
+		}
+		for _, move := range sim.windows.recorded() {
+			if move.participant == "host-0" && move.verdict == limits.DecodeStalled {
+				t.Error("the host's window was judged decode stalled")
+			}
+		}
+		if failed := failedSamples(sim); failed != 0 {
+			t.Errorf("failed perf samples = %d, want none", failed)
+		}
+	})
 }
 
 // Test flow:
