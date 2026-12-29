@@ -143,6 +143,8 @@ data class TokenomicsParams(
     val workVestingPeriod: Long? = null,
     @SerializedName("reward_vesting_period") 
     val rewardVestingPeriod: Long? = null,
+    @SerializedName("work_coins_burn_rate_bps")
+    val workCoinsBurnRateBps: Int = 0,
 )
 
 data class BitcoinRewardParams(
@@ -427,6 +429,14 @@ data class DevshardEscrowParams(
     val validationRate: Long = 0,
     @SerializedName("vote_threshold_factor")
     val voteThresholdFactor: Long = 0,
+    @SerializedName("apply_sampled_pass_count")
+    val applySampledPassCount: Boolean = false,
+    @SerializedName("heightsync_timeout_clock")
+    val heightsyncTimeoutClock: Boolean = false,
+    @SerializedName("chat_frame_join")
+    val chatFrameJoin: Long = 0,
+    @SerializedName("chat_frame_sign_every")
+    val chatFrameSignEvery: Long = 0,
 )
 
 data class PocParams(

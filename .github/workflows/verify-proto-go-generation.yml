@@ -6,6 +6,7 @@ on:
       - "inference-chain/**/*.proto"
       - "inference-chain/**/*.pb.go"
       - "inference-chain/**/*.pulsar.go"
+      - ".github/workflows/verify-proto-go-generation.yml"
 
 jobs:
   verify-proto-go-generation:
@@ -26,7 +27,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.25.9"
+          go-version-file: inference-chain/go.mod
 
       - name: Install Ignite CLI
         run: |

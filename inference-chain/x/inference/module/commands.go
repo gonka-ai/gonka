@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -125,6 +126,11 @@ type settlementHostStatsJSON struct {
 	Cost                 uint64 `json:"cost"`
 	RequiredValidations  uint32 `json:"required_validations,omitempty"`
 	CompletedValidations uint32 `json:"completed_validations,omitempty"`
+	Validated            uint32 `json:"validated,omitempty"`
+	Finished             uint32 `json:"finished,omitempty"`
+	Cancelled            uint32 `json:"cancelled,omitempty"`
+	Failed               uint32 `json:"failed,omitempty"`
+	Assigned             uint64 `json:"assigned,omitempty"`
 }
 
 type slotSignatureJSON struct {
@@ -180,6 +186,11 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 					Cost:                 hs.Cost,
 					RequiredValidations:  hs.RequiredValidations,
 					CompletedValidations: hs.CompletedValidations,
+					Validated:            hs.Validated,
+					Finished:             hs.Finished,
+					Cancelled:            hs.Cancelled,
+					Failed:               hs.Failed,
+					Assigned:             hs.Assigned,
 				}
 			}
 
@@ -207,12 +218,39 @@ func SettleDevshardEscrowCmd() *cobra.Command {
 				Signatures:                  sigs,
 			}
 
+			if err := preflightManualSettlement(cmd.Context(), clientCtx, msg); err != nil {
+				return err
+			}
 			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
 		},
 	}
 
 	flags.AddTxFlagsToCmd(cmd)
 	return cmd
+}
+
+func preflightManualSettlement(ctx context.Context, clientCtx client.Context, msg *types.MsgSettleDevshardEscrow) error {
+	if clientCtx.Offline {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resp, err := types.NewQueryClient(clientCtx).DevshardEscrow(ctx, &types.QueryGetDevshardEscrowRequest{Id: msg.EscrowId})
+	if err != nil {
+		return fmt.Errorf("read escrow %d before settlement: %w", msg.EscrowId, err)
+	}
+	return validateManualSettlementAccounting(resp.GetEscrow(), resp.GetFound(), msg)
+}
+
+func validateManualSettlementAccounting(escrow *types.DevshardEscrow, found bool, msg *types.MsgSettleDevshardEscrow) error {
+	if !found || escrow == nil {
+		return fmt.Errorf("escrow %d not found", msg.EscrowId)
+	}
+	if err := types.ValidateDevshardSettlementAccounting(*escrow, msg); err != nil {
+		return fmt.Errorf("settlement accounting for escrow %d: %w", msg.EscrowId, err)
+	}
+	return nil
 }
 
 func SetClaimRecipientsCmd() *cobra.Command {

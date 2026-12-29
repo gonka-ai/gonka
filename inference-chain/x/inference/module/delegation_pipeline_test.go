@@ -68,6 +68,7 @@ type stubGroupKeeper struct {
 	excludedMembersByGroup map[uint64]map[string]bool
 	memberReadsByGroup     map[uint64]int
 	memberUpdatesByGroup   map[uint64]int
+	memberUpdateErrors     map[uint64]error
 	membersErr             error
 }
 
@@ -138,6 +139,9 @@ func (s *stubGroupKeeper) UpdateGroupMembers(_ context.Context, req *group.MsgUp
 		s.memberUpdatesByGroup = make(map[uint64]int)
 	}
 	s.memberUpdatesByGroup[req.GroupId]++
+	if err := s.memberUpdateErrors[req.GroupId]; err != nil {
+		return nil, err
+	}
 	if s.excludedMembersByGroup[req.GroupId] == nil {
 		s.excludedMembersByGroup[req.GroupId] = make(map[string]bool)
 	}

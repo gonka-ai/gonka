@@ -65,7 +65,7 @@ Each proof element is exactly 36 bytes:
 [sibling_hash (32 bytes)] [sibling_subtree_count (4 bytes, Little Endian)]
 ```
 
-Proof elements are ordered from root to leaf. The verifier infers tree depth from proof length.
+Proof elements are ordered from root to leaf. `VerifySMSTProofWithDenseIndex` takes the committed `tree_depth` as an explicit parameter and checks `len(proof) == tree_depth`.
 
 ### Root Reconstruction
 

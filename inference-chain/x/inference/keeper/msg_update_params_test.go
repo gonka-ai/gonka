@@ -146,3 +146,134 @@ func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 		require.NoError(t, err, "accepted params must support the next regular PoC")
 	}
 }
+
+func TestMsgUpdateParams_RejectsSwitchChange(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	require.NoError(t, k.SetParams(ctx, stored))
+	require.False(t, stored.DevshardEscrowParams.ApplySampledPassCount)
+
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "apply_sampled_pass_count / heightsync_timeout_clock are set by MsgSetApplySampledPassCount / MsgSetHeightsyncTimeoutClock")
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.ApplySampledPassCount)
+}
+
+func TestMsgUpdateParams_KeepsDevshardSwitchParams(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	stored.DevshardEscrowParams.DevshardRequestsEnabled = true
+	stored.DevshardEscrowParams.ApplySampledPassCount = true
+	stored.DevshardEscrowParams.HeightsyncTimeoutClock = true
+	require.NoError(t, k.SetParams(ctx, stored))
+
+	// A full replace that copies the stored dedicated switches may succeed.
+	// A differing switch value is rejected. devshard_requests_enabled is still replaced.
+	next := types.DefaultParams()
+	next.DevshardEscrowParams.DevshardRequestsEnabled = false
+	next.DevshardEscrowParams.ApplySampledPassCount = true
+	next.DevshardEscrowParams.HeightsyncTimeoutClock = true
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.NoError(t, err)
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.False(t, got.DevshardEscrowParams.DevshardRequestsEnabled)
+	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
+	require.True(t, got.DevshardEscrowParams.HeightsyncTimeoutClock)
+}
+
+func TestMsgUpdateParams_RejectsOmittedDevshardEscrowParams(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	wctx := sdk.UnwrapSDKContext(ctx)
+
+	stored := types.DefaultParams()
+	stored.DevshardEscrowParams.ApplySampledPassCount = true
+	require.NoError(t, k.SetParams(ctx, stored))
+
+	next := types.DefaultParams()
+	next.DevshardEscrowParams = nil
+	_, err := ms.UpdateParams(wctx, &types.MsgUpdateParams{
+		Authority: k.GetAuthority(),
+		Params:    next,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "devshard escrow params are required")
+
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, got.DevshardEscrowParams)
+	require.True(t, got.DevshardEscrowParams.ApplySampledPassCount)
+}
+
+func TestModelLimitsRequireEstablishedHostsDuringPoC(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	p := types.DefaultParams()
+	p.PocParams.Models[0].ModelId = "base"
+	p.DelegationParams.InitialModelId = "base"
+	p.DelegationParams.VMin = 3
+	p.DelegationParams.WThreshold = types.DecimalFromFloat(.5)
+	require.NoError(t, k.SetParams(ctx, p))
+	update := func() error {
+		_, err := ms.UpdateParams(ctx, &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: p})
+		return err
+	}
+	require.NoError(t, update())
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 1))
+	require.NoError(t, k.SetEpoch(ctx, &types.Epoch{Index: 2, PocStartBlockHeight: 100}))
+	recipe := types.PocStageRecipe{StageHeight: 100, Models: []*types.PoCModelConfig{{ModelId: "base"}, {ModelId: "light", MaxWeightShareBps: 1500}}}
+	require.NoError(t, k.LatestPocStageRecipe.Set(ctx, recipe))
+	p.DelegationParams.VMin = 1000
+	require.ErrorContains(t, update(), "eligibility thresholds")
+	p.DelegationParams.VMin = 2
+	require.ErrorContains(t, update(), "eligibility thresholds")
+	p.DelegationParams.VMin = 3
+	originalThreshold := p.DelegationParams.WThreshold
+	p.DelegationParams.WThreshold = &types.Decimal{Value: 50, Exponent: -2}
+	require.NoError(t, update())
+	p.DelegationParams.WThreshold = types.DecimalFromFloat(.91)
+	require.ErrorContains(t, update(), "eligibility thresholds")
+	p.DelegationParams.WThreshold = types.DecimalFromFloat(.25)
+	require.ErrorContains(t, update(), "eligibility thresholds")
+	p.DelegationParams.WThreshold = originalThreshold
+	orig := p.PocParams.Models[0].ModelId
+	oldInitial := p.DelegationParams.InitialModelId
+	p.PocParams.Models[0].ModelId = "light"
+	p.DelegationParams.InitialModelId = "light"
+	require.ErrorContains(t, update(), "initial model must remain uncapped")
+	p.DelegationParams.InitialModelId = ""
+	require.ErrorContains(t, update(), "initial model")
+	p.PocParams.Models[0].ModelId = "other"
+	p.DelegationParams.InitialModelId = "other"
+	require.ErrorContains(t, update(), "cannot change initial model")
+	p.PocParams.Models[0].ModelId = orig
+	p.DelegationParams.InitialModelId = oldInitial
+	require.NoError(t, update())
+	p.DelegationParams.VMin = 0
+	require.ErrorContains(t, update(), "positive v_min")
+	got, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, got.DelegationParams.VMin)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 2))
+	p.DelegationParams.VMin = 4
+	p.DelegationParams.WThreshold = types.DecimalFromFloat(.75)
+	require.NoError(t, update())
+	p.DelegationParams.VMin = 2
+	p.DelegationParams.WThreshold = types.DecimalFromFloat(.25)
+	require.NoError(t, update())
+}

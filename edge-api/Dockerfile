@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 
-FROM golang:1.25.9-alpine3.23 AS builder
+FROM golang:1.26.12-alpine3.24 AS builder
 
 ARG GOOS
 ARG GOARCH=amd64

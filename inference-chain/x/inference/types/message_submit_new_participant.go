@@ -24,9 +24,11 @@ func (msg *MsgSubmitNewParticipant) ValidateBasic() error {
 	if _, err := CanonicalAccAddress(msg.Creator); err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "invalid creator address (%s)", err)
 	}
-	// url optional; if provided, must be a valid http/https URL with SSRF protection
-	if strings.TrimSpace(msg.Url) != "" {
-		if err := utils.ValidateURLWithSSRFProtection("url", msg.Url); err != nil {
+	// url optional; if provided, must be a valid http/https URL with SSRF protection.
+	// Check the trimmed value: that is what the keeper stores. TrimSpace also
+	// strips Unicode spaces (e.g. U+00A0) that url.Parse accepts inside a host.
+	if url := strings.TrimSpace(msg.Url); url != "" {
+		if err := utils.ValidateURLWithSSRFProtection("url", url); err != nil {
 			return err
 		}
 	}
@@ -40,6 +42,9 @@ func (msg *MsgSubmitNewParticipant) ValidateBasic() error {
 		}
 	}
 	// worker_key is optional; if provided (non-empty after trim) it must be valid ED25519 compressed
+	if msg.WorkerKey != "" && strings.TrimSpace(msg.WorkerKey) == "" {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidPubKey, "invalid worker key: empty or whitespace")
+	}
 	if strings.TrimSpace(msg.WorkerKey) != "" {
 		if _, err := utils.SafeCreateED25519ValidatorKey(msg.WorkerKey); err != nil {
 			return errorsmod.Wrapf(sdkerrors.ErrInvalidPubKey, "invalid worker key: %s", err)

@@ -124,6 +124,7 @@ data class RawParticipant(
     val status: String,
     val epochsCompleted: Long,
     val currentEpochStats: CurrentEpochStats? = null,
+    val coinBalance: Long = 0,
 ) : ParticipantInfo {
     override fun getParticipantAddress(): String = index
 }

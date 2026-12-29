@@ -208,5 +208,5 @@ Raised in review of #2273 and left out of it on purpose: each moves the honest s
 - **GLM-5.3-Flash on 8×H200**: see §4.4; unexplained, about 10 % of honest answers flagged.
 - **The end limit** (10 logits) was set on Qwen3-0.6B only. An answer whose stream stopped without a finish reason is judged as one that carries no end token.
 - **Replay under concurrent load.** The fork's enforced replay could lose its place in the answer under load; fixed in the fork (vllm#132, "index the enforced token by the request's output position"). Without it the replay returns other tokens and the tape abstains.
-- **Thresholds on chain.** The shares are a Go table plus `DEVSHARD_TAPE_MODELS`; they belong next to the model's `validation_threshold` on chain.
+- **Thresholds on chain.** The shares are a Go table plus `DEVSHARD_TAPE_MODELS`; they belong next to the model's `validation_threshold` on chain. A re-register that omits `tape_flip_rate` or `tape_end_gap_limit` keeps the stored values. The v0.2.18 handler returns a store error from the threshold write and logs each skipped model.
 - **Accumulation.** Each answer is judged on its own; accumulation over a participant's answers is left to the chain's statistics of validated and invalidated inferences.

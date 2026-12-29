@@ -31,10 +31,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"cosmossdk.io/math"
-	"cosmossdk.io/x/feegrant"
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	v1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/productscience/inference/app"
 	blstypes "github.com/productscience/inference/x/bls/types"
 	collateraltypes "github.com/productscience/inference/x/collateral/types"

@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-haproxy_image=${HAPROXY_IMAGE:-haproxy:3.2-alpine}
+haproxy_image=${HAPROXY_IMAGE:-haproxy:3.2.28-alpine@sha256:6e68cf7542cc9e23f052ce6bf95af9d3373685fe1f766caa58a6620188f34099}
 tmpdir=$(mktemp -d)
 chmod 755 "$tmpdir"
 trap 'rm -rf "$tmpdir"' EXIT

@@ -16,10 +16,10 @@ import (
 	"slices"
 	"time"
 
-	upgradetypes "cosmossdk.io/x/upgrade/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	authz "github.com/cosmos/cosmos-sdk/x/authz"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	coefficient "github.com/productscience/inference/x/inference/coefficients"
 	"github.com/productscience/inference/x/inference/keeper"
@@ -58,7 +58,9 @@ func CreateUpgradeHandler(
 		// Capability state can already exist even when the version map entry is
 		// missing. Set it explicitly so RunMigrations does not re-run InitGenesis.
 		if _, ok := fromVM["capability"]; !ok {
-			fromVM["capability"] = mm.Modules["capability"].(module.HasConsensusVersion).ConsensusVersion()
+			if capMod, ok := mm.Modules["capability"].(module.HasConsensusVersion); ok {
+				fromVM["capability"] = capMod.ConsensusVersion()
+			}
 		}
 
 		// Future v0.2.16 migration steps land below this line.
@@ -471,6 +473,10 @@ func applyFeeGroupUpgradeInfo(ctx context.Context, k keeper.Keeper, infoJSON str
 	return nil
 }
 
+// migrateDevshardApprovedVersions moves the params allowlist into the
+// approved-version store. This handler already ran on mainnet (v0.2.16-post3);
+// do not stamp pass_count here. Policy rows for those names are written by
+// the v0.2.18 upgrade, which is the release that actually ships them.
 func migrateDevshardApprovedVersions(ctx context.Context, k keeper.Keeper) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {

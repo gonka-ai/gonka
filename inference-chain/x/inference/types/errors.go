@@ -107,4 +107,6 @@ var (
 	ErrPoCChallengeCPoCCommit                = sdkerrors.Register(ModuleName, 1206, "same-epoch PoC challenge target cannot submit a confirmation PoC commit")
 	ErrFeeGroupBlockGasExceeded              = sdkerrors.Register(ModuleName, 1207, "fee group block gas budget exceeded")
 	ErrBridgeTransactionVoided               = sdkerrors.Register(ModuleName, 1208, "bridge transaction is voided")
+	ErrWarmKeyLiveLimit                      = sdkerrors.Register(ModuleName, 1209, "live warm-key limit reached")
+	ErrWarmKeyEpochLimit                     = sdkerrors.Register(ModuleName, 1210, "warm-key grant limit reached for the effective epoch")
 )

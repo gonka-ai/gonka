@@ -1,16 +1,20 @@
 package poc
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"common/logging"
+	"decentralized-api/poc/artifacts"
 	"decentralized-api/poc/earlyshare"
 
 	grpctypes "github.com/cosmos/cosmos-sdk/types/grpc"
@@ -45,9 +49,36 @@ type EarlyShareGuard struct {
 	cfg   earlyshare.Config
 	store earlyShareStore
 
-	// captureMu collapses concurrent capture attempts for the retry window
-	// (the dispatcher may fire MaybeCapture on every block past the target).
-	captureMu sync.Mutex
+	// mu protects stageLocks and the per-stage depth maps. Per-stage mutexes
+	// collapse concurrent capture/prepare attempts for one stage (the dispatcher
+	// may fire MaybeCapture on every block past the target) without coupling
+	// unrelated stages.
+	//
+	// Lock order: a stage mutex is only TryLock'ed while mu is held, never
+	// Lock'ed. A holder of a stage mutex may take mu (prepareDepthsLocked
+	// does). That order is what keeps this deadlock-free, and the code alone
+	// does not show it.
+	mu                    sync.Mutex
+	stageLocks            map[int64]*sync.Mutex
+	depthBackfillAttempts map[int64]map[int64]int
+	depthPrepared         map[int64]bool
+}
+
+// tryLockStage finds or creates the mutex for stage and TryLocks it in one
+// mu critical section. The returned mutex is only for the caller to Unlock
+// when the second result is true.
+func (g *EarlyShareGuard) tryLockStage(stage int64) (*sync.Mutex, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stageLocks == nil {
+		g.stageLocks = make(map[int64]*sync.Mutex)
+	}
+	mu, ok := g.stageLocks[stage]
+	if !ok {
+		mu = &sync.Mutex{}
+		g.stageLocks[stage] = mu
+	}
+	return mu, mu.TryLock()
 }
 
 // NewEarlyShareGuard builds a guard. Returns nil when the config is disabled or
@@ -81,9 +112,31 @@ func (g *EarlyShareGuard) DeleteStage(ctx context.Context, stageHeight int64) {
 	if g == nil || g.store == nil {
 		return
 	}
+	g.mu.Lock()
+	delete(g.depthBackfillAttempts, stageHeight)
+	delete(g.depthPrepared, stageHeight)
+	g.mu.Unlock()
 	if err := g.store.DeleteStage(ctx, stageHeight); err != nil {
 		logging.Warn("EarlyShareGuard: failed to prune stage", types.PoC, "stage", stageHeight, "error", err)
 	}
+	g.dropUnusedStageLock(stageHeight)
+}
+
+// dropUnusedStageLock removes the stage mutex after prune when no capture or
+// depth preparation still holds it. A held mutex stays so a later capture
+// cannot run concurrently with the in-flight one.
+func (g *EarlyShareGuard) dropUnusedStageLock(stage int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	mu, ok := g.stageLocks[stage]
+	if !ok {
+		return
+	}
+	if !mu.TryLock() {
+		return
+	}
+	delete(g.stageLocks, stage)
+	mu.Unlock()
 }
 
 // MaybeCapture captures the early checkpoint for a stage if not already done.
@@ -100,10 +153,11 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 	if !g.Enabled() || g.store == nil {
 		return
 	}
-	if !g.captureMu.TryLock() {
-		return // another capture attempt for this process is already running
+	stageMu, ok := g.tryLockStage(stageHeight)
+	if !ok {
+		return // another capture attempt for this stage is already running
 	}
-	defer g.captureMu.Unlock()
+	defer stageMu.Unlock()
 
 	done, err := g.store.HasCompletedCapture(ctx, stageHeight)
 	if err != nil {
@@ -111,6 +165,9 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 		return
 	}
 	if done {
+		if err := g.prepareDepthsLocked(ctx, qc, stageHeight); err != nil {
+			logging.Warn("EarlyShareGuard: checkpoint depths not ready", types.PoC, "stage", stageHeight, "error", err)
+		}
 		return
 	}
 
@@ -135,12 +192,21 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 		if c == nil {
 			continue
 		}
+		if c.TreeDepth < 1 || c.TreeDepth > artifacts.MaxTreeDepth {
+			// Persist the chain's raw depth. Evaluate classifies this
+			// participant as invalid → metadataError → abstain; other
+			// participants keep the guard. prepareDepthsLocked backfills
+			// only nil, so this raw value is never replaced.
+			logging.Warn("EarlyShareGuard: invalid checkpoint depth", types.PoC, "stage", stageHeight, "depth", c.TreeDepth)
+		}
+		depth := c.TreeDepth
 		checkpoints = append(checkpoints, earlyshare.Checkpoint{
 			StageHeight:           stageHeight,
 			ParticipantAddress:    c.ParticipantAddress,
 			ModelID:               c.ModelId,
 			EarlyCount:            c.Count,
 			EarlyRootHash:         c.RootHash,
+			EarlyTreeDepth:        &depth,
 			CheckpointBlockHeight: target,
 			CapturedAtBlockHeight: capturedAt,
 		})
@@ -162,6 +228,12 @@ func (g *EarlyShareGuard) MaybeCapture(ctx context.Context, qc earlyShareQueryCl
 	// this stage must log the same digest; differing digests across
 	// validators indicate capture divergence (version skew, pruned state)
 	// and are the primary observe-mode health signal for the guard.
+	g.mu.Lock()
+	if g.depthPrepared == nil {
+		g.depthPrepared = make(map[int64]bool)
+	}
+	g.depthPrepared[stageHeight] = true
+	g.mu.Unlock()
 	logging.Info("EarlyShareGuard: captured early checkpoints", types.PoC,
 		"stage", stageHeight, "target", target, "capturedAt", capturedAt,
 		"commits", len(checkpoints), "digest", checkpointsDigest(checkpoints))
@@ -181,7 +253,11 @@ func checkpointsDigest(checkpoints []earlyshare.Checkpoint) string {
 
 	h := sha256.New()
 	for _, cp := range sorted {
-		fmt.Fprintf(h, "%s|%s|%d|%x\n", cp.ParticipantAddress, cp.ModelID, cp.EarlyCount, cp.EarlyRootHash)
+		depth := "unknown"
+		if cp.EarlyTreeDepth != nil {
+			depth = strconv.FormatUint(uint64(*cp.EarlyTreeDepth), 10)
+		}
+		fmt.Fprintf(h, "%d|%s|%s|%d|%x|%s|%d\n", cp.StageHeight, cp.ParticipantAddress, cp.ModelID, cp.EarlyCount, cp.EarlyRootHash, depth, cp.CheckpointBlockHeight)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
@@ -192,6 +268,8 @@ type earlyDecision struct {
 	requireInclusion bool
 	earlyCount       uint32
 	earlyRoot        []byte
+	earlyDepth       uint32
+	metadataError    string
 	finalCount       uint32
 	earlyShare       float64
 	threshold        float64
@@ -217,6 +295,25 @@ const (
 
 func earlyShareKey(participant, modelID string) string {
 	return participant + "|" + modelID
+}
+
+// earlyDepthState classifies a nullable early-tree depth: "" when the value is
+// in [1, MaxTreeDepth], "unknown" when absent, and "invalid" otherwise.
+func earlyDepthState(depth *uint32) string {
+	if depth == nil {
+		return earlyDepthStateNull(sql.NullInt64{})
+	}
+	return earlyDepthStateNull(sql.NullInt64{Int64: int64(*depth), Valid: true})
+}
+
+func earlyDepthStateNull(depth sql.NullInt64) string {
+	if !depth.Valid {
+		return "unknown"
+	}
+	if depth.Int64 < 1 || depth.Int64 > int64(artifacts.MaxTreeDepth) {
+		return "invalid"
+	}
+	return ""
 }
 
 // Evaluate computes per-participant guard decisions for a stage and advances the
@@ -245,17 +342,17 @@ func (g *EarlyShareGuard) Evaluate(
 
 	captured, err := g.store.HasCompletedCapture(ctx, stageHeight)
 	if err != nil {
-		logging.Warn("EarlyShareGuard: capture lookup failed; skipping guard", types.PoC, "stage", stageHeight, "error", err)
+		logging.Warn("EarlyShareGuard: capture lookup failed", types.PoC, "stage", stageHeight, "error", err)
 		return nil
 	}
 	if !captured {
-		logging.Info("EarlyShareGuard: no early capture for stage; skipping guard", types.PoC, "stage", stageHeight)
+		logging.Info("EarlyShareGuard: no early capture for stage", types.PoC, "stage", stageHeight)
 		return nil
 	}
 
 	checkpoints, err := g.store.GetCheckpoints(ctx, stageHeight)
 	if err != nil {
-		logging.Warn("EarlyShareGuard: checkpoint load failed; skipping guard", types.PoC, "stage", stageHeight, "error", err)
+		logging.Warn("EarlyShareGuard: checkpoint load failed", types.PoC, "stage", stageHeight, "error", err)
 		return nil
 	}
 	cpByKey := make(map[string]earlyshare.Checkpoint, len(checkpoints))
@@ -272,7 +369,6 @@ func (g *EarlyShareGuard) Evaluate(
 	}
 
 	decisions := make(map[string]earlyDecision)
-
 	for modelID, commits := range commitsByModel {
 		vp := modelVotingPowers[modelID]
 		var totalVP int64
@@ -290,6 +386,8 @@ func (g *EarlyShareGuard) Evaluate(
 			finalCount       uint32
 			earlyCount       uint32
 			earlyRoot        []byte
+			earlyDepth       uint32
+			metadataError    string
 			share            float64
 			requireInclusion bool
 			shareFail        bool
@@ -328,6 +426,16 @@ func (g *EarlyShareGuard) Evaluate(
 				d.earlyRoot = cp.EarlyRootHash
 				d.share = float64(cp.EarlyCount) / float64(fc)
 				d.requireInclusion = g.cfg.RequireInclusionProof && cp.EarlyCount > 0
+				if d.requireInclusion {
+					switch earlyDepthState(cp.EarlyTreeDepth) {
+					case "unknown":
+						d.metadataError = "early checkpoint depth unknown"
+					case "invalid":
+						d.metadataError = "early checkpoint depth invalid"
+					default:
+						d.earlyDepth = *cp.EarlyTreeDepth
+					}
+				}
 				points = append(points, earlyshare.SharePoint{Share: d.share, Weight: vp[addr]})
 			}
 			pdata[addr] = d
@@ -347,6 +455,10 @@ func (g *EarlyShareGuard) Evaluate(
 				continue
 			}
 
+			if d.metadataError != "" {
+				decisions[key] = earlyDecision{metadataError: d.metadataError}
+				continue
+			}
 			passed := !d.shareFail && d.share >= threshold
 
 			prev, _, err := g.store.GetGuardState(ctx, addr, modelID)
@@ -385,6 +497,7 @@ func (g *EarlyShareGuard) Evaluate(
 				requireInclusion: d.requireInclusion,
 				earlyCount:       d.earlyCount,
 				earlyRoot:        d.earlyRoot,
+				earlyDepth:       d.earlyDepth,
 				finalCount:       d.finalCount,
 				earlyShare:       d.share,
 				threshold:        threshold,
@@ -406,6 +519,9 @@ func (g *EarlyShareGuard) decide(
 	validatorPubKey string,
 	samplingBlockHash string,
 ) (earlyGuardOutcome, string) {
+	if dec.metadataError != "" {
+		return earlyGuardAbstainRetry, dec.metadataError
+	}
 	if dec.requireInclusion {
 		outcome, reason := g.checkInclusion(ctx, pf, stage, work, dec, validatorPubKey, samplingBlockHash)
 		if outcome != earlyGuardPass {
@@ -433,6 +549,10 @@ func (g *EarlyShareGuard) checkInclusion(
 	if dec.earlyCount == 0 || len(dec.earlyRoot) == 0 {
 		return earlyGuardPass, "" // nothing to compare; handled elsewhere
 	}
+	earlyDepth := dec.earlyDepth
+	if earlyDepthState(&earlyDepth) != "" {
+		return earlyGuardAbstainRetry, "early checkpoint depth missing or invalid"
+	}
 	leafIndices := sampleLeafIndices(
 		validatorPubKey,
 		samplingBlockHash,
@@ -450,7 +570,7 @@ func (g *EarlyShareGuard) checkInclusion(
 		ModelId:                  work.modelId,
 		RootHash:                 dec.earlyRoot,
 		Count:                    dec.earlyCount,
-		TreeDepth:                work.treeDepth,
+		TreeDepth:                dec.earlyDepth,
 		LeafIndices:              leafIndices,
 		ParticipantAddress:       work.address,
 		DecodeSteps:              work.decodeSteps,
@@ -513,4 +633,136 @@ func isPermanentProofError(err error) bool {
 		errors.Is(err, ErrIncompleteCoverage) ||
 		errors.Is(err, ErrNonceAbsent) ||
 		errors.Is(err, ErrInvalidVectorData)
+}
+
+func (g *EarlyShareGuard) PrepareDepths(ctx context.Context, qc earlyShareQueryClient, stage int64) error {
+	if !g.Enabled() {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stageMu, ok := g.tryLockStage(stage)
+	if !ok {
+		return fmt.Errorf("early checkpoint capture or depth preparation is in progress")
+	}
+	defer stageMu.Unlock()
+	return g.prepareDepthsLocked(ctx, qc, stage)
+}
+
+func (g *EarlyShareGuard) prepareDepthsLocked(ctx context.Context, qc earlyShareQueryClient, stage int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	ready := g.depthPrepared[stage]
+	g.mu.Unlock()
+	if ready {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	complete, err := g.store.HasCompletedCapture(ctx, stage)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		return fmt.Errorf("stage %d has no complete early capture", stage)
+	}
+	cps, err := g.store.GetCheckpoints(ctx, stage)
+	if err != nil {
+		return err
+	}
+	byHeight := make(map[int64][]earlyshare.Checkpoint)
+	for _, cp := range cps {
+		if cp.EarlyTreeDepth == nil {
+			byHeight[cp.CheckpointBlockHeight] = append(byHeight[cp.CheckpointBlockHeight], cp)
+		}
+	}
+	heights := make([]int64, 0, len(byHeight))
+	for height := range byHeight {
+		heights = append(heights, height)
+	}
+	sort.Slice(heights, func(i, j int) bool { return heights[i] < heights[j] })
+	g.mu.Lock()
+	if g.depthBackfillAttempts == nil {
+		g.depthBackfillAttempts = make(map[int64]map[int64]int)
+	}
+	if g.depthBackfillAttempts[stage] == nil {
+		g.depthBackfillAttempts[stage] = make(map[int64]int)
+	}
+	g.mu.Unlock()
+	queried := false
+	queries := 0
+	for _, height := range heights {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if queries == 4 {
+			break
+		}
+		g.mu.Lock()
+		attempts := g.depthBackfillAttempts[stage][height]
+		g.mu.Unlock()
+		if height <= 0 || qc == nil || attempts >= 3 {
+			continue
+		}
+		g.mu.Lock()
+		if g.depthBackfillAttempts == nil {
+			g.depthBackfillAttempts = make(map[int64]map[int64]int)
+		}
+		if g.depthBackfillAttempts[stage] == nil {
+			g.depthBackfillAttempts[stage] = make(map[int64]int)
+		}
+		g.depthBackfillAttempts[stage][height]++
+		g.mu.Unlock()
+		queries++
+		queried = true
+		queryCtx := metadata.AppendToOutgoingContext(ctx, grpctypes.GRPCBlockHeightHeader, strconv.FormatInt(height, 10))
+		queryCtx, cancel := context.WithTimeout(queryCtx, 5*time.Second)
+		resp, queryErr := qc.AllPoCV2StoreCommitsForStage(queryCtx, &types.QueryAllPoCV2StoreCommitsForStageRequest{PocStageStartBlockHeight: stage})
+		cancel()
+		if queryErr != nil || resp == nil {
+			continue
+		}
+		commits := make(map[string]*types.PoCV2StoreCommitWithAddress, len(resp.Commits))
+		for _, c := range resp.Commits {
+			if c != nil {
+				commits[earlyShareKey(c.ParticipantAddress, c.ModelId)] = c
+			}
+		}
+		repaired := make([]earlyshare.Checkpoint, 0, len(byHeight[height]))
+		for _, cp := range byHeight[height] {
+			c := commits[earlyShareKey(cp.ParticipantAddress, cp.ModelID)]
+			if c == nil || c.Count != cp.EarlyCount || !bytes.Equal(c.RootHash, cp.EarlyRootHash) || earlyDepthState(&c.TreeDepth) != "" {
+				continue
+			}
+			depth := c.TreeDepth
+			cp.EarlyTreeDepth = &depth
+			repaired = append(repaired, cp)
+		}
+		if err := g.store.UpsertCheckpoints(ctx, repaired); err != nil {
+			return err
+		}
+	}
+	if queried {
+		cps, err = g.store.GetCheckpoints(ctx, stage)
+		if err != nil {
+			return err
+		}
+	}
+	for _, cp := range cps {
+		// invalid is classified by Evaluate and never backfilled; only
+		// unknown (absent) depths keep preparation incomplete.
+		if earlyDepthState(cp.EarlyTreeDepth) == "unknown" {
+			return fmt.Errorf("stage %d checkpoint depth incomplete or invalid for %s/%s", stage, cp.ParticipantAddress, cp.ModelID)
+		}
+	}
+	g.mu.Lock()
+	if g.depthPrepared == nil {
+		g.depthPrepared = make(map[int64]bool)
+	}
+	g.depthPrepared[stage] = true
+	g.mu.Unlock()
+	return nil
 }

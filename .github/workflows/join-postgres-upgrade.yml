@@ -6,12 +6,12 @@ on:
       - deploy/join/docker-compose.versiond.yml
       - deploy/join/docker-compose.versiond-postgres-recovery.yml
       - deploy/join/devshard-postgres-entrypoint.sh
-      - deploy/join/devshard-postgres-entrypoint_test.sh
+      - deploy/join/tests/devshard-postgres-entrypoint_test.sh
       - deploy/join/devshard-postgres-migration-preflight.sh
-      - deploy/join/devshard-postgres-migration-preflight_test.sh
-      - deploy/join/devshard-postgres-upgrade_test.sh
-      - deploy/join/testdata/postgres-v4.compose.yml
-      - deploy/join/testdata/postgres-v5.compose.yml
+      - deploy/join/tests/devshard-postgres-migration-preflight_test.sh
+      - deploy/join/tests/devshard-postgres-upgrade_test.sh
+      - deploy/join/tests/testdata/postgres-v4.compose.yml
+      - deploy/join/tests/testdata/postgres-v5.compose.yml
       - .github/workflows/join-postgres-upgrade.yml
   push:
     branches: [main]
@@ -19,12 +19,12 @@ on:
       - deploy/join/docker-compose.versiond.yml
       - deploy/join/docker-compose.versiond-postgres-recovery.yml
       - deploy/join/devshard-postgres-entrypoint.sh
-      - deploy/join/devshard-postgres-entrypoint_test.sh
+      - deploy/join/tests/devshard-postgres-entrypoint_test.sh
       - deploy/join/devshard-postgres-migration-preflight.sh
-      - deploy/join/devshard-postgres-migration-preflight_test.sh
-      - deploy/join/devshard-postgres-upgrade_test.sh
-      - deploy/join/testdata/postgres-v4.compose.yml
-      - deploy/join/testdata/postgres-v5.compose.yml
+      - deploy/join/tests/devshard-postgres-migration-preflight_test.sh
+      - deploy/join/tests/devshard-postgres-upgrade_test.sh
+      - deploy/join/tests/testdata/postgres-v4.compose.yml
+      - deploy/join/tests/testdata/postgres-v5.compose.yml
       - .github/workflows/join-postgres-upgrade.yml
   workflow_dispatch:
 
@@ -44,12 +44,12 @@ jobs:
         run: |
           shellcheck \
             deploy/join/devshard-postgres-entrypoint.sh \
-            deploy/join/devshard-postgres-entrypoint_test.sh \
+            deploy/join/tests/devshard-postgres-entrypoint_test.sh \
             deploy/join/devshard-postgres-migration-preflight.sh \
-            deploy/join/devshard-postgres-migration-preflight_test.sh \
-            deploy/join/devshard-postgres-upgrade_test.sh
-          deploy/join/devshard-postgres-entrypoint_test.sh
-          deploy/join/devshard-postgres-migration-preflight_test.sh
+            deploy/join/tests/devshard-postgres-migration-preflight_test.sh \
+            deploy/join/tests/devshard-postgres-upgrade_test.sh
+          deploy/join/tests/devshard-postgres-entrypoint_test.sh
+          deploy/join/tests/devshard-postgres-migration-preflight_test.sh
 
       - name: Test in-place v4 migration and persistent restart
-        run: deploy/join/devshard-postgres-upgrade_test.sh
+        run: deploy/join/tests/devshard-postgres-upgrade_test.sh

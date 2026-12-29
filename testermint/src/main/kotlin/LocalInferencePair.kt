@@ -1039,7 +1039,12 @@ data class LocalInferencePair(
         deposit = 1000000
     )
 
-    fun runProposal(cluster: LocalCluster, proposal: GovernanceMessage, noVoters: List<String> = emptyList()): String =
+    fun runProposal(
+        cluster: LocalCluster,
+        proposal: GovernanceMessage,
+        noVoters: List<String> = emptyList(),
+        blocksAfterVotingEnd: Int = 2,
+    ): String =
         wrapLog("runProposal", true) {
             logSection("Submitting and funding proposal")
             val govParams = this.node.getGovParams().params
@@ -1087,7 +1092,14 @@ data class LocalInferencePair(
             while (Instant.now().isBefore(votingPeriodEnd)) {
                 Thread.sleep(1000)
             }
-            cluster.allPairs.first().node.waitForNextBlock(2)
+            val votingEndTime = this.node.getGovernanceProposals().proposals.first { it.id == proposalId }.votingEndTime
+            // Gov tallies the proposal in the first block whose time reaches its voting end.
+            this.node.waitForState("proposal $proposalId voting end $votingEndTime") {
+                !Instant.parse(it.syncInfo.latestBlockTime).isBefore(votingEndTime)
+            }
+            if (blocksAfterVotingEnd > 0) {
+                cluster.allPairs.first().node.waitForNextBlock(blocksAfterVotingEnd)
+            }
 
             proposalId
         }
@@ -1164,10 +1176,9 @@ data class LocalInferencePair(
                     " GATEWAY_MAX_INPUT_TOKENS_IN_FLIGHT=0" +
                     " GATEWAY_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=1000000" +
                     " GATEWAY_POC_MAX_CONCURRENT_REQUESTS_PER_10000_WEIGHT=1000000" +
-                    // Isolate each escrow's gateway store in its own dir. The gateway
-                    // bootstraps DEVSHARD_ESCROW_ID from env only when no gateway.db
-                    // exists in the base dir; a shared base dir makes a second escrow's
-                    // proxy load the first escrow's persisted state instead.
+                    // The API container's PGHOST would give every test gateway one shared store.
+                    // A second escrow's proxy would then load the first escrow's state.
+                    " DEVSHARD_STORAGE_MODE=sqlite" +
                     " DEVSHARD_STORAGE_DIR=/tmp/devshardctl-proxy-${escrowId}" +
                     // e2e hosts register docker-internal hostnames that resolve to
                     // private IPs, so the dial-time SSRF guard must be off here.

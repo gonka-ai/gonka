@@ -6,17 +6,16 @@ import (
 	"testing"
 
 	"cosmossdk.io/core/header"
-	"cosmossdk.io/log"
+	"cosmossdk.io/log/v2"
 	mathsdk "cosmossdk.io/math"
-	"cosmossdk.io/store"
-	"cosmossdk.io/store/metrics"
-	storetypes "cosmossdk.io/store/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	authztypes "github.com/cosmos/cosmos-sdk/x/authz"
@@ -893,7 +892,8 @@ func TestComputeConsensusWeights_GroupExceedsCap_ProportionalScaling(t *testing.
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a", "model-b"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a", "model-b"}, nil)
+	require.NoError(t, err)
 	require.Equal(t, int64(100+133), result["alice"])
 	require.Equal(t, int64(200+66), result["bob"])
 }
@@ -916,7 +916,8 @@ func TestComputeConsensusWeights_SoleNonInitialGroup_SkipsCap(t *testing.T) {
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"qwen2.5"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"qwen2.5"}, nil)
+	require.NoError(t, err)
 	require.Positive(t, result["a"])
 	require.Positive(t, result["b"])
 }
@@ -943,7 +944,8 @@ func TestComputeConsensusWeights_GroupUnderCap_NoScaling(t *testing.T) {
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a", "model-b"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a", "model-b"}, nil)
+	require.NoError(t, err)
 	// model-a: 100, model-b: 10, total: 110
 	require.Equal(t, int64(110), result["alice"])
 }
@@ -962,7 +964,8 @@ func TestComputeConsensusWeights_InitialGroupExempt(t *testing.T) {
 		Params:           WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("1.0")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a"}, nil)
+	require.NoError(t, err)
 	// Initial group exempt from cap, raw value passes through
 	require.Equal(t, int64(10000), result["alice"])
 }
@@ -1289,7 +1292,7 @@ func newMinimalInferenceKeeperWithCollateral(
 	blsStoreKey := storetypes.NewKVStoreKey(blstypes.StoreKey)
 
 	db := dbm.NewMemDB()
-	stateStore := store.NewCommitMultiStore(db, log.NewNopLogger(), metrics.NewNoOpMetrics())
+	stateStore := store.NewCommitMultiStore(db, log.NewNopLogger())
 	stateStore.MountStoreWithDB(storeKey, storetypes.StoreTypeIAVL, db)
 	stateStore.MountStoreWithDB(transientStoreKey, storetypes.StoreTypeTransient, db)
 	stateStore.MountStoreWithDB(blsStoreKey, storetypes.StoreTypeIAVL, db)

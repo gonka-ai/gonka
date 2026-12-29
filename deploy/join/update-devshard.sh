@@ -117,6 +117,28 @@ source "$config_env"
 set +a
 config_dir=$(cd -- "$(dirname -- "$config_env")" && pwd -P)
 
+# MLNode presets moved from this directory to node-configs/. A config.env that
+# still names the old path would make the next `compose up` of api mount a
+# missing file. --check and --dry-run only report the change.
+# TODO: remove after devshard v8 release
+migrate_legacy_node_config() {
+    local legacy=${NODE_CONFIG:-} name moved
+    name=${legacy#./}
+    [[ $name =~ ^node-config-[A-Za-z0-9._-]+\.json$ ]] || return 0
+    [[ ! -e $script_dir/$name && -f $script_dir/node-configs/$name ]] || return 0
+    moved=./node-configs/$name
+    if [[ $check_only == true || $dry_run == true ]]; then
+        echo "NODE_CONFIG: $legacy moved to $moved; the update rewrites it in $config_env"
+        return 0
+    fi
+    grep -qE "^(export +)?NODE_CONFIG=[\"']?${legacy//./\\.}[\"']? *\$" "$config_env" || \
+        fail "NODE_CONFIG points at $legacy, which moved to $moved; set NODE_CONFIG=$moved"
+    sed -i -E "s|^((export +)?NODE_CONFIG=[\"']?)${legacy//./\\.}([\"']? *)\$|\1$moved\3|" "$config_env"
+    export NODE_CONFIG=$moved
+    echo "NODE_CONFIG: rewrote $legacy to $moved in $config_env"
+}
+migrate_legacy_node_config
+
 for tool in "$docker_bin" jq timeout flock sha256sum python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
