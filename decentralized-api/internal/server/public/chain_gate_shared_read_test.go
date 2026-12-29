@@ -39,8 +39,10 @@ func (s *slowReadQueryServer) ModelsAll(context.Context, *types.QueryModelsAllRe
 	return &types.QueryModelsAllResponse{}, nil
 }
 
-// A caller of a shared read waits for up to 20 seconds. It must not hold a
-// gate slot meanwhile, or a few of them shut out every other gated route.
+// Test flow:
+//  1. Start a server whose chain gate has one slot.
+//  2. Request a participants route and block the chain query behind it, so that the caller waits for its shared read.
+//  3. Request a gated route meanwhile and check that it gets the slot and answers 200.
 func TestSharedReadRoutes_WaitingCallerHoldsNoGateSlot(t *testing.T) {
 	for _, path := range []string{"/v1/participants", "/v1/epochs/current/participants"} {
 		t.Run(path, func(t *testing.T) {
