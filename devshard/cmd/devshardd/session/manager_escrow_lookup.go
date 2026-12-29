@@ -401,6 +401,7 @@ func (m *HostManager) dropRosterBefore(cutoff uint64) {
 			delete(m.rosterEscrows, id)
 		}
 	}
+	m.dropCreatorsBeforeLocked(cutoff)
 }
 
 // warmedEscrow returns a fresh escrow_cache row without a chain query. First

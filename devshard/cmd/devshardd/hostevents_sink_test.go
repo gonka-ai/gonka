@@ -57,6 +57,19 @@ func TestEscrowWarmSink_WarmEscrowPopulatesCache(t *testing.T) {
 	require.Empty(t, got.SlotURLs, "URLs are only stored when this host is in Slots")
 }
 
+func TestEscrowWarmSink_WarmReportsCreator(t *testing.T) {
+	store := devshardstorage.NewMemory()
+	br := &sinkFakeBridge{escrow: &bridge.EscrowInfo{EscrowID: "1", CreatorAddress: "gonka1owner", EpochID: 3}}
+	var seen []*bridge.EscrowInfo
+	sink := newEscrowWarmSink(br, store, nil, nil, "").withOnWarm(func(info *bridge.EscrowInfo) {
+		seen = append(seen, info)
+	})
+
+	require.NoError(t, sink.WarmEscrow("1"))
+	require.Len(t, seen, 1)
+	require.Equal(t, "gonka1owner", seen[0].CreatorAddress)
+}
+
 func TestEscrowWarmSink_WarmEscrowChainErrorDoesNotCache(t *testing.T) {
 	store := devshardstorage.NewMemory()
 	br := &sinkFakeBridge{err: errors.New("chain down")}
