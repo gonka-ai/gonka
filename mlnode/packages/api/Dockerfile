@@ -28,7 +28,7 @@ ENV PATH="/usr/local/openssl-1.1/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/openssl-1.1/lib:$LD_LIBRARY_PATH"
 
 # The .py files that gonka-ai/vllm, branch release/v0.36-decode-int, changes over vLLM 0.36.0.
-ARG VLLM_FORK_REF=5612a58428a00b21cc72eeeb75218525521850f7
+ARG VLLM_FORK_REF=c3355d28d72d601cb6e98ca5ffadd14e00c00d8a
 RUN SITE=$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib'))") \
     && mkdir /tmp/fork \
     && curl -fsSL "https://codeload.github.com/gonka-ai/vllm/tar.gz/${VLLM_FORK_REF}" \
@@ -43,10 +43,14 @@ RUN SITE=$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib'))") 
 ENV VLLM_MQ_MAX_CHUNKS=64
 
 # Decode PoC artifacts depend on this version: nodes that validate each other need compatible ones.
-ARG GONKA_POC_REF=c33ef2ef0698e89377f14ead7c79f6aba3b90f9b
+ARG GONKA_POC_REF=d979c106644455b983b756b421caa1edba3c7357
 RUN python3 -m pip install --no-cache-dir --no-deps \
       "gonka-poc @ https://github.com/gonka-ai/gonka-vllm-plugins/archive/${GONKA_POC_REF}.tar.gz" \
     && python3 -m pip install --no-cache-dir "aiohttp>=3.9" "scipy>=1.10"
+
+# vLLM pins llguidance below 1.8. Those versions expand the bounds of JSON-schema arrays in memory
+# while the server validates a request, so one request with a large minItems stops the server.
+RUN python3 -m pip install --no-cache-dir --no-deps llguidance==1.9.1
 
 RUN python3 -c "import vllm; assert vllm.__version__.startswith('${EXPECTED_VLLM_VERSION}'), vllm.__version__" \
     && python3 -c "from gonka_poc.worker import PoCWorkerExtension; from gonka_poc._compat import current; current()" \
@@ -104,7 +108,8 @@ ENV PYTHONPATH="/app:/app/packages/api/src" \
     LD_LIBRARY_PATH="/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH}" \
     MLNODE_VLLM_MODULE="vllm.entrypoints.openai.api_server" \
     TRITON_PTXAS_PATH="/usr/local/cuda/bin/ptxas" \
-    VLLM_RUNNER_TIMEOUT=3600
+    VLLM_RUNNER_TIMEOUT=3600 \
+    VLLM_V1_OUTPUT_PROC_CHUNK_SIZE=32
 
 LABEL org.opencontainers.image.version="${MLNODE_RELEASE_VERSION}"
 
