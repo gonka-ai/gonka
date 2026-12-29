@@ -3,7 +3,6 @@ package app_test
 import (
 	"encoding/json"
 	"testing"
-	"time"
 
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
@@ -192,6 +191,12 @@ func TestTallyBugReproduction(t *testing.T) {
 // and maxValidators=100 (standard setting).
 func createTestApp(t *testing.T) *app.App {
 	t.Helper()
+	return createTestAppOnDB(t, dbm.NewMemDB(), 1)
+}
+
+// createTestAppOnDB is createTestApp over a given db and number of genesis validators, so that a test can open the committed state again with a second app.
+func createTestAppOnDB(t *testing.T, db dbm.DB, validatorCount int) *app.App {
+	t.Helper()
 
 	// Allow multiple createTestApp calls in one `go test` process (global denom registry).
 	inferencemodule.IgnoreDuplicateDenomRegistration = true
@@ -202,7 +207,6 @@ func createTestApp(t *testing.T) *app.App {
 	config.SetBech32PrefixForValidator("gonkavaloper", "gonkavaloperpub")
 	config.SetBech32PrefixForConsensusNode("gonkavalcons", "gonkavalconspub")
 
-	db := dbm.NewMemDB()
 	logger := log.NewNopLogger()
 
 	appOptions := make(simtestutil.AppOptionsMap, 0)
@@ -217,38 +221,16 @@ func createTestApp(t *testing.T) *app.App {
 	)
 	require.NoError(t, err)
 
-	// Initialize genesis with one validator (required by cosmos-sdk)
+	// Initialize genesis with at least one validator (required by cosmos-sdk)
 	genesisState := testApp.DefaultGenesis()
 
-	// Create genesis validator
-	genesisPrivKey := ed25519.GenPrivKey()
-	genesisPubKey := genesisPrivKey.PubKey()
-	genesisOperatorPrivKey := secp256k1.GenPrivKey()
-	genesisOperatorAddr := sdk.AccAddress(genesisOperatorPrivKey.PubKey().Address())
-	genesisValAddr := sdk.ValAddress(genesisOperatorAddr)
 	genesisValidatorTokens := math.NewInt(10000000000)
-
-	pkAny, err := codectypes.NewAnyWithValue(genesisPubKey)
-	require.NoError(t, err)
-
-	genesisValidator := stakingtypes.Validator{
-		OperatorAddress:   genesisValAddr.String(),
-		ConsensusPubkey:   pkAny,
-		Jailed:            false,
-		Status:            stakingtypes.Bonded,
-		Tokens:            genesisValidatorTokens,
-		DelegatorShares:   math.LegacyNewDecFromInt(genesisValidatorTokens),
-		Description:       stakingtypes.Description{Moniker: "genesis-validator"},
-		UnbondingHeight:   0,
-		UnbondingTime:     time.Time{},
-		Commission:        stakingtypes.NewCommission(math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec()),
-		MinSelfDelegation: math.OneInt(),
-	}
-
-	genesisDelegation := stakingtypes.Delegation{
-		DelegatorAddress: genesisOperatorAddr.String(),
-		ValidatorAddress: genesisValAddr.String(),
-		Shares:           math.LegacyNewDecFromInt(genesisValidatorTokens),
+	genesisValidators := make([]stakingtypes.Validator, 0, validatorCount)
+	genesisDelegations := make([]stakingtypes.Delegation, 0, validatorCount)
+	for range validatorCount {
+		validator, delegation := newGenesisValidator(t, genesisValidatorTokens)
+		genesisValidators = append(genesisValidators, validator)
+		genesisDelegations = append(genesisDelegations, delegation)
 	}
 
 	// Bank genesis: fund bonded pool with genesis validator tokens
@@ -264,16 +246,16 @@ func createTestApp(t *testing.T) *app.App {
 	}}
 	bankGenesis.Balances = []banktypes.Balance{{
 		Address: bondedPoolAddr.String(),
-		Coins:   sdk.NewCoins(sdk.NewCoin(inferencetypes.BaseCoin, genesisValidatorTokens)),
+		Coins:   sdk.NewCoins(sdk.NewCoin(inferencetypes.BaseCoin, genesisValidatorTokens.MulRaw(int64(validatorCount)))),
 	}}
 	genesisState[banktypes.ModuleName] = testApp.AppCodec().MustMarshalJSON(bankGenesis)
 
-	// Staking genesis: maxValidators=100, one genesis validator
+	// Staking genesis: maxValidators=100
 	stakingGenesis := stakingtypes.DefaultGenesisState()
 	stakingGenesis.Params.BondDenom = inferencetypes.BaseCoin
 	stakingGenesis.Params.MaxValidators = 100 // Standard limit - the bug depends on this!
-	stakingGenesis.Validators = []stakingtypes.Validator{genesisValidator}
-	stakingGenesis.Delegations = []stakingtypes.Delegation{genesisDelegation}
+	stakingGenesis.Validators = genesisValidators
+	stakingGenesis.Delegations = genesisDelegations
 	genesisState[stakingtypes.ModuleName] = testApp.AppCodec().MustMarshalJSON(stakingGenesis)
 
 	// Gov genesis
@@ -299,4 +281,31 @@ func createTestApp(t *testing.T) *app.App {
 	require.NoError(t, err)
 
 	return testApp
+}
+
+// newGenesisValidator returns a bonded validator with fresh keys and the self-delegation that backs its tokens.
+func newGenesisValidator(t *testing.T, tokens math.Int) (stakingtypes.Validator, stakingtypes.Delegation) {
+	t.Helper()
+
+	consensusPubKey, err := codectypes.NewAnyWithValue(ed25519.GenPrivKey().PubKey())
+	require.NoError(t, err)
+	operator := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	validatorAddress := sdk.ValAddress(operator).String()
+
+	validator := stakingtypes.Validator{
+		OperatorAddress:   validatorAddress,
+		ConsensusPubkey:   consensusPubKey,
+		Status:            stakingtypes.Bonded,
+		Tokens:            tokens,
+		DelegatorShares:   math.LegacyNewDecFromInt(tokens),
+		Description:       stakingtypes.Description{Moniker: "genesis-validator"},
+		Commission:        stakingtypes.NewCommission(math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec()),
+		MinSelfDelegation: math.OneInt(),
+	}
+	delegation := stakingtypes.Delegation{
+		DelegatorAddress: operator.String(),
+		ValidatorAddress: validatorAddress,
+		Shares:           math.LegacyNewDecFromInt(tokens),
+	}
+	return validator, delegation
 }
