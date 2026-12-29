@@ -23,15 +23,20 @@ import (
 	"github.com/productscience/inference/app"
 )
 
-// TestInitInferenceAppForTestnet_WritesReachCommittedState reopens a committed
-// chain with the options that the in-place-testnet command sets and runs one
-// block. The validator, its signing info and the scheduled upgrade have to be
-// in the state that the block executes on and commits.
+// Test flow:
+//  1. Commit a chain with two genesis validators and check that both are in the power index and the last validator powers.
+//  2. Reopen it with the options that the in-place-testnet command sets and run one block.
+//  3. Check that the committed state has the new validator only: in the validator list, the power index and the last validator powers.
+//  4. Check that its signing info is stored and that the scheduled upgrade ran at that block.
 func TestInitInferenceAppForTestnet_WritesReachCommittedState(t *testing.T) {
 	const upgradeName = "testnet-init-test"
 
 	db := dbm.NewMemDB()
-	height := createTestAppOnDB(t, db).LastBlockHeight() + 1
+	genesisApp := createTestAppOnDB(t, db, 2)
+	height := genesisApp.LastBlockHeight() + 1
+	genesisState := genesisApp.NewUncachedContext(false, cmtproto.Header{ChainID: TallyTestChainID})
+	require.Len(t, powerIndexOperators(t, genesisApp, genesisState), 2)
+	require.Len(t, lastPowerOperators(t, genesisApp, genesisState), 2)
 
 	pubKey := cmted25519.GenPrivKey().PubKey()
 	consAddr := sdk.ConsAddress(pubKey.Address())
@@ -69,6 +74,8 @@ func TestInitInferenceAppForTestnet_WritesReachCommittedState(t *testing.T) {
 	require.Len(t, validators, 1)
 	require.Equal(t, operator, validators[0].OperatorAddress)
 	require.True(t, validators[0].IsBonded())
+	require.Equal(t, []string{operator}, powerIndexOperators(t, testnetApp, committed))
+	require.Equal(t, []string{operator}, lastPowerOperators(t, testnetApp, committed))
 
 	_, err = testnetApp.SlashingKeeper.GetValidatorSigningInfo(committed, consAddr)
 	require.NoError(t, err)
@@ -76,4 +83,30 @@ func TestInitInferenceAppForTestnet_WritesReachCommittedState(t *testing.T) {
 	doneHeight, err := testnetApp.UpgradeKeeper.GetDoneHeight(committed, upgradeName)
 	require.NoError(t, err)
 	require.Equal(t, height, doneHeight)
+}
+
+// powerIndexOperators returns the operator of every entry in the staking power index.
+func powerIndexOperators(t *testing.T, a *app.App, ctx sdk.Context) []string {
+	t.Helper()
+	iterator, err := a.StakingKeeper.ValidatorsPowerStoreIterator(ctx)
+	require.NoError(t, err)
+	defer iterator.Close()
+
+	var operators []string
+	for ; iterator.Valid(); iterator.Next() {
+		operators = append(operators, sdk.ValAddress(iterator.Value()).String())
+	}
+	return operators
+}
+
+// lastPowerOperators returns the operator of every stored last validator power.
+func lastPowerOperators(t *testing.T, a *app.App, ctx sdk.Context) []string {
+	t.Helper()
+	var operators []string
+	err := a.StakingKeeper.IterateLastValidatorPowers(ctx, func(operator sdk.ValAddress, _ int64) bool {
+		operators = append(operators, operator.String())
+		return false
+	})
+	require.NoError(t, err)
+	return operators
 }
