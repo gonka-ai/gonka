@@ -296,7 +296,10 @@ func TestAdaptive_BootUnimplemented_StartsChain(t *testing.T) {
 	cleanupAdaptive(t, cancel, p)
 
 	waitActiveSource(t, p, SourceActiveChain, 2*time.Second)
-	assert.Equal(t, int64(100), p.Snapshot().ParamsBlockHeight)
+	// startChain flips the active source before its initial fetch applies, so
+	// wait for the snapshot instead of reading it right after the switch.
+	snap := waitChainHeight(t, p, 100)
+	assert.Equal(t, int64(100), snap.ParamsBlockHeight)
 }
 
 func TestAdaptive_FailbackAfterDapiUpgrade(t *testing.T) {
