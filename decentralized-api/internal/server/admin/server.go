@@ -89,7 +89,6 @@ func NewServer(
 	g.DELETE("devshard/versions", s.deleteDevshardVersionOverride)
 
 	// Manual validation recovery and claim endpoint
-	g.POST("claim-reward/recover", s.postClaimRewardRecover)
 
 	// EXPERIMENTAL: Setup and health report endpoint for participant onboarding
 	g.GET("setup/report", s.getSetupReport)

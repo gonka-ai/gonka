@@ -145,8 +145,10 @@ var (
 	BridgeRecheckEpochsPrefix  = collections.NewPrefix(118)
 	BridgeRecheckRestartPrefix = collections.NewPrefix(119)
 	// 114, 115, and 117-119 are taken by v0.2.17.
-	BridgeKeyLinksPrefix = collections.NewPrefix(144)
-	ParamsKey            = []byte("p_inference")
+	BridgeKeyLinksPrefix   = collections.NewPrefix(144)
+	PendingPayoutPrefix    = collections.NewPrefix(145)
+	LastSettledEpochPrefix = collections.NewPrefix(146)
+	ParamsKey              = []byte("p_inference")
 )
 
 func KeyPrefix(p string) []byte {

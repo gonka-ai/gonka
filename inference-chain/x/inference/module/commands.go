@@ -219,7 +219,7 @@ func SetClaimRecipientsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-claim-recipients <entries-json>",
 		Short: "Configure per-epoch claim recipient overrides (cold key only)",
-		Long: `Batch-configures recipient overrides for MsgClaimRewards on future epochs.
+		Long: `Batch-configures automatic payout recipients for future epochs.
 
 Pass a JSON array of {epoch, recipient} entries. An empty recipient clears the
 override for that epoch.

@@ -168,14 +168,6 @@ func (eg *EpochGroup) AddMember(ctx context.Context, member EpochMember) error {
 
 func (eg *EpochGroup) updateEpochGroupWithNewMember(ctx context.Context, member EpochMember, val types.EpochGroupData) {
 	eg.GroupData = &val
-	if eg.GroupData.MemberSeedSignatures == nil {
-		eg.GroupData.MemberSeedSignatures = []*types.SeedSignature{}
-	}
-	eg.GroupData.MemberSeedSignatures = append(eg.GroupData.MemberSeedSignatures, &types.SeedSignature{
-		MemberAddress: member.Address,
-		Signature:     member.SeedSignature,
-	})
-
 	mlNodes := eg.getMLNodeInfo(member, eg.GroupData.ModelId)
 	votingPower := eg.getVotingPowerForModel(member, eg.GroupData.ModelId)
 

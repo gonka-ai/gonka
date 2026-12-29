@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -794,21 +795,18 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 		return nil
 	}
 
-	previousEpoch, found := am.keeper.GetPreviousEpoch(ctx)
-	previousEpochIndex := uint64(0)
-	if found {
-		previousEpochIndex = previousEpoch.Index
-	}
-
 	if err := am.decideLastChallengeSegments(ctx, *effectiveEpoch); err != nil {
 		am.LogError("onEndOfPoCValidationStage: Unable to decide last PoC challenges", types.PoC, "error", err.Error())
 	}
 
 	// Settle before collateral AdvanceEpoch so slashing can reach maturing unbonding entries.
-	failedMissRate, err := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index, previousEpochIndex)
-	if err != nil {
-		failedMissRate = nil
-		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", err.Error())
+	settlement, settlementErr := am.keeper.SettleAccounts(ctx, effectiveEpoch.Index)
+	if errors.Is(settlementErr, keeper.ErrAlreadySettled) {
+		// Replaying the stage must not unlock another vesting installment.
+		return nil
+	}
+	if settlementErr != nil {
+		am.LogError("onEndOfPoCValidationStage: Unable to settle accounts", types.Settle, "error", settlementErr.Error())
 		sdkCtx := sdk.UnwrapSDKContext(ctx)
 		sdkCtx.EventManager().EmitEvent(sdk.NewEvent(
 			"epoch_error",
@@ -841,6 +839,18 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if am.keeper.GetStreamVestingKeeper() != nil {
 		if err := am.keeper.GetStreamVestingKeeper().AdvanceEpoch(ctx, effectiveEpoch.Index); err != nil {
 			am.LogError("onSetNewValidatorsStage: Unable to advance streamvesting epoch", types.Tokenomics, "error", err.Error())
+		}
+	}
+
+	var failedMissRate map[string]struct{}
+	if settlement != nil {
+		failedMissRate = settlement.FailedMissRate
+		if payoutErr := am.keeper.PayRecordedRewards(sdk.UnwrapSDKContext(ctx), settlement.Payouts); payoutErr != nil {
+			am.LogError("Epoch payouts incomplete", types.Settle, "epoch", effectiveEpoch.Index, "error", payoutErr)
+			sdk.UnwrapSDKContext(ctx).EventManager().EmitEvent(sdk.NewEvent("epoch_error",
+				sdk.NewAttribute("stage", "reward_distribution"),
+				sdk.NewAttribute("epoch", fmt.Sprint(effectiveEpoch.Index)),
+			))
 		}
 	}
 

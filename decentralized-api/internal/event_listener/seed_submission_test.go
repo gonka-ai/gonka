@@ -75,10 +75,6 @@ func (m *recordingSeedManager) GenerateSeedInfo(epochIndex uint64) {
 	_ = m.config.SetUpcomingSeed(seed)
 }
 
-func (m *recordingSeedManager) GetSeedForEpoch(uint64) apiconfig.SeedInfo {
-	return apiconfig.SeedInfo{}
-}
-
 func (m *recordingSeedManager) CreateNewSeed(epochIndex uint64) (*apiconfig.SeedInfo, error) {
 	if m.createErr != nil {
 		return nil, m.createErr
@@ -89,8 +85,6 @@ func (m *recordingSeedManager) CreateNewSeed(epochIndex uint64) (*apiconfig.Seed
 }
 
 func (m *recordingSeedManager) ChangeCurrentSeed() {}
-
-func (m *recordingSeedManager) RequestMoney(uint64) {}
 
 func (m *recordingSeedManager) generatedCount() int {
 	m.mu.Lock()

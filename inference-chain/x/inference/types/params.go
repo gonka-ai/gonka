@@ -7,6 +7,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	"github.com/pkg/errors"
+	vesting "github.com/productscience/inference/x/streamvesting/types"
 	"github.com/shopspring/decimal"
 )
 
@@ -627,7 +628,7 @@ func DefaultMaintenanceParams() *MaintenanceParams {
 // 1e15 blocks is ~158 million years — far beyond any realistic governance
 // configuration, while still safe for arithmetic in callers like
 // msg_server_schedule_maintenance.go (blockHeight + lead) and
-// GrantMaintenanceCredit (CreditBlocks += earn).
+// grantMaintenanceCredit.
 const maxMaintenanceBlocksParam = uint64(1e15)
 
 func (p *MaintenanceParams) Validate() error {
@@ -1591,23 +1592,23 @@ func validateCollateralPerWeightUnit(i interface{}) error {
 }
 
 func validateVestingPeriod(i interface{}) error {
+	if ptr, ok := i.(*uint64); ok {
+		if ptr == nil {
+			return fmt.Errorf("vesting period cannot be nil")
+		}
+		i = *ptr
+	}
 	if i == nil {
 		return fmt.Errorf("vesting period cannot be nil")
 	}
-
-	switch v := i.(type) {
-	case *uint64:
-		// Pointer to uint64 (what we expect from ParamSetPairs)
-		if v == nil {
-			return fmt.Errorf("vesting period cannot be nil")
-		}
-		return nil
-	case uint64:
-		// Direct uint64 value (also valid)
-		return nil
-	default:
+	period, ok := i.(uint64)
+	if !ok {
 		return fmt.Errorf("invalid parameter type: %T", i)
 	}
+	if period > vesting.MaxVestingEpochs {
+		return fmt.Errorf("vesting period exceeds %d epochs", vesting.MaxVestingEpochs)
+	}
+	return nil
 }
 
 // ValidateVestingPeriod is the exported version of validateVestingPeriod for testing

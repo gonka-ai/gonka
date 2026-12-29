@@ -495,14 +495,6 @@ func (cm *ConfigManager) ShouldRefreshClients() bool {
 	return currentVersion != lastUsedVersion
 }
 
-func (cm *ConfigManager) SetPreviousSeed(seed SeedInfo) error {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-	cm.currentConfig.PreviousSeed = seed
-	logging.Info("Setting previous seed", types.Config, "seed", seed)
-	return nil
-}
-
 func (cm *ConfigManager) AdvanceCurrentSeed() {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
@@ -510,27 +502,6 @@ func (cm *ConfigManager) AdvanceCurrentSeed() {
 	cm.currentConfig.PreviousSeed = cm.currentConfig.CurrentSeed
 	cm.currentConfig.CurrentSeed = cm.currentConfig.UpcomingSeed
 	cm.currentConfig.UpcomingSeed = SeedInfo{}
-}
-
-func (cm *ConfigManager) MarkPreviousSeedClaimed() error {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-	prev := cm.currentConfig.PreviousSeed
-	prev.Claimed = true
-	cm.currentConfig.PreviousSeed = prev
-	logging.Info("Marking previous seed as claimed", types.Config, "epochIndex", cm.currentConfig.PreviousSeed.EpochIndex)
-	return nil
-}
-
-func (cm *ConfigManager) IsPreviousSeedClaimed() bool {
-	seed := cm.GetPreviousSeed()
-	return seed.Claimed
-}
-
-func (cm *ConfigManager) GetPreviousSeed() SeedInfo {
-	cm.mutex.Lock()
-	defer cm.mutex.Unlock()
-	return cm.currentConfig.PreviousSeed
 }
 
 func (cm *ConfigManager) SetCurrentSeed(seed SeedInfo) error {
@@ -1123,8 +1094,8 @@ func setSeedsAtomic(ctx context.Context, db *sql.DB, cfg Config) error {
 }
 
 func insertSeedTx(ctx context.Context, tx *sql.Tx, seedType string, s SeedInfo) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO seed_info(type, seed, epoch_index, signature, claimed, is_active) VALUES(?, ?, ?, ?, ?, 1)`,
-		seedType, s.Seed, s.EpochIndex, s.Signature, s.Claimed)
+	_, err := tx.ExecContext(ctx, `INSERT INTO seed_info(type, seed, epoch_index, signature, is_active) VALUES(?, ?, ?, ?, 1)`,
+		seedType, s.Seed, s.EpochIndex, s.Signature)
 	return err
 }
 

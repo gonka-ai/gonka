@@ -61,8 +61,7 @@ class NodeDisableInferenceTests : TestermintTest() {
             }
 
         // 4. The disable should not affect the current epoch immediately.
-        // Make sure join-1 still serves at least one inference in this epoch and can later claim for it.
-        val rewardSeed = join1.api.getConfig().currentSeed
+        // Make sure join-1 still serves at least one inference in this epoch and earns rewards.
         logSection("Waiting for an inference assigned to disabled join-1 in the current epoch")
         val join1Address = join1.node.getColdAddress()
         var earnedInference: InferenceResult? = null
@@ -111,31 +110,10 @@ class NodeDisableInferenceTests : TestermintTest() {
         logSection("join-1 served inference ${earnedInference.inference.inferenceId} after disable")
 
         genesis.markNeedsReboot()
-        // Stop join-1 API so automatic reward recovery does not claim before the manual claim below.
-        join1.stopApiContainer()
-        logSection("Stopped join1-api to prevent auto-claim before manual verification")
-
-        // 5. Wait for claim rewards and verify join-1 can still claim rewards earned before disable took effect.
-        val claimWindow = genesis.waitForStage(EpochStage.CLAIM_REWARDS, offset = 2)
-        logSection("Attempting to claim rewards for join-1. claimWindow = ${claimWindow.stageBlock}")
-
         val initialBalance = join1.node.getSelfBalance()
-        logSection("Join-1 Balance before claim: $initialBalance")
-
-        val claimResponse = join1.submitTransaction(
-            listOf(
-                "inference",
-                "claim-rewards",
-                rewardSeed.seed.toString(),
-                rewardSeed.epochIndex.toString(),
-            )
-        )
-        assertThat(claimResponse).isSuccess()
-
-        val finalBalance = join1.node.getSelfBalance()
-        logSection("Join-1 Balance after claim: $finalBalance")
-
-        assertThat(finalBalance).isGreaterThan(initialBalance)
-        Logger.info("Join-1 successfully claimed rewards after being disabled.")
+        join1.stopApiContainer()
+        logSection("Verify automatic payout with join-1 offline")
+        genesis.waitForStage(EpochStage.CLAIM_REWARDS, offset = 2)
+        assertThat(join1.node.getSelfBalance()).isGreaterThan(initialBalance)
     }
 }

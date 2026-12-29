@@ -16,7 +16,7 @@ import (
 
 func TestSettleAmountQuerySingle(t *testing.T) {
 	keeper, ctx := keepertest.InferenceKeeper(t)
-	msgs := createNSettleAmount(keeper, ctx, 2)
+	msgs := createNSettleAmount(t, keeper, ctx, 2)
 	tests := []struct {
 		desc     string
 		request  *types.QueryGetSettleAmountRequest
@@ -67,7 +67,7 @@ func TestSettleAmountQuerySingle(t *testing.T) {
 
 func TestSettleAmountQueryPaginated(t *testing.T) {
 	keeper, ctx := keepertest.InferenceKeeper(t)
-	msgs := createNSettleAmount(keeper, ctx, 5)
+	msgs := createNSettleAmount(t, keeper, ctx, 5)
 
 	request := func(next []byte, offset, limit uint64, total bool) *types.QueryAllSettleAmountRequest {
 		return &types.QueryAllSettleAmountRequest{

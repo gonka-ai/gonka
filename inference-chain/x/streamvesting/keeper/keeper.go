@@ -1,9 +1,9 @@
 package keeper
 
 import (
-	"fmt"
-
 	"context"
+	"errors"
+	"fmt"
 
 	"cosmossdk.io/collections"
 	"cosmossdk.io/core/store"
@@ -122,14 +122,17 @@ func (k Keeper) AddVestedRewards(ctx context.Context, participantAddress string,
 	}
 
 	// Validate participant address
-	_, err = sdk.AccAddressFromBech32(participantAddress)
+	addr, err := sdk.AccAddressFromBech32(participantAddress)
 	if err != nil {
 		return fmt.Errorf("invalid participant address: %w", err)
 	}
 
 	// Get or create vesting schedule
-	schedule, found := k.GetVestingSchedule(sdkCtx, participantAddress)
-	if !found {
+	schedule, err := k.VestingSchedules.Get(sdkCtx, addr)
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return fmt.Errorf("read vesting schedule: %w", err)
+	}
+	if errors.Is(err, collections.ErrNotFound) {
 		schedule = types.VestingSchedule{
 			ParticipantAddress: participantAddress,
 			EpochAmounts:       []types.EpochCoins{},

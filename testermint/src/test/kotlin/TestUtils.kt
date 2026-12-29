@@ -59,28 +59,12 @@ fun verifySettledInferences(
     }
 }
 
-/**
- * Helper function to get the proper epoch index for reward calculations.
- * Returns current epoch if CLAIM_REWARDS has happened, otherwise returns previous epoch.
- * This accounts for the timing of when rewards are actually claimed to participant balances.
- */
+// The latest epoch can still be in formation. Its predecessor is paid
+// in EndBlock at the end of PoC validation, before validator activation.
 fun getRewardCalculationEpochIndex(inferencePair: LocalInferencePair): Long {
-    val currentBlockHeight = inferencePair.getCurrentBlockHeight() // Live current block height
-    val epochResponse = inferencePair.getEpochData()
-    val currentEpochIndex = epochResponse.latestEpoch.index
-    val claimRewardsBlockHeight = epochResponse.epochStages.claimMoney
-
-    val claimRewardsHappened = currentBlockHeight > claimRewardsBlockHeight
-    val rewardCalculationEpoch = if (claimRewardsHappened) {
-        currentEpochIndex - 1 // CLAIM_REWARDS has completed, include current epoch
-    } else {
-        maxOf(currentEpochIndex - 2, 0L) // CLAIM_REWARDS hasn't completed, use previous epoch
-    }
-
-    Logger.info("Reward epoch calculation - LiveCurrentBlock: $currentBlockHeight, ClaimRewardsBlock: $claimRewardsBlockHeight")
-    Logger.info("Reward epoch result - CurrentEpoch: $currentEpochIndex, ClaimRewardsHappened: $claimRewardsHappened, RewardCalculationEpoch: $rewardCalculationEpoch")
-
-    return rewardCalculationEpoch
+    val epoch = inferencePair.getEpochData()
+    val offset = if (epoch.blockHeight >= epoch.epochStages.pocValidationEnd) 1L else 2L
+    return maxOf(epoch.latestEpoch.index - offset, 0L)
 }
 
 /**

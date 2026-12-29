@@ -1,10 +1,12 @@
 package keeper_test
 
 import (
+	"errors"
 	"strconv"
 	"testing"
 
 	"cosmossdk.io/log"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/productscience/inference/testutil"
 	"go.uber.org/mock/gomock"
 
@@ -112,7 +114,9 @@ func TestActualSettle(t *testing.T) {
 	require.NoError(t, err)
 
 	keeper.SetParticipant(ctx, participant1)
-	keeper.SetParticipant(ctx, participant2)
+	// A participant without stats must not panic or stop the other payout.
+	participant2.CurrentEpochStats = nil
+	require.NoError(t, keeper.Participants.Set(ctx, sdk.MustAccAddressFromBech32(participant2.Address), participant2))
 	keeper.SetEpochGroupData(ctx, types.EpochGroupData{
 		EpochIndex: 10,
 		ConfirmationWeightScales: []*types.ConfirmationWeightScale{
@@ -181,6 +185,16 @@ func TestActualSettle(t *testing.T) {
 	require.NoError(t, err2, "Should be able to create coins from reward amount")
 	logger.Info("Created coins for minting", "coins", coins)
 
+	// A failed mint must not clear balances, publish obligations or consume the replay guard.
+	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(errors.New("mint unavailable"))
+	_, err = keeper.SettleAccounts(ctx, 10)
+	require.Error(t, err)
+	unpaid, found := keeper.GetParticipant(ctx, participant1.Address)
+	require.True(t, found)
+	require.Equal(t, participant1.CoinBalance, unpaid.CoinBalance)
+	_, pending := keeper.GetSettleAmount(ctx, participant1.Address)
+	require.False(t, pending)
+
 	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(nil)
 	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	if expectedRewardRemainder != 0 {
@@ -188,8 +202,9 @@ func TestActualSettle(t *testing.T) {
 		mocks.BankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", remainderCoins, gomock.Any()).Return(nil)
 	}
 
-	_, err = keeper.SettleAccounts(ctx, 10, 0)
-	require.NoError(t, err, "SettleAccounts should complete successfully")
+	result, err := keeper.SettleAccounts(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, result.Payouts, 2)
 	logger.Info("SettleAccounts completed successfully")
 	updated1, found := keeper.GetParticipant(ctx, participant1.Address)
 	require.True(t, found, "Participant 1 should be found after settlement")
@@ -216,7 +231,9 @@ func TestActualSettle(t *testing.T) {
 	require.Equal(t, uint64(expectedRewardHalf), settleAmount2.RewardCoins, "Participant 2 reward coins should be half of total")
 	logger.Info("Verified participant 2 settle amount", "workCoins", settleAmount2.WorkCoins, "rewardCoins", settleAmount2.RewardCoins)
 
-	logger.Info("TestActualSettle completed successfully")
+	// A replay must fail before minting or resetting participant balances.
+	_, err = keeper.SettleAccounts(ctx, 10)
+	require.ErrorContains(t, err, "already settled")
 }
 
 func TestActualSettleWithManyParticipants(t *testing.T) {
@@ -305,7 +322,7 @@ func TestActualSettleWithManyParticipants(t *testing.T) {
 
 	// This should work with pagination and process all 150 participants
 	logger.Info("Starting SettleAccounts for 150 participants")
-	_, err = keeper.SettleAccounts(ctx, 10, 0)
+	_, err = keeper.SettleAccounts(ctx, 10)
 	require.NoError(t, err, "SettleAccounts should complete successfully with 150 participants")
 	logger.Info("SettleAccounts completed successfully")
 
@@ -406,9 +423,9 @@ func TestSettleWithGraceEpoch(t *testing.T) {
 	mocks.BankKeeper.EXPECT().MintCoins(gomock.Any(), types.ModuleName, coins, gomock.Any()).Return(nil)
 	mocks.BankKeeper.EXPECT().LogSubAccountTransaction(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
-	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex, 0)
+	settlement, err := keeper.SettleAccounts(ctx, epochIndex)
 	require.NoError(t, err)
-	require.Empty(t, failedMissRate)
+	require.Empty(t, settlement.FailedMissRate)
 
 	// Verify participant got rewards (not punished due to grace epoch)
 	settleAmount, found := keeper.GetSettleAmount(ctx, participantHighMiss.Address)
@@ -487,9 +504,9 @@ func TestSettleWithoutGraceEpoch(t *testing.T) {
 	// Expect remainder to go to governance (punished participant's reward)
 	mocks.BankKeeper.EXPECT().SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), gomock.Any()).Return(nil)
 
-	failedMissRate, err := keeper.SettleAccounts(ctx, epochIndex, 0)
+	settlement, err := keeper.SettleAccounts(ctx, epochIndex)
 	require.NoError(t, err)
-	require.Contains(t, failedMissRate, participantHighMiss.Address)
+	require.Contains(t, settlement.FailedMissRate, participantHighMiss.Address)
 
 	// Verify participant was punished (reward = 0)
 	settleAmount, found := keeper.GetSettleAmount(ctx, participantHighMiss.Address)

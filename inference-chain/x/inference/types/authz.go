@@ -7,11 +7,8 @@ const (
 	// place; nothing revokes them.
 	LegacyMsgStartInferenceTypeURL = "/inference.inference.MsgStartInference"
 
-	// WarmKeyGrantMarkerTypeURL identifies a cold->warm ML ops pair. Unlike the
-	// legacy marker this is a live permission, so revoking it also de-warms the
-	// key for devshard. It also inherits the 1-year expiration that
-	// GrantMLOperationalKeyPermissionsToAccount sets, and GranteesByMessageType
-	// filters expired grants, so a lapsed host reads as not-warm until it
-	// re-runs grant-ml-ops-permissions.
+	// MsgClaimRewards stays registered so hosts can grant and revoke the
+	// devshard warm-key marker. Execution always fails. Expired grants do
+	// not identify warm keys.
 	WarmKeyGrantMarkerTypeURL = "/inference.inference.MsgClaimRewards"
 )

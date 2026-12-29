@@ -3,7 +3,7 @@ package keeper
 import (
 	"context"
 
-	sdk "github.com/cosmos/cosmos-sdk/types"
+	"cosmossdk.io/collections"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
@@ -15,11 +15,20 @@ func (k Keeper) SettleAmountAll(ctx context.Context, req *types.QueryAllSettleAm
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
 
-	settleAmounts, pageRes, err := query.CollectionPaginate(
-		ctx,
-		k.SettleAmounts,
-		req.Pagination,
-		func(_ sdk.AccAddress, v types.SettleAmount) (types.SettleAmount, error) { return v, nil },
+	// Historical heights before the upgrade use participant-only keys.
+	migrated, err := k.LastSettledEpoch.Has(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	if migrated {
+		return settlementPage(ctx, k.PendingPayouts, req.Pagination)
+	}
+	return settlementPage(ctx, k.SettleAmounts, req.Pagination)
+}
+
+func settlementPage[K any](ctx context.Context, rows collections.Map[K, types.SettleAmount], page *query.PageRequest) (*types.QueryAllSettleAmountResponse, error) {
+	settleAmounts, pageRes, err := query.CollectionPaginate(ctx, rows, page,
+		func(_ K, v types.SettleAmount) (types.SettleAmount, error) { return v, nil },
 	)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())

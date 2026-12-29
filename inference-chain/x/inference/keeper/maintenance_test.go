@@ -433,6 +433,14 @@ func TestCreditAccrual_CapEnforced(t *testing.T) {
 	require.NoError(t, k.GrantMaintenanceCredit(ctx, participant, 2))
 	state, _ = k.GetMaintenanceState(ctx, addr)
 	require.Equal(t, uint64(400), state.CreditBlocks, "subsequent grants must not exceed the cap")
+
+	params, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	params.MaintenanceParams.MaintenanceCreditCapBlocks = 300
+	require.NoError(t, k.SetParams(ctx, params))
+	require.NoError(t, k.GrantMaintenanceCredit(ctx, participant, 3))
+	state, _ = k.GetMaintenanceState(ctx, addr)
+	require.Equal(t, uint64(300), state.CreditBlocks, "apply a reduced cap at the next grant")
 }
 
 // TestCreditAccrual_SuppressedAcrossEpochRange verifies that credit is not

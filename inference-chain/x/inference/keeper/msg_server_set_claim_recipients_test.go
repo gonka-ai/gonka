@@ -9,10 +9,12 @@ import (
 	"github.com/productscience/inference/x/inference/keeper"
 	"github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func setupSchedule(t testing.TB, currentEpoch uint64) (keeper.Keeper, types.MsgServer, sdk.Context, sdk.AccAddress) {
-	k, ms, ctx := setupMsgServer(t)
+	k, ms, ctx, mocks := setupKeeperWithMocks(t)
+	mocks.BankViewKeeper.EXPECT().BlockedAddr(gomock.Any()).Return(false).AnyTimes()
 	require.NoError(t, k.SetEffectiveEpochIndex(ctx, currentEpoch))
 	addr, err := sdk.AccAddressFromBech32(testutil.Creator)
 	require.NoError(t, err)
@@ -228,4 +230,19 @@ func TestClaimRecipientPruningRemovesPrimaryAndIndex(t *testing.T) {
 	hasIndex, err = k.ClaimRecipientsByEpoch.Has(ctx, collections.Join(uint64(96), creatorAddr))
 	require.NoError(t, err)
 	require.True(t, hasIndex)
+}
+
+func TestSetClaimRecipientsRejectsBlockedAddress(t *testing.T) {
+	k, ms, ctx, mocks := setupKeeperWithMocks(t)
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, 10))
+	host := sdk.MustAccAddressFromBech32(testutil.Creator)
+	require.NoError(t, k.Participants.Set(ctx, host, types.Participant{Index: host.String(), Address: host.String(), Status: types.ParticipantStatus_ACTIVE}))
+	mocks.BankViewKeeper.EXPECT().BlockedAddr(sdk.MustAccAddressFromBech32(testutil.Executor)).Return(true)
+	_, err := ms.SetClaimRecipients(ctx, &types.MsgSetClaimRecipients{
+		Creator: host.String(), Entries: []types.ClaimRecipientEntry{{Epoch: 11, Recipient: testutil.Executor}},
+	})
+	require.ErrorContains(t, err, "blocked recipient")
+	_, found, err := k.GetClaimRecipientForEpoch(ctx, host, 11)
+	require.NoError(t, err)
+	require.False(t, found)
 }

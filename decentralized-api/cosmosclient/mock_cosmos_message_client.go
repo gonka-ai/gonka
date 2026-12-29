@@ -99,11 +99,6 @@ func (m *MockCosmosMessageClient) SubmitNewUnfundedParticipant(transaction *infe
 	return args.Error(0)
 }
 
-func (m *MockCosmosMessageClient) ClaimRewards(transaction *inferenceapi.MsgClaimRewards) error {
-	args := m.Called(transaction)
-	return args.Error(0)
-}
-
 func (m *MockCosmosMessageClient) BankBalances(ctx context.Context, address string) ([]sdk.Coin, error) {
 	args := m.Called(ctx, address)
 	return args.Get(0).([]sdk.Coin), args.Error(1)

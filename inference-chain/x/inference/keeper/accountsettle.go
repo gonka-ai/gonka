@@ -2,9 +2,10 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"math/bits"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/log"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
@@ -119,8 +120,8 @@ func CheckAndPunishForDowntimeForParticipants(participants []types.Participant, 
 }
 
 func CheckAndPunishForDowntimeForParticipant(participant types.Participant, reward uint64, p0 *types.Decimal, logger log.Logger) (uint64, bool) {
-	totalRequests := participant.CurrentEpochStats.InferenceCount + participant.CurrentEpochStats.MissedRequests
-	missedRequests := participant.CurrentEpochStats.MissedRequests
+	missedRequests := participant.CurrentEpochStats.GetMissedRequests()
+	totalRequests := participant.CurrentEpochStats.GetInferenceCount() + missedRequests
 	logger.Info("Checking downtime for participant", "participant", participant.Address, "totalRequests", totalRequests, "missedRequests", missedRequests, "reward", reward)
 	finalReward, passed := CheckAndPunishForDowntime(totalRequests, missedRequests, reward, p0)
 	logger.Info("Final reward after downtime check", "participant", participant.Address, "finalReward", finalReward)
@@ -170,10 +171,25 @@ func (k *Keeper) AggregateMLNodesFromModelSubgroups(ctx context.Context, epochIn
 	return participantMLNodes
 }
 
-func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, previousEpochIndex uint64) (map[string]struct{}, error) {
+var ErrAlreadySettled = errors.New("epoch already settled")
+
+type EpochSettlement struct {
+	FailedMissRate map[string]struct{}
+	Payouts        PayoutBatch
+}
+
+func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64) (*EpochSettlement, error) {
 	if currentEpochIndex == 0 {
 		k.LogInfo("SettleAccounts Skipped For Epoch 0", types.Settle, "currentEpochIndex", currentEpochIndex, "skipping")
 		return nil, nil
+	}
+
+	last, err := k.LastSettledEpoch.Get(ctx)
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return nil, err
+	}
+	if currentEpochIndex <= last {
+		return nil, fmt.Errorf("%w through %d", ErrAlreadySettled, last)
 	}
 
 	k.LogInfo("SettleAccounts", types.Settle, "currentEpochIndex", currentEpochIndex)
@@ -195,12 +211,6 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 
 	data := inputs.EpochGroupData
 	k.LogInfo("Settling for block", types.Settle, "height", currentEpochIndex)
-	seedSigMap := make(map[string]string)
-	for _, seedSig := range data.MemberSeedSignatures {
-		seedSigMap[seedSig.MemberAddress] = seedSig.Signature
-	}
-
-	// Check governance flag to determine which reward system to use
 	params := inputs.Params
 	var amounts []*SettleResult
 	var rewardAmount int64
@@ -238,7 +248,6 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 	// Use CacheContext so all current-epoch state mutations are atomic.
 	// If any step fails (minting, balance resets, settle writes),
 	// nothing is committed and the caller sees a clean error with no partial state.
-	// Old settle cleanup runs after commit on the real context.
 	cacheCtx, writeFn := sdkCtx.CacheContext()
 
 	err = k.MintRewardCoins(cacheCtx, rewardAmount, "reward_distribution")
@@ -268,6 +277,7 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 
 	k.LogInfo("Checking downtime for participants", types.Settle, "participants", len(allParticipants))
 
+	var batch PayoutBatch
 	for i, participant := range allParticipants {
 		// amount should have the same order as participants
 		amount := amounts[i]
@@ -277,17 +287,16 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		}
 		k.SafeLogSubAccountTransaction(cacheCtx, types.ModuleName, participant.Address, "balance", participant.CoinBalance, "settling")
 		participant.CoinBalance = 0
-		participant.CurrentEpochStats.EarnedCoins = 0
 		k.LogInfo("Participant CoinBalance reset", types.Balances, "address", participant.Address)
 		epochPerformance := types.EpochPerformanceSummary{
 			EpochIndex:            currentEpochIndex,
 			ParticipantId:         participant.Address,
-			InferenceCount:        participant.CurrentEpochStats.InferenceCount,
-			MissedRequests:        participant.CurrentEpochStats.MissedRequests,
+			InferenceCount:        participant.CurrentEpochStats.GetInferenceCount(),
+			MissedRequests:        participant.CurrentEpochStats.GetMissedRequests(),
 			EarnedCoins:           amount.Settle.WorkCoins,
 			RewardedCoins:         amount.Settle.RewardCoins,
-			ValidatedInferences:   participant.CurrentEpochStats.ValidatedInferences,
-			InvalidatedInferences: participant.CurrentEpochStats.InvalidatedInferences,
+			ValidatedInferences:   participant.CurrentEpochStats.GetValidatedInferences(),
+			InvalidatedInferences: participant.CurrentEpochStats.GetInvalidatedInferences(),
 			Claimed:               false,
 		}
 		err = k.SetEpochPerformanceSummary(cacheCtx, epochPerformance)
@@ -299,51 +308,30 @@ func (k *Keeper) SettleAccounts(ctx context.Context, currentEpochIndex uint64, p
 		if err != nil {
 			return nil, err
 		}
-	}
 
-	for _, amount := range amounts {
-		// TODO: Check if we have to store 0 or error settle amount as well, as it store seed signature, which we may use somewhere
 		if amount.Error != nil {
 			k.LogError("Error calculating settle amounts", types.Settle, "error", amount.Error, "participant", amount.Settle.Participant)
 			continue
 		}
-		// checked add: a wrapping sum to 0 would skip a real payout
-		paymentSum, paymentCarry := bits.Add64(amount.Settle.WorkCoins, amount.Settle.RewardCoins, 0)
-		if paymentCarry == 0 && paymentSum == 0 {
+		if amount.Settle.WorkCoins == 0 && amount.Settle.RewardCoins == 0 {
 			k.LogDebug("No payment needed for participant", types.Settle, "address", amount.Settle.Participant)
 			continue
 		}
 
-		seedSignature, found := seedSigMap[amount.Settle.Participant]
-		if found {
-			amount.Settle.SeedSignature = seedSignature
-		}
-
 		amount.Settle.EpochIndex = currentEpochIndex
 		k.LogInfo("Settle for participant", types.Settle, "rewardCoins", amount.Settle.RewardCoins, "workCoins", amount.Settle.WorkCoins, "address", amount.Settle.Participant)
-		if err := k.SetSettleAmountWithGovernanceTransfer(cacheCtx, *amount.Settle); err != nil {
+		if err := k.recordPayout(cacheCtx, *amount.Settle, &batch); err != nil {
 			k.LogError("Error writing settle amount", types.Settle, "error", err, "participant", amount.Settle.Participant)
 			return nil, err
 		}
 	}
 
-	// All current-epoch mutations succeeded — commit atomically.
+	if err := k.LastSettledEpoch.Set(cacheCtx, currentEpochIndex); err != nil {
+		return nil, err
+	}
 	writeFn()
 
-	// Old settle cleanup is independent of current-epoch settlement.
-	// A failure here should not roll back current participants' rewards.
-	if previousEpochIndex > 0 {
-		k.LogInfo("Transferring old settle amounts", types.Settle, "previousEpochIndex", previousEpochIndex)
-		if err := k.TransferOldSettleAmountsToGovernance(ctx, previousEpochIndex); err != nil {
-			k.LogError("Error transferring old settle amounts to governance (non-fatal, will retry next epoch)",
-				types.Settle, "error", err, "previousEpochIndex", previousEpochIndex)
-			// Non-fatal: old settle cleanup is independent of current-epoch settlement.
-			// The unclaimed amounts remain in the module account and can be transferred
-			// on the next epoch's settlement pass.
-		}
-	}
-
-	return bitcoinResult.FailedMissRate, nil
+	return &EpochSettlement{FailedMissRate: bitcoinResult.FailedMissRate, Payouts: batch}, nil
 }
 
 type DistributedCoinInfo struct {

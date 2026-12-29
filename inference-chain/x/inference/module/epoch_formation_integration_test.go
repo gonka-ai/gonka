@@ -663,3 +663,10 @@ func TestFailedDecodeTransitionRetainsProvenanceAndRetries(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changed)
 }
+
+func TestRepeatedSettlementSkipsEpochAdvancement(t *testing.T) {
+	f := newFormationRecoveryFixture(t, noopCollateralKeeper{}, 0, 2)
+	require.NoError(t, f.keeper.LastSettledEpoch.Set(f.ctx, f.currentEpoch.Index))
+	require.NoError(t, f.module.onEndOfPoCValidationStage(f.ctx, 250, 1000))
+	requireNoFormationOutput(t, f)
+}

@@ -95,7 +95,8 @@ tasks.register("listAllTestClasses") {
  * 2. The full class content including annotations and methods
  */
 fun extractClassDefinitions(fileContent: String): List<Pair<String?, String>> {
-    val classRegex = Regex("""(?:@\w+(?:\(.*?\))?[\s\n]*)*(?<!data )(?<!enum )(?<!inner )(?<!sealed )(?<!value )(?<!annotation )class\s+(\w+)""", RegexOption.DOT_MATCHES_ALL)
+    // Anchor declarations so KDoc phrases such as "class in parallel" cannot create jobs.
+    val classRegex = Regex("""(?m)^[ \t]*(?:@\w+(?:\(.*?\))?\s*)*class\s+(\w+)""", RegexOption.DOT_MATCHES_ALL)
     val matches = classRegex.findAll(fileContent)
     
     val classes = mutableListOf<Pair<String?, String>>()

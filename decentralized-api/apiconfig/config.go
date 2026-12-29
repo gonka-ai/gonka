@@ -59,7 +59,6 @@ type SeedInfo struct {
 	Seed       int64  `koanf:"seed" json:"seed"`
 	EpochIndex uint64 `koanf:"epoch_index" json:"epoch_index"`
 	Signature  string `koanf:"signature" json:"signature"`
-	Claimed    bool   `koanf:"claimed" json:"claimed"`
 }
 
 type ApiConfig struct {

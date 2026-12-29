@@ -73,12 +73,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 				{
 					RpcMethod: "SettleAmountAll",
 					Use:       "list-settle-amount",
-					Short:     "List all settleAmount",
+					Short:     "List pending payments by participant and epoch",
 				},
 				{
 					RpcMethod:      "SettleAmount",
 					Use:            "show-settle-amount [id]",
-					Short:          "Shows a settleAmount",
+					Short:          "Show the oldest unpaid epoch for a participant",
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "participant"}},
 				},
 				{
@@ -426,10 +426,8 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "address"}, {ProtoField: "url"}, {ProtoField: "pub_key"}, {ProtoField: "validator_key"}},
 				},
 				{
-					RpcMethod:      "ClaimRewards",
-					Use:            "claim-rewards [seed] [poc-start-height]",
-					Short:          "Send a claimRewards tx",
-					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "seed"}, {ProtoField: "epoch_index"}},
+					RpcMethod: "ClaimRewards",
+					Skip:      true,
 				},
 				{
 					RpcMethod:      "SubmitPocBatch",

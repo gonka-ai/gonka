@@ -146,3 +146,22 @@ func TestMsgUpdateParamsRequiresUsablePocRecipe(t *testing.T) {
 		require.NoError(t, err, "accepted params must support the next regular PoC")
 	}
 }
+
+func TestUpdateRewardVestingLimits(t *testing.T) {
+	k, ms, ctx := setupMsgServer(t)
+	update := func(work, reward uint64) error {
+		params := types.DefaultParams()
+		params.TokenomicsParams.WorkVestingPeriod = work
+		params.TokenomicsParams.RewardVestingPeriod = reward
+		_, err := ms.UpdateParams(ctx, &types.MsgUpdateParams{Authority: k.GetAuthority(), Params: params})
+		return err
+	}
+	require.NoError(t, update(3650, 3650))
+	require.ErrorContains(t, update(3651, 0), "work_vesting_period")
+	require.ErrorContains(t, update(0, 3651), "reward_vesting_period")
+	stored, err := k.GetParams(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(3650), stored.TokenomicsParams.WorkVestingPeriod)
+	require.Equal(t, uint64(3650), stored.TokenomicsParams.RewardVestingPeriod)
+	require.NoError(t, update(0, 0))
+}

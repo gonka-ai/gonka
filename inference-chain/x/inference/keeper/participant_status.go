@@ -38,6 +38,9 @@ func (k Keeper) UpdateParticipantStatus(ctx context.Context, participant *types.
 	}
 
 	precomputed := k.GetPrecomputedSPRTValues(ctx)
+	if oldParticipant.CurrentEpochStats == nil {
+		oldParticipant.CurrentEpochStats = types.NewCurrentEpochStats()
+	}
 
 	originalStatus := participant.Status
 	newStatus, reason, newStats := calculations.ComputeStatus(

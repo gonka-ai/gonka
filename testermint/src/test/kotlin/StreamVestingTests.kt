@@ -36,7 +36,7 @@ class StreamVestingTests : TestermintTest() {
 
     /**
      * PoC-driven vesting test. Bitcoin-style epoch rewards are unconditional
-     * (paid for PoC weight at CLAIM_REWARDS, no inference traffic required), so
+     * (paid for PoC weight at the end of PoC validation, no inference traffic required), so
      * this drives no traffic at all and verifies, across one full reward cycle:
      *
      *  1. New epoch rewards land in the vesting schedule, not the liquid balance.
@@ -107,7 +107,7 @@ class StreamVestingTests : TestermintTest() {
         genesis.node.waitForNextBlock(2)
 
         val endEpoch = getRewardCalculationEpochIndex(genesis)
-        // The unlock/aggregation arithmetic below assumes exactly one CLAIM_REWARDS
+        // The unlock/aggregation arithmetic below assumes exactly one reward
         // cycle elapsed between the two snapshots.
         assertThat(endEpoch)
             .describedAs("expected exactly one reward cycle between snapshots")
