@@ -2,10 +2,12 @@ package types
 
 import (
 	"bytes"
+	"common/chainoracle/blocks/lightproof"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // emptyTxs is a DiffContent encoding of n empty txs, 2 bytes each.
@@ -83,6 +85,13 @@ func TestTxCountPerListCap(t *testing.T) {
 	require.NoError(t, c.AddTx(voteTx(MaxGroupSize)))
 	require.ErrorIs(t, c.AddTx(voteTx(MaxGroupSize+1)), ErrDecodeLimit)
 
+	proof := func(n int) []byte {
+		tag := protowire.AppendTag(nil, 17, protowire.BytesType)
+		return protowire.AppendBytes(tag, bytes.Repeat([]byte{0x12, 0x00}, n))
+	}
+	require.NoError(t, c.AddTx(proof(lightproof.MaxBlocks)))
+	require.ErrorIs(t, c.AddTx(proof(lightproof.MaxBlocks+1)), ErrDecodeLimit)
+
 	sync := func(n int) []byte { // heartbeat.sync_vector
 		return protowire.AppendBytes([]byte{0x52}, bytes.Repeat([]byte{0x32, 0x00}, n))
 	}
@@ -127,6 +136,9 @@ func TestTxEntryFieldsMatchProto(t *testing.T) {
 			}
 			want[tx.Get(i).Number()] = f.Number()
 			repeated++
+			if f.Kind() == protoreflect.BytesKind {
+				continue
+			}
 			require.NotNil(t, f.Message(), "%s is a packed scalar list", f.FullName())
 			entry := f.Message().Fields()
 			for k := 0; k < entry.Len(); k++ {

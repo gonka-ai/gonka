@@ -192,7 +192,7 @@ func (m *Mempool) Txs() []*types.DevshardTx {
 	return txs
 }
 
-func (m *Mempool) inferenceTxs(inferenceID uint64, limit int) []*types.DevshardTx {
+func (m *Mempool) inferenceTxs(inferenceID uint64, limit int, allowed map[*types.DevshardTx]bool) []*types.DevshardTx {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	limit = min(limit, len(m.entries))
@@ -204,7 +204,7 @@ func (m *Mempool) inferenceTxs(inferenceID uint64, limit int) []*types.DevshardT
 	if inferenceID != 0 {
 		for _, entry := range m.entries {
 			msg := entry.Tx.GetFinishInference()
-			if entry.ProposedAt != 0 && msg != nil && msg.InferenceId == inferenceID &&
+			if (allowed == nil || allowed[entry.Tx]) && entry.ProposedAt != 0 && msg != nil && msg.InferenceId == inferenceID &&
 				proto.Size(entry.Tx) <= types.MaxHostTxBytes {
 				finish = entry.Tx
 				break
@@ -220,7 +220,7 @@ func (m *Mempool) inferenceTxs(inferenceID uint64, limit int) []*types.DevshardT
 		if len(txs) == limit {
 			break
 		}
-		if entry.Tx != finish && proto.Size(entry.Tx) <= types.MaxHostTxBytes {
+		if (allowed == nil || allowed[entry.Tx]) && entry.Tx != finish && proto.Size(entry.Tx) <= types.MaxHostTxBytes {
 			txs = append(txs, entry.Tx)
 		}
 	}

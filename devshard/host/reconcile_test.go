@@ -263,7 +263,7 @@ func TestHost_CatchUpFromStore_ConcurrentApplyIsNotRepeated(t *testing.T) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			require.Equal(t, memNonce, h.sm.LatestNonce())
-			require.NoError(t, h.applyDurableRecordLocked(rec[0]))
+			require.NoError(t, h.applyDurableRecordLocked(t.Context(), rec[0]))
 			require.Equal(t, memNonce+1, h.sm.LatestNonce())
 		})
 	}
@@ -288,7 +288,7 @@ func TestHost_CatchUpFromStore_ConcurrentCloseReturnsNil(t *testing.T) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			for _, rec := range rest {
-				require.NoError(t, h.applyDurableRecordLocked(rec))
+				require.NoError(t, h.applyDurableRecordLocked(t.Context(), rec))
 			}
 			require.Equal(t, durableN, h.sm.LatestNonce())
 		})

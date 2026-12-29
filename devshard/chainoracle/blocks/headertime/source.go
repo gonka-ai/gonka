@@ -14,6 +14,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"common/chainoracle/blocks"
+	"common/chainoracle/blocks/lightproof"
+	"common/chainoracle/blocks/tipcache"
 	"common/logging"
 	"devshard/types"
 )
@@ -70,6 +72,9 @@ type entry struct {
 // function are dropped. A lookup below the floor asks the filler and returns
 // the time without storing. DefaultCapacity is the hard cap when the floor is 0.
 type Source struct {
+	oracle        blocks.BlockOracle
+	latestOracle  blocks.BlockOracle
+	proofHeaders  *tipcache.Cache
 	filler        Filler
 	fetchTimeout  time.Duration
 	missWait      time.Duration
@@ -166,6 +171,20 @@ type fetchFlight struct {
 
 type Option func(*Source)
 
+// WithProofOracle installs the evidence source independently of the stamp
+// filler. The filler may be replaced by a poller or return hash-only data.
+func WithProofOracle(o blocks.BlockOracle) Option {
+	return func(s *Source) { s.oracle = o }
+}
+
+// WithLatestOracle separates the live tip feed from historical verification.
+// A history-only observer may cache its first Latest forever when it does not
+// receive Observe calls; use the process's existing Comet/failover feed instead.
+// Latest remains only a hint: the carried light proof authenticates that tip.
+func WithLatestOracle(oracle blocks.BlockOracle) Option {
+	return func(s *Source) { s.latestOracle = oracle }
+}
+
 func WithFetchTimeout(d time.Duration) Option {
 	return func(s *Source) { s.fetchTimeout = d }
 }
@@ -207,6 +226,7 @@ func WithFiller(f Filler) Option {
 
 func New(opts ...Option) *Source {
 	s := &Source{
+		proofHeaders:  tipcache.New(0),
 		fetchTimeout:  DefaultFetchTimeout,
 		missWait:      DefaultMissWait,
 		capacity:      DefaultCapacity,
@@ -605,6 +625,13 @@ func (s *Source) blockIntervalLocked() time.Duration {
 	return time.Duration(med) * time.Millisecond
 }
 
+// ObserveProofHeader records a header from the configured local Comet feed.
+func (s *Source) ObserveProofHeader(h *blocks.Header) {
+	if s != nil {
+		s.proofHeaders.Remember(h)
+	}
+}
+
 func (s *Source) HeaderTimeMs(height uint64, hash []byte) (int64, error) {
 	if s == nil {
 		return 0, fmt.Errorf("%w: no header time source", types.ErrHeaderPending)
@@ -883,6 +910,80 @@ func (s *Source) pullBaseLocked() {
 		}
 		s.runBase--
 	}
+}
+
+func (s *Source) liveTipOracle() blocks.BlockOracle {
+	if s == nil {
+		return nil
+	}
+	if s.latestOracle != nil {
+		return s.latestOracle
+	}
+	return s.oracle
+}
+
+// Latest returns the live tip hint for a carried proof.
+func (s *Source) Latest(ctx context.Context) (*blocks.Header, error) {
+	h, _, err := s.LatestForProofObservation(ctx)
+	return h, err
+}
+
+// LatestForProofObservation preserves the live tip's original validity cutoff.
+func (s *Source) LatestForProofObservation(ctx context.Context) (*blocks.Header, time.Time, error) {
+	oracle := s.liveTipOracle()
+	if timed, ok := oracle.(interface {
+		LatestForProofObservation(context.Context) (*blocks.Header, time.Time, error)
+	}); ok {
+		return timed.LatestForProofObservation(ctx)
+	}
+	if proofTip, ok := oracle.(interface {
+		LatestForProof(context.Context) (*blocks.Header, error)
+	}); ok {
+		h, err := proofTip.LatestForProof(ctx)
+		return h, time.Time{}, err
+	}
+	if oracle == nil {
+		return nil, time.Time{}, blocks.ErrHeaderNotFound
+	}
+	h, err := oracle.Latest(ctx)
+	return h, time.Time{}, err
+}
+
+func (s *Source) RecentProofTipHeight() int64 {
+	if oracle, ok := s.liveTipOracle().(interface{ RecentProofTipHeight() int64 }); ok {
+		return oracle.RecentProofTipHeight()
+	}
+	return 0
+}
+
+func (s *Source) CanonicalHeaderForProof(ctx context.Context, height int64) (*blocks.Header, error) {
+	if s == nil || height <= 0 {
+		return nil, blocks.ErrProveNotImplemented
+	}
+	if h, err := s.proofHeaders.At(ctx, height); err == nil {
+		return h, nil
+	}
+	if oracle, ok := s.oracle.(interface {
+		CanonicalHeaderForProof(context.Context, int64) (*blocks.Header, error)
+	}); ok {
+		h, err := oracle.CanonicalHeaderForProof(ctx, height)
+		if err == nil {
+			s.proofHeaders.Remember(h)
+		}
+		return h, err
+	}
+	return nil, blocks.ErrProveNotImplemented
+}
+
+func (s *Source) LightBlockAt(ctx context.Context, height int64) ([]byte, error) {
+	if s == nil {
+		return nil, blocks.ErrProveNotImplemented
+	}
+	source, ok := s.oracle.(lightproof.Source)
+	if !ok {
+		return nil, blocks.ErrProveNotImplemented
+	}
+	return source.LightBlockAt(ctx, height)
 }
 
 // gapConnectedLocked reports that every height from anchor up to the catch

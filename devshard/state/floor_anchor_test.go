@@ -30,7 +30,7 @@ func newFloorDriver(t *testing.T) *floorDriver {
 func (d *floorDriver) next() uint64 { return d.sm.LatestNonce() + 1 }
 
 func (d *floorDriver) apply(txs ...*types.DevshardTx) error {
-	_, err := d.sm.ApplyDiff(testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), txs))
+	_, err := d.sm.ApplyDiff(testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), testutil.WithHeight(d.t, d.sm.ProtocolVersion(), d.next(), txs)))
 	return err
 }
 
@@ -164,7 +164,7 @@ func TestStartOnNewProtocolReplicaRejectsWithoutFloor(t *testing.T) {
 	spy := &rejectTimes{}
 	primary := newSMWithKeys(t, user, hosts, types.StartRequiresFloorProtocolVersion, spy, 9)
 	replica := newSMWithKeys(t, user, hosts, types.StartRequiresFloorProtocolVersion, spy, 9)
-	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{divStartTx(1, 0, nil)})
+	diff := testutil.SignDiff(t, user, "escrow-1", 1, testutil.WithHeight(t, primary.ProtocolVersion(), 1, []*types.DevshardTx{divStartTx(1, 0, nil)}))
 
 	_, err := primary.ApplyDiff(diff)
 	require.ErrorIs(t, err, types.ErrStampNotFloor)
@@ -196,7 +196,6 @@ func newSMWithKeys(t *testing.T, user *signing.Secp256k1Signer, hosts []*signing
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
 	verifier := signing.NewSecp256k1Verifier()
-	store := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000)
 	opts := []SMOption{
 		WithStateRootAndProtocolVersion(version),
 		WithHeartbeatConfig(heightsync.HeartbeatConfig{DeltaBlocks: delta}),
@@ -204,6 +203,10 @@ func newSMWithKeys(t *testing.T, user *signing.Secp256k1Signer, hosts []*signing
 	if times != nil {
 		opts = append(opts, WithHeaderTimes(times))
 	}
+	if types.RequiresMainnetHeightProof(version) {
+		opts = append(opts, WithMainnetHeights(testutil.PinMainnet(t, &config)))
+	}
+	store := testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 1_000_000)
 	sm, err := NewStateMachine("escrow-1", config, group, 1_000_000, user.Address(), verifier, store, opts...)
 	require.NoError(t, err)
 	return sm

@@ -227,7 +227,7 @@ func TestSignPathDoesNotWaitForTheHeaderMap(t *testing.T) {
 	require.Equal(t, types.StatusFinished, rec.Status)
 
 	h.mu.Lock()
-	_, _, _, err = h.signIfAccepted(nil)
+	_, _, _, err = h.signIfAccepted(t.Context(), nil)
 	h.mu.Unlock()
 	require.NoError(t, err)
 	require.Zero(t, src.calls.Load(), "signing the diff does not read HeaderTimeMs")

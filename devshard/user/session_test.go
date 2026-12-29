@@ -161,7 +161,11 @@ func TestPrepareInferenceUsesBoundPromptPolicy(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			const balance = 100000
 			session, _, owner := setupSession(t, 3, balance, 10)
-			session.sm = statetest.MustStateMachine(t, "escrow-1", testutil.DefaultConfig(3), session.group,
+			cfg := testutil.DefaultConfig(3)
+			if types.RequiresMainnetHeightProof(version) {
+				testutil.PinMainnet(t, &cfg)
+			}
+			session.sm = statetest.MustStateMachine(t, "escrow-1", cfg, session.group,
 				balance, owner.Address(), signing.NewSecp256k1Verifier(), state.WithVersion(version))
 			prepared, err := session.PrepareInference(context.Background(), InferenceParams{
 				Prompt: prompt, Model: "llama", InputLength: uint64(len(prompt)), MaxTokens: 1,

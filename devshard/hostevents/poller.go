@@ -3,6 +3,7 @@ package hostevents
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +51,8 @@ type PollerConfig struct {
 	// escrow sink applies them too. A gap resets completeness. The next read
 	// of a granter loads that granter.
 	Warm *bridge.WarmKeyLogCopy
+	// TrustWarmFeed authorizes height coverage from the configured local dAPI.
+	TrustWarmFeed bool
 	// Holes fills heights the feed skipped. Nil leaves misses to the map's
 	// existing filler.
 	Holes HoleReader
@@ -96,6 +99,7 @@ type Poller struct {
 	PollerConfig
 	blockLive       atomic.Bool
 	warmLive        atomic.Bool
+	warmCoverage    warmCoverageQueue
 	lastCometHeight atomic.Int64
 	suppressUntil   atomic.Int64
 	blockWatch      time.Time
@@ -119,6 +123,7 @@ func (p *Poller) SuppressBlocks(d time.Duration) {
 		return
 	}
 	p.suppressUntil.Store(p.Clock.Now().Add(d).UnixNano())
+	p.disconnectWarmCoverage()
 	p.setBlockLive(false)
 	p.linkBuffered()
 }
@@ -158,9 +163,12 @@ func (p *Poller) blocksSuppressed() bool {
 	return until != 0 && p.Clock.Now().UnixNano() < until
 }
 
-func (p *Poller) offerBlocks(events []*gen.HostEvent) {
-	if p.BlocksVerified || p.Verify == nil || p.blocksSuppressed() {
-		return
+func (p *Poller) offerBlocks(events []*gen.HostEvent) bool {
+	if p.blocksSuppressed() {
+		return false
+	}
+	if p.BlocksVerified || p.Verify == nil {
+		return true
 	}
 	var page []observer.DAPIBlock
 	for _, ev := range events {
@@ -176,11 +184,13 @@ func (p *Poller) offerBlocks(events []*gen.HostEvent) {
 		})
 	}
 	if len(page) == 0 {
-		return
+		return true
 	}
 	if err := p.Verify.OfferDAPI(page); err != nil {
 		p.Log.Warn("hostevents: dapi blocks rejected", "err", err)
+		return false
 	}
+	return !p.blocksSuppressed()
 }
 
 // SubscribeSet is the kinds this process asks for. Maintenance is never included.
@@ -293,6 +303,11 @@ func (p *Poller) Run(ctx context.Context) {
 	if p.IncludeEscrow && p.Escrow != nil {
 		p.Escrow.RehydrateOpenEscrows()
 	}
+	defer p.disconnectWarmCoverage()
+	if p.Warm != nil && p.TrustWarmFeed && !p.BlocksVerified && p.Verify != nil && p.Source != nil {
+		unwatch := p.Source.Watch(p.flushWarmCoverage)
+		defer unwatch()
+	}
 
 	var (
 		cursor           uint64
@@ -321,6 +336,7 @@ func (p *Poller) Run(ctx context.Context) {
 		}
 		resp, err := p.poll(ctx, cursor, generation, after)
 		if err != nil {
+			p.disconnectWarmCoverage()
 			if ctx.Err() != nil {
 				return
 			}
@@ -361,6 +377,7 @@ func (p *Poller) Run(ctx context.Context) {
 		}
 		p.noteFeed(resp)
 		p.noteWarm(resp)
+		requestGeneration := generation
 		if resp.GetGeneration() != 0 {
 			generation = resp.GetGeneration()
 		}
@@ -376,7 +393,12 @@ func (p *Poller) Run(ctx context.Context) {
 			continue
 		}
 		failed, ok := p.dispatch(resp.GetEvents())
-		p.offerBlocks(resp.GetEvents())
+		offered := p.offerBlocks(resp.GetEvents())
+		if ok && offered {
+			p.applyWarmCoverage(resp, cursor, requestGeneration, after)
+		} else {
+			p.disconnectWarmCoverage()
+		}
 		if !ok && failed.GetSeq() > 0 {
 			seq := failed.GetSeq()
 			if seq != retrySeq {
@@ -400,6 +422,11 @@ func (p *Poller) Run(ctx context.Context) {
 			if p.IncludeEscrow && p.Escrow != nil {
 				p.Escrow.RehydrateOpenEscrows()
 			}
+			// Dispatch stopped at this event. Poll again from its sequence
+			// so the rest of the page is delivered normally.
+			cursor = seq
+			backoff, retrySeq, retries = 0, 0, 0
+			continue
 		}
 		cursor = resp.GetNextCursor()
 		backoff, retrySeq, retries = 0, 0, 0
@@ -480,7 +507,7 @@ func (p *Poller) fallback() {
 		p.Escrow.RehydrateOpenEscrows()
 	}
 	if p.Warm != nil {
-		p.Warm.Reset()
+		p.resetWarmCoverage()
 	}
 }
 
@@ -511,8 +538,59 @@ func (p *Poller) setWarmLive(live bool) {
 		}
 	}
 	if prev && !live && p.Warm != nil {
-		p.Warm.Reset()
+		p.resetWarmCoverage()
 	}
+}
+
+func (p *Poller) applyWarmCoverage(resp *gen.GetHostEventsResponse, cursor, requestedGeneration, after uint64) {
+	if p.Warm == nil || !p.TrustWarmFeed {
+		return
+	}
+	generation := resp.GetGeneration()
+	kinds := resp.GetSupportedKinds()
+	if generation == 0 || !supportsWarm(kinds) || !supportsBlock(kinds) {
+		p.disconnectWarmCoverage()
+		return
+	}
+	if requestedGeneration != 0 && requestedGeneration != generation {
+		p.resetWarmCoverage()
+		return
+	}
+	seq := cursor
+	var page []warmCoverageEvent
+	for _, event := range resp.GetEvents() {
+		if event.GetSeq() <= seq || event.GetSeq() > resp.GetNextCursor() {
+			p.disconnectWarmCoverage()
+			return
+		}
+		seq = event.GetSeq()
+		switch event.GetKind() {
+		case gen.HostEventKind_HOST_EVENT_KIND_BLOCK:
+			b := event.GetBlock()
+			if b.GetHeight() <= 0 || len(b.GetHash()) != 32 {
+				p.disconnectWarmCoverage()
+				return
+			}
+			page = append(page, warmCoverageEvent{event: bridge.WarmKeyFeedEvent{Height: b.GetHeight()}, hash: [32]byte(b.GetHash())})
+		case gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED, gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED:
+			entry, ok := warmKeyEntryOf(event)
+			if !ok || event.GetWarmKey().GetHeight() <= 0 {
+				p.disconnectWarmCoverage()
+				return
+			}
+			page = append(page, warmCoverageEvent{event: bridge.WarmKeyFeedEvent{Height: event.GetWarmKey().GetHeight(), Entry: &entry}})
+		}
+	}
+	if resp.GetNextCursor() < cursor {
+		p.disconnectWarmCoverage()
+		return
+	}
+	var afterHeight int64
+	// Cursor and the start-at-head sentinel do not identify a prior height.
+	if cursor == 0 && after < math.MaxInt64 {
+		afterHeight = int64(after)
+	}
+	p.queueWarmCoverage(generation, afterHeight, page)
 }
 
 func (p *Poller) noteWarm(resp *gen.GetHostEventsResponse) {
@@ -551,7 +629,7 @@ func (p *Poller) OnCometConnected() {
 	if p == nil || p.Warm == nil {
 		return
 	}
-	p.Warm.Reset()
+	p.Warm.ResetWarmKeyFallback()
 }
 
 // NoteCometHeight records a NewBlock height from this process's Comet socket.
@@ -571,7 +649,7 @@ func (p *Poller) NoteCometHeight(height int64) {
 			continue
 		}
 		if prev > 0 && height > prev+1 && p.Warm != nil {
-			p.Warm.Reset()
+			p.Warm.ResetWarmKeyFallback()
 		}
 		return
 	}

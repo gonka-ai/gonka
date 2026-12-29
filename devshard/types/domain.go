@@ -1,9 +1,12 @@
 package types
 
 import (
+	"common/chainoracle/blocks/lightproof"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"devshard/signing"
 )
 
 // DevshardStateRootAndProtocolVersion is the default protocol name when no
@@ -15,7 +18,9 @@ const DevshardStateRootAndProtocolVersion = "v7"
 // DefaultStateRootVersion is the tag used when no explicit bind version is provided.
 const DefaultStateRootVersion = DevshardStateRootAndProtocolVersion
 
-func EnforcesPromptShape(version string) bool {
+func EnforcesPromptShape(version string) bool { return protocolV7OrLater(version) }
+
+func protocolV7OrLater(version string) bool {
 	version = strings.TrimSpace(version)
 	if len(version) != 0 && (version[0] == 'v' || version[0] == 'V') {
 		version = version[1:]
@@ -161,11 +166,13 @@ const (
 
 // SessionConfig holds session-level parameters.
 type SessionConfig struct {
-	RefusalTimeout    int64  // seconds before reason=refused timeout
-	ExecutionTimeout  int64  // seconds before reason=execution timeout
-	TokenPrice        uint64 // price per input / output token (flat per session)
-	CreateDevshardFee uint64 // one-time fee charged when creating a devshard session
-	FeePerNonce       uint64 // fee charged per applied nonce (diff)
+	MainnetAnchorHeight int64
+	MainnetAnchorHash   []byte
+	RefusalTimeout      int64  // seconds before reason=refused timeout
+	ExecutionTimeout    int64  // seconds before reason=execution timeout
+	TokenPrice          uint64 // price per input / output token (flat per session)
+	CreateDevshardFee   uint64 // one-time fee charged when creating a devshard session
+	FeePerNonce         uint64 // fee charged per applied nonce (diff)
 	// VoteThreshold is frozen in state.Config at session creation (from escrow lane A).
 	// Consensus logic must read it only via state.StateMachine (applyValidationVote,
 	// applyTimeout); external packages use StateMachine.VoteThreshold() for display.
@@ -192,7 +199,9 @@ type SessionConfig struct {
 
 // EscrowState is the full state of a devshard session.
 type EscrowState struct {
-	EscrowID string
+	// MainnetCheckpoint is advanced only by an authenticated height transaction.
+	MainnetCheckpoint lightproof.Checkpoint
+	EscrowID          string
 	// StateRootAndProtocolVersion is the protocol tag stamped at session creation
 	// (WithStateRootAndProtocolVersion) and copied into settlement payloads. It
 	// matches CreateSessionParams.Version / host boundVersion (approved_versions.name).
@@ -205,8 +214,11 @@ type EscrowState struct {
 	FinalizeNonce               uint64
 	Inferences                  map[uint64]*InferenceRecord
 	HostStats                   map[uint32]*HostStats
-	WarmKeys                    map[uint32]string // slot ID -> warm key address, lazily populated
-	LatestNonce                 uint64
+	// WarmKeyHistory is every warm-key binding ever applied, by slot. It
+	// changes only through MsgWarmKeyBind and MsgWarmKeyRevoke and is hashed
+	// into the state root. See docs/warm-keys-v7.md.
+	WarmKeyHistory signing.WarmKeyHistory
+	LatestNonce    uint64
 
 	// Height-sync forced turn + cadence swallow (hashed into state root).
 	HeightSyncForcedStart         uint64
@@ -228,6 +240,7 @@ type EscrowState struct {
 
 // HeightSyncEscrowCommit is the subset of EscrowState hashed into the state root.
 type HeightSyncEscrowCommit struct {
+	MainnetCheckpoint              lightproof.Checkpoint
 	ForcedStart, ForcedEnd         uint64
 	CadenceSwallowUntil, SwallowFe uint64
 	TurnK, TurnSlots               uint64
@@ -240,6 +253,7 @@ func HeightSyncEscrowCommitFromState(s *EscrowState) HeightSyncEscrowCommit {
 		return HeightSyncEscrowCommit{}
 	}
 	return HeightSyncEscrowCommit{
+		MainnetCheckpoint:   s.MainnetCheckpoint,
 		ForcedStart:         s.HeightSyncForcedStart,
 		ForcedEnd:           s.HeightSyncForcedEnd,
 		CadenceSwallowUntil: s.HeightSyncCadenceSwallowUntil,
@@ -271,32 +285,21 @@ type HeaderTimeRow struct {
 
 // DiffRecord is the storage representation: Diff + computed metadata.
 type DiffRecord struct {
+	// HostAdmitted is local write intent, never wire data or consensus state.
+	// Set only after host live-admission validation. Stores advance the
+	// contiguous session watermark atomically with the diff batch.
+	HostAdmitted bool `json:"-"`
 	Diff
-	StateHash    []byte
-	Signatures   map[uint32][]byte
-	WarmKeyDelta map[uint32]string // warm key bindings introduced at this nonce
-	CreatedAt    int64
+	StateHash  []byte
+	Signatures map[uint32][]byte
+	CreatedAt  int64
 	// Deprecated: legacy local-journal snapshot. Decode-only for old rows;
 	// storage never writes these; apply ignores them. Not covered by UserSig.
 	HeaderTimes      []HeaderTimeRow
 	HeaderTimesKnown bool
-}
-
-// ComputeWarmKeyDelta returns entries in after that are not in before.
-func ComputeWarmKeyDelta(before, after map[uint32]string) map[uint32]string {
-	if len(after) == 0 {
-		return nil
-	}
-	var delta map[uint32]string
-	for slotID, addr := range after {
-		if before[slotID] != addr {
-			if delta == nil {
-				delta = make(map[uint32]string)
-			}
-			delta[slotID] = addr
-		}
-	}
-	return delta
+	// Opaque pre-v7 storage column, preserved across migrations only. It is
+	// never part of a wire diff, a state root or a decision about a signer.
+	LegacyWarmKeysJSON *string `json:"-"`
 }
 
 // SlotAssignment maps a slot to a validator in the session group.

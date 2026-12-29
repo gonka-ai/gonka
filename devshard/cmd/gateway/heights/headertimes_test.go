@@ -7,12 +7,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"common/chain"
 	"common/chainoracle/blocks"
-	"common/chainoracle/blocks/observer"
+	"common/chainoracle/blocks/lightproof"
+	ctypes "github.com/cometbft/cometbft/rpc/core/types"
+	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	mockoracle "devshard/chainoracle/blocks/observer"
+	"devshard/internal/testutil"
 	"devshard/logging"
+	"devshard/signing"
+	"devshard/state"
 	"devshard/types"
 )
 
@@ -35,6 +45,10 @@ type verifiedAtFixedTime struct {
 	blocks.BlockOracle
 	hash   []byte
 	unixMs int64
+}
+
+func (oracle verifiedAtFixedTime) Latest(ctx context.Context) (*blocks.Header, error) {
+	return oracle.AtWait(ctx, headerTimeHeight, 0)
 }
 
 func (oracle verifiedAtFixedTime) AtWait(_ context.Context, height int64, _ time.Duration) (*blocks.Header, error) {
@@ -124,9 +138,10 @@ func TestHeaderTimesSurviveAnUnreachableFollowerWhenTheVerifiedSourceIsHealthy(t
 func TestOnlyAUsableRPCEndpointBuildsACommitVerifier(t *testing.T) {
 	verifier, err := newCommitVerifier(usableRPC)
 
-	if oracle, isOracle := verifier.(*observer.Oracle); err != nil || !isOracle || !oracle.Verifying() {
+	if oracle := commitObserver(verifier); err != nil || oracle == nil || !oracle.Verifying() {
 		t.Fatalf("newCommitVerifier(%q) = %v, %v, want a client that verifies commits", usableRPC, verifier, err)
 	}
+	require.Implements(t, (*proofTipReader)(nil), verifier)
 	for _, endpoint := range []string{"", "  ", malformedRPC} {
 		if oracle := CommitVerifiedOracle("", endpoint); oracle != nil {
 			t.Fatalf("CommitVerifiedOracle(%q, %q) = %v, want nil", "", endpoint, oracle)
@@ -286,4 +301,137 @@ func TestAMalformedEndpointIsNeverLogged(t *testing.T) {
 	if warnings := logs.all(); warnings == "" || strings.Contains(warnings, malformedRPC) {
 		t.Fatalf("warnings = %q, want one without the endpoint text", warnings)
 	}
+}
+
+type unavailableConnection struct{ grpc.ClientConnInterface }
+
+func (unavailableConnection) Invoke(context.Context, string, any, any, ...grpc.CallOption) error {
+	return errors.New("gRPC unavailable")
+}
+
+type historicalBlocks struct {
+	*mockoracle.Mock
+	anchor *blocks.Header
+}
+
+type cachedProofHistory struct{ historicalBlocks }
+
+func (history historicalBlocks) Latest(context.Context) (*blocks.Header, error) {
+	return history.anchor, nil
+}
+
+func (history cachedProofHistory) LatestForProof(ctx context.Context) (*blocks.Header, error) {
+	verifier := cometVerifier{header: history.header}
+	return verifier.LatestForProof(ctx)
+}
+
+func (history cachedProofHistory) header(ctx context.Context, height *int64) (*ctypes.ResultHeader, error) {
+	if height != nil {
+		return nil, errors.New("expected latest header request")
+	}
+	tip, err := history.Mock.Latest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := history.LightBlockAt(ctx, tip.Height)
+	if err != nil {
+		return nil, err
+	}
+	block, err := lightproof.Decode(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return &ctypes.ResultHeader{Header: block.Header}, nil
+}
+
+// Test flow:
+//  1. Pin a signed block and build the first proof through the session's header-time source.
+//  2. Advance the chain while the verifier's ordinary Latest still reports the first block.
+//  3. Apply the second proof and check the new hash, including when gRPC is down.
+func TestGatewayHeaderTimesBuildFirstV7Proof(t *testing.T) {
+	for _, name := range []string{"verified", "follower", "verified with follower", "verified with gRPC down"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				validator := testutil.MustGenerateKey(t)
+				address, err := blocks.AddressBytes(validator.CompressedPublicKeyBytes())
+				require.NoError(t, err)
+				source, err := mockoracle.NewMock(mockoracle.MockConfig{
+					LightBlocks: true, ChainID: "gateway-proof", InitialHeight: headerTimeHeight,
+					Start: time.Now().Add(-time.Second), BlockInterval: time.Second,
+					Validators: []mockoracle.MockValidator{{Signer: validator, Address: address, Power: 10}},
+				})
+				require.NoError(t, err)
+				anchor, err := source.AdvanceOne()
+				require.NoError(t, err)
+				configuration := testutil.DefaultConfig(1)
+				configuration.MainnetAnchorHeight, configuration.MainnetAnchorHash = anchor.Height, anchor.BlockHash
+				owner := testutil.MustGenerateKey(t)
+				group := testutil.MakeGroup([]*signing.Secp256k1Signer{validator})
+				history := historicalBlocks{source, anchor}
+				var verified blocks.BlockOracle = cachedProofHistory{history}
+				var follower *Oracle
+				var client *chain.Client
+				switch name {
+				case "follower":
+					follower = &Oracle{BlockOracle: source}
+					verified = nil
+				case "verified with follower":
+					follower = &Oracle{BlockOracle: source}
+					verified = history
+				case "verified with gRPC down":
+					client = chain.NewFromConn(unavailableConnection{})
+				}
+				headers := NewHeaderTimes(follower, client, verified)
+				store := testutil.MustMemoryStore(t, "gateway-proof", owner.Address(), configuration, group, 1_000_000)
+				machine, err := state.NewStateMachine("gateway-proof", configuration, group, 1_000_000, owner.Address(), signing.NewSecp256k1Verifier(), store, state.WithVersion("v7"), state.WithHeaderTimes(headers))
+				require.NoError(t, err)
+				apply := func(nonce uint64, expected *blocks.Header) {
+					t.Helper()
+					proof, err := machine.BuildMainnetHeightTx(t.Context())
+					require.NoError(t, err)
+					require.NotEmpty(t, proof.GetMainnetHeight().LightBlocks)
+					_, err = machine.ApplyLocal(nonce, []*types.DevshardTx{proof})
+					require.NoError(t, err)
+					require.Equal(t, expected.BlockHash, machine.MainnetCheckpoint().Hash)
+				}
+				apply(1, anchor)
+				next, err := source.AdvanceOne()
+				require.NoError(t, err)
+				apply(2, next)
+			})
+		})
+	}
+}
+
+type advancingTipConnection struct {
+	grpc.ClientConnInterface
+	height int64
+}
+
+func (connection *advancingTipConnection) Invoke(_ context.Context, method string, _ any, reply any, _ ...grpc.CallOption) error {
+	response, ok := reply.(*cmtservice.GetLatestBlockResponse)
+	if !ok {
+		return fmt.Errorf("unexpected chain request %s", method)
+	}
+	response.SdkBlock = &cmtservice.Block{Header: cmtservice.Header{Height: connection.height, Time: time.Unix(connection.height, 0)}}
+	return nil
+}
+
+// Test flow:
+//  1. With only a historical verifier and no follower, read two successive gRPC tips.
+//  2. Check that the time for the first block still comes from verified history.
+func TestGatewayAdvancesProofTargetWithoutHeightFollower(t *testing.T) {
+	connection := &advancingTipConnection{}
+	hash := []byte{0xab}
+	verified := verifiedAtFixedTime{hash: hash, unixMs: headerTimeUnixMs}
+	source := NewHeaderTimes(nil, chain.NewFromConn(connection), verified)
+	for _, height := range []int64{headerTimeHeight, headerTimeHeight + 1} {
+		connection.height = height
+		header, err := source.Latest(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, connection.height, header.Height)
+	}
+	got, err := source.AwaitHeaderTimeMs(t.Context(), headerTimeHeight, hash)
+	require.NoError(t, err)
+	require.EqualValues(t, headerTimeUnixMs, got)
 }

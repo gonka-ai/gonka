@@ -430,16 +430,16 @@ func judgeRefusedChallenge(
 	call func() ([]byte, []*types.DevshardTx, error),
 ) (refusedChallenge, error) {
 	receipt, mempool, err := call()
-	if err != nil {
+	if err != nil && !errors.Is(err, types.ErrHeaderPending) {
 		// The caller decides whether this error is an answer or no HTTP response.
 		return refusedUnreachable, err
 	}
-	if len(receipt) == 0 {
-		return refusedNoReceipt, nil
-	}
-	// The receipt counts only as the ExecutorSig of a queued ConfirmStart
-	// that verifies for this escrow and this inference.
+	// Replicas may use different keys. A receipt selects a preferred
+	// ConfirmStart, but an independently verified alternative also proves work.
 	confirmTx := verifiedConfirmIn(ev, inferenceID, rec, receipt, mempool)
+	if confirmTx == nil && receipt != nil {
+		confirmTx = verifiedConfirmIn(ev, inferenceID, rec, nil, mempool)
+	}
 	if confirmTx == nil {
 		return refusedNoReceipt, nil
 	}
@@ -519,7 +519,7 @@ func VerifyExecutionTimeout(
 		if errors.Is(err, types.ErrDecodeLimit) {
 			return false, err
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, types.ErrHeaderPending) {
 			finishTx := verifiedFinishIn(ev, st.EscrowID, inferenceID, rec, nil, executorMempool)
 			if finishTx != nil {
 				if ingest != nil {
