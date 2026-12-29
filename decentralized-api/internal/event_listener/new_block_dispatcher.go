@@ -195,6 +195,11 @@ func (d *OnNewBlockDispatcher) ProcessNewBlock(ctx context.Context, blockInfo ch
 		"height", blockInfo.Height,
 		"hash", blockInfo.Hash)
 
+	// Record the first block this process handled, from the event and before any chain read, so a
+	// stage whose window opens while chain reads fail can still tell this process was already
+	// running from one that restarted or caught up inside the window.
+	d.validationStarts.recordProcessedBlock(blockInfo.Height)
+
 	// 1. Query network for current state (sync status, epoch params)
 	networkInfo, err := d.queryNetworkInfo(ctx)
 	if err != nil {

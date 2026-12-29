@@ -38,12 +38,23 @@ func getBlockHashWithTimeout(reader blockHashReader, height int64, timeout time.
 
 // validationStarts decides on which block the validation of a PoC stage starts. A stage starts once, on the first processed block of its window, even when the block that opens the window was not processed.
 type validationStarts struct {
-	mu           sync.Mutex
-	awaitedStage int64
-	startedStage int64
+	mu                   sync.Mutex
+	awaitedStage         int64
+	startedStage         int64
+	firstProcessedHeight int64
 }
 
-// claim reports whether validation of the stage has to start on this block and records the start. A stage first seen after its window opened is left alone: the process restarted, and its ML nodes may still be running the jobs it dispatched before.
+// recordProcessedBlock remembers the height of the first block this process handled. The height comes from the block event, so it is known even while chain reads fail, unlike the await that claim records. It lets claim tell a process that only restarted or caught up inside a validation window (its first block is at or after the window start) from one that was already running before the window and merely never learned about the stage in time to await it.
+func (s *validationStarts) recordProcessedBlock(height int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.firstProcessedHeight == noStage {
+		s.firstProcessedHeight = height
+	}
+}
+
+// claim reports whether validation of the stage has to start on this block and records the start. A stage first seen after its window opened by a process that was not running before the window is left alone: that process may have restarted, and an earlier instance's ML nodes may still be running the jobs it dispatched.
 func (s *validationStarts) claim(stageHeight, blockHeight, windowStart, windowEnd int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -55,7 +66,12 @@ func (s *validationStarts) claim(stageHeight, blockHeight, windowStart, windowEn
 	if blockHeight > windowEnd || s.startedStage == stageHeight {
 		return false
 	}
-	if blockHeight != windowStart && s.awaitedStage != stageHeight {
+	// Refuse the stage only for a process that first appeared inside the window and never awaited
+	// it. A process whose first processed block is below windowStart was already running before the
+	// window; a missed opening block or a chain-RPC outage over the start is why it never awaited
+	// the stage, so it still starts rather than losing every vote.
+	restartedInsideWindow := s.firstProcessedHeight >= windowStart
+	if blockHeight != windowStart && s.awaitedStage != stageHeight && restartedInsideWindow {
 		return false
 	}
 	s.startedStage = stageHeight

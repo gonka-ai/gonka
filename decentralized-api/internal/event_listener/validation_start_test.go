@@ -113,8 +113,8 @@ func TestConfirmationValidationStartsOnTheNextBlockWhenTheOpeningBlockIsNotProce
 }
 
 // Test flow:
-//  1. For each sequence of processed block heights, claim is called in order on a fresh validationStarts.
-//  2. The claim results are compared against the expected start decision for every block, covering the opening block, a missed opening block, the last block of the window, a wholly missed window, and a restart inside the window.
+//  1. For each sequence of processed block heights, the process's first processed height is recorded and claim is called in order on a fresh validationStarts.
+//  2. The claim results are compared against the expected start decision for every block, covering the opening block, a missed opening block, the last block of the window, a wholly missed window, a restart inside the window, and a process that ran before the window but only learned about the stage inside it.
 func TestValidationStartsClaim(t *testing.T) {
 	const (
 		stage       = int64(100)
@@ -122,21 +122,24 @@ func TestValidationStartsClaim(t *testing.T) {
 		windowEnd   = int64(133)
 	)
 	cases := []struct {
-		name   string
-		blocks []int64
-		want   []bool
+		name           string
+		firstProcessed int64
+		blocks         []int64
+		want           []bool
 	}{
-		{"opening block starts once", []int64{123, 124, 125}, []bool{false, true, false}},
-		{"opening block after a restart", []int64{124, 125}, []bool{true, false}},
-		{"opening block missed", []int64{123, 126, 127}, []bool{false, true, false}},
-		{"last block of the window", []int64{123, 133}, []bool{false, true}},
-		{"whole window missed", []int64{123, 134}, []bool{false, false}},
-		{"restart inside the window", []int64{126, 127}, []bool{false, false}},
-		{"earlier block processed late", []int64{124, 123, 125}, []bool{true, false, false}},
+		{"opening block starts once", 123, []int64{123, 124, 125}, []bool{false, true, false}},
+		{"opening block after a restart", 124, []int64{124, 125}, []bool{true, false}},
+		{"opening block missed", 123, []int64{123, 126, 127}, []bool{false, true, false}},
+		{"last block of the window", 123, []int64{123, 133}, []bool{false, true}},
+		{"whole window missed", 123, []int64{123, 134}, []bool{false, false}},
+		{"restart inside the window", 126, []int64{126, 127}, []bool{false, false}},
+		{"running before the window, stage learned late", 120, []int64{126, 127}, []bool{true, false}},
+		{"earlier block processed late", 124, []int64{124, 123, 125}, []bool{true, false, false}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			var starts validationStarts
+			starts.recordProcessedBlock(testCase.firstProcessed)
 			for i, blockHeight := range testCase.blocks {
 				require.Equal(t, testCase.want[i], starts.claim(stage, blockHeight, windowStart, windowEnd), "block %d", blockHeight)
 			}
@@ -206,6 +209,7 @@ func TestValidationStartsClaimStartsOnceUnderConcurrentWorkers(t *testing.T) {
 //  2. Each starts once on its own opening block, independently of the other, and neither starts a second time.
 func TestValidationStartsClaimHandlesPoCAndConfirmationOnOneInstance(t *testing.T) {
 	var starts validationStarts
+	starts.recordProcessedBlock(124)
 
 	require.True(t, starts.claim(100, 124, 124, 133))
 	require.True(t, starts.claim(150, 160, 160, 169))
