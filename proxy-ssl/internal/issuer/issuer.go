@@ -180,19 +180,37 @@ func (i *Issuer) RenewCertificate(ctx context.Context, nodeID, orderID string) e
 		return err
 	}
 
-	if order.Status != "completed" {
+	// Claim the renewal before returning: a second request cannot start another
+	// one, and a client that polls the bundle does not read the old certificate.
+	i.mu.Lock()
+	if !order.renewable() {
+		i.mu.Unlock()
 		return fmt.Errorf("order not completed")
 	}
 
 	// Check if renewal is needed (cert expires in 30 days)
 	if time.Until(order.ExpiresAt) > 30*24*time.Hour {
+		i.mu.Unlock()
 		return fmt.Errorf("certificate does not need renewal yet")
 	}
+
+	order.Status = "renewing"
+	order.LastUpdated = time.Now()
+	order.LastError = ""
+	_ = i.saveOrder(order)
+	i.mu.Unlock()
 
 	// Start renewal in background
 	go i.renewCertificate(orderID)
 
 	return nil
+}
+
+// renewable reports whether the order holds an issued certificate and no
+// renewal is running. A failed renewal keeps ExpiresAt of the certificate it
+// was to replace; an order that never got a certificate has none.
+func (o *Order) renewable() bool {
+	return o.Status == "completed" || (o.Status == "failed" && !o.ExpiresAt.IsZero())
 }
 
 // issueCertificate issues a certificate using the configured provider
@@ -296,20 +314,12 @@ func (i *Issuer) renewCertificate(orderID string) {
 		return
 	}
 
-	// Update order status
-	i.mu.Lock()
-	order.Status = "renewing"
-	order.LastUpdated = time.Now()
-	order.LastError = ""
-	i.mu.Unlock()
-
-	_ = i.saveOrder(order)
-
 	// Load stored private key
 	keyPath := filepath.Join(i.config.CertStoragePath, orderID+".key")
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
 		i.logger.Error("Failed to read stored private key for renewal", "order_id", orderID, "error", err)
+		i.failRenewal(order, err)
 		return
 	}
 
@@ -317,6 +327,7 @@ func (i *Issuer) renewCertificate(orderID string) {
 	csrBytes, err := generateCSRFromKeyPEM(keyPEM, order.FQDNs)
 	if err != nil {
 		i.logger.Error("Failed to generate CSR for renewal", "order_id", orderID, "error", err)
+		i.failRenewal(order, err)
 		return
 	}
 
@@ -324,6 +335,7 @@ func (i *Issuer) renewCertificate(orderID string) {
 	certBundle, err := i.provider.IssueCertificate(csrBytes, order.FQDNs)
 	if err != nil {
 		i.logger.Error("Failed to renew certificate", "order_id", orderID, "error", err)
+		i.failRenewal(order, err)
 		return
 	}
 
@@ -331,6 +343,7 @@ func (i *Issuer) renewCertificate(orderID string) {
 	bundlePath := filepath.Join(i.config.CertStoragePath, orderID+".pem")
 	if err := os.WriteFile(bundlePath, certBundle, 0644); err != nil {
 		i.logger.Error("Failed to save renewed certificate", "order_id", orderID, "error", err)
+		i.failRenewal(order, err)
 		return
 	}
 
@@ -359,11 +372,21 @@ func (i *Issuer) renewCertificate(orderID string) {
 	order.Status = "completed"
 	order.LastUpdated = time.Now()
 	order.LastError = ""
+	_ = i.saveOrder(order)
 	i.mu.Unlock()
 
-	_ = i.saveOrder(order)
-
 	i.logger.Info("Certificate renewal completed", "order_id", orderID)
+}
+
+// failRenewal ends a renewal without a new certificate. The order stays
+// renewable, so the next request retries.
+func (i *Issuer) failRenewal(order *Order, err error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	order.Status = "failed"
+	order.LastUpdated = time.Now()
+	order.LastError = err.Error()
+	_ = i.saveOrder(order)
 }
 
 // saveOrder persists the order to disk
@@ -416,6 +439,12 @@ func (i *Issuer) loadOrders() error {
 		if err := json.Unmarshal(data, &order); err != nil {
 			i.logger.Error("Failed to unmarshal order", "path", path, "error", err)
 			continue
+		}
+
+		// The renewal goroutine did not survive the restart.
+		if order.Status == "renewing" {
+			order.Status = "failed"
+			order.LastError = "renewal interrupted by a restart"
 		}
 
 		i.orders[order.ID] = &order
