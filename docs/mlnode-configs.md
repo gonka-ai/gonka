@@ -1,22 +1,7 @@
 # MLNode PoC configuration
 
-The presets are in `deploy/join/`. Choose one for your model, GPUs, and PoC
-scheme. Changing a preset requires an MLNode restart. Set the environment
+The presets are in `deploy/join/`. Choose one for your model and GPUs. Changing a preset requires an MLNode restart. Set the environment
 variables below in the `.env` used by `deploy/join/docker-compose.mlnode.yml`.
-
-## MiniMax PREFILL preset
-
-MiniMax-M2.7 `prefill-max` requires:
-
-```dotenv
-MLNODE_IMAGE=ghcr.io/gonka-ai/mlnode:4.0.0-sigma1-minimaxxer@sha256:60e6c6ff9786663b78a94d9e112880068395296144ba7e44c63aff09b5e8703b
-POC_WORKER_MINING=1
-POC_CALLBACK_INTERVAL_SEC=1
-```
-
-The B200/H100/H200 presets use pipeline parallelism. DECODE PoC does not support
-pipeline parallelism: the engine stalls and MLNode shuts down. Switch away from
-these presets before mining DECODE.
 
 ## PREFILL batch size
 
@@ -30,7 +15,6 @@ These values apply to PREFILL work, including when it runs on a `decode-max` pre
 - GLM-5.3-Flash: 16 on 8×H100 (8 with `decode-max`), 16 on H200, 32 on B200/B300
   (16 with `decode-max`). A batch of 64 crashes the model.
 - DeepSeek-V4-Flash: 16 on 4×H100.
-- MiniMax-M2.7 `prefill-max`: 96 on B200/B300; 32 on H100/H200.
 - Other configurations: 32.
 
 ## DECODE batch size

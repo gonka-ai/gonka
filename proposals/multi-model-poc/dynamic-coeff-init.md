@@ -37,6 +37,8 @@ For each hardware class, use the fastest supported variant. For DeepSeek, this s
 
 Source: [benchmark spreadsheet](https://docs.google.com/spreadsheets/d/1VYLtTM_M7XQO1un4GeOBfceLXx7r4XksN4VGUkrCuLs/edit?gid=0) and [saved measurements](data/snapshot-2026-09-23/benchmarks_8gpu.csv).
 
+The table above is PREFILL PoC. The DECODE throughput per 8 GPUs is in [`benchmarks_8gpu_decode.csv`](data/snapshot-2026-12-29/benchmarks_8gpu_decode.csv). The values are rounded measurements from [`kaitakuai/experiments`](https://github.com/kaitakuai/experiments/tree/main/2026-09). The `source_id` column gives the experiment. The source of the MiniMax-M2.7 value on B300 is not known.
+
 ## 3. Exact formulas
 
 Let `q[i,g]` be model `i` throughput per 8 GPUs of class `g`. Let `b` be MiniMax and `c_b = 0.3024` its fixed coefficient. Let `delta = 0.05` be the desired 5% switching incentive. Take minima and maxima over `g = {H100, H200, B200, B300}`.
