@@ -434,10 +434,10 @@ func (m *HostManager) allowRPCPeer(ctx context.Context, addr string) (bool, erro
 	if m.bridge == nil {
 		return false, err
 	}
-	escrow, _, gerr := m.loadRosterEscrow(escrowID, addr)
+	escrow, chargedAt, gerr := m.loadRosterEscrow(escrowID, addr)
 	if gerr != nil {
 		if errors.Is(gerr, storage.ErrEpochPruned) {
-			return false, nil
+			return false, attachDoorClosed(escrowID, escrow)
 		}
 		return false, fmt.Errorf("get escrow: %w", gerr)
 	}
@@ -448,16 +448,44 @@ func (m *HostManager) allowRPCPeer(ctx context.Context, addr string) (bool, erro
 		m.rememberResolutionFailure(escrowID, bridge.ErrEscrowSettled, time.Now())
 		return false, fmt.Errorf("%w: escrow %s", bridge.ErrEscrowSettled, escrowID)
 	}
-	if !escrowLookupEligible(escrow, nil, addr) {
-		return false, nil
-	}
 	// Current and current-1 admit Attach so GetPayload on that same escrow
 	// can run. current-2 stays cached and does not admit. An unknown clock
-	// keeps the door open.
+	// keeps the door open. No warm-key query runs for a closed door. A past
+	// epoch never reopens, so it is answered as closed (the caller retires
+	// the door); a future one (this host's clock is behind) stays a deny the
+	// caller retries.
 	if !m.attachDoorOpen(escrow.EpochID) {
+		if current := m.rosterCurrentEpoch(); current != 0 && escrow.EpochID+1 < current {
+			return false, attachDoorClosed(escrowID, escrow)
+		}
 		return false, nil
 	}
+	if escrowLookupEligible(escrow, nil, addr) {
+		return true, nil
+	}
+	// Peers sign Attach with their warm key. With a session,
+	// Server.AllowsSender admits a verified warm key of a group member;
+	// the roster path admits the same peers (payloadRoster's check).
+	if !m.payloadPeerAllowed(escrowID, escrow, addr) {
+		return false, nil
+	}
+	if !chargedAt.IsZero() {
+		m.refundEscrowLookup(addr, chargedAt)
+	}
 	return true, nil
+}
+
+// attachDoorClosed is the no-session Attach answer for an escrow whose epoch
+// is behind the attach window (current-2 or pruned). It is not one of the
+// rpcserver sentinels, so mapAllowError answers FailedPrecondition "escrow
+// is not open on this host" with no X-Devshard-Error code: PeerConn retires
+// the door (isDeadDoorError) and versiond does not count it as a bind miss.
+func attachDoorClosed(escrowID string, escrow *bridge.EscrowInfo) error {
+	var epoch uint64
+	if escrow != nil {
+		epoch = escrow.EpochID
+	}
+	return fmt.Errorf("escrow %s epoch %d is outside the attach window", escrowID, epoch)
 }
 
 func escrowNotOpen(escrowID string, err error) (*transport.Server, error) {
