@@ -33,6 +33,9 @@ func initSDKConfig() {
 // return cmtcfg.DefaultConfig if no custom configuration is required for the application.
 func initCometBFTConfig() *cmtcfg.Config {
 	cfg := cmtcfg.DefaultConfig()
+	// CometBFT v0.40 raised this to 4 MiB; peers still on the 1 MiB v0.38
+	// default disconnect any peer that gossips a larger tx.
+	cfg.Mempool.MaxTxBytes = 1 << 20
 
 	// devshardd keeps one WebSocket and five queries on it: NewBlock, the two
 	// escrow filters, and the two warm-key filters. The Comet default of 5

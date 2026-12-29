@@ -892,7 +892,8 @@ func TestComputeConsensusWeights_GroupExceedsCap_ProportionalScaling(t *testing.
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a", "model-b"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a", "model-b"}, nil)
+	require.NoError(t, err)
 	require.Equal(t, int64(100+133), result["alice"])
 	require.Equal(t, int64(200+66), result["bob"])
 }
@@ -915,7 +916,8 @@ func TestComputeConsensusWeights_SoleNonInitialGroup_SkipsCap(t *testing.T) {
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"qwen2.5"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"qwen2.5"}, nil)
+	require.NoError(t, err)
 	require.Positive(t, result["a"])
 	require.Positive(t, result["b"])
 }
@@ -942,7 +944,8 @@ func TestComputeConsensusWeights_GroupUnderCap_NoScaling(t *testing.T) {
 		Params:             WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("0.5")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a", "model-b"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a", "model-b"}, nil)
+	require.NoError(t, err)
 	// model-a: 100, model-b: 10, total: 110
 	require.Equal(t, int64(110), result["alice"])
 }
@@ -961,7 +964,8 @@ func TestComputeConsensusWeights_InitialGroupExempt(t *testing.T) {
 		Params:           WeightParams{CapFactor: mathsdk.LegacyMustNewDecFromStr("1.0")},
 	}
 
-	result, _ := wc.ComputeConsensusWeights([]string{"model-a"})
+	result, _, err := wc.ComputeConsensusWeights([]string{"model-a"}, nil)
+	require.NoError(t, err)
 	// Initial group exempt from cap, raw value passes through
 	require.Equal(t, int64(10000), result["alice"])
 }

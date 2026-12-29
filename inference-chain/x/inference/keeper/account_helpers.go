@@ -17,7 +17,7 @@ func ensureParticipantEpochStats(participant *types.Participant) {
 }
 
 func (k msgServer) AddToCoinBalance(ctx context.Context, participant *types.Participant, amount uint64, memo string) error {
-	balance, overflow := checkedAddInt64(participant.CoinBalance, amount)
+	balance, overflow := CheckedAddInt64(participant.CoinBalance, amount)
 	if overflow {
 		return types.ErrArithmeticOverflow
 	}

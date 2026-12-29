@@ -409,7 +409,7 @@ func TestWarmKeyLogParticipantLifecycle(t *testing.T) {
 	require.Equal(t, uint64(4), log[3].Id)
 }
 
-func TestWarmKeyFreshGrantSkipsLiveIndex(t *testing.T) {
+func TestWarmKeyFreshGrantSkipsPreviousEntry(t *testing.T) {
 	testApp := createTestApp(t)
 	k := testApp.InferenceKeeper
 	ctx := warmKeyCtx(testApp).WithBlockHeight(100)
@@ -426,8 +426,8 @@ func TestWarmKeyFreshGrantSkipsLiveIndex(t *testing.T) {
 		require.NoError(t, testApp.AuthzKeeper.SaveGrant(metered, key, owner, marker, nil))
 		return metered.GasMeter().GasConsumed()
 	}
-	// The SDK reads the grant. Inference reads epoch, membership and next ID.
-	const freshReads = uint64(4)
+	// Quota enforcement adds an effective epoch and usage lookup.
+	const freshReads = uint64(6)
 	first, _ := ctx.CacheContext()
 	require.Equal(t, freshReads, save(first))
 	expires := ctx.BlockTime().Add(time.Hour)

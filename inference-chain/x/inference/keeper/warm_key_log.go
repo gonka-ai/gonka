@@ -53,7 +53,7 @@ func (k Keeper) RecordWarmKeyGrant(ctx context.Context, granter, grantee sdk.Acc
 }
 
 // A replacement can retire a binding even after the participant leaves.
-// Fresh grants skip the index read. After authz pruning, the new index
+// Fresh grants skip the previous entry lookup. After authz pruning, the new index
 // value overwrites any expired pointer without modifying the old entry.
 func (k Keeper) applyWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiration *time.Time, replacing, tracked bool) (types.WarmKeyLogEntry, error) {
 	var expiresAtUnix int64
@@ -61,6 +61,9 @@ func (k Keeper) applyWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccA
 		var err error
 		expiresAtUnix, err = warmKeyExpiryUnixNano(expiration)
 		if err != nil {
+			return types.WarmKeyLogEntry{}, err
+		}
+		if err := k.reserveWarmKeyGrant(ctx, granter, grantee); err != nil {
 			return types.WarmKeyLogEntry{}, err
 		}
 	}
@@ -75,7 +78,7 @@ func (k Keeper) applyWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccA
 	return k.appendWarmKeyGrant(ctx, granter, grantee, expiresAtUnix)
 }
 
-// appendWarmKeyGrant requires that the pair has no unexpired live entry.
+// appendWarmKeyGrant requires a reserved slot and no unexpired entry for this pair.
 func (k Keeper) appendWarmKeyGrant(ctx context.Context, granter, grantee sdk.AccAddress, expiresAtUnix int64) (types.WarmKeyLogEntry, error) {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	height := sdkCtx.BlockHeight()

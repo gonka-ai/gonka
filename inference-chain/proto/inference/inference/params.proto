@@ -252,6 +252,7 @@ message PoCModelConfig {
   DynamicCoefficientModelConfig dynamic_coefficient = 6;
   // One recipe block per scheme.
   repeated PocSchemeParams schemes = 7;
+  uint32 max_weight_share_bps = 8; // Zero disables the model share limit.
 }
 
 message DynamicCoefficientModelConfig {
