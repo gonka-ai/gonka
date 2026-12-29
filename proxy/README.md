@@ -403,7 +403,7 @@ sudo certbot certonly --manual --preferred-challenges dns \
   --logs-dir ./secrets/certbot/logs \
   -d "$DOMAIN" \
   --email "$ACCOUNT_EMAIL" --agree-tos --no-eff-email \
-  --deploy-hook 'install -m 0644 "$RENEWED_LINEAGE/fullchain.pem" ./secrets/nginx-ssl/cert.pem; install -m 0600 "$RENEWED_LINEAGE/privkey.pem" ./secrets/nginx-ssl/private.key'
+  --deploy-hook 'install -m 0644 "$RENEWED_LINEAGE/fullchain.pem" ./secrets/nginx-ssl/cert.pem; install -m 0640 -g 99 "$RENEWED_LINEAGE/privkey.pem" ./secrets/nginx-ssl/private.key'
 ```
 
 - Dockerized Certbot (no host install needed):
@@ -417,10 +417,12 @@ docker run --rm -it \
   -v "$(pwd)/secrets/nginx-ssl:/mnt/nginx-ssl" \
   certbot/certbot certonly --manual --preferred-challenges dns \
   -d "$DOMAIN" --email "$ACCOUNT_EMAIL" --agree-tos --no-eff-email \
-  --deploy-hook 'install -m 0644 "$RENEWED_LINEAGE/fullchain.pem" /mnt/nginx-ssl/cert.pem; install -m 0600 "$RENEWED_LINEAGE/privkey.pem" /mnt/nginx-ssl/private.key'
+  --deploy-hook 'install -m 0644 "$RENEWED_LINEAGE/fullchain.pem" /mnt/nginx-ssl/cert.pem; install -m 0640 -g 99 "$RENEWED_LINEAGE/privkey.pem" /mnt/nginx-ssl/private.key'
 ```
 
 Renewal: rerun the same one-shot command before expiry (manual DNS step required each time), then reload nginx (see Docker commands below).
+
+`proxy-router` mounts the same directory and reads `private.key` as the non-root `haproxy` user (uid/gid 99) to build the peer-RPC certificate for `:443`, so the key is published `0640` with group `99`. A `0600` root-owned key makes `proxy-router` exit 1 with `cat: can't open '/etc/haproxy/ssl/private.key': Permission denied` in `NGINX_MODE=https` and `both`.
 
 ### Start with Docker Compose
 

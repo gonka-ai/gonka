@@ -7,6 +7,12 @@ SSL_DIR=${SSL_DIR:-/etc/nginx/ssl}
 CERT_FILE="$SSL_DIR/cert.pem"
 KEY_FILE="$SSL_DIR/private.key"
 ORDER_ID_FILE="$SSL_DIR/order.id"
+# proxy-router bundles cert.pem and private.key into the peer-RPC PEM on :443
+# while running as the non-root haproxy user from the haproxy base image
+# (uid/gid 99). A root:root 0600 key makes that read fail and the router exit 1,
+# so the key is published group-readable for that group instead.
+KEY_MODE=0640
+KEY_GROUP=99
 
 certificate_matches_key() {
   local cert_file=$1 key_file=$2 cert_digest key_digest
@@ -86,6 +92,13 @@ publish_certificate() {
   local source_file=$1
 
   chmod 644 "$source_file" && mv -f "$source_file" "$CERT_FILE"
+}
+
+# Only root can hand the key to the router's group. Unprivileged callers (the
+# test harness) keep the group they already have and still get KEY_MODE.
+set_key_group() {
+  [ "$(id -u)" -eq 0 ] || return 0
+  chgrp "$KEY_GROUP" "$1"
 }
 
 # Return 0 after recovery, 1 for a transient issuer failure, and 2 when the
@@ -244,7 +257,9 @@ KEY_TMP="${KEY_FILE}.tmp.$$"
 ORDER_ID_TMP="${ORDER_ID_FILE}.tmp.$$"
 if ! printf '%s\n' "$CERT" > "$CERT_TMP" || ! chmod 644 "$CERT_TMP" \
     || ! (umask 077; printf '%s\n' "$ORDER_ID" > "$ORDER_ID_TMP" \
-      && printf '%s\n' "$KEY" > "$KEY_TMP"); then
+      && printf '%s\n' "$KEY" > "$KEY_TMP") \
+    || ! chmod "$KEY_MODE" "$KEY_TMP" \
+    || ! set_key_group "$KEY_TMP"; then
   rm -f "$CERT_TMP" "$KEY_TMP" "$ORDER_ID_TMP"
   exit 1
 fi
