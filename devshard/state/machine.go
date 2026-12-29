@@ -1906,6 +1906,13 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 				"inference_id", msg.InferenceId,
 				"validator_slot", msg.ValidatorSlot,
 			)
+			// Tally the first invalid vote like any later vote on Challenged. When
+			// one side is already past VoteThreshold the outcome is decided; waiting
+			// for another vote keeps every host owing a validation, and with no
+			// other voter settlement seals the record Challenged.
+			if types.FirstInvalidVoteResolves(sm.state.StateRootAndProtocolVersion) {
+				sm.resolveChallengeTalliesLocked(msg.InferenceId, rec)
+			}
 		}
 	case types.StatusChallenged:
 		// A concurrent Phase-A MsgValidation that lands after the challenge
