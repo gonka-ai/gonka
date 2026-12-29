@@ -12,8 +12,13 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// ungatedRoutes never query the chain.
-var ungatedRoutes = map[string]bool{"/v1/status": true}
+// ungatedRoutes take no gate slot: they query the chain only through queryapi's shared reads, which limit their own loads, or not at all.
+// See decentralized-api/internal/server/public/README.md, "Chain gate".
+var ungatedRoutes = map[string]bool{
+	"/v1/status":                     true,
+	"/v1/participants":               true,
+	"/v1/epochs/:epoch/participants": true,
+}
 
 const (
 	chainGateWaiters      = 256
