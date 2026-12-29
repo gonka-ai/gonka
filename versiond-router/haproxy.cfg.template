@@ -108,6 +108,8 @@ frontend versiond_in
     bind abns@versiond_rpc_legacy proto h1 id 3
     acl rpc_legacy_hop so_id 3
     maxconn ${MAX_CONNECTIONS}
+    # Send streamed tokens at once: by default the kernel may hold a partial packet of an unfinished HTTP/1.1 answer for up to about 200 ms.
+    option http-no-delay
 
     # This is a trusted router-to-devshardd signal, never client input. Backends
     # below either stamp the deployment value or deliberately leave it absent.

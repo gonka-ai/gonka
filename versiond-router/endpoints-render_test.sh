@@ -199,6 +199,13 @@ h1_servers=$(grep -E '^[[:space:]]*server(-template)? versiond' "$tmpdir/h1.cfg"
 grep -q ' check inter 1s fall 1 rise 2 ' <<<"$h1_servers" || \
     fail "HTTP/1.1 upstreams must still be health-checked"
 
+# Every streamed answer passes versiond_in, so the no-delay option there covers every backend.
+for name in endpoints legacy-dns hosts dns h1; do
+    awk '/^[a-z]/ { front = ($0 == "frontend versiond_in") } front' "$tmpdir/$name.cfg" |
+        grep '^ *option  *http-no-delay *$' >/dev/null ||
+        fail "$name: frontend versiond_in must set option http-no-delay"
+done
+
 # The real HAProxy must accept every rendered shape.
 for name in endpoints legacy-dns hosts dns h1; do
     docker run --rm --user 0 -v "$tmpdir:$tmpdir:ro" "$haproxy_image" \

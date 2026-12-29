@@ -240,6 +240,8 @@ frontend versiond_router_in
     option httplog
     bind ${POLICY_BIND_ADDRESS}:${VERSIOND_FRONTEND_PORT}
     maxconn ${MAX_CONNECTIONS}
+    # Send streamed tokens at once: by default the kernel may hold a partial packet of an unfinished HTTP/1.1 answer for up to about 200 ms.
+    option http-no-delay
 
     # Only nginx reaches this isolated listener; it overwrites X-Real-IP.
     http-request set-var(txn.rpc_src) req.hdr_ip(X-Real-IP),ipmask(32,64)

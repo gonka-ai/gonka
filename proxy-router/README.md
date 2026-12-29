@@ -61,6 +61,8 @@ API traffic keeps the pre-existing nginx path in this release: a single worker
 targets `edge-api` directly, while the multi-instance overlay targets the
 existing `edge-api-router` nginx service.
 
+`frontend versiond_router_in` sets `option http-no-delay`, which covers every backend it selects: without it the kernel may hold a partial packet of an unfinished HTTP/1.1 answer for up to about 200 ms, and each streamed token arrives late. The public `:80` and `:443` frontends run in `mode tcp`, which does not hold a stream this way. The cost is more small packets and somewhat more CPU and bandwidth.
+
 An external L4 load balancer can preserve client addresses by sending PROXY
 protocol and listing only its source CIDRs in
 `PROXY_ROUTER_PROXY_PROTOCOL_FROM`. Connections from those CIDRs are rejected

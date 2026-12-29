@@ -307,6 +307,8 @@ SSE remains a normal HTX response, so `timeout client` and `timeout server` are
 its inactivity limits: the stream can live longer than the configured value as
 long as data continues to flow within that interval.
 
+`frontend versiond_in` sets `option http-no-delay`, which covers every backend it selects: without it the kernel may hold a partial packet of an unfinished HTTP/1.1 answer for up to about 200 ms, and each streamed token arrives late. The cost is more small packets and somewhat more CPU and bandwidth.
+
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `VERSIOND_ROUTER_STREAM_IDLE_SECONDS` | `1200` | `timeout client` / `timeout server`: idle time allowed on a stream |

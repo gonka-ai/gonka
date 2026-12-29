@@ -156,6 +156,13 @@ test-render: test-route-status test-rpc-h2-cert
 	' "$$tmpdir/proxy.cfg"; then \
 		fail "parent distributor overwrites policy-derived client IP"; \
 	fi; \
+	awk ' \
+		$$0 ~ "^frontend versiond_router_in$$" { inside = 1; next } \
+		inside && $$0 ~ "^frontend |^backend " { exit } \
+		inside && /^ *option  *http-no-delay *$$/ { found = 1 } \
+		END { exit !found } \
+	' "$$tmpdir/proxy.cfg" \
+		|| fail "frontend versiond_router_in must set option http-no-delay"; \
 	grep -q '^frontend rpc_h2$$' "$$tmpdir/proxy.cfg" \
 		|| fail "peer RPC frontend was not rendered"; \
 	grep -q '^ *bind abns@rpc_h2c accept-proxy proto h2$$' "$$tmpdir/proxy.cfg" \
