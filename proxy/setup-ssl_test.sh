@@ -282,6 +282,38 @@ wait_for_setup 1
   || fail "failed renewal changed the order ID"
 assert_no_staging_files
 
+# proxy-ssl refuses to renew an order it has just renewed. When an earlier run
+# stopped waiting for that renewal, install the certificate the order holds.
+TEST_MV_FAIL_TARGET=
+TEST_RENEW_STATUS=500
+start_setup none none renew-if-needed "$TEST_ROOT/late-renewal.log"
+wait_for_setup 10
+[ "$(cat "$SSL_DIR/cert.pem")" = "$RENEWED_CERT" ] \
+  || fail "a renewal that finished late was not installed"
+[ "$(cat "$SSL_DIR/private.key")" = "$INITIAL_KEY" ] \
+  || fail "a late renewal changed the private key"
+assert_no_staging_files
+
+# The order holds nothing newer than the installed certificate, no certificate
+# yet, or one for another key: the refusal stays an error and nothing changes.
+start_setup none none renew-if-needed "$TEST_ROOT/refused-same.log"
+wait_for_setup 1
+printf '%s\n' "$INITIAL_CERT" > "$SSL_DIR/cert.pem"
+TEST_BUNDLE_STATUS=404
+start_setup none none renew-if-needed "$TEST_ROOT/refused-pending.log"
+wait_for_setup 1
+TEST_BUNDLE_STATUS=200
+TEST_BUNDLE_CERT=$FALLBACK_CERT
+start_setup none none renew-if-needed "$TEST_ROOT/refused-mismatch.log"
+wait_for_setup 1
+[ "$(cat "$SSL_DIR/cert.pem")" = "$INITIAL_CERT" ] \
+  || fail "a refused renewal changed the active certificate"
+[ "$(cat "$SSL_DIR/order.id")" = 'order-1' ] \
+  || fail "a refused renewal changed the order ID"
+assert_no_staging_files
+TEST_BUNDLE_CERT=$RENEWED_CERT
+TEST_RENEW_STATUS=200
+
 TEST_RENEWED_CERT=$RENEWED_CERT
 TEST_MV_FAIL_TARGET=
 rm -f "$STATE_DIR/mv-reached" "$STATE_DIR/continue"
