@@ -30,8 +30,17 @@ RUN --mount=type=cache,target=/var/lib/apt/lists \
 ENV PATH="/usr/local/openssl-1.1/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/openssl-1.1/lib:$LD_LIBRARY_PATH"
 
-# gonka-poc over the one in VLLM_BASE_IMAGE (e6988c0): v0.2.1 adds #32, as in 4.0.0-sigma2.
-ARG GONKA_POC_REF=v0.2.1
+# The two vLLM files that gonka-ai/vllm changed after the commit in VLLM_BASE_IMAGE (91099f9).
+ARG VLLM_FORK_REF=92aa868134deabbeec758f42508fe0719b8f2e33
+RUN VLLM_DIR=$(python3 -c "import os, vllm; print(os.path.dirname(vllm.__file__))") \
+    && for f in entrypoints/openai/chat_completion/serving.py v1/worker/gpu_input_batch.py; do \
+         curl -fsSL -o "$VLLM_DIR/$f" "https://raw.githubusercontent.com/gonka-ai/vllm/${VLLM_FORK_REF}/vllm/$f" \
+           && python3 -m py_compile "$VLLM_DIR/$f" || exit 1; \
+       done
+
+# gonka-poc over the one in VLLM_BASE_IMAGE (e6988c0). Decode PoC artifacts depend on this version:
+# nodes that validate each other need the same one.
+ARG GONKA_POC_REF=v0.2.2
 RUN pip install --no-cache-dir --no-deps --force-reinstall \
     "gonka-poc @ https://github.com/gonka-ai/gonka-vllm-plugins/archive/refs/tags/${GONKA_POC_REF}.tar.gz"
 
