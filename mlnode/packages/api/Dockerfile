@@ -30,8 +30,24 @@ RUN --mount=type=cache,target=/var/lib/apt/lists \
 ENV PATH="/usr/local/openssl-1.1/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/openssl-1.1/lib:$LD_LIBRARY_PATH"
 
-# gonka-poc over the one in VLLM_BASE_IMAGE (e6988c0): v0.2.1 adds #32, as in 4.0.0-sigma2.
-ARG GONKA_POC_REF=v0.2.1
+# The vLLM files that gonka-ai/vllm changed after the commit in VLLM_BASE_IMAGE (91099f9).
+ARG VLLM_FORK_REF=3a35bbd2e93d0f5ed66719a86bbed05625e906ac
+RUN VLLM_DIR=$(python3 -c "import os, vllm; print(os.path.dirname(vllm.__file__))") \
+    && for f in \
+         entrypoints/openai/chat_completion/serving.py \
+         parser/engine/parser_engine.py \
+         parser/engine/parser_engine_config.py \
+         parser/glm47_moe.py \
+         parser/minimax_m2.py \
+         v1/engine/output_processor.py \
+         v1/worker/gpu_input_batch.py; do \
+         curl -fsSL -o "$VLLM_DIR/$f" "https://raw.githubusercontent.com/gonka-ai/vllm/${VLLM_FORK_REF}/vllm/$f" \
+           && python3 -m py_compile "$VLLM_DIR/$f" || exit 1; \
+       done
+
+# gonka-poc over the one in VLLM_BASE_IMAGE (e6988c0). Decode PoC artifacts depend on this version:
+# nodes that validate each other need the same one.
+ARG GONKA_POC_REF=v0.2.2
 RUN pip install --no-cache-dir --no-deps --force-reinstall \
     "gonka-poc @ https://github.com/gonka-ai/gonka-vllm-plugins/archive/refs/tags/${GONKA_POC_REF}.tar.gz"
 
@@ -106,7 +122,8 @@ ENV PYTHONPATH="/app:/app/packages/api/src" \
     MLNODE_VLLM_MODULE="vllm.entrypoints.openai.api_server" \
     TRITON_PTXAS_PATH="/usr/local/cuda/bin/ptxas" \
     VLLM_ALLOW_INSECURE_SERIALIZATION=1 \
-    VLLM_RUNNER_TIMEOUT=3600
+    VLLM_RUNNER_TIMEOUT=3600 \
+    VLLM_V1_OUTPUT_PROC_CHUNK_SIZE=32
 
 LABEL org.opencontainers.image.version="${MLNODE_RELEASE_VERSION}"
 
