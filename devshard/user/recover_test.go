@@ -222,12 +222,13 @@ func TestRecoverSession_ReplaysADiffWrittenBeforeTheMaxTokensFloor(t *testing.T)
 		InitialBalance: 100000,
 	}))
 
+	writerSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	subFloor := []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 		InferenceId: 1, PromptHash: []byte("prompt"), Model: "llama",
 		InputLength: 100, MaxTokens: 0,
+		ProtocolVersion: writerSM.ProtocolVersion(),
 	}}}}
 
-	writerSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	_, err := writerSM.ApplyLocal(1, subFloor)
 	require.ErrorIs(t, err, types.ErrMaxTokensBelowFloor, "the fixture must be a diff this build refuses to author")
 	root, err := writerSM.ApplyLocalPersisted(1, subFloor)
@@ -1877,6 +1878,7 @@ func TestRecoverSession_WarmsHeaderCatchUpFromLowestUnfinishedStart(t *testing.T
 		InferenceId: nonce, PromptHash: []byte("prompt"), Model: "llama",
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens,
 		ObservedHeight: floor, ObservedBlockHash: append([]byte(nil), hash...),
+		ProtocolVersion: session.StateMachine().ProtocolVersion(),
 	}}}}
 	root, err := session.StateMachine().ApplyLocal(nonce, startTxs)
 	require.NoError(t, err)
@@ -2149,6 +2151,7 @@ func TestRecoverSession_SnapshotOnly_RestoresSealedInferenceIndexes(t *testing.T
 		StartInference: &types.MsgStartInference{
 			InferenceId: 1, PromptHash: promptHash, Model: "llama",
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens,
+			ProtocolVersion: sm.ProtocolVersion(),
 		},
 	}}})
 	execSig := testutil.SignExecutorReceipt(t, hosts[1], escrowID, 1, promptHash, "llama", 100, testutil.TestMaxTokens)
@@ -2977,11 +2980,12 @@ func TestRecoverSession_ReplaysADiffWrittenBeforeTheMinTokensFloor(t *testing.T)
 	sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	belowFloor := []*types.DevshardTx{{Tx: &types.DevshardTx_StartInference{
 		StartInference: &types.MsgStartInference{
-			InferenceId: 1,
-			PromptHash:  testutil.TestPromptHash[:],
-			Model:       "llama",
-			InputLength: 100,
-			MaxTokens:   0,
+			InferenceId:     1,
+			PromptHash:      testutil.TestPromptHash[:],
+			Model:           "llama",
+			InputLength:     100,
+			MaxTokens:       0,
+			ProtocolVersion: sm.ProtocolVersion(),
 		},
 	}}}
 	root, err := sm.ApplyLocalPersisted(1, belowFloor)

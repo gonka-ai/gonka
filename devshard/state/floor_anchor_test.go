@@ -30,8 +30,17 @@ func newFloorDriver(t *testing.T) *floorDriver {
 func (d *floorDriver) next() uint64 { return d.sm.LatestNonce() + 1 }
 
 func (d *floorDriver) apply(txs ...*types.DevshardTx) error {
-	_, err := d.sm.ApplyDiff(testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), txs))
+	_, err := d.sm.ApplyDiff(testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), d.sessionStarts(txs)))
 	return err
+}
+
+func (d *floorDriver) sessionStarts(txs []*types.DevshardTx) []*types.DevshardTx {
+	for _, tx := range txs {
+		if start := tx.GetStartInference(); start != nil && start.ProtocolVersion == testutil.SessionVersion() {
+			start.ProtocolVersion = d.sm.ProtocolVersion()
+		}
+	}
+	return txs
 }
 
 func (d *floorDriver) raise(height uint64, hash []byte) {
@@ -164,7 +173,9 @@ func TestStartOnNewProtocolReplicaRejectsWithoutFloor(t *testing.T) {
 	spy := &rejectTimes{}
 	primary := newSMWithKeys(t, user, hosts, types.StartRequiresFloorProtocolVersion, spy, 9)
 	replica := newSMWithKeys(t, user, hosts, types.StartRequiresFloorProtocolVersion, spy, 9)
-	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{divStartTx(1, 0, nil)})
+	start := divStartTx(1, 0, nil)
+	start.GetStartInference().ProtocolVersion = primary.ProtocolVersion()
+	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{start})
 
 	_, err := primary.ApplyDiff(diff)
 	require.ErrorIs(t, err, types.ErrStampNotFloor)

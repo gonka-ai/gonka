@@ -86,7 +86,7 @@ func v7Driver(t *testing.T) *floorDriver {
 
 func (d *floorDriver) applyStore(txs ...*types.DevshardTx) {
 	d.t.Helper()
-	diff := testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), txs)
+	diff := testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), d.sessionStarts(txs))
 	root, err := d.sm.ApplyDiff(diff)
 	require.NoError(d.t, err)
 	require.NoError(d.t, d.sm.inferenceStore.AppendDiff("escrow-1", types.DiffRecord{Diff: diff, StateHash: root}))
