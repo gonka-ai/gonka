@@ -1,0 +1,13 @@
+source_id,gpu_label,gpu_type,version,model,nonces_per_min_8gpu,tensor_parallel_size
+kaitaku_decode-poc-0281-glm-freeze,H100,H100,0.28.1,zai-org/GLM-5.3-Flash,950,8
+kaitaku_decode-poc-0281-glm-freeze,H200,H200,0.28.1,zai-org/GLM-5.3-Flash,1700,4
+kaitaku_decode-poc-0281-glm-freeze,B200,B200,0.28.1,zai-org/GLM-5.3-Flash,4200,4
+kaitaku_decode-poc-0281-glm-freeze,B300,B300,0.28.1,zai-org/GLM-5.3-Flash,5050,2
+kaitaku_decode-poc-0251-freeze,H100,H100,0.25.1,MiniMax-M2.7 FP8,5200,4
+kaitaku_decode-poc-0251-freeze,H200,H200,0.25.1,MiniMax-M2.7 FP8,6900,2
+kaitaku_decode-poc-0251-freeze,B200,B200,0.25.1,MiniMax-M2.7 FP8,13700,2
+v0.2.17_coefficients,B300,B300,,MiniMax-M2.7 FP8,15800,1
+kaitaku_decode-poc-0251-freeze,4xH100,H100,0.25.1,DeepSeek V4 Flash FP8,2700,4
+kaitaku_decode-poc-0251-freeze,2xH200,H200,0.25.1,DeepSeek V4 Flash FP8,5500,2
+kaitaku_decode-poc-0251-freeze,2xB200,B200,0.25.1,MJPansa/DeepSeek-V4-Flash-0731-NVFP4,11500,2
+kaitaku_decode-poc-0251-freeze,B300,B300,0.25.1,MJPansa/DeepSeek-V4-Flash-0731-NVFP4,20350,1
