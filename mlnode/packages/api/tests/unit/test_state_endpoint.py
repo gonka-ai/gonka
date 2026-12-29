@@ -30,12 +30,8 @@ def reset_app_state():
     inference_manager.vllm_runner = None
     inference_manager._async_stop = AsyncMock()
 
-    train_manager = Mock()
-    train_manager.is_running.return_value = False
-
     app.state.pow_manager = pow_manager
     app.state.inference_manager = inference_manager
-    app.state.train_manager = train_manager
     app.state.service_state = ServiceState.STOPPED
 
     yield
@@ -89,20 +85,6 @@ def test_pow_mode_returns_only_state_field(client):
     assert response.status_code == 200
     data = response.json()
     assert data["state"] == "POW"
-    assert data["poc_status"] is None
-    assert data["inference_healthy"] is None
-    assert data["loaded_model"] is None
-
-
-def test_train_mode_returns_only_state_field(client):
-    """Node is training — no inference running, no enrichment."""
-    app.state.train_manager.is_running.return_value = True
-
-    response = client.get("/api/v1/state")
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["state"] == "TRAIN"
     assert data["poc_status"] is None
     assert data["inference_healthy"] is None
     assert data["loaded_model"] is None

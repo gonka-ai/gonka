@@ -42,7 +42,6 @@ The project is using the poetry package manager. Code is separated into several 
 
 - `common`: common utilities, shared between all packages
 - `pow`: contains all logic and routes for the Proof-of-Work procedure
-- `train`: contains code for training procedure
 - `api`: API server, merge routes from all services and expose as a single REST API. Container for `api` is used to deploy **MLNode**.
 
 We separated each package for easier development and testing. 
@@ -53,7 +52,7 @@ For integration with the network, each package has to provide FastAPI routes.
 These routes are registered then in the `api` package.
 
 `api` package is the only service which will be integrated with the network. 
-Integration tests of `api` package might run some of the `train` and `pow` integration tests to make sure that all services work together.
+Integration tests of `api` package might run some of the `pow` integration tests to make sure that all services work together.
 
 
 ## Testing
@@ -153,7 +152,6 @@ The `api` project represents **MLNode** server of the decentralized network.
 Each participant in the network has only one **Network Node** but might have multiple **MLNodes**.  
 
 **MLNode** handles all the logic related to:
-- training of the models
 - inference of the models
 - Proof-of-Compute procedure
 

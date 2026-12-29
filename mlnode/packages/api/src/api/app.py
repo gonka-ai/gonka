@@ -13,9 +13,6 @@ from api.models.routes import router as models_router
 from api.gpu.manager import GPUManager
 from api.gpu.routes import router as gpu_router
 
-from zeroband.service.manager import TrainManager
-from zeroband.service.routes import router as train_router
-
 from pow.service.manager import PowManager
 from pow.service.routes import router as pow_router
 
@@ -54,7 +51,6 @@ async def lifespan(app: FastAPI):
     app.state.service_state = ServiceState.STOPPED
     app.state.pow_manager = PowManager()
     app.state.inference_manager = InferenceManager()
-    app.state.train_manager = TrainManager()
     app.state.model_manager = ModelManager()
     app.state.gpu_manager = GPUManager()
 
@@ -69,7 +65,6 @@ async def lifespan(app: FastAPI):
             [
                 app.state.pow_manager,
                 app.state.inference_manager,
-                app.state.train_manager,
             ],
             interval=WATCH_INTERVAL
         )
@@ -82,8 +77,6 @@ async def lifespan(app: FastAPI):
     if app.state.inference_manager.is_running():
         # Use async stop in async context to avoid blocking event loop
         await app.state.inference_manager._async_stop()
-    if app.state.train_manager.is_running():
-        app.state.train_manager.stop()
 
     xid_source.stop()
     app.state.gpu_manager._shutdown_nvml()
@@ -108,13 +101,6 @@ app.include_router(
     pow_router,
     prefix=API_PREFIX,
     tags=["PoW"],
-    dependencies=[Depends(check_service_conflicts)]
-)
-
-app.include_router(
-    train_router,
-    prefix=API_PREFIX,
-    tags=["Train"],
     dependencies=[Depends(check_service_conflicts)]
 )
 

@@ -260,7 +260,6 @@ def test_runner_uses_image_vllm_module(monkeypatch):
     process = type("P", (), {"poll": staticmethod(lambda: None)})()
     monkeypatch.setenv("MLNODE_VLLM_MODULE", "gonka_poc.entrypoint.api_router")
     monkeypatch.setattr(runner_mod.torch.cuda, "device_count", lambda: 1)
-    monkeypatch.setattr(runner, "_verify_and_fix_env", lambda: None)
     monkeypatch.setattr(runner, "_wait_for_server", lambda: True)
     monkeypatch.setattr(runner_mod, "setup_vllm_proxy", lambda ports: None)
     monkeypatch.setattr(
@@ -272,6 +271,25 @@ def test_runner_uses_image_vllm_module(monkeypatch):
     runner.start()
 
     assert "-m gonka_poc.entrypoint.api_router" in commands[0][2]
+
+
+def test_start_keeps_the_flashinfer_cache(monkeypatch, tmp_path):
+    """FlashInfer leaves its .lock files behind, and the cache holds the MoE autotune
+    results: without them each start tunes again."""
+    lock = tmp_path / "flashinfer" / "autotune" / "entry.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    runner = VLLMRunner(model="dummy-model")
+    process = type("P", (), {"poll": staticmethod(lambda: None)})()
+    monkeypatch.setattr(runner_mod.torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(runner, "_wait_for_server", lambda: True)
+    monkeypatch.setattr(runner_mod, "setup_vllm_proxy", lambda ports: None)
+    monkeypatch.setattr(runner_mod.subprocess, "Popen", lambda *a, **k: process)
+
+    runner.start()
+
+    assert lock.exists()
 
 
 def test_multi_instance_hang_in_one_instance_reported(monkeypatch):

@@ -34,7 +34,6 @@ class MockState:
         # Mock managers
         self.pow_manager = MagicMock()
         self.inference_manager = MagicMock()
-        self.train_manager = MagicMock()
         self.gpu_manager = MagicMock()
         
         # Default: all managers not running and healthy
@@ -42,8 +41,6 @@ class MockState:
         self.pow_manager.is_healthy.return_value = True
         self.inference_manager.is_running.return_value = False
         self.inference_manager.is_healthy.return_value = True
-        self.train_manager.is_running.return_value = False
-        self.train_manager.is_healthy.return_value = True
         
         # Default: GPU available with 2 devices
         self.gpu_manager.is_cuda_available.return_value = True
@@ -100,7 +97,6 @@ class TestGetHealthData:
         assert health_data.gpu.count == 2
         assert health_data.managers.pow.running is False
         assert health_data.managers.inference.running is False
-        assert health_data.managers.train.running is False
 
     @pytest.mark.asyncio
     async def test_get_health_data_inference_running_healthy(self):
@@ -144,21 +140,6 @@ class TestGetHealthData:
         assert health_data.status == "unhealthy"
         assert health_data.managers.pow.running is True
         assert health_data.managers.pow.healthy is False
-
-    @pytest.mark.asyncio
-    async def test_get_health_data_train_running_unhealthy(self):
-        """Test health data when TRAIN manager is running but unhealthy."""
-        request = MockRequest()
-        request.app.state.service_state = ServiceState.TRAIN
-        request.app.state.train_manager.is_running.return_value = True
-        request.app.state.train_manager.is_healthy.return_value = False
-        
-        health_data = await get_health_data(request)
-        
-        # Train manager health is not checked, so overall status is healthy
-        assert health_data.status == "healthy"
-        assert health_data.managers.train.running is True
-        assert health_data.managers.train.healthy is False
 
     @pytest.mark.asyncio
     async def test_get_health_data_gpu_not_available(self):
@@ -215,7 +196,6 @@ class TestHealthEndpoints:
         # Mock the request dependencies
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -223,8 +203,6 @@ class TestHealthEndpoints:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -242,7 +220,6 @@ class TestHealthEndpoints:
         # Mock the request dependencies
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -250,8 +227,6 @@ class TestHealthEndpoints:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -268,7 +243,6 @@ class TestHealthEndpoints:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -276,8 +250,6 @@ class TestHealthEndpoints:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -297,7 +269,6 @@ class TestHealthEndpoints:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.INFERENCE
         
@@ -305,8 +276,6 @@ class TestHealthEndpoints:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = True
         app.state.inference_manager.is_healthy.return_value = False
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -326,7 +295,6 @@ class TestHealthEndpoints:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -334,8 +302,6 @@ class TestHealthEndpoints:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -357,7 +323,6 @@ class TestHealthEndpoints:
         # Check managers info
         assert "pow" in data["managers"]
         assert "inference" in data["managers"]
-        assert "train" in data["managers"]
         
         # Check manager status fields
         assert "running" in data["managers"]["pow"]
@@ -379,13 +344,11 @@ class TestReadinessEndpoint:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
         app.state.pow_manager.is_running.return_value = False
         app.state.inference_manager.is_running.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         assert response.status_code in [200, 503]
@@ -398,13 +361,11 @@ class TestReadinessEndpoint:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
         app.state.pow_manager.is_running.return_value = False
         app.state.inference_manager.is_running.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -420,14 +381,12 @@ class TestReadinessEndpoint:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.INFERENCE
         
         app.state.pow_manager.is_running.return_value = False
         app.state.inference_manager.is_running.return_value = True
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -443,14 +402,12 @@ class TestReadinessEndpoint:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.INFERENCE
         
         app.state.pow_manager.is_running.return_value = False
         app.state.inference_manager.is_running.return_value = True
         app.state.inference_manager.is_healthy.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -466,13 +423,11 @@ class TestReadinessEndpoint:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
         app.state.pow_manager.is_running.return_value = False
         app.state.inference_manager.is_running.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -501,7 +456,6 @@ class TestResponseCaching:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -509,8 +463,6 @@ class TestResponseCaching:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -543,7 +495,7 @@ class TestResponseCaching:
 
 
 # ============================================================================
-# Tests for POW and TRAIN manager scenarios
+# Tests for POW manager scenarios
 # ============================================================================
 
 class TestPOWManagerHealth:
@@ -557,7 +509,6 @@ class TestPOWManagerHealth:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.POW
         
@@ -565,8 +516,6 @@ class TestPOWManagerHealth:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -589,14 +538,12 @@ class TestPOWManagerHealth:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.POW
         
         app.state.pow_manager.is_running.return_value = True
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -605,72 +552,6 @@ class TestPOWManagerHealth:
         assert response.status_code == 200
         assert data["ready"] is True
 
-
-class TestTRAINManagerHealth:
-    """Test health endpoint with TRAIN manager running."""
-
-    def test_health_train_running_healthy(self):
-        """Test health when TRAIN manager is running and healthy."""
-        app = FastAPI()
-        app.include_router(router)
-        client = TestClient(app)
-        
-        app.state.pow_manager = MagicMock()
-        app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
-        app.state.gpu_manager = MagicMock()
-        app.state.service_state = ServiceState.TRAIN
-        
-        app.state.pow_manager.is_running.return_value = False
-        app.state.pow_manager.is_healthy.return_value = True
-        app.state.inference_manager.is_running.return_value = False
-        app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = True
-        app.state.train_manager.is_healthy.return_value = True
-        app.state.gpu_manager.is_cuda_available.return_value = True
-        app.state.gpu_manager.get_devices.return_value = []
-        app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
-        app.state.gpu_manager.get_devices_async = AsyncMock(return_value=[])
-        
-        response = client.get("/health")
-        data = response.json()
-        
-        assert response.status_code == 200
-        assert data["status"] == "healthy"
-        assert data["service_state"] == "TRAIN"
-        assert data["managers"]["train"]["running"] is True
-        assert data["managers"]["train"]["healthy"] is True
-
-    def test_health_train_running_unhealthy(self):
-        """Test health when TRAIN manager is running but unhealthy."""
-        app = FastAPI()
-        app.include_router(router)
-        client = TestClient(app)
-        
-        app.state.pow_manager = MagicMock()
-        app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
-        app.state.gpu_manager = MagicMock()
-        app.state.service_state = ServiceState.TRAIN
-        
-        app.state.pow_manager.is_running.return_value = False
-        app.state.pow_manager.is_healthy.return_value = True
-        app.state.inference_manager.is_running.return_value = False
-        app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = True
-        app.state.train_manager.is_healthy.return_value = False
-        app.state.gpu_manager.is_cuda_available.return_value = True
-        app.state.gpu_manager.get_devices.return_value = []
-        app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
-        app.state.gpu_manager.get_devices_async = AsyncMock(return_value=[])
-        
-        response = client.get("/health")
-        data = response.json()
-        
-        # Train manager health is not checked, so overall status is 200 OK
-        assert response.status_code == 200
-        assert data["status"] == "healthy"
-        assert data["managers"]["train"]["healthy"] is False
 
 
 # ============================================================================
@@ -688,8 +569,6 @@ class TestEdgeCases:
         request.app.state.pow_manager.is_healthy.return_value = True
         request.app.state.inference_manager.is_running.return_value = True
         request.app.state.inference_manager.is_healthy.return_value = True
-        request.app.state.train_manager.is_running.return_value = False
-        request.app.state.train_manager.is_healthy.return_value = True
 
         import asyncio
         health_data = asyncio.run(get_health_data(request))
@@ -706,7 +585,6 @@ class TestEdgeCases:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -714,8 +592,6 @@ class TestEdgeCases:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         
         # Create 8 mock devices
         mock_devices = []
@@ -744,7 +620,6 @@ class TestEdgeCases:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -752,8 +627,6 @@ class TestEdgeCases:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         
         app.state.gpu_manager.is_cuda_available.return_value = False
         app.state.gpu_manager.get_devices.return_value = []
@@ -776,7 +649,6 @@ class TestEdgeCases:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -784,8 +656,6 @@ class TestEdgeCases:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -811,21 +681,19 @@ class TestEdgeCases:
         assert data_health["service_state"] == data_livez["service_state"]
 
     def test_readyz_only_checks_inference_health(self):
-        """Test that readiness only depends on inference health, not POW or TRAIN."""
+        """Test that readiness only depends on inference health, not POW."""
         app = FastAPI()
         app.include_router(router)
         client = TestClient(app)
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.POW  # POW is running
         
         app.state.pow_manager.is_running.return_value = True
         app.state.pow_manager.is_healthy.return_value = False  # But unhealthy
         app.state.inference_manager.is_running.return_value = False
-        app.state.train_manager.is_running.return_value = False
         
         response = client.get("/readyz")
         data = response.json()
@@ -851,14 +719,11 @@ class TestIntegration:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.INFERENCE
         
         app.state.pow_manager.is_running.return_value = False
         app.state.pow_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -901,7 +766,6 @@ class TestIntegration:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -909,8 +773,6 @@ class TestIntegration:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)
@@ -934,7 +796,6 @@ class TestIntegration:
         
         app.state.pow_manager = MagicMock()
         app.state.inference_manager = MagicMock()
-        app.state.train_manager = MagicMock()
         app.state.gpu_manager = MagicMock()
         app.state.service_state = ServiceState.STOPPED
         
@@ -942,8 +803,6 @@ class TestIntegration:
         app.state.pow_manager.is_healthy.return_value = True
         app.state.inference_manager.is_running.return_value = False
         app.state.inference_manager.is_healthy.return_value = True
-        app.state.train_manager.is_running.return_value = False
-        app.state.train_manager.is_healthy.return_value = True
         app.state.gpu_manager.is_cuda_available.return_value = True
         app.state.gpu_manager.get_devices.return_value = []
         app.state.gpu_manager.is_cuda_available_async = AsyncMock(return_value=True)

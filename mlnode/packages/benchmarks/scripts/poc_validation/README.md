@@ -52,6 +52,8 @@ minimaxai-minimax-m2.7-decode.json              (2xB200 tp=2 triton; 200 nonces;
 zai-org-glm-5.3-flash-decode.json               (4xB200 tp=4; 200 nonces; tau 0.025)
 ```
 
+An MLNode with vLLM 0.36 runs only this scheme: pass `--scheme decode`.
+
 Each is one validation request of 200 nonces, the sample the chain
 validates; a request of many more can outlast MLNode's 60 s backend
 timeout. `make_artifact.py --scheme decode --num-nonces 200` bakes a new one;

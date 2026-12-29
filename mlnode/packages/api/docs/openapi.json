@@ -6,6 +6,72 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/livez": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get Liveness",
+        "description": "Provides a detailed health check of the entire service.",
+        "operationId": "get_liveness_livez_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get Liveness",
+        "description": "Provides a detailed health check of the entire service.",
+        "operationId": "get_liveness_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get Readiness",
+        "description": "Indicates whether the service is ready to accept traffic.\nReturns 200 if ready, 503 if not.",
+        "operationId": "get_readiness_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/pow/init": {
       "post": {
         "tags": [
@@ -246,93 +312,13 @@
         }
       }
     },
-    "/api/v1/train/start": {
-      "post": {
-        "tags": [
-          "Train",
-          "Training API"
-        ],
-        "summary": "Start",
-        "operationId": "start_api_v1_train_start_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "title": "Training Dict"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/train/stop": {
-      "post": {
-        "tags": [
-          "Train",
-          "Training API"
-        ],
-        "summary": "Stop",
-        "operationId": "stop_api_v1_train_stop_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/train/status": {
-      "get": {
-        "tags": [
-          "Train",
-          "Training API"
-        ],
-        "summary": "Status",
-        "operationId": "status_api_v1_train_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/inference/up": {
       "post": {
         "tags": [
           "Inference"
         ],
         "summary": "Inference Setup",
+        "description": "Start inference and wait for it to be ready. Returns error if already running or starting.",
         "operationId": "inference_setup_api_v1_inference_up_post",
         "requestBody": {
           "content": {
@@ -366,6 +352,66 @@
         }
       }
     },
+    "/api/v1/inference/up/async": {
+      "post": {
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Inference Setup Async",
+        "description": "Start inference asynchronously in the background. Returns error if already running or starting.",
+        "operationId": "inference_setup_async_api_v1_inference_up_async_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferenceInitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/up/status": {
+      "get": {
+        "tags": [
+          "Inference"
+        ],
+        "summary": "Inference Startup Status",
+        "description": "Check the status of async inference startup.",
+        "operationId": "inference_startup_status_api_v1_inference_up_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/inference/down": {
       "post": {
         "tags": [
@@ -379,6 +425,192 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/pow/init/generate": {
+      "post": {
+        "tags": [
+          "PoC v2",
+          "PoC v2"
+        ],
+        "summary": "Init Generate",
+        "description": "Fan-out /init/generate to all healthy backends with group_id injection.",
+        "operationId": "init_generate_api_v1_inference_pow_init_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoCInitGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Init Generate Api V1 Inference Pow Init Generate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/pow/stop": {
+      "post": {
+        "tags": [
+          "PoC v2",
+          "PoC v2"
+        ],
+        "summary": "Stop",
+        "description": "Fan-out /stop to all healthy backends.",
+        "operationId": "stop_api_v1_inference_pow_stop_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Stop Api V1 Inference Pow Stop Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/pow/status": {
+      "get": {
+        "tags": [
+          "PoC v2",
+          "PoC v2"
+        ],
+        "summary": "Status",
+        "description": "Aggregate /status from all healthy backends.",
+        "operationId": "status_api_v1_inference_pow_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Status Api V1 Inference Pow Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/pow/generate": {
+      "post": {
+        "tags": [
+          "PoC v2",
+          "PoC v2"
+        ],
+        "summary": "Generate",
+        "description": "Route /generate to a backend using round-robin.",
+        "operationId": "generate_api_v1_inference_pow_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoCGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Generate Api V1 Inference Pow Generate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/inference/pow/generate/{request_id}": {
+      "get": {
+        "tags": [
+          "PoC v2",
+          "PoC v2"
+        ],
+        "summary": "Get Generate Result",
+        "description": "Poll for result of queued /generate, routing to correct backend via composite id.",
+        "operationId": "get_generate_result_api_v1_inference_pow_generate__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Generate Result Api V1 Inference Pow Generate  Request Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -407,6 +639,28 @@
         }
       }
     },
+    "/api/v1/versions": {
+      "get": {
+        "tags": [
+          "API",
+          "API v1"
+        ],
+        "summary": "Versions",
+        "operationId": "versions_api_v1_versions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stop": {
       "post": {
         "tags": [
@@ -426,10 +680,531 @@
           }
         }
       }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "tags": [
+          "Metrics"
+        ],
+        "summary": "Get Metrics",
+        "operationId": "get_metrics_api_v1_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/models/status": {
+      "post": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Check model status",
+        "description": "Check if a model exists in cache with verification.\n    \n    Returns the current status of the model:\n    - DOWNLOADED: Model is fully downloaded and verified\n    - DOWNLOADING: Download is in progress (includes progress info)\n    - NOT_FOUND: No trace of model in cache\n    - PARTIAL: Some files exist but model is incomplete (e.g., failed or cancelled download)\n    \n    Example request:\n    ```json\n    {\n        \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n        \"hf_commit\": \"abc123def456\"\n    }\n    ```\n    \n    Example response (downloaded):\n    ```json\n    {\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": \"abc123def456\"\n        },\n        \"status\": \"DOWNLOADED\",\n        \"progress\": null,\n        \"error_message\": null\n    }\n    ```\n    \n    Example response (downloading):\n    ```json\n    {\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": null\n        },\n        \"status\": \"DOWNLOADING\",\n        \"progress\": {\n            \"start_time\": 1728565234.123,\n            \"elapsed_seconds\": 125.5\n        },\n        \"error_message\": null\n    }\n    ```",
+        "operationId": "check_model_status_api_v1_models_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/models/download": {
+      "post": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Start model download",
+        "description": "Start downloading a model asynchronously.\n    \n    The download runs in the background and can be tracked using the status endpoint.\n    \n    Constraints:\n    - Maximum 3 concurrent downloads\n    - Cannot start duplicate downloads for the same model\n    - If model already exists, returns immediately with DOWNLOADED status\n    - If HF_HUB_OFFLINE environment variable is set to true, returns IGNORED status instead of downloading\n    \n    Example request:\n    ```json\n    {\n        \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n        \"hf_commit\": null\n    }\n    ```\n    \n    Example response:\n    ```json\n    {\n        \"task_id\": \"meta-llama/Llama-2-7b-hf:latest\",\n        \"status\": \"DOWNLOADING\",\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": null\n        }\n    }\n    ```\n    \n    Example response (offline mode):\n    ```json\n    {\n        \"task_id\": \"meta-llama/Llama-2-7b-hf:latest:offline\",\n        \"status\": \"IGNORED\",\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": null\n        }\n    }\n    ```",
+        "operationId": "download_model_api_v1_models_download_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Download started successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadStartResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Model is already downloading"
+          },
+          "429": {
+            "description": "Too many concurrent downloads"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/models": {
+      "delete": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Delete model or cancel download",
+        "description": "Delete a model from cache or cancel an ongoing download.\n    \n    Behavior:\n    - If a `hf_commit` is provided, only that specific revision is deleted.\n    - If `hf_commit` is null, **all versions** of the model are deleted.\n    - If model is currently downloading: cancels the download and cleans up partial files.\n    - If model exists in cache: deletes it from cache.\n    - If model not found: returns 404 error.\n    \n    Example request:\n    ```json\n    {\n        \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n        \"hf_commit\": \"abc123def456\"\n    }\n    ```\n    \n    Example response (cancelled):\n    ```json\n    {\n        \"status\": \"cancelled\",\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": \"abc123def456\"\n        }\n    }\n    ```\n    \n    Example response (deleted):\n    ```json\n    {\n        \"status\": \"deleted\",\n        \"model\": {\n            \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n            \"hf_commit\": \"abc123def456\"\n        }\n    }\n    ```",
+        "operationId": "delete_model_api_v1_models_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/models/list": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "List cached models",
+        "description": "List all models currently in the HuggingFace cache.\n    \n    Returns all model revisions found in the cache directory with their status:\n    - DOWNLOADED: Fully downloaded and verified\n    - PARTIAL: Some files exist but model is incomplete\n    \n    Example response:\n    ```json\n    {\n        \"models\": [\n            {\n                \"model\": {\n                    \"hf_repo\": \"meta-llama/Llama-2-7b-hf\",\n                    \"hf_commit\": \"abc123def456\"\n                },\n                \"status\": \"DOWNLOADED\"\n            },\n            {\n                \"model\": {\n                    \"hf_repo\": \"microsoft/phi-2\",\n                    \"hf_commit\": \"def789ghi012\"\n                },\n                \"status\": \"PARTIAL\"\n            }\n        ]\n    }\n    ```",
+        "operationId": "list_models_api_v1_models_list_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/models/space": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Get disk space information",
+        "description": "Get information about disk space usage and availability.\n    \n    Returns:\n    - Total size of HuggingFace cache in GB\n    - Available disk space in GB\n    - Cache directory path\n    \n    Example response:\n    ```json\n    {\n        \"cache_size_gb\": 13.0,\n        \"available_gb\": 465.66,\n        \"cache_path\": \"/root/.cache/hub\"\n    }\n    ```",
+        "operationId": "get_disk_space_api_v1_models_space_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskSpaceInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/gpu/devices": {
+      "get": {
+        "tags": [
+          "GPU"
+        ],
+        "summary": "Get Gpu Devices",
+        "description": "List all CUDA devices with current metrics.\n\nReturns empty list if no GPUs are present or NVML is not initialized.\n\nExample response with GPU:\n```json\n{\n  \"devices\": [\n    {\n      \"index\": 0,\n      \"name\": \"NVIDIA A100-SXM4-40GB\",\n      \"total_memory_mb\": 40960,\n      \"free_memory_mb\": 35000,\n      \"used_memory_mb\": 5960,\n      \"utilization_percent\": 45,\n      \"temperature_c\": 52,\n      \"is_available\": true,\n      \"error_message\": null\n    }\n  ],\n  \"count\": 1\n}\n```\n\nExample response without GPU:\n```json\n{\n  \"devices\": [],\n  \"count\": 0\n}\n```",
+        "operationId": "get_gpu_devices_api_v1_gpu_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GPUDevicesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/gpu/driver": {
+      "get": {
+        "tags": [
+          "GPU"
+        ],
+        "summary": "Get Driver Info",
+        "description": "Get CUDA driver version information from NVML.\n\nNote: cuda_driver_version is the maximum CUDA version supported by the \ninstalled NVIDIA driver, not the CUDA toolkit version.\n\nExample response:\n```json\n{\n  \"driver_version\": \"535.104.05\",\n  \"cuda_driver_version\": \"12.2\",\n  \"nvml_version\": \"12.535.104\"\n}\n```\n\nRaises:\n    HTTPException: 503 if NVML is not initialized or driver info cannot be retrieved.",
+        "operationId": "get_driver_info_api_v1_gpu_driver_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriverInfo"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ArtifactModel": {
+        "properties": {
+          "nonce": {
+            "type": "integer",
+            "title": "Nonce"
+          },
+          "vector_b64": {
+            "type": "string",
+            "title": "Vector B64"
+          },
+          "k_points_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "K Points Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nonce",
+          "vector_b64"
+        ],
+        "title": "ArtifactModel"
+      },
+      "DeleteResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Action taken: 'deleted' or 'cancelled'"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "model"
+        ],
+        "title": "DeleteResponse",
+        "description": "Response when deleting a model.\n\nAttributes:\n    status: Action taken (deleted or cancelled)\n    model: The model that was deleted/cancelled"
+      },
+      "DiskSpaceInfo": {
+        "properties": {
+          "cache_size_gb": {
+            "type": "number",
+            "title": "Cache Size Gb",
+            "description": "Total cache size in GB"
+          },
+          "available_gb": {
+            "type": "number",
+            "title": "Available Gb",
+            "description": "Available disk space in GB"
+          },
+          "cache_path": {
+            "type": "string",
+            "title": "Cache Path",
+            "description": "Path to cache directory"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cache_size_gb",
+          "available_gb",
+          "cache_path"
+        ],
+        "title": "DiskSpaceInfo",
+        "description": "Information about disk space usage.\n\nAttributes:\n    cache_size_gb: Total size of HuggingFace cache in GB\n    available_gb: Available disk space in GB\n    cache_path: Path to the HuggingFace cache directory"
+      },
+      "DownloadProgress": {
+        "properties": {
+          "start_time": {
+            "type": "number",
+            "title": "Start Time",
+            "description": "Download start time (Unix timestamp)"
+          },
+          "elapsed_seconds": {
+            "type": "number",
+            "title": "Elapsed Seconds",
+            "description": "Seconds elapsed since start"
+          }
+        },
+        "type": "object",
+        "required": [
+          "start_time",
+          "elapsed_seconds"
+        ],
+        "title": "DownloadProgress",
+        "description": "Progress information for model download.\n\nAttributes:\n    start_time: Unix timestamp when download started\n    elapsed_seconds: Seconds elapsed since download started"
+      },
+      "DownloadStartResponse": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id",
+            "description": "Unique task identifier"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus",
+            "description": "Download status"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status",
+          "model"
+        ],
+        "title": "DownloadStartResponse",
+        "description": "Response when starting a model download.\n\nAttributes:\n    task_id: Unique identifier for the download task\n    status: Initial status (should be DOWNLOADING)\n    model: The model being downloaded"
+      },
+      "DriverInfo": {
+        "properties": {
+          "driver_version": {
+            "type": "string",
+            "title": "Driver Version"
+          },
+          "cuda_driver_version": {
+            "type": "string",
+            "title": "Cuda Driver Version"
+          },
+          "nvml_version": {
+            "type": "string",
+            "title": "Nvml Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "driver_version",
+          "cuda_driver_version",
+          "nvml_version"
+        ],
+        "title": "DriverInfo"
+      },
+      "GPUDevice": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "total_memory_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Memory Mb"
+          },
+          "free_memory_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Memory Mb"
+          },
+          "used_memory_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Memory Mb"
+          },
+          "utilization_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilization Percent"
+          },
+          "temperature_c": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C"
+          },
+          "is_available": {
+            "type": "boolean",
+            "title": "Is Available"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "name",
+          "is_available"
+        ],
+        "title": "GPUDevice"
+      },
+      "GPUDevicesResponse": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/GPUDevice"
+            },
+            "type": "array",
+            "title": "Devices"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "devices",
+          "count"
+        ],
+        "title": "GPUDevicesResponse"
+      },
+      "GPUInfo": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/GPUDevice"
+            },
+            "type": "array",
+            "title": "Devices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "count",
+          "devices"
+        ],
+        "title": "GPUInfo"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -442,6 +1217,31 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "service_state": {
+            "$ref": "#/components/schemas/ServiceState"
+          },
+          "gpu": {
+            "$ref": "#/components/schemas/GPUInfo"
+          },
+          "managers": {
+            "$ref": "#/components/schemas/ManagersInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "service_state",
+          "gpu",
+          "managers"
+        ],
+        "title": "HealthResponse"
       },
       "InferenceInitRequest": {
         "properties": {
@@ -468,6 +1268,153 @@
           "dtype"
         ],
         "title": "InferenceInitRequest"
+      },
+      "ManagerStatus": {
+        "properties": {
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "running",
+          "healthy"
+        ],
+        "title": "ManagerStatus"
+      },
+      "ManagersInfo": {
+        "properties": {
+          "pow": {
+            "$ref": "#/components/schemas/ManagerStatus"
+          },
+          "inference": {
+            "$ref": "#/components/schemas/ManagerStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pow",
+          "inference"
+        ],
+        "title": "ManagersInfo"
+      },
+      "Model": {
+        "properties": {
+          "hf_repo": {
+            "type": "string",
+            "title": "Hf Repo",
+            "description": "HuggingFace repository ID"
+          },
+          "hf_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hf Commit",
+            "description": "Specific commit hash (optional)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hf_repo"
+        ],
+        "title": "Model",
+        "description": "Represents a HuggingFace model identifier.\n\nAttributes:\n    hf_repo: HuggingFace repository ID (e.g., \"meta-llama/Llama-2-7b-hf\")\n    hf_commit: Optional commit hash. If None, uses the latest version."
+      },
+      "ModelListItem": {
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus",
+            "description": "Status: DOWNLOADED or PARTIAL"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "status"
+        ],
+        "title": "ModelListItem",
+        "description": "A model in the cache with its status.\n\nAttributes:\n    model: The model identifier\n    status: Status of the model (DOWNLOADED or PARTIAL)"
+      },
+      "ModelListResponse": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelListItem"
+            },
+            "type": "array",
+            "title": "Models",
+            "description": "List of cached models with status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "models"
+        ],
+        "title": "ModelListResponse",
+        "description": "Response containing list of cached models.\n\nAttributes:\n    models: List of models in the cache with their status"
+      },
+      "ModelStatus": {
+        "type": "string",
+        "enum": [
+          "DOWNLOADED",
+          "DOWNLOADING",
+          "NOT_FOUND",
+          "PARTIAL",
+          "IGNORED"
+        ],
+        "title": "ModelStatus",
+        "description": "Status of a model in the cache."
+      },
+      "ModelStatusResponse": {
+        "properties": {
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DownloadProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "status"
+        ],
+        "title": "ModelStatusResponse",
+        "description": "Response containing model status information.\n\nAttributes:\n    model: The model being queried\n    status: Current status of the model\n    progress: Download progress (only present when status is DOWNLOADING)\n    error_message: Error description (present when download failed)"
       },
       "Params": {
         "properties": {
@@ -519,7 +1466,7 @@
           "use_scaled_rope": {
             "type": "boolean",
             "title": "Use Scaled Rope",
-            "default": true
+            "default": false
           },
           "seq_len": {
             "type": "integer",
@@ -529,6 +1476,215 @@
         },
         "type": "object",
         "title": "Params"
+      },
+      "PoCGenerateRequest": {
+        "properties": {
+          "block_hash": {
+            "type": "string",
+            "title": "Block Hash"
+          },
+          "block_height": {
+            "type": "integer",
+            "title": "Block Height"
+          },
+          "public_key": {
+            "type": "string",
+            "title": "Public Key"
+          },
+          "node_id": {
+            "type": "integer",
+            "title": "Node Id"
+          },
+          "node_count": {
+            "type": "integer",
+            "title": "Node Count"
+          },
+          "nonces": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Nonces"
+          },
+          "params": {
+            "$ref": "#/components/schemas/PoCParamsModel"
+          },
+          "batch_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Size"
+          },
+          "wait": {
+            "type": "boolean",
+            "title": "Wait",
+            "default": false
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "validation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidationModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stat_test": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StatTestModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "poc_stronger_rng": {
+            "type": "boolean",
+            "title": "Poc Stronger Rng",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "block_hash",
+          "block_height",
+          "public_key",
+          "node_id",
+          "node_count",
+          "nonces",
+          "params"
+        ],
+        "title": "PoCGenerateRequest",
+        "description": "Request for /generate endpoint."
+      },
+      "PoCInitGenerateRequest": {
+        "properties": {
+          "block_hash": {
+            "type": "string",
+            "title": "Block Hash"
+          },
+          "block_height": {
+            "type": "integer",
+            "title": "Block Height"
+          },
+          "public_key": {
+            "type": "string",
+            "title": "Public Key"
+          },
+          "node_id": {
+            "type": "integer",
+            "title": "Node Id"
+          },
+          "node_count": {
+            "type": "integer",
+            "title": "Node Count"
+          },
+          "batch_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Size"
+          },
+          "params": {
+            "$ref": "#/components/schemas/PoCParamsModel"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "poc_stronger_rng": {
+            "type": "boolean",
+            "title": "Poc Stronger Rng",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "block_hash",
+          "block_height",
+          "public_key",
+          "node_id",
+          "node_count",
+          "params"
+        ],
+        "title": "PoCInitGenerateRequest",
+        "description": "MLNode /init/generate request - group_id/n_groups omitted (injected by MLNode)."
+      },
+      "PoCParamsModel": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "seq_len": {
+            "type": "integer",
+            "title": "Seq Len"
+          },
+          "k_dim": {
+            "type": "integer",
+            "title": "K Dim",
+            "default": 12
+          },
+          "decode": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decode"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model",
+          "seq_len"
+        ],
+        "title": "PoCParamsModel"
       },
       "PowInitRequestUrl": {
         "properties": {
@@ -578,7 +1734,7 @@
               "multiple_of": 1024,
               "norm_eps": 1e-05,
               "rope_theta": 500000.0,
-              "use_scaled_rope": true,
+              "use_scaled_rope": false,
               "seq_len": 16
             }
           },
@@ -626,6 +1782,10 @@
             },
             "type": "array",
             "title": "Dist"
+          },
+          "node_id": {
+            "type": "integer",
+            "title": "Node Id"
           }
         },
         "type": "object",
@@ -634,24 +1794,100 @@
           "block_hash",
           "block_height",
           "nonces",
-          "dist"
+          "dist",
+          "node_id"
         ],
         "title": "ProofBatch"
+      },
+      "ReadinessResponse": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready"
+        ],
+        "title": "ReadinessResponse"
       },
       "ServiceState": {
         "type": "string",
         "enum": [
           "POW",
           "INFERENCE",
-          "TRAIN",
           "STOPPED"
         ],
         "title": "ServiceState"
       },
+      "StatTestModel": {
+        "properties": {
+          "dist_threshold": {
+            "type": "number",
+            "title": "Dist Threshold",
+            "default": 0.02
+          },
+          "p_mismatch": {
+            "type": "number",
+            "title": "P Mismatch",
+            "default": 0.001
+          },
+          "fraud_threshold": {
+            "type": "number",
+            "title": "Fraud Threshold",
+            "default": 0.01
+          }
+        },
+        "type": "object",
+        "title": "StatTestModel"
+      },
       "StateResponse": {
         "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
           "state": {
             "$ref": "#/components/schemas/ServiceState"
+          },
+          "poc_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poc Status"
+          },
+          "inference_healthy": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Healthy"
+          },
+          "loaded_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded Model"
+          },
+          "poc_validation_inference": {
+            "type": "boolean",
+            "title": "Poc Validation Inference",
+            "default": false
           }
         },
         "type": "object",
@@ -692,6 +1928,48 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ValidationModel": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactModel"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "artifacts"
+        ],
+        "title": "ValidationModel"
+      },
+      "VersionsResponse": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "vllm_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vllm Version"
+          },
+          "poc_validation_inference": {
+            "type": "boolean",
+            "title": "Poc Validation Inference",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "VersionsResponse"
       }
     }
   }

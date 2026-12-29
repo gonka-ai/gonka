@@ -13,8 +13,10 @@ def mock_manager():
     manager.is_running.return_value = False
     manager.is_starting.return_value = False
     # Create a completed future that can be awaited
-    completed_task = asyncio.Future()
+    loop = asyncio.new_event_loop()
+    completed_task = loop.create_future()
     completed_task.set_result(None)
+    loop.close()
     manager._startup_task = completed_task
     # Mock _async_stop as an async function
     manager._async_stop = AsyncMock()

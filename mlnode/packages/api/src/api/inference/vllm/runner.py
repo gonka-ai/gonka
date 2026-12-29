@@ -5,13 +5,11 @@ import time
 import requests
 import gc
 import torch
-import shutil
 import shlex
 import psutil
 import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Optional, List
 from abc import abstractmethod
 
@@ -147,7 +145,7 @@ class IVLLMRunner(ITrackableTask):
 
 
 class VLLMRunner(IVLLMRunner):
-    VLLM_PYTHON_PATH = "/usr/bin/python3.12"
+    VLLM_PYTHON_PATH = "/usr/bin/python3"  # has vLLM; this package runs in its own venv
     VLLM_PORT = int(os.getenv("INFERENCE_PORT", 5000))
     VLLM_HOST = "0.0.0.0"
     WORKER_EXTENSION_CLASS = "gonka_poc.worker.PoCWorkerExtension"
@@ -202,27 +200,6 @@ class VLLMRunner(IVLLMRunner):
                 pass
         return default
 
-    @staticmethod
-    def _fix_flashinfer_cache_if_locked():
-        hf_home = Path(os.getenv("HF_HOME", "/root/.cache"))
-        flashinfer_cache_dir = hf_home / "flashinfer"
-        if not flashinfer_cache_dir.exists():
-            return
-        
-        has_lock_files = any(
-            file.suffix == ".lock"
-            for file in flashinfer_cache_dir.rglob("*")
-            if file.is_file()
-        )
-        
-        if has_lock_files:
-            logger.warning("Found .lock files in flashinfer cache, deleting cache directory: %s", flashinfer_cache_dir)
-            shutil.rmtree(flashinfer_cache_dir, ignore_errors=True)
-            logger.info("Flashinfer cache deleted successfully")
-        
-    def _verify_and_fix_env(self):
-        self._fix_flashinfer_cache_if_locked()
-
     def start(self):
         if self.processes:
             raise RuntimeError("VLLMRunner is already running")
@@ -235,8 +212,6 @@ class VLLMRunner(IVLLMRunner):
         logger.info("total available gpus: %d", total_gpus)
         instances = min(self.MAX_INSTANCES, max(1, total_gpus // gpus_per_instance))
         logger.info("instances to start: %d", instances)
-
-        self._verify_and_fix_env()
 
         vllm_module = os.getenv(
             "MLNODE_VLLM_MODULE", "vllm.entrypoints.openai.api_server"

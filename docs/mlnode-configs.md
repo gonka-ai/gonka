@@ -3,6 +3,21 @@
 The presets are in `deploy/join/`. Choose one for your model and GPUs. Changing a preset requires an MLNode restart. Set the environment
 variables below in the `.env` used by `deploy/join/docker-compose.mlnode.yml`.
 
+## MLNode with vLLM 0.36
+
+An image built from `mlnode/packages/api/Dockerfile` runs vLLM 0.36. The published
+`4.0.0-sigma5` runs vLLM 0.30. The differences for a host:
+
+- vLLM 0.36 runs DECODE PoC only. A PREFILL request gets an error and the node mines
+  nothing, so use this image only when the chain runs DECODE. `POC_BATCH_SIZE_DEFAULT`
+  and `POC_WORKER_MINING` have no effect.
+- GLM-5.3-Flash needs `--language-model-only`, as in its presets. Without this flag vLLM
+  does not start: image input needs a frontend that has no PoC routes.
+- Keep DeepSeek-V4-Flash on `4.0.0-sigma5`. vLLM 0.36 puts the tool definitions after the
+  system message and joins text blocks with an empty line. The model then reads another
+  prompt than on vLLM 0.30, and validators on the other version can vote against the answer.
+- DECODE artifacts of the two images validate each other.
+
 ## PREFILL batch size
 
 `POC_BATCH_SIZE_DEFAULT` sets the number of nonces per PREFILL batch for both

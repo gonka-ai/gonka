@@ -11,13 +11,11 @@ authors = [
 packages = [{include = "api", from = "src"}]
 
 [tool.poetry.dependencies]
-python = ">=3.10,<3.14"
-mlnode-train = { path = "../train", develop = true }
+python = ">=3.12,<3.15"
 mlnode-pow = { path = "../pow", develop = true }
 mlnode-common = { path = "../common", develop = true }
 scipy = ">=1.15.1"
 fire = ">=0.7.0"
-toml = ">=0.10.2"
 fastapi = ">=0.115.8"
 uvicorn = ">=0.34.0"
 h2 = "^4.2.0"
@@ -25,11 +23,14 @@ httpx = ">=0.27.0"
 huggingface-hub = ">=0.20.0"
 tenacity = ">=8.0.0"
 nvidia-ml-py = ">=12.0.0"
+requests = ">=2.31.0"
+psutil = ">=5.9.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.2"
 pytest-asyncio = "^0.23.1"
 wait-for-it = "^2.0.0"
+aiohttp = ">=3.9"
 
 [tool.pytest.ini_options]
 markers = [

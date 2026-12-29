@@ -29,7 +29,6 @@ class ManagerStatus(BaseModel):
 class ManagersInfo(BaseModel):
     pow: ManagerStatus
     inference: ManagerStatus
-    train: ManagerStatus
 
 
 class HealthResponse(BaseModel):
@@ -57,7 +56,6 @@ async def get_health_data(request: Request) -> HealthResponse:
     # Service Managers
     pow_manager = request.app.state.pow_manager
     inference_manager = request.app.state.inference_manager
-    train_manager = request.app.state.train_manager
 
     managers_info = ManagersInfo(
         pow=ManagerStatus(
@@ -66,9 +64,6 @@ async def get_health_data(request: Request) -> HealthResponse:
         inference=ManagerStatus(
             running=inference_manager.is_running(),
             healthy=await asyncio.to_thread(inference_manager.is_healthy),
-        ),
-        train=ManagerStatus(
-            running=train_manager.is_running(), healthy=train_manager.is_healthy()
         ),
     )
 
@@ -129,8 +124,8 @@ async def get_readiness(request: Request, response: Response):
         if not await asyncio.to_thread(inference_manager.is_healthy):
             is_ready = False
     
-    # Add similar checks for POW and TRAIN if they have specific readiness requirements
-    # For now, we assume they are ready if running.
+    # Add similar checks for POW if it has specific readiness requirements
+    # For now, we assume it is ready if running.
 
     if not is_ready:
         response.status_code = 503

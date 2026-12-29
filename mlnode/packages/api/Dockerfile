@@ -1,22 +1,19 @@
 # syntax=docker/dockerfile:1.4
 ################################################################################
-ARG VLLM_BASE_IMAGE=ghcr.io/gonka-ai/vllm:v0.30.0-poc-91099f9-e6988c0@sha256:70320ede0db27ce6c2c3ee73bc7397e3953b936ac93606296b9c0e184188cd5e
+# Python 3.14, CUDA 13.2. The commit it is built from is the base of VLLM_FORK_REF.
+ARG VLLM_BASE_IMAGE=vllm/vllm-openai:v0.36.0@sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2
 ARG MLNODE_RELEASE_VERSION=unknown
-ARG EXPECTED_VLLM_VERSION=0.30.0
+ARG EXPECTED_VLLM_VERSION=0.36.0
 FROM ${VLLM_BASE_IMAGE} AS base
 ARG EXPECTED_VLLM_VERSION
 
+# Do not install python3-pip: it moves /usr/bin/python3 away from the Python of vLLM.
 RUN --mount=type=cache,target=/var/lib/apt/lists \
-    --mount=type=cache,target=/root/.cache/pip \
     apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    python3-pip \
     build-essential \
-    checkinstall \
     zlib1g-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --upgrade "setuptools<81" pip \
-    && pip install --upgrade --ignore-installed wheel \
     && curl -fLO https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1u/openssl-1.1.1u.tar.gz \
     && tar -xzf openssl-1.1.1u.tar.gz \
     && cd openssl-1.1.1u \
@@ -30,49 +27,55 @@ RUN --mount=type=cache,target=/var/lib/apt/lists \
 ENV PATH="/usr/local/openssl-1.1/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/openssl-1.1/lib:$LD_LIBRARY_PATH"
 
-# gonka-poc over the one in VLLM_BASE_IMAGE (e6988c0): v0.2.1 adds #32, as in 4.0.0-sigma2.
-ARG GONKA_POC_REF=v0.2.1
-RUN pip install --no-cache-dir --no-deps --force-reinstall \
-    "gonka-poc @ https://github.com/gonka-ai/gonka-vllm-plugins/archive/refs/tags/${GONKA_POC_REF}.tar.gz"
+# The .py files that gonka-ai/vllm, branch release/v0.36-decode-int, changes over vLLM 0.36.0.
+ARG VLLM_FORK_REF=5612a58428a00b21cc72eeeb75218525521850f7
+RUN SITE=$(python3 -c "import sysconfig; print(sysconfig.get_path('platlib'))") \
+    && mkdir /tmp/fork \
+    && curl -fsSL "https://codeload.github.com/gonka-ai/vllm/tar.gz/${VLLM_FORK_REF}" \
+       | tar -xz -C /tmp/fork --strip-components=1 --wildcards '*/vllm/*.py' \
+    && cd /tmp/fork \
+    && find vllm -name '*.py' | while read -r f; do \
+         cmp -s "$f" "$SITE/$f" || { echo "fork: $f"; install -Dm644 "$f" "$SITE/$f" || exit 1; }; \
+       done \
+    && rm -rf /tmp/fork
 
-RUN ln -sf /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc.so.13 \
-        /usr/local/cuda/lib64/libnvrtc.so \
-    && ln -sf /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc.so.13 \
-        /usr/local/lib/libnvrtc.so \
-    && ldconfig \
-    && python3 -c "import vllm; assert vllm.__version__.startswith('${EXPECTED_VLLM_VERSION}'), vllm.__version__" \
-    && python3 -c "from gonka_poc.worker import PoCWorkerExtension; import vllm.envs as e; assert not e.VLLM_USE_V2_MODEL_RUNNER"
+# Deeper shm broadcast rings (~1.3 GiB more /dev/shm per engine).
+ENV VLLM_MQ_MAX_CHUNKS=64
+
+# Decode PoC artifacts depend on this version: nodes that validate each other need compatible ones.
+ARG GONKA_POC_REF=c33ef2ef0698e89377f14ead7c79f6aba3b90f9b
+RUN python3 -m pip install --no-cache-dir --no-deps \
+      "gonka-poc @ https://github.com/gonka-ai/gonka-vllm-plugins/archive/${GONKA_POC_REF}.tar.gz" \
+    && python3 -m pip install --no-cache-dir "aiohttp>=3.9" "scipy>=1.10"
+
+RUN python3 -c "import vllm; assert vllm.__version__.startswith('${EXPECTED_VLLM_VERSION}'), vllm.__version__" \
+    && python3 -c "from gonka_poc.worker import PoCWorkerExtension; from gonka_poc._compat import current; current()" \
+    && python3 -c "import vllm.v1.worker.gpu.sample.enforced_tokens"
 
 ################################################################################
 FROM base AS builder
 
-ENV POETRY_VERSION=2.0.1 \
+ENV POETRY_VERSION=2.5.4 \
     PYTHONUNBUFFERED=1 \
     POETRY_NO_INTERACTION=1 \
     DEBIAN_FRONTEND=noninteractive
 
-RUN pip install --upgrade pip && \
-    pip install "poetry==$POETRY_VERSION"
+RUN python3 -m venv /opt/poetry \
+    && /opt/poetry/bin/pip install "poetry==$POETRY_VERSION"
 
 WORKDIR /app
 
 COPY packages/pow/pyproject.toml packages/pow/poetry.lock packages/pow/README.md \
     /app/packages/pow/
-COPY packages/train/pyproject.toml packages/train/poetry.lock packages/train/README.md \
-    /app/packages/train/
 COPY packages/api/pyproject.toml packages/api/poetry.lock packages/api/README.md \
     /app/packages/api/
 COPY packages/common/pyproject.toml packages/common/poetry.lock packages/common/README.md \
     /app/packages/common/
 
-COPY packages/train/third_party /app/packages/train/third_party
-
 RUN mkdir -p /app/packages/api/src/api \
         && touch /app/packages/api/src/api/__init__.py \
     && mkdir -p /app/packages/pow/src/pow \
         && touch /app/packages/pow/src/pow/__init__.py \
-    && mkdir -p /app/packages/train/src/zeroband \
-        && touch /app/packages/train/src/zeroband/__init__.py \
     && mkdir -p /app/packages/common/src/common \
         && touch /app/packages/common/src/common/__init__.py
 
@@ -81,7 +84,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -m venv /app/packages/api/.venv \
     && . /app/packages/api/.venv/bin/activate \
     && cd /app/packages/api \
-    && poetry install --no-interaction
+    && /opt/poetry/bin/poetry install --no-interaction
 
 ################################################################################
 FROM base AS app
@@ -94,10 +97,6 @@ COPY packages/pow/src /app/packages/pow/src
 COPY packages/pow/resources /app/packages/pow/resources
 COPY packages/pow/scripts /app/packages/pow/scripts
 
-COPY packages/train/src /app/packages/train/src
-COPY packages/train/scripts /app/packages/train/scripts
-COPY packages/train/resources /app/packages/train/resources
-
 COPY packages/common/src /app/packages/common/src
 
 ENV PYTHONPATH="/app:/app/packages/api/src" \
@@ -105,7 +104,6 @@ ENV PYTHONPATH="/app:/app/packages/api/src" \
     LD_LIBRARY_PATH="/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH}" \
     MLNODE_VLLM_MODULE="vllm.entrypoints.openai.api_server" \
     TRITON_PTXAS_PATH="/usr/local/cuda/bin/ptxas" \
-    VLLM_ALLOW_INSECURE_SERIALIZATION=1 \
     VLLM_RUNNER_TIMEOUT=3600
 
 LABEL org.opencontainers.image.version="${MLNODE_RELEASE_VERSION}"
@@ -122,24 +120,19 @@ FROM builder AS test
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=cache,target=/root/.cache/pypoetry \
-    cd /app/packages/api/ \
-    && poetry install --with dev \
-    && . /app/packages/api/.venv/bin/activate
+    . /app/packages/api/.venv/bin/activate \
+    && cd /app/packages/api/ \
+    && /opt/poetry/bin/poetry install --with dev
 
 COPY packages/api/src /app/packages/api/src
 COPY packages/pow/src /app/packages/pow/src
 COPY packages/pow/resources /app/packages/pow/resources
 COPY packages/pow/scripts /app/packages/pow/scripts
 
-COPY packages/train/src /app/packages/train/src
-COPY packages/train/scripts /app/packages/train/scripts
-COPY packages/train/resources /app/packages/train/resources
-
 COPY packages/common/src /app/packages/common/src
 
 COPY packages/api/tests /app/packages/api/tests
 COPY packages/pow/tests /app/packages/pow/tests
-COPY packages/train/tests /app/packages/train/tests
 
 ENV PYTHONPATH="${PYTHONPATH}:/app/packages/api/src"
 
