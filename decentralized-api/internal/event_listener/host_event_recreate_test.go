@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -231,18 +232,20 @@ func TestHostEventStore_FailedRecreateKeepsPathOnTheCorruptFile(t *testing.T) {
 }
 
 // Test flow:
-// 1. In a temp dir, for seven iterations write a small file at path plus its -wal and -shm sidecars, then move it aside.
-// 2. After the loop the newest five move-aside groups and the in-flight aside remain; every older group, main and sidecars alike, is gone.
+// 1. In a temp dir, for seven iterations write a distinct marker payload at path plus its -wal and -shm sidecars, then move it aside.
+// 2. After the loop the oldest move-aside group is gone and the newest five groups and the in-flight aside remain, main and sidecars alike, each main aside still carrying its own marker.
 // 3. No -wal or -shm sidecar remains whose main aside was removed.
 func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, hostEventDBFile)
-	for range 7 {
-		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	var inFlight string
+	for i := range 7 {
+		require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("aside-%d", i)), 0o600))
 		require.NoError(t, os.WriteFile(path+"-wal", []byte("x"), 0o600))
 		require.NoError(t, os.WriteFile(path+"-shm", []byte("x"), 0o600))
-		_, err := moveCorruptSQLite(path)
+		aside, err := moveCorruptSQLite(path)
 		require.NoError(t, err)
+		inFlight = aside
 	}
 
 	all, err := filepath.Glob(path + ".bad.*")
@@ -261,6 +264,19 @@ func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 			base := strings.TrimSuffix(strings.TrimSuffix(suffix, "-wal"), "-shm")
 			require.Contains(t, mains, path+".bad."+base, "sidecar without its main aside")
 		}
+	}
+
+	// The oldest group (aside-0) is pruned; the newest five (aside-1..aside-5) and the in-flight aside survive.
+	require.Contains(t, mains, inFlight, "the in-flight aside was pruned")
+	survivors := make(map[string]bool, len(mains))
+	for name := range mains {
+		payload, err := os.ReadFile(name)
+		require.NoError(t, err)
+		survivors[string(payload)] = true
+	}
+	require.False(t, survivors["aside-0"], "the oldest move-aside group was not pruned")
+	for i := 1; i <= corruptAsideRetention; i++ {
+		require.True(t, survivors[fmt.Sprintf("aside-%d", i)], "newest move-aside group aside-%d is missing", i)
 	}
 }
 
