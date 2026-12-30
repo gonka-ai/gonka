@@ -154,6 +154,7 @@ class ModelManager:
         
         self._download_tasks: Dict[str, DownloadTask] = {}
         self._lock = asyncio.Lock()
+        self._removal: Optional[asyncio.Future] = None
         
         self.stall_timeout = float(os.environ.get("MODEL_DOWNLOAD_STALL_TIMEOUT", "600"))
         
@@ -548,8 +549,20 @@ class ModelManager:
             ValueError: If the model or specific revision is not found.
         """
         # One lock for the whole deletion, so no download of the model starts halfway through it.
-        async with self._lock:
+        await self._lock.acquire()
+        try:
             return await self._delete_model(model)
+        finally:
+            if self._removal is not None and not self._removal.done():
+                # The thread that removes the files outlives a cancelled call, so its end releases the lock.
+                self._removal.add_done_callback(self._release_lock_after_removal)
+            else:
+                self._lock.release()
+    
+    def _release_lock_after_removal(self, removal: asyncio.Future):
+        self._lock.release()
+        if not removal.cancelled() and removal.exception() is not None:
+            logger.error(f"Error removing model files after the delete was cancelled: {removal.exception()}")
     
     async def _delete_model(self, model: Model) -> str:
         task_id = self._get_task_id(model)
@@ -610,17 +623,8 @@ class ModelManager:
             del self._download_tasks[task_id]
             logger.debug(f"Removed {task_id} from download tasks")
         
-        removal = asyncio.ensure_future(asyncio.to_thread(strategy.execute))
-        try:
-            await asyncio.shield(removal)
-        except asyncio.CancelledError:
-            # A thread cannot be stopped, so the lock is kept until the files are gone.
-            while not removal.done():
-                try:
-                    await asyncio.wait([removal])
-                except asyncio.CancelledError:
-                    pass
-            raise
+        self._removal = asyncio.ensure_future(asyncio.to_thread(strategy.execute))
+        await asyncio.shield(self._removal)
         
         return "deleted"
     

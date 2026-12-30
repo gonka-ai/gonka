@@ -4,6 +4,7 @@ import asyncio
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+import anyio
 import pytest
 from unittest.mock import Mock, patch, MagicMock, AsyncMock
 import requests
@@ -966,13 +967,14 @@ async def test_delete_model_forgets_model_and_keeps_lock_while_removing_files(mo
 @patch('api.models.manager.scan_cache_dir')
 async def test_cancelled_delete_model_keeps_lock_until_files_are_removed(mock_scan, manager, sample_model):
     """The removal thread outlives a cancelled deletion, so no download of the model may start before it ends."""
-    removing, cancelled = threading.Event(), threading.Event()
+    removing, cancelled, recorded = threading.Event(), threading.Event(), threading.Event()
     lock_held_after_cancel = []
     
     def remove_files():
         removing.set()
         cancelled.wait(GUARD_TIMEOUT_SECONDS)
         lock_held_after_cancel.append(manager._lock.locked())
+        recorded.set()
     
     strategy = Mock(expected_freed_size_str="1.0 GB")
     strategy.execute.side_effect = remove_files
@@ -983,17 +985,47 @@ async def test_cancelled_delete_model_keeps_lock_until_files_are_removed(mock_sc
     deletion = asyncio.create_task(manager.delete_model(sample_model))
     try:
         assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
-        # A second cancellation must not release the lock either.
-        for _ in range(2):
-            deletion.cancel()
-            await asyncio.wait([deletion], timeout=0.05)
+        deletion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
     finally:
         cancelled.set()
     
-    with pytest.raises(asyncio.CancelledError):
-        await deletion
+    assert await asyncio.to_thread(recorded.wait, GUARD_TIMEOUT_SECONDS)
     assert lock_held_after_cancel == [True]
-    assert not manager._lock.locked()
+    # The end of the removal releases the lock.
+    await asyncio.wait_for(manager._lock.acquire(), GUARD_TIMEOUT_SECONDS)
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_delete_cancelled_by_cancel_scope_ends_at_once_and_removal_keeps_lock(mock_scan, manager, sample_model):
+    """The app's middleware runs a route in a cancel scope, which cancels again on every event loop cycle until the route ends."""
+    removing, finish = threading.Event(), threading.Event()
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = lambda: (removing.set(), finish.wait(GUARD_TIMEOUT_SECONDS))
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    scope = anyio.CancelScope()
+    
+    async def route():
+        with scope:
+            await manager.delete_model(sample_model)
+    
+    deletion = asyncio.create_task(route())
+    try:
+        assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+        scope.cancel()
+        await asyncio.sleep(0)
+        ended, locked = deletion.done(), manager._lock.locked()
+    finally:
+        finish.set()
+    
+    assert ended, "the cancelled delete still waits for the removal, so the cancel scope cancels it again on every cycle"
+    assert locked, "the lock was released while the files were being removed"
+    # The end of the removal releases the lock.
+    await asyncio.wait_for(manager._lock.acquire(), GUARD_TIMEOUT_SECONDS)
 
 
 @pytest.mark.asyncio
