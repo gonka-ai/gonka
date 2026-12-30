@@ -280,7 +280,8 @@ var asideName = func(path string) string {
 // moveCorruptSQLite renames the WAL sidecars and then the main file aside and
 // returns the aside name, so a failed reopen can move them back. The main file
 // moves last: a sidecar rename failure restores what moved, so the path never
-// sits half-moved and the old pool never opens an empty store.
+// sits half-moved and the old pool never opens an empty store. Each aside file
+// is restricted to the owner, since it is a plaintext copy of the store.
 func moveCorruptSQLite(path string) (string, error) {
 	aside := asideName(path)
 	var moved []string
@@ -305,8 +306,17 @@ func moveCorruptSQLite(path string) (string, error) {
 			return "", restore(err)
 		}
 		moved = append(moved, suffix)
+		if err := os.Chmod(aside+suffix, 0o600); err != nil {
+			return "", restore(err)
+		}
 	}
 	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
+		return "", restore(err)
+	}
+	if err := os.Chmod(aside, 0o600); err != nil && !os.IsNotExist(err) {
+		if renameErr := os.Rename(aside, path); renameErr != nil && !os.IsNotExist(renameErr) {
+			err = errors.Join(err, renameErr)
+		}
 		return "", restore(err)
 	}
 	pruneOldCorruptAsides(path, aside)

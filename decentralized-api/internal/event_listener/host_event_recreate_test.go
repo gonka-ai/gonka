@@ -381,6 +381,26 @@ func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 }
 
 // Test flow:
+// 1. Write the main file and its -wal and -shm sidecars with mode 0o644, then move them aside.
+// 2. Every aside file (main and both sidecars) is owner-only: os.Stat reports mode 0o600.
+func TestMoveCorruptSQLite_AsidesAreOwnerOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	require.NoError(t, os.WriteFile(path, []byte("db"), 0o644))
+	require.NoError(t, os.WriteFile(path+"-wal", []byte("wal"), 0o644))
+	require.NoError(t, os.WriteFile(path+"-shm", []byte("shm"), 0o644))
+
+	aside, err := moveCorruptSQLite(path)
+	require.NoError(t, err)
+
+	for _, name := range []string{aside, aside + "-wal", aside + "-shm"} {
+		info, err := os.Stat(name)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s must be owner-only", name)
+	}
+}
+
+// Test flow:
 // 1. In a temp dir, create five main asides with suffixes far in the future, each with a -wal sidecar.
 // 2. Write a small main file at path, then move it aside.
 // 3. The aside the move returned still exists: the prune never removes the in-flight aside even when the future asides outrank it on the wall clock.
