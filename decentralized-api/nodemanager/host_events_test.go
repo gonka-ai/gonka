@@ -94,6 +94,25 @@ func TestNodeManager_GetHostEvents_EmptySubscribeInvalidArgument(t *testing.T) {
 }
 
 // Test flow:
+// 1. Wire a server whose store reports no generation (FeedHead generation 0) and whose ring is still unrestored.
+// 2. GetHostEvents must answer Unavailable instead of spinning on a needs_reset with generation 0.
+func TestNodeManager_GetHostEvents_UnavailableWhileNoGeneration(t *testing.T) {
+	ring := apiconfig.NewHostEventRing(16, 999)
+	srv := NewServer(&mockBroker{}, nil, nil,
+		WithHostEventRing(ring),
+		WithHostEventLog(&memLog{generation: 0}),
+		WithHostEventStatus(&memLive{unrestored: true}),
+	)
+	resp, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:  allKinds(),
+		Generation: 7,
+	})
+	require.Nil(t, resp)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "no generation")
+}
+
+// Test flow:
 // 1. Build a subscribe list holding one kind the dapi does not emit.
 // 2. GetHostEvents must refuse it with InvalidArgument and return no events.
 func TestNodeManager_GetHostEvents_UnknownSubscribeKindInvalidArgument(t *testing.T) {

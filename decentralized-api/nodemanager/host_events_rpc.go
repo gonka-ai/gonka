@@ -235,6 +235,9 @@ func (s *Server) collectUnrestored(
 	if err != nil {
 		return apiconfig.HostEventSince{}, 0, err
 	}
+	if generation == 0 {
+		return apiconfig.HostEventSince{}, 0, errHostEventsNoGeneration
+	}
 	out := apiconfig.HostEventSince{NextCursor: seq, Generation: generation}
 	if clientGen != 0 && clientGen != generation {
 		out.Reset = true
@@ -264,6 +267,11 @@ func (s *Server) collectUnrestored(
 // errHostEventsNoHeight is a cursor-0 request that names an after_height before
 // the feed has committed one. Answering it as caught up would burn that height.
 var errHostEventsNoHeight = errors.New("no height committed")
+
+// errHostEventsNoGeneration is a feed with no generation bound: the store is
+// fresh or just recreated while the ring is still unrestored. Answering it as
+// needs_reset with generation 0 would make the client retry immediately.
+var errHostEventsNoGeneration = errors.New("no generation bound")
 
 // hostEventStart applies the cursor and after_height rule.
 // reset means needs_reset. A cursor above zero ignores after_height.
@@ -432,6 +440,9 @@ func (s *Server) readHostEventStore(
 func hostEventReadErr(err error) error {
 	if errors.Is(err, errHostEventsNoHeight) {
 		return status.Error(codes.Unavailable, "host events: no height committed")
+	}
+	if errors.Is(err, errHostEventsNoGeneration) {
+		return status.Error(codes.Unavailable, "host events: feed has no generation yet")
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return status.FromContextError(err).Err()
