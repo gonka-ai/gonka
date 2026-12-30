@@ -299,34 +299,19 @@ class VLLMRunner(IVLLMRunner):
             return
 
         logger.info("Stopping vLLM processes...")
+        # All instances share one TERMINATION_TIMEOUT: waiting for them in turn can outlast the caller's stop timeout.
+        processes = []
         for p in self.processes:
-            pid = p.pid
+            processes.extend(self._interrupt_instance(p.pid))
+
+        logger.info("Waiting for %d processes to terminate...", len(processes))
+        _, alive = psutil.wait_procs(processes, timeout=TERMINATION_TIMEOUT)
+
+        for proc in alive:
             try:
-                parent = psutil.Process(pid)
-                processes = parent.children(recursive=True) + [parent]
-                
-                try:
-                    logger.info("Sending SIGINT to vLLM process group (PGID %d) for graceful shutdown...", pid)
-                    os.killpg(pid, signal.SIGINT)
-                except Exception:
-                    logger.exception("Failed to send SIGINT to PGID %d; falling back to individual SIGTERM.", pid)
-                    for proc in processes:
-                        try:
-                            proc.terminate()
-                        except psutil.NoSuchProcess:
-                            pass
-                
-                logger.info("Waiting for %d processes to terminate...", len(processes))
-                _, alive = psutil.wait_procs(processes, timeout=TERMINATION_TIMEOUT)
-                
-                for proc in alive:
-                    try:
-                        proc.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-                
+                proc.kill()
             except psutil.NoSuchProcess:
-                logger.debug("Process %d already terminated.", pid)
+                pass
 
         for p in self.processes:
             try:
@@ -338,6 +323,28 @@ class VLLMRunner(IVLLMRunner):
         self.processes = []
         self._cleanup_gpu()
         logger.info("vLLM processes stopped.")
+
+    @staticmethod
+    def _interrupt_instance(pid: int) -> List[psutil.Process]:
+        """Send SIGINT to an instance's process group without waiting; return its processes."""
+        try:
+            parent = psutil.Process(pid)
+            processes = parent.children(recursive=True) + [parent]
+        except psutil.NoSuchProcess:
+            logger.debug("Process %d already terminated.", pid)
+            return []
+
+        try:
+            logger.info("Sending SIGINT to vLLM process group (PGID %d) for graceful shutdown...", pid)
+            os.killpg(pid, signal.SIGINT)
+        except Exception:
+            logger.exception("Failed to send SIGINT to PGID %d; falling back to individual SIGTERM.", pid)
+            for proc in processes:
+                try:
+                    proc.terminate()
+                except psutil.NoSuchProcess:
+                    pass
+        return processes
 
     def _cleanup_gpu(self):
         logger.debug("Cleaning GPU memory...")
