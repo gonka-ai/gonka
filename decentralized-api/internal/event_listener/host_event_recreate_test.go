@@ -47,6 +47,43 @@ func TestHostEventFeed_RecreateCorruptStore(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit height 1 with a marker at the tip, then make Load report a corrupt store while Head stays healthy.
+// 2. bootHostEventFeed reaches Load through restoreFromStore, recreates the store, and stalls with bootPending set.
+// 3. With Load healthy again the fresh empty store answers Head and ResolveBlock finds nothing.
+// 4. The next walk sees the empty store with the stale marker, resets to a new generation, and clears the stall.
+func TestHostEventFeed_RecreateCorruptStoreOnLoadPath(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-load-recreate")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	gen := ring.Generation()
+	dbPath := filepath.Join(dir, hostEventDBFile)
+
+	s.loadErr = ErrStoreCorrupt
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	require.True(t, f.stalled.Load())
+	aside, err := filepath.Glob(dbPath + ".bad.*")
+	require.NoError(t, err)
+	require.Len(t, aside, 1)
+
+	s.loadErr = nil
+	head, err := s.Head(t.Context())
+	require.NoError(t, err)
+	require.True(t, head.Empty)
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	require.False(t, f.bootPending.Load())
+	require.False(t, f.stalled.Load())
+	require.NotEqual(t, gen, ring.Generation())
+}
+
+// Test flow:
 // 1. Commit height 1, then make Head report a corrupt store and the reopen fail.
 // 2. bootHostEventFeed stalls: the corrupt file was renamed aside, but the old pool still answers and the writer flock is still held.
 // 3. A second boot attempt retries Head and Recreate and stalls again without closing the store.
