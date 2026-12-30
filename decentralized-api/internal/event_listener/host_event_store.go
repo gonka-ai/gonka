@@ -395,6 +395,10 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	defer s.recreateMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A cancel while waiting for the barrier must still move nothing.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	aside, err := moveCorruptSQLite(s.path)
 	if err != nil {
 		return err

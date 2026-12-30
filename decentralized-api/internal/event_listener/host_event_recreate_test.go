@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -246,6 +247,54 @@ func TestHostEventStore_RecreateHonorsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err = s.Recreate(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+
+	aside, err := filepath.Glob(path + ".bad.*")
+	require.NoError(t, err)
+	require.Empty(t, aside)
+
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.True(t, found)
+}
+
+// Test flow:
+// 1. Open a store and commit height 1.
+// 2. Hold the recreate barrier's read side, start Recreate in a goroutine with a cancellable context, and let it reach the barrier.
+// 3. Cancel the context and release the barrier: Recreate returns context.Canceled before moving the file aside.
+// 4. No move-aside file exists and height 1 is still resolvable.
+func TestHostEventStore_RecreateRechecksCancelAfterBarrier(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	s, err := openSQLiteStore(path, "writer-recreate-cancel-barrier")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	_, err = s.AppendHeight(t.Context(), 1, 1, []apiconfig.HostEvent{blockOnly(1, 1)}, at(s, 1, 0))
+	require.NoError(t, err)
+
+	// A successful reopen leaves the moved-aside file behind; it must not run
+	// when the context is canceled while Recreate waits for the barrier.
+	s.recreateReopen = func(ctx context.Context, path, writer string) (*dbStore, error) {
+		return openSQLiteFile(context.Background(), path, writer)
+	}
+
+	s.recreateMu.RLock()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Recreate(ctx) }()
+
+	// Wait until Recreate has passed its entry check and is blocked on the
+	// write-side barrier: a pending writer blocks a fresh read lock, so
+	// TryRLock returning false means the goroutine reached the barrier.
+	for s.recreateMu.TryRLock() {
+		s.recreateMu.RUnlock()
+		runtime.Gosched()
+	}
+
+	cancel()
+	s.recreateMu.RUnlock()
+
+	err = <-done
 	require.ErrorIs(t, err, context.Canceled)
 
 	aside, err := filepath.Glob(path + ".bad.*")
