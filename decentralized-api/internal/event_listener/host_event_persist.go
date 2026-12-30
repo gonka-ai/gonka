@@ -80,36 +80,25 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		if err != nil {
 			return false
 		}
+		if !snapshotConsistent(snap) {
+			logging.Warn("host_event_feed: store cursor runs ahead of stored rows; new generation", types.EventProcessing, "writer", f.writer)
+			return f.resetGeneration(ctx, head.Generation)
+		}
 		if snap.Generation != 0 {
 			return f.finishRestore(snap)
 		}
 		// Orphan store: no feed row to restore from, so the reset below starts fresh.
 	}
 	if !hasMarker || marker.Writer != f.writer || marker.Generation != head.Generation || head.Seq < marker.Seq {
-		gen := nextGeneration(f.ring.Generation())
-		if head.Generation >= gen {
-			gen = nextGeneration(head.Generation)
-		}
-		if err := ctx.Err(); err != nil {
-			logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
-			return false
-		}
-		if err := f.store.Reset(ctx, gen); err != nil {
-			if bootCanceled(err) {
-				logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
-			} else {
-				logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
-			}
-			return false
-		}
-		f.stalled.Store(false)
-		f.finishGeneration(ctx, gen)
-		logging.Info("host_event_feed: store does not match head marker; new generation", types.EventProcessing, "generation", gen)
-		return true
+		return f.resetGeneration(ctx, head.Generation)
 	}
 	snap, err := f.restoreFromStore(ctx)
 	if err != nil {
 		return false
+	}
+	if !snapshotConsistent(snap) {
+		logging.Warn("host_event_feed: store cursor runs ahead of stored rows; new generation", types.EventProcessing, "writer", f.writer)
+		return f.resetGeneration(ctx, head.Generation)
 	}
 	if snap.Generation == 0 {
 		snap.Generation = f.ring.Generation()
@@ -119,6 +108,43 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 	bindGeneration(f.store, snap.Generation)
 	f.stalled.Store(false)
 	return true
+}
+
+// resetGeneration starts a new generation above both the ring and the store
+// head, resets the store, and finishes the generation. A failed reset or
+// marker write stalls the feed.
+func (f *HostEventFeed) resetGeneration(ctx context.Context, headGeneration uint64) bool {
+	gen := nextGeneration(f.ring.Generation())
+	if headGeneration >= gen {
+		gen = nextGeneration(headGeneration)
+	}
+	if err := ctx.Err(); err != nil {
+		logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
+		return false
+	}
+	if err := f.store.Reset(ctx, gen); err != nil {
+		if bootCanceled(err) {
+			logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
+		} else {
+			logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
+		}
+		return false
+	}
+	f.stalled.Store(false)
+	f.finishGeneration(ctx, gen)
+	logging.Info("host_event_feed: store does not match head marker; new generation", types.EventProcessing, "generation", gen)
+	return true
+}
+
+// snapshotConsistent reports whether a loaded snapshot's cursor agrees with its
+// stored tail. AppendHeight writes next_seq as the last seq plus one in the
+// same transaction, so a cursor that does not equal the last stored seq plus
+// one means rows were lost while the feed metadata survived.
+func snapshotConsistent(snap HostEventSnapshot) bool {
+	if len(snap.Tail) == 0 {
+		return true
+	}
+	return snap.Tail[len(snap.Tail)-1].Seq == snap.NextSeq-1
 }
 
 // restoreFromStore loads the store's cursor and hot tail for a boot. A Load
