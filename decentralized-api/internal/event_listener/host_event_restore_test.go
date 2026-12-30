@@ -104,6 +104,34 @@ func TestHostEventFeed_RestoreMarkerWriteFailureStalls(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit height 1 with a marker at the tip, then overwrite the marker with a wrong generation.
+// 2. Boot a fresh feed whose marker write fails: the mismatch resets the store to a new generation, but the failed marker write keeps bootPending and stalled set.
+// 3. The store reports the new generation and no rows.
+func TestHostEventFeed_ResetMarkerFailureKeepsBootPending(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-reset-marker")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	gen := ring.Generation()
+
+	require.NoError(t, writeHeadMarkerFile(markerPath(dir), headMarker{Writer: s.Writer(), Generation: gen + 1, Seq: 0, Height: 0}))
+
+	f2, _, _ := newTestFeed(t, rpc, defaultEpochs(), nil)
+	f2.store = s
+	f2.markerPath = markerPath(dir)
+	f2.writeHead = func(headMarker) error { return errors.New("injected marker write failure") }
+	bootHostEventFeed(t.Context(), f2)
+
+	require.True(t, f2.bootPending.Load())
+	require.True(t, f2.stalled.Load())
+	head, err := s.Head(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, gen+1, head.Generation)
+	require.True(t, head.Empty)
+}
+
+// Test flow:
 // 1. Commit height 1 with a marker, then make the marker write fail and remove the marker: a boot restores the ring and stalls.
 // 2. Make Head report a corrupt store and boot: the store is recreated empty while the ring still holds the restored rows.
 // 3. With Head healthy and the marker writer restored, boot again: the stale ring does not outlive the recreated store — a new generation starts, the ring is empty, and the store's feed row reports that generation.

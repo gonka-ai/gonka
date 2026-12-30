@@ -67,9 +67,7 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 				logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
 				return false
 			}
-			f.stalled.Store(false)
-			f.finishGeneration(ctx, gen)
-			return !f.stalled.Load()
+			return f.finishGeneration(ctx, gen)
 		}
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
@@ -130,10 +128,9 @@ func (f *HostEventFeed) resetGeneration(ctx context.Context, headGeneration uint
 		}
 		return false
 	}
-	f.stalled.Store(false)
-	f.finishGeneration(ctx, gen)
+	ok := f.finishGeneration(ctx, gen)
 	logging.Info("host_event_feed: store does not match head marker; new generation", types.EventProcessing, "generation", gen)
-	return true
+	return ok
 }
 
 // snapshotConsistent reports whether a loaded snapshot's cursor agrees with its
@@ -182,14 +179,19 @@ func (f *HostEventFeed) finishRestore(snap HostEventSnapshot) bool {
 	return true
 }
 
-func (f *HostEventFeed) finishGeneration(ctx context.Context, generation uint64) {
+// finishGeneration resets the ring and store to a new generation and writes
+// its head marker. It reports whether the marker write succeeded.
+func (f *HostEventFeed) finishGeneration(ctx context.Context, generation uint64) bool {
 	f.ring.ResetGeneration(generation)
 	f.emitted.Store(0)
 	bindGeneration(f.store, generation)
 	if err := f.writeMarker(generation, 0, 0); err != nil {
 		f.stalled.Store(true)
 		logging.Warn("host_event_feed: head marker", types.EventProcessing, "error", err)
+		return false
 	}
+	f.stalled.Store(false)
+	return true
 }
 
 // recreateCorruptStore moves a store image SQLite classifies as corrupt aside
