@@ -15,6 +15,8 @@ var ErrLockNotFound = errors.New("lock not found")
 // lockTTLMargin covers the time between the end of an execution and its Release.
 const lockTTLMargin = time.Minute
 
+const raisedLockTTLMessage = "ML node lock TTL raised above the configured value"
+
 func (b *Broker) queueReleaseNode(nodeId string, registrationSeq uint64, outcome InferenceResult, prefixHashes []uint64) {
 	queueErr := b.QueueMessage(ReleaseNode{
 		NodeId:          nodeId,
@@ -91,11 +93,27 @@ func lockTTL(configuredSeconds int, executionTimeoutSeconds int64) time.Duration
 	return max(time.Duration(configuredSeconds)*time.Second, longestExecution+lockTTLMargin)
 }
 
+// logRaisedLockTTL logs an effective TTL above the configured one, once for each effective value, because evictions run every reconciliationInterval.
+func (b *Broker) logRaisedLockTTL(configuredSeconds int, effective time.Duration) {
+	if configuredSeconds <= 0 || effective <= time.Duration(configuredSeconds)*time.Second {
+		return
+	}
+	b.lockMapMu.Lock()
+	alreadyLogged := b.loggedLockTTL == effective
+	b.loggedLockTTL = effective
+	b.lockMapMu.Unlock()
+	if !alreadyLogged {
+		logging.Info(raisedLockTTLMessage, types.Nodes, "configured_seconds", configuredSeconds, "effective_seconds", int64(effective/time.Second))
+	}
+}
+
 // evictExpiredLocks is called from reconcilerLoop to release locks held longer than the TTL.
 // It collects expired entries without holding lockMapMu while calling QueueMessage,
 // to avoid a deadlock if the queue is momentarily full.
 func (b *Broker) evictExpiredLocks() {
-	ttl := lockTTL(b.configManager.GetApiConfig().NodeManagerLockTTLSeconds, b.configManager.GetDevshardVersions().ExecutionTimeout)
+	configuredSeconds := b.configManager.GetApiConfig().NodeManagerLockTTLSeconds
+	ttl := lockTTL(configuredSeconds, b.configManager.GetDevshardVersions().ExecutionTimeout)
+	b.logRaisedLockTTL(configuredSeconds, ttl)
 
 	now := time.Now()
 	b.lockMapMu.Lock()

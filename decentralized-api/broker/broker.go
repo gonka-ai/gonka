@@ -159,6 +159,7 @@ type Broker struct {
 	configManager        *apiconfig.ConfigManager
 	lockMap              map[string]lockEntry
 	lockMapMu            sync.Mutex
+	loggedLockTTL        time.Duration
 	afterSnapshot        func()
 	staleApplied         map[string]struct{}
 	ownEpochModels       map[string]bool
