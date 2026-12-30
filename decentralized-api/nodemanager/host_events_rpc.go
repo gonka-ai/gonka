@@ -493,7 +493,7 @@ func normalizeSubscribe(in []gen.HostEventKind) ([]apiconfig.HostEventKind, erro
 	if len(in) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "host events: subscribe must be non-empty")
 	}
-	seen := make(map[apiconfig.HostEventKind]struct{}, len(in))
+	seen := make(map[apiconfig.HostEventKind]struct{}, min(len(in), apiconfig.MaxHostEventKinds))
 	for _, k := range in {
 		kind := apiconfig.HostEventKind(k)
 		if !apiconfig.SupportedHostEventKind(kind) {

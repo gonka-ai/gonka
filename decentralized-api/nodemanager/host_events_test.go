@@ -2,6 +2,7 @@ package nodemanager
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -120,6 +121,33 @@ func TestNodeManager_GetHostEvents_OversizedUnsupportedListInvalidArgument(t *te
 		Subscribe: subscribe,
 	})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// Test flow:
+//  1. Build a 70,000-entry subscribe list that repeats the two escrow kinds, so
+//     it is valid and collapses to two distinct kinds.
+//  2. Measure the heap one normalizeSubscribe call allocates on that list.
+//  3. The dedupe set must not scale with the raw list: the allocation stays under 1 MB.
+func TestNormalizeSubscribe_DedupeSetAllocationBounded(t *testing.T) {
+	subscribe := make([]gen.HostEventKind, 70000)
+	for i := range subscribe {
+		if i%2 == 0 {
+			subscribe[i] = gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED
+		} else {
+			subscribe[i] = gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED
+		}
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	out, err := normalizeSubscribe(subscribe)
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+
+	delta := after.TotalAlloc - before.TotalAlloc
+	require.Less(t, delta, uint64(1<<20), "dedupe set allocation must not scale with the raw subscribe list")
 }
 
 // Test flow:
