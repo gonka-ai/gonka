@@ -1,12 +1,14 @@
 package event_listener
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"decentralized-api/apiconfig"
 	"github.com/stretchr/testify/require"
 )
 
@@ -96,7 +98,9 @@ func TestHostEventFeed_RecreateFailureKeepsStoreLive(t *testing.T) {
 	dbPath := filepath.Join(dir, hostEventDBFile)
 
 	s.headErr = ErrStoreCorrupt
-	s.recreateReopen = func(string, string) (*dbStore, error) { return nil, errors.New("injected reopen failure") }
+	s.recreateReopen = func(context.Context, string, string) (*dbStore, error) {
+		return nil, errors.New("injected reopen failure")
+	}
 	bootHostEventFeed(t.Context(), f)
 	require.True(t, f.bootPending.Load())
 	require.True(t, f.stalled.Load())
@@ -167,6 +171,33 @@ func TestHostEventFeed_RecreateCorruptStoreOnRealPageCorruption(t *testing.T) {
 	require.False(t, f2.bootPending.Load())
 	require.False(t, f2.stalled.Load())
 	require.NotEqual(t, gen, ring2.Generation())
+}
+
+// Test flow:
+// 1. Open a SQLite store and commit height 1.
+// 2. Cancel a context derived from the test, then call Recreate with it.
+// 3. Recreate returns context.Canceled, moves nothing aside, and the old pool still answers for height 1.
+func TestHostEventStore_RecreateHonorsContext(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	s, err := openSQLiteStore(path, "writer-recreate-context")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	_, err = s.AppendHeight(t.Context(), 1, 1, []apiconfig.HostEvent{blockOnly(1, 1)}, at(s, 1, 0))
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = s.Recreate(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+
+	aside, err := filepath.Glob(path + ".bad.*")
+	require.NoError(t, err)
+	require.Empty(t, aside)
+
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.True(t, found)
 }
 
 // corruptSQLitePage overwrites one database page past its 8-byte B-tree header,

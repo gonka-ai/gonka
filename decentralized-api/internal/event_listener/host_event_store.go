@@ -125,7 +125,7 @@ type dbStore struct {
 	path string
 	// recreateReopen reopens the SQLite file during Recreate. A test replaces
 	// it to fail the reopen after the rename.
-	recreateReopen func(path, writer string) (*dbStore, error)
+	recreateReopen func(ctx context.Context, path, writer string) (*dbStore, error)
 	// recreateMu is the recreate barrier: a reader holds the read side for one
 	// read transaction, Recreate holds the write side while it swaps s.db, so
 	// no read runs against s.db during the swap. Writers never take it, so a
@@ -232,12 +232,12 @@ func openSQLiteStore(path, writer string) (*dbStore, error) {
 	// Own the writer before opening or recovering the database, including the
 	// fresh-file case where no SQL transaction has acquired a lock yet.
 	path = canonical
-	s, err := openSQLiteFile(path, writer)
+	s, err := openSQLiteFile(context.Background(), path, writer)
 	if err != nil && sqliteRecreate(err) {
 		if mvErr := moveCorruptSQLite(path); mvErr != nil {
 			err = fmt.Errorf("%w (moving aside: %v)", err, mvErr)
 		} else {
-			s, err = openSQLiteFile(path, writer)
+			s, err = openSQLiteFile(context.Background(), path, writer)
 		}
 	}
 	if err != nil {
@@ -286,6 +286,10 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	if s.dialect != "sqlite" {
 		return fmt.Errorf("host event store recreate: unsupported for %s", s.dialect)
 	}
+	// A canceled caller must move nothing: check before the barrier and the rename.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The barrier write side drains every read before the swap; s.mu then
 	// excludes the writers while fields are adopted.
 	s.recreateMu.Lock()
@@ -299,7 +303,7 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	if reopen == nil {
 		reopen = openSQLiteFile
 	}
-	fresh, err := reopen(s.path, s.writer)
+	fresh, err := reopen(ctx, s.path, s.writer)
 	if err != nil {
 		return err
 	}
@@ -313,7 +317,7 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	return nil
 }
 
-func openSQLiteFile(path, writer string) (*dbStore, error) {
+func openSQLiteFile(ctx context.Context, path, writer string) (*dbStore, error) {
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
@@ -321,11 +325,11 @@ func openSQLiteFile(path, writer string) (*dbStore, error) {
 	db.SetMaxOpenConns(sqliteReaderConns + 1)
 	db.SetMaxIdleConns(sqliteReaderConns)
 	s := &dbStore{dialect: "sqlite", writer: writer, db: db, path: path}
-	if err := s.pingAndSchema(context.Background()); err != nil {
+	if err := s.pingAndSchema(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := s.ensureConn(context.Background()); err != nil {
+	if err := s.ensureConn(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
