@@ -284,6 +284,42 @@ func TestMoveCorruptSQLite_ProtectsTheInFlightAside(t *testing.T) {
 }
 
 // Test flow:
+// 1. In a temp subdirectory whose name contains an unmatched `[`, create six future-dated main asides and a small main file at the store path.
+// 2. Move the store aside once; the returned aside still exists.
+// 3. The prune reads the directory by name, so the unmatched `[` is inert: the oldest future aside is removed and the newest five plus the in-flight aside remain.
+func TestMoveCorruptSQLite_PrunesWithMetacharacterPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir[")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, hostEventDBFile)
+	for i := range 6 {
+		suffix := strconv.FormatInt(math.MaxInt64-int64(i), 10)
+		require.NoError(t, os.WriteFile(path+".bad."+suffix, []byte("x"), 0o600))
+	}
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+
+	aside, err := moveCorruptSQLite(path)
+	require.NoError(t, err)
+	_, err = os.Stat(aside)
+	require.NoError(t, err, "the in-flight aside was pruned")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	base := filepath.Base(path)
+	mains := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, base+".bad.") {
+			continue
+		}
+		if strings.HasSuffix(name, "-wal") || strings.HasSuffix(name, "-shm") {
+			continue
+		}
+		mains++
+	}
+	require.LessOrEqual(t, mains, corruptAsideRetention+1, "too many main asides remain")
+}
+
+// Test flow:
 //  1. Write the main file and its -wal sidecar, then pre-create a non-empty
 //     directory at the -wal aside destination so that rename fails.
 //  2. moveCorruptSQLite moves the sidecar first and fails on it, leaving the

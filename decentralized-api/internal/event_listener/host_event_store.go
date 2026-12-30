@@ -309,14 +309,20 @@ func moveCorruptSQLite(path string) (string, error) {
 // corruptAsideRetention, so a persistent fault cannot fill the data directory.
 // keep is the in-flight aside: never removed or counted, so a backwards clock step cannot prune it.
 func pruneOldCorruptAsides(path, keep string) {
-	matches, err := filepath.Glob(path + ".bad.*")
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	keepN, keepErr := strconv.ParseInt(strings.TrimPrefix(keep, path+".bad."), 10, 64)
-	nums := make(map[int64]struct{}, len(matches))
-	for _, m := range matches {
-		suffix := strings.TrimPrefix(m, path+".bad.")
+	nums := make(map[int64]struct{}, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, base+".bad.") {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, base+".bad.")
 		for _, side := range []string{"-wal", "-shm"} {
 			suffix = strings.TrimSuffix(suffix, side)
 		}
