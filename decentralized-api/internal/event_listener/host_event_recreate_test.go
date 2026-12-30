@@ -413,6 +413,25 @@ func TestMoveCorruptSQLite_SidecarFailureLeavesThePathIntact(t *testing.T) {
 	require.NoError(t, err, "the -wal sidecar must stay at its path")
 }
 
+// Test flow:
+//  1. Write a store file at path and move it aside, so the aside carries real content.
+//  2. Create a directory at path so the rename back of the aside main file fails deterministically.
+//  3. restoreCorruptSQLite reports the failed restore: the returned error names the path that did not come back.
+func TestRestoreCorruptSQLite_ReportsAFailedRestore(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	require.NoError(t, os.WriteFile(path, []byte("store"), 0o600))
+
+	aside, err := moveCorruptSQLite(path)
+	require.NoError(t, err)
+
+	require.NoError(t, os.MkdirAll(path, 0o700))
+
+	err = restoreCorruptSQLite(path, aside)
+	require.Error(t, err)
+	require.ErrorContains(t, err, path)
+}
+
 // corruptSQLitePage overwrites one database page past its 8-byte B-tree header,
 // so every cell pointer and cell in it is destroyed. The page size comes from
 // the file header (bytes 16–17, big-endian; 1 means 65536).

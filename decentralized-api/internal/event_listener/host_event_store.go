@@ -18,12 +18,14 @@ import (
 	"syscall"
 	"time"
 
+	"common/logging"
 	"common/nodemanager/gen"
 	"decentralized-api/apiconfig"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/productscience/inference/x/inference/types"
 	"google.golang.org/protobuf/proto"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -282,24 +284,30 @@ var asideName = func(path string) string {
 func moveCorruptSQLite(path string) (string, error) {
 	aside := asideName(path)
 	var moved []string
-	restore := func() {
+	restore := func(err error) error {
+		var restoreErr error
 		for _, suffix := range moved {
-			_ = os.Rename(aside+suffix, path+suffix)
+			if renameErr := os.Rename(aside+suffix, path+suffix); renameErr != nil {
+				restoreErr = errors.Join(restoreErr, renameErr)
+			}
 		}
+		if restoreErr == nil {
+			return err
+		}
+		logging.Warn("host_event_store: move-aside restore", types.EventProcessing, "aside", aside, "error", restoreErr)
+		return fmt.Errorf("%w (restoring aside: %v)", err, restoreErr)
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if err := os.Rename(path+suffix, aside+suffix); err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			restore()
-			return "", err
+			return "", restore(err)
 		}
 		moved = append(moved, suffix)
 	}
 	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
-		restore()
-		return "", err
+		return "", restore(err)
 	}
 	pruneOldCorruptAsides(path, aside)
 	return aside, nil
@@ -353,11 +361,20 @@ func pruneOldCorruptAsides(path, keep string) {
 
 // restoreCorruptSQLite moves the aside files back to path after a failed
 // reopen, so the old pool keeps answering against the original name.
-func restoreCorruptSQLite(path, aside string) {
-	_ = os.Rename(aside, path)
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Rename(aside+suffix, path+suffix)
+func restoreCorruptSQLite(path, aside string) error {
+	var restoreErr error
+	if err := os.Rename(aside, path); err != nil {
+		restoreErr = errors.Join(restoreErr, err)
 	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Rename(aside+suffix, path+suffix); err != nil && !os.IsNotExist(err) {
+			restoreErr = errors.Join(restoreErr, err)
+		}
+	}
+	if restoreErr != nil {
+		logging.Warn("host_event_store: recreate restore", types.EventProcessing, "path", path, "aside", aside, "error", restoreErr)
+	}
+	return restoreErr
 }
 
 // Recreate moves a corrupt SQLite image aside and reopens a fresh store at the
@@ -390,7 +407,9 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	if err != nil {
 		// The old pool still names s.path, so the aside must come back or a
 		// later connection creates an empty database there.
-		restoreCorruptSQLite(s.path, aside)
+		if restoreErr := restoreCorruptSQLite(s.path, aside); restoreErr != nil {
+			return fmt.Errorf("%w (restoring aside: %v)", err, restoreErr)
+		}
 		return err
 	}
 	oldConn, oldDB := s.conn, s.db
