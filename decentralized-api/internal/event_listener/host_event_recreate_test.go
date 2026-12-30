@@ -414,6 +414,42 @@ func TestMoveCorruptSQLite_SidecarFailureLeavesThePathIntact(t *testing.T) {
 }
 
 // Test flow:
+//  1. Write the main file and both -wal and -shm sidecars, then pre-create a
+//     non-empty directory at the -shm aside destination.
+//  2. moveCorruptSQLite moves the -wal sidecar aside first, fails on the -shm
+//     rename, and restores the already-moved -wal back to its path: the call
+//     errors, the main file stays in place, the -wal sidecar returns, and no
+//     move-aside file remains beside the path.
+func TestMoveCorruptSQLite_RestoresAlreadyMovedSidecars(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(path+"-wal", []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(path+"-shm", []byte("x"), 0o600))
+
+	aside := filepath.Join(dir, "aside")
+	original := asideName
+	asideName = func(string) string { return aside }
+	t.Cleanup(func() { asideName = original })
+
+	require.NoError(t, os.MkdirAll(aside+"-shm", 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(aside+"-shm", "occupied"), []byte("x"), 0o600))
+
+	_, err := moveCorruptSQLite(path)
+	require.Error(t, err)
+
+	_, err = os.Stat(path)
+	require.NoError(t, err, "the main file must stay at its path when a sidecar move fails")
+	_, err = os.Stat(path + "-wal")
+	require.NoError(t, err, "the already-moved -wal sidecar must come back when a later sidecar move fails")
+	_, err = os.Stat(aside + "-wal")
+	require.True(t, os.IsNotExist(err), "the moved -wal aside must be renamed back, not left behind")
+	asideFiles, err := filepath.Glob(path + ".bad.*")
+	require.NoError(t, err)
+	require.Empty(t, asideFiles, "no move-aside file may remain beside the path")
+}
+
+// Test flow:
 //  1. Write a store file at path and move it aside, so the aside carries real content.
 //  2. Create a directory at path so the rename back of the aside main file fails deterministically.
 //  3. restoreCorruptSQLite reports the failed restore: the returned error names the path that did not come back.
