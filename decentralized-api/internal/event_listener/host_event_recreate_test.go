@@ -283,6 +283,33 @@ func TestMoveCorruptSQLite_ProtectsTheInFlightAside(t *testing.T) {
 	require.NoError(t, err, "the in-flight aside was pruned")
 }
 
+// Test flow:
+//  1. Write the main file and its -wal sidecar, then pre-create a non-empty
+//     directory at the -wal aside destination so that rename fails.
+//  2. moveCorruptSQLite moves the sidecar first and fails on it, leaving the
+//     main file and the -wal sidecar in place.
+func TestMoveCorruptSQLite_SidecarFailureLeavesThePathIntact(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(path+"-wal", []byte("x"), 0o600))
+
+	original := asideName
+	asideName = func(string) string { return path + ".bad.collide" }
+	t.Cleanup(func() { asideName = original })
+
+	require.NoError(t, os.MkdirAll(path+".bad.collide-wal", 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(path+".bad.collide-wal", "occupied"), []byte("x"), 0o600))
+
+	_, err := moveCorruptSQLite(path)
+	require.Error(t, err)
+
+	_, err = os.Stat(path)
+	require.NoError(t, err, "the main file must stay at its path when the sidecar move fails")
+	_, err = os.Stat(path + "-wal")
+	require.NoError(t, err, "the -wal sidecar must stay at its path")
+}
+
 // corruptSQLitePage overwrites one database page past its 8-byte B-tree header,
 // so every cell pointer and cell in it is destroyed. The page size comes from
 // the file header (bytes 16–17, big-endian; 1 means 65536).

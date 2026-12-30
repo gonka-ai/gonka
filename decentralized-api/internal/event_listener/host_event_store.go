@@ -269,18 +269,37 @@ func sqliteRecreate(err error) bool {
 // removed so a persistent fault cannot fill the data directory.
 const corruptAsideRetention = 5
 
-// moveCorruptSQLite renames the main file and its WAL sidecars aside and
-// returns the aside name, so a failed reopen can move them back. A fresh
-// database must not be created next to the old -wal and -shm files.
+// asideName is the move-aside base name for path; a test replaces it to force
+// a deterministic sidecar rename failure.
+var asideName = func(path string) string {
+	return fmt.Sprintf("%s.bad.%d", path, time.Now().UnixNano())
+}
+
+// moveCorruptSQLite renames the WAL sidecars and then the main file aside and
+// returns the aside name, so a failed reopen can move them back. The main file
+// moves last: a sidecar rename failure restores what moved, so the path never
+// sits half-moved and the old pool never opens an empty store.
 func moveCorruptSQLite(path string) (string, error) {
-	aside := fmt.Sprintf("%s.bad.%d", path, time.Now().UnixNano())
-	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
-		return "", err
+	aside := asideName(path)
+	var moved []string
+	restore := func() {
+		for _, suffix := range moved {
+			_ = os.Rename(aside+suffix, path+suffix)
+		}
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Rename(path+suffix, aside+suffix); err != nil && !os.IsNotExist(err) {
+		if err := os.Rename(path+suffix, aside+suffix); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			restore()
 			return "", err
 		}
+		moved = append(moved, suffix)
+	}
+	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
+		restore()
+		return "", err
 	}
 	pruneOldCorruptAsides(path, aside)
 	return aside, nil
