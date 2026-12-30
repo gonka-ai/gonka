@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -263,6 +265,10 @@ func sqliteRecreate(err error) bool {
 	}
 }
 
+// corruptAsideRetention keeps the newest N move-aside groups; older ones are
+// removed so a persistent fault cannot fill the data directory.
+const corruptAsideRetention = 5
+
 // moveCorruptSQLite renames the main file and its WAL sidecars aside and
 // returns the aside name, so a failed reopen can move them back. A fresh
 // database must not be created next to the old -wal and -shm files.
@@ -276,7 +282,44 @@ func moveCorruptSQLite(path string) (string, error) {
 			return "", err
 		}
 	}
+	pruneOldCorruptAsides(path)
 	return aside, nil
+}
+
+// pruneOldCorruptAsides removes every move-aside group older than the newest
+// corruptAsideRetention, so repeated recreates under a persistent fault cannot
+// fill the data directory.
+func pruneOldCorruptAsides(path string) {
+	matches, err := filepath.Glob(path + ".bad.*")
+	if err != nil {
+		return
+	}
+	nums := make(map[int64]struct{}, len(matches))
+	for _, m := range matches {
+		suffix := strings.TrimPrefix(m, path+".bad.")
+		for _, side := range []string{"-wal", "-shm"} {
+			suffix = strings.TrimSuffix(suffix, side)
+		}
+		n, err := strconv.ParseInt(suffix, 10, 64)
+		if err != nil {
+			continue
+		}
+		nums[n] = struct{}{}
+	}
+	if len(nums) <= corruptAsideRetention {
+		return
+	}
+	sorted := make([]int64, 0, len(nums))
+	for n := range nums {
+		sorted = append(sorted, n)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] > sorted[j] })
+	for _, n := range sorted[corruptAsideRetention:] {
+		old := fmt.Sprintf("%s.bad.%d", path, n)
+		_ = os.Remove(old)
+		_ = os.Remove(old + "-wal")
+		_ = os.Remove(old + "-shm")
+	}
 }
 
 // restoreCorruptSQLite moves the aside files back to path after a failed

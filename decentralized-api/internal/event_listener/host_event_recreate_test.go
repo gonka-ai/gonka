@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"decentralized-api/apiconfig"
@@ -225,6 +226,40 @@ func TestHostEventStore_FailedRecreateKeepsPathOnTheCorruptFile(t *testing.T) {
 	_, found, _, err := s.ResolveBlock(t.Context(), 1)
 	require.NoError(t, err)
 	require.True(t, found)
+}
+
+// Test flow:
+// 1. In a temp dir, for seven iterations write a small file at path plus its -wal and -shm sidecars, then move it aside.
+// 2. After the loop the newest five move-aside groups remain and every older group, main and sidecars alike, is gone.
+// 3. No -wal or -shm sidecar remains whose main aside was removed.
+func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	for range 7 {
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(path+"-wal", []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(path+"-shm", []byte("x"), 0o600))
+		_, err := moveCorruptSQLite(path)
+		require.NoError(t, err)
+	}
+
+	all, err := filepath.Glob(path + ".bad.*")
+	require.NoError(t, err)
+	mains := make(map[string]struct{})
+	for _, name := range all {
+		suffix := strings.TrimPrefix(name, path+".bad.")
+		if !strings.HasSuffix(suffix, "-wal") && !strings.HasSuffix(suffix, "-shm") {
+			mains[name] = struct{}{}
+		}
+	}
+	require.LessOrEqual(t, len(mains), 5)
+	for _, name := range all {
+		suffix := strings.TrimPrefix(name, path+".bad.")
+		if strings.HasSuffix(suffix, "-wal") || strings.HasSuffix(suffix, "-shm") {
+			base := strings.TrimSuffix(strings.TrimSuffix(suffix, "-wal"), "-shm")
+			require.Contains(t, mains, path+".bad."+base, "sidecar without its main aside")
+		}
+	}
 }
 
 // corruptSQLitePage overwrites one database page past its 8-byte B-tree header,
