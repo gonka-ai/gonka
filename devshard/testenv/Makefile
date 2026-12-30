@@ -222,7 +222,7 @@ citest-versiond-warm-cutover: citest-images ## v5 warm-cutover boot + overlap sw
 	$(CITEST_RPC_RUN) -run 'TestVersiondWarmCutover' -count=1 -v -timeout 30m
 
 citest-adversarial: citest-images ## Phase 9 adversarial citest (TESTENV_CITEST=1).
-	$(CITEST_RPC_RUN) -run 'TestA1_|TestA2_|TestA3_|TestA4_|TestA5_' -count=1 -v -timeout 30m
+	$(CITEST_RPC_RUN) -run '^(TestA4_BadWarmKey|TestA5_ErrorFinishMiss|TestLostFirstChunk|TestMLUpstream5xx|TestStaleEscrow)$$' -count=1 -v -timeout 30m
 
 citest-force-upstream-streaming: citest-images ## Force-upstream streaming citest.
 	$(CITEST_RPC_RUN) -run 'TestGatewayForcedStream' -count=1 -v -timeout 60m
@@ -322,7 +322,7 @@ citest-peerrpc-cross-version-compat: ## Cross-version native gRPC compatibility 
 # (mock-chain is not CometBFT). Excluded from list-citest-targets.
 citest-height-sync-dapi-compat: citest-images ## Height-sync backward compat: new dapi /block/* vs old dapi 404.
 	$(MAKE) build-devshardd
-	$(CITEST_RPC_RUN) -run '^TestHeightSync_(MockDapiBlockLatest|CadenceEmitsAnchor|LegacyDapiChatCompletes)$$' -count=1 -v -timeout 45m
+	$(CITEST_RPC_RUN) -run '^TestHeightSync_(MockDapiBlockAt|CadenceEmitsAnchor|LegacyDapiChatCompletes)$$' -count=1 -v -timeout 45m
 
 citest-host-ping: citest-images ## Gateway host-ping e2e (E1–E6, F3–F4); rebuilds devshardd for /clock.
 	$(MAKE) build-devshardd
@@ -343,7 +343,7 @@ citest-stack-build: dev-build ## Build dev images then run full stack citests.
 	$(MAKE) citest-stack
 
 test-gateway-smoke: ## Full-stack gateway smoke (TESTENV_GATEWAY_SMOKE=1; needs Docker + build-devshardd).
-	TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run TestGatewayPhase7_Smoke -count=1 -v
+	TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run '^TestGatewaySingleHostSmoke$$' -count=1 -v
 
 dev-restart-mock-chain: ## Restart mock-chain under dev overlay.
 	docker compose $(DEV_OVERLAY) restart mock-chain
