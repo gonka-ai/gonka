@@ -2,6 +2,7 @@ package limits
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -98,4 +99,44 @@ func TestAQueueHeadThatWaitedPastTheCeilingIsNotPassed(t *testing.T) {
 	}()
 
 	assertTheHeadGoesFirst(t, limiter, head, queuedSmall)
+}
+
+// Test flow:
+//  1. Hold most of the model's token budget, queue a request too large for the rest, and let it wait past the ceiling.
+//  2. Queue a small request that fits beside the held tokens but may not pass the head.
+//  3. Cancel the head and assert the small request leaves the queue admitted, with nothing released.
+func TestAStarvingHeadThatLeavesLetsTheRequestsBehindItIn(t *testing.T) {
+	clock := &steppedClock{now: time.Unix(1_700_000_000, 0)}
+	limiter := NewGatewayLimiter(GatewayConfig{MaxConcurrent: headCeilingTokenCap, MaxInputTokens: headCeilingTokenCap, AcquireWait: headCeilingWait})
+	limiter.now = clock.Now
+	if err := limiter.AcquireForModel(t.Context(), headCeilingModel, TokenCost{Input: heldTokens}, 0, fullScale()); err != nil {
+		t.Fatalf("holding acquire: %v", err)
+	}
+	queue := func(ctx context.Context, tokens int64) <-chan error {
+		admitted := make(chan error, 1)
+		go func() {
+			admitted <- limiter.AcquireForModel(ctx, headCeilingModel, TokenCost{Input: tokens}, 0, fullScale())
+		}()
+		return admitted
+	}
+	headCtx, headLeaves := context.WithCancel(t.Context())
+	head := queue(headCtx, headTokens)
+	waitForQueueLen(t, limiter, 1)
+	clock.advance(headCeilingWait/queueHeadPatienceDivisor + time.Millisecond)
+	smallCtx, smallLeaves := context.WithCancel(t.Context())
+	defer smallLeaves()
+	small := queue(smallCtx, smallTokens)
+	waitForQueueLen(t, limiter, 2)
+
+	headLeaves()
+	if err := <-head; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the head that left = %v, want %v", err, context.Canceled)
+	}
+
+	if queued := limiter.Snapshot().Total.QueueDepth; queued != 0 {
+		t.Fatalf("queue depth = %d after the head left, want 0: the small request fits beside the held tokens", queued)
+	}
+	if err := <-small; err != nil {
+		t.Fatalf("the small request = %v, want admission", err)
+	}
 }

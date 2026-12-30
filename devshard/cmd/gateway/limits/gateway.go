@@ -285,7 +285,7 @@ func (l *GatewayLimiter) AcquireForModel(ctx context.Context, model string, cost
 	}
 }
 
-// dequeue reports whether the waiter was still queued, meaning it never received a slot.
+// dequeue reports whether the waiter was still queued, meaning it never received a slot. Its leaving may unblock the waiters a starving head held back.
 func (l *GatewayLimiter) dequeue(w *waiter) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -293,6 +293,7 @@ func (l *GatewayLimiter) dequeue(w *waiter) bool {
 		if queued == w {
 			l.queue = append(l.queue[:i], l.queue[i+1:]...)
 			l.queuedBytes -= w.bodyBytes
+			l.promoteLocked()
 			return true
 		}
 	}
