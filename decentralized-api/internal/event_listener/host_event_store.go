@@ -234,7 +234,7 @@ func openSQLiteStore(path, writer string) (*dbStore, error) {
 	path = canonical
 	s, err := openSQLiteFile(context.Background(), path, writer)
 	if err != nil && sqliteRecreate(err) {
-		if mvErr := moveCorruptSQLite(path); mvErr != nil {
+		if _, mvErr := moveCorruptSQLite(path); mvErr != nil {
 			err = fmt.Errorf("%w (moving aside: %v)", err, mvErr)
 		} else {
 			s, err = openSQLiteFile(context.Background(), path, writer)
@@ -263,19 +263,29 @@ func sqliteRecreate(err error) bool {
 	}
 }
 
-// moveCorruptSQLite renames the main file aside and removes the WAL sidecars.
-// A new database must not be created next to the old -wal and -shm files.
-func moveCorruptSQLite(path string) error {
+// moveCorruptSQLite renames the main file and its WAL sidecars aside and
+// returns the aside name, so a failed reopen can move them back. A fresh
+// database must not be created next to the old -wal and -shm files.
+func moveCorruptSQLite(path string) (string, error) {
 	aside := fmt.Sprintf("%s.bad.%d", path, time.Now().UnixNano())
 	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
-		return err
+		return "", err
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Remove(path + suffix); err != nil && !os.IsNotExist(err) {
-			return err
+		if err := os.Rename(path+suffix, aside+suffix); err != nil && !os.IsNotExist(err) {
+			return "", err
 		}
 	}
-	return nil
+	return aside, nil
+}
+
+// restoreCorruptSQLite moves the aside files back to path after a failed
+// reopen, so the old pool keeps answering against the original name.
+func restoreCorruptSQLite(path, aside string) {
+	_ = os.Rename(aside, path)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Rename(aside+suffix, path+suffix)
+	}
 }
 
 // Recreate moves a corrupt SQLite image aside and reopens a fresh store at the
@@ -296,7 +306,8 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	defer s.recreateMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := moveCorruptSQLite(s.path); err != nil {
+	aside, err := moveCorruptSQLite(s.path)
+	if err != nil {
 		return err
 	}
 	reopen := s.recreateReopen
@@ -305,6 +316,9 @@ func (s *dbStore) Recreate(ctx context.Context) error {
 	}
 	fresh, err := reopen(ctx, s.path, s.writer)
 	if err != nil {
+		// The old pool still names s.path, so the aside must come back or a
+		// later connection creates an empty database there.
+		restoreCorruptSQLite(s.path, aside)
 		return err
 	}
 	oldConn, oldDB := s.conn, s.db

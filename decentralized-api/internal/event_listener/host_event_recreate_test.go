@@ -14,7 +14,7 @@ import (
 
 // Test flow:
 // 1. Commit height 1 with a marker at the tip, then make Head report a corrupt store.
-// 2. bootHostEventFeed recreates: the corrupt file is moved aside, the path holds a fresh empty store, bootPending stays set.
+// 2. bootHostEventFeed recreates: the corrupt file and its WAL sidecars move aside, the path holds a fresh empty store, bootPending stays set.
 // 3. The next walk sees the empty store with the stale marker, resets to a new generation, and clears the stall.
 func TestHostEventFeed_RecreateCorruptStore(t *testing.T) {
 	rpc := newFeedRPC()
@@ -31,7 +31,7 @@ func TestHostEventFeed_RecreateCorruptStore(t *testing.T) {
 	require.True(t, f.stalled.Load())
 	aside, err := filepath.Glob(dbPath + ".bad.*")
 	require.NoError(t, err)
-	require.Len(t, aside, 1)
+	require.Len(t, aside, 3)
 
 	s.headErr = nil
 	head, err := s.Head(t.Context())
@@ -50,7 +50,7 @@ func TestHostEventFeed_RecreateCorruptStore(t *testing.T) {
 
 // Test flow:
 // 1. Commit height 1 with a marker at the tip, then make Load report a corrupt store while Head stays healthy.
-// 2. bootHostEventFeed reaches Load through restoreFromStore, recreates the store, and stalls with bootPending set.
+// 2. bootHostEventFeed reaches Load through restoreFromStore, recreates the store (the corrupt file and its WAL sidecars move aside), and stalls with bootPending set.
 // 3. With Load healthy again the fresh empty store answers Head and ResolveBlock finds nothing.
 // 4. The next walk sees the empty store with the stale marker, resets to a new generation, and clears the stall.
 func TestHostEventFeed_RecreateCorruptStoreOnLoadPath(t *testing.T) {
@@ -68,7 +68,7 @@ func TestHostEventFeed_RecreateCorruptStoreOnLoadPath(t *testing.T) {
 	require.True(t, f.stalled.Load())
 	aside, err := filepath.Glob(dbPath + ".bad.*")
 	require.NoError(t, err)
-	require.Len(t, aside, 1)
+	require.Len(t, aside, 3)
 
 	s.loadErr = nil
 	head, err := s.Head(t.Context())
@@ -87,7 +87,7 @@ func TestHostEventFeed_RecreateCorruptStoreOnLoadPath(t *testing.T) {
 
 // Test flow:
 // 1. Commit height 1, then make Head report a corrupt store and the reopen fail.
-// 2. bootHostEventFeed stalls: the corrupt file was renamed aside, but the old pool still answers and the writer flock is still held.
+// 2. bootHostEventFeed stalls: the corrupt file is moved aside and restored, so the old pool still answers and the writer flock is still held.
 // 3. A second boot attempt retries Head and Recreate and stalls again without closing the store.
 func TestHostEventFeed_RecreateFailureKeepsStoreLive(t *testing.T) {
 	rpc := newFeedRPC()
@@ -106,7 +106,9 @@ func TestHostEventFeed_RecreateFailureKeepsStoreLive(t *testing.T) {
 	require.True(t, f.stalled.Load())
 	aside, err := filepath.Glob(dbPath + ".bad.*")
 	require.NoError(t, err)
-	require.Len(t, aside, 1)
+	require.Empty(t, aside)
+	_, err = os.Stat(dbPath)
+	require.NoError(t, err)
 
 	_, found, _, err := s.ResolveBlock(t.Context(), 1)
 	require.NoError(t, err)
@@ -126,7 +128,7 @@ func TestHostEventFeed_RecreateFailureKeepsStoreLive(t *testing.T) {
 // 1. Commit height 1 so host_event_feed has a row, checkpoint the WAL into the main file.
 // 2. Overwrite the feed table's root page past its 8-byte B-tree header with 0xFF.
 // 3. A restarted store opens again (the schema page is intact) but Head reports the corruption as ErrStoreCorrupt.
-// 4. bootHostEventFeed recreates: file moved aside, bootPending stays set.
+// 4. bootHostEventFeed recreates: the corrupt file and its WAL sidecars move aside, bootPending stays set.
 // 5. The next walk resets to a new generation at the tip and clears the stall.
 func TestHostEventFeed_RecreateCorruptStoreOnRealPageCorruption(t *testing.T) {
 	rpc := newFeedRPC()
@@ -161,7 +163,7 @@ func TestHostEventFeed_RecreateCorruptStoreOnRealPageCorruption(t *testing.T) {
 	require.True(t, f2.bootPending.Load())
 	aside, err := filepath.Glob(dbPath + ".bad.*")
 	require.NoError(t, err)
-	require.Len(t, aside, 1)
+	require.Len(t, aside, 3)
 	_, found, _, err := reopened.ResolveBlock(t.Context(), 1)
 	require.NoError(t, err)
 	require.False(t, found)
@@ -195,6 +197,31 @@ func TestHostEventStore_RecreateHonorsContext(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, aside)
 
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.True(t, found)
+}
+
+// Test flow:
+// 1. Open a store and commit height 1.
+// 2. Inject a reopen failure and call Recreate: the file moves aside, then comes back to the path.
+// 3. Force a fresh pool connection and resolve block 1 through the restored file.
+func TestHostEventStore_FailedRecreateKeepsPathOnTheCorruptFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	s, err := openSQLiteStore(path, "writer-failed-recreate")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	_, err = s.AppendHeight(t.Context(), 1, 1, []apiconfig.HostEvent{blockOnly(1, 1)}, at(s, 1, 0))
+	require.NoError(t, err)
+
+	s.recreateReopen = func(context.Context, string, string) (*dbStore, error) {
+		return nil, errors.New("injected reopen failure")
+	}
+	err = s.Recreate(t.Context())
+	require.Error(t, err)
+
+	s.db.SetMaxIdleConns(0)
 	_, found, _, err := s.ResolveBlock(t.Context(), 1)
 	require.NoError(t, err)
 	require.True(t, found)
