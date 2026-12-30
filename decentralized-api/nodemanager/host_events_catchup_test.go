@@ -242,14 +242,16 @@ func TestNodeManager_GetHostEvents_SupportedKinds(t *testing.T) {
 		Generation: 1,
 	})
 	require.NoError(t, err)
+	// SupportedKinds derives from apiconfig.SupportedHostEventKinds, so the
+	// response order follows that list.
 	require.Equal(t, []gen.HostEventKind{
-		gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
-		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED,
-		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED,
 		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED,
 		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED,
 		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_SCHEDULED,
 		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_CANCELED,
+		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED,
+		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED,
+		gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
 	}, resp.SupportedKinds)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sort"
 	"time"
 
 	"common/logging"
@@ -49,11 +50,10 @@ func (s *Server) GetHostEvents(ctx context.Context, req *gen.GetHostEventsReques
 	if s.hostEvents == nil {
 		return nil, status.Error(codes.FailedPrecondition, "host events: ring not configured")
 	}
-	if len(req.GetSubscribe()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "host events: subscribe must be non-empty")
+	subscribe, err := normalizeSubscribe(req.GetSubscribe())
+	if err != nil {
+		return nil, err
 	}
-
-	subscribe := hostEventKindsFromProto(req.GetSubscribe())
 	maxWait := clampHostEventsMaxWait(req.GetMaxWaitSeconds())
 	clientGen := req.GetGeneration()
 	cursor := req.GetCursor()
@@ -483,16 +483,43 @@ func (s *Server) hostEventsResponse(got apiconfig.HostEventSince, events []*gen.
 	return resp
 }
 
-func supportedHostEventKinds() []gen.HostEventKind {
-	return []gen.HostEventKind{
-		gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
-		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED,
-		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED,
-		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED,
-		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED,
-		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_SCHEDULED,
-		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_CANCELED,
+// normalizeSubscribe validates the client's subscribe list and collapses it to
+// the sorted set of kinds this dapi emits. It returns InvalidArgument for an
+// empty list and for a kind outside apiconfig.SupportedHostEventKinds, and
+// refuses only when the distinct set exceeds apiconfig.MaxHostEventKinds, so a
+// list that repeats kinds is served; the raw list is bounded by the listener's
+// transport limit, not by this check.
+func normalizeSubscribe(in []gen.HostEventKind) ([]apiconfig.HostEventKind, error) {
+	if len(in) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "host events: subscribe must be non-empty")
 	}
+	seen := make(map[apiconfig.HostEventKind]struct{}, len(in))
+	for _, k := range in {
+		kind := apiconfig.HostEventKind(k)
+		if !apiconfig.SupportedHostEventKind(kind) {
+			return nil, status.Errorf(codes.InvalidArgument, "host events: unsupported subscribe kind %d", int32(k))
+		}
+		seen[kind] = struct{}{}
+	}
+	if len(seen) > apiconfig.MaxHostEventKinds {
+		return nil, status.Errorf(codes.InvalidArgument, "host events: subscribe holds more than %d distinct kinds", apiconfig.MaxHostEventKinds)
+	}
+	out := make([]apiconfig.HostEventKind, 0, len(seen))
+	for kind := range seen {
+		out = append(out, kind)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
+}
+
+// supportedHostEventKinds derives the response's SupportedKinds from the one
+// list in apiconfig, so the RPC can never advertise a kind the ring does not emit.
+func supportedHostEventKinds() []gen.HostEventKind {
+	out := make([]gen.HostEventKind, 0, len(apiconfig.SupportedHostEventKinds))
+	for _, k := range apiconfig.SupportedHostEventKinds {
+		out = append(out, gen.HostEventKind(k))
+	}
+	return out
 }
 
 func subscribeIncludesEscrow(kinds []apiconfig.HostEventKind) bool {
@@ -527,14 +554,6 @@ func clampHostEventsMaxWait(maxWaitSeconds uint32) time.Duration {
 		return hostEventsMaxWaitCap()
 	}
 	return longpoll.ClampMaxWait(int32(maxWaitSeconds), hostEventsMaxWaitCap())
-}
-
-func hostEventKindsFromProto(in []gen.HostEventKind) []apiconfig.HostEventKind {
-	out := make([]apiconfig.HostEventKind, len(in))
-	for i, k := range in {
-		out[i] = apiconfig.HostEventKind(k)
-	}
-	return out
 }
 
 func hostEventsToProto(in []apiconfig.HostEvent) []*gen.HostEvent {

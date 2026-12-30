@@ -606,6 +606,16 @@ func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.H
 	if len(kinds) == 0 || limit <= 0 {
 		return nil, generation, nil
 	}
+	// The RPC bounds the list; this repeat keeps any caller from sizing the
+	// statement by a slice it did not normalize.
+	if len(kinds) > apiconfig.MaxHostEventKinds {
+		return nil, generation, fmt.Errorf("host event store read: %d kinds exceeds the %d supported", len(kinds), apiconfig.MaxHostEventKinds)
+	}
+	for _, kind := range kinds {
+		if !apiconfig.SupportedHostEventKind(kind) {
+			return nil, generation, fmt.Errorf("host event store read: unsupported kind %d", int32(kind))
+		}
+	}
 	args := make([]any, 0, len(kinds)+3)
 	args = append(args, s.writer, afterSeq)
 	holders := make([]string, len(kinds))

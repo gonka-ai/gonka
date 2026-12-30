@@ -1609,3 +1609,25 @@ func (d deadStore) FeedHead(context.Context) (uint64, uint64, bool, error) {
 }
 func (d deadStore) Reset(context.Context, uint64) error { return errors.New("unreadable") }
 func (d deadStore) Close() error                        { return nil }
+
+// Test flow:
+// 1. Open an empty SQLite store.
+// 2. Read with more kinds than MaxHostEventKinds, then with one unsupported kind.
+// 3. Both must fail with a local error before the driver sees the statement.
+func TestHostEventStore_ReadRefusesUnboundedOrUnsupportedKinds(t *testing.T) {
+	s, err := openSQLiteStore(filepath.Join(t.TempDir(), hostEventDBFile), "writer-bound")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	tooMany := make([]apiconfig.HostEventKind, apiconfig.MaxHostEventKinds+1)
+	for i := range tooMany {
+		tooMany[i] = apiconfig.HostEventKindBlock
+	}
+	_, _, err = s.Read(t.Context(), 0, tooMany, 10)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds the")
+
+	_, _, err = s.Read(t.Context(), 0, []apiconfig.HostEventKind{apiconfig.HostEventKindBlock, apiconfig.HostEventKind(0)}, 10)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unsupported kind")
+}
