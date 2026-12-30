@@ -282,18 +282,19 @@ func moveCorruptSQLite(path string) (string, error) {
 			return "", err
 		}
 	}
-	pruneOldCorruptAsides(path)
+	pruneOldCorruptAsides(path, aside)
 	return aside, nil
 }
 
-// pruneOldCorruptAsides removes every move-aside group older than the newest
-// corruptAsideRetention, so repeated recreates under a persistent fault cannot
-// fill the data directory.
-func pruneOldCorruptAsides(path string) {
+// pruneOldCorruptAsides removes move-aside groups beyond the newest
+// corruptAsideRetention, so a persistent fault cannot fill the data directory.
+// keep is the in-flight aside: never removed or counted, so a backwards clock step cannot prune it.
+func pruneOldCorruptAsides(path, keep string) {
 	matches, err := filepath.Glob(path + ".bad.*")
 	if err != nil {
 		return
 	}
+	keepN, keepErr := strconv.ParseInt(strings.TrimPrefix(keep, path+".bad."), 10, 64)
 	nums := make(map[int64]struct{}, len(matches))
 	for _, m := range matches {
 		suffix := strings.TrimPrefix(m, path+".bad.")
@@ -302,6 +303,9 @@ func pruneOldCorruptAsides(path string) {
 		}
 		n, err := strconv.ParseInt(suffix, 10, 64)
 		if err != nil {
+			continue
+		}
+		if keepErr == nil && n == keepN {
 			continue
 		}
 		nums[n] = struct{}{}

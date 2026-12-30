@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -230,7 +232,7 @@ func TestHostEventStore_FailedRecreateKeepsPathOnTheCorruptFile(t *testing.T) {
 
 // Test flow:
 // 1. In a temp dir, for seven iterations write a small file at path plus its -wal and -shm sidecars, then move it aside.
-// 2. After the loop the newest five move-aside groups remain and every older group, main and sidecars alike, is gone.
+// 2. After the loop the newest five move-aside groups and the in-flight aside remain; every older group, main and sidecars alike, is gone.
 // 3. No -wal or -shm sidecar remains whose main aside was removed.
 func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 	dir := t.TempDir()
@@ -252,7 +254,7 @@ func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 			mains[name] = struct{}{}
 		}
 	}
-	require.LessOrEqual(t, len(mains), 5)
+	require.LessOrEqual(t, len(mains), corruptAsideRetention+1)
 	for _, name := range all {
 		suffix := strings.TrimPrefix(name, path+".bad.")
 		if strings.HasSuffix(suffix, "-wal") || strings.HasSuffix(suffix, "-shm") {
@@ -260,6 +262,25 @@ func TestMoveCorruptSQLite_KeepsTheNewestAsides(t *testing.T) {
 			require.Contains(t, mains, path+".bad."+base, "sidecar without its main aside")
 		}
 	}
+}
+
+// Test flow:
+// 1. In a temp dir, create five main asides with suffixes far in the future, each with a -wal sidecar.
+// 2. Write a small main file at path, then move it aside.
+// 3. The aside the move returned still exists: the prune never removes the in-flight aside even when the future asides outrank it on the wall clock.
+func TestMoveCorruptSQLite_ProtectsTheInFlightAside(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, hostEventDBFile)
+	for i := range 5 {
+		suffix := strconv.FormatInt(math.MaxInt64-int64(i), 10)
+		require.NoError(t, os.WriteFile(path+".bad."+suffix, []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(path+".bad."+suffix+"-wal", []byte("x"), 0o600))
+	}
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+	aside, err := moveCorruptSQLite(path)
+	require.NoError(t, err)
+	_, err = os.Stat(aside)
+	require.NoError(t, err, "the in-flight aside was pruned")
 }
 
 // corruptSQLitePage overwrites one database page past its 8-byte B-tree header,
