@@ -137,6 +137,38 @@ func TestHostEventFeed_StaleRingDoesNotOutliveRecreatedStore(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit heights 1 and 2, then delete height 2's rows while the feed metadata survives.
+// 2. Remove the marker and boot: the store cursor (next_seq) now runs past the last stored row, so the boot refuses the restore and starts a new generation.
+// 3. The ring is empty, the store is reset, and the marker records the new generation at the zero cursor rather than the lost height-2 sequence.
+func TestHostEventFeed_RestoreRefusesCursorAheadOfRows(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-cursor-ahead")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	bo.updateStatus(2, true)
+	f.walk(t.Context())
+	committedGen := ring.Generation()
+
+	_, err := s.db.Exec("DELETE FROM host_events WHERE writer = ? AND height = 2", s.Writer())
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(markerPath(dir)))
+
+	bootHostEventFeed(t.Context(), f)
+
+	require.False(t, f.bootPending.Load())
+	require.NotEqual(t, committedGen, ring.Generation())
+	require.Equal(t, uint64(0), ring.Head())
+	require.Equal(t, int64(0), f.emitted.Load())
+
+	marker, ok, err := readHeadMarker(markerPath(dir))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, ring.Generation(), marker.Generation)
+	require.Equal(t, uint64(0), marker.Seq)
+}
+
+// Test flow:
 // 1. Write a marker with a directory fsync that returns EINVAL: the write succeeds.
 // 2. Write one whose directory fsync returns EIO: the write fails, which stalls the feed.
 // 3. Write one without the hook: the real directory fsync runs.
