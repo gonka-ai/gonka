@@ -180,6 +180,57 @@ func TestHostEventFeed_RecreateCorruptStoreOnRealPageCorruption(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit height 1, checkpoint the WAL into the main file, then overwrite the feed table's root page with 0xFF and close the store.
+// 2. Reopen the store so its recreateReopen stays nil, then drive the full boot into the corrupt store.
+// 3. The boot recreates through the real openSQLiteFile: the corrupt file and its WAL sidecars move aside, the reopened store answers empty, and bootPending stays set.
+// 4. The next walk reads the empty store against the stale marker, resets to a new generation, and clears the stall.
+func TestHostEventFeed_RealRecreateThroughBootContext(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-real-recreate")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	gen := ring.Generation()
+	dbPath := filepath.Join(dir, hostEventDBFile)
+
+	_, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	var rootpage int64
+	require.NoError(t, s.db.QueryRow(`SELECT rootpage FROM sqlite_schema WHERE name = 'host_event_feed'`).Scan(&rootpage))
+	corruptSQLitePage(t, dbPath, rootpage)
+	require.NoError(t, s.Close())
+
+	reopened, err := openSQLiteStore(dbPath, "writer-real-recreate")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	require.Nil(t, reopened.recreateReopen, "the recreate reopen hook must stay at its production default")
+	_, err = reopened.Head(t.Context())
+	require.ErrorIs(t, err, ErrStoreCorrupt)
+
+	f.store = reopened
+	f.writer = reopened.Writer()
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	require.True(t, f.stalled.Load())
+	aside, err := filepath.Glob(dbPath + ".bad.*")
+	require.NoError(t, err)
+	require.Len(t, aside, 3)
+
+	head, err := reopened.Head(t.Context())
+	require.NoError(t, err)
+	require.True(t, head.Empty)
+	_, found, _, err := reopened.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	require.False(t, f.bootPending.Load())
+	require.False(t, f.stalled.Load())
+	require.NotEqual(t, gen, ring.Generation())
+}
+
+// Test flow:
 // 1. Open a SQLite store and commit height 1.
 // 2. Cancel a context derived from the test, then call Recreate with it.
 // 3. Recreate returns context.Canceled, moves nothing aside, and the old pool still answers for height 1.
