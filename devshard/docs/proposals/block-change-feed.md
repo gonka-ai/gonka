@@ -1,7 +1,7 @@
 # One long-poll client for blocks and warm keys
 
 **Status:** Draft / plan
-**Related:** [async-header-time-timeout.md](../async-header-time-timeout.md), [warm-key-grant-cache.md](warm-key-grant-cache.md), [block-change-feed-concerns.md](block-change-feed-concerns.md) (fixes adopted here), `GetHostEvents` ring, `BlockObserver`, `headertime.Source`, `WarmKeyLogCopy`
+**Related:** async-header-time-timeout.md, warm-key-grant-cache.md, block-change-feed-concerns.md (fixes adopted here), `GetHostEvents` ring, `BlockObserver`, `headertime.Source`, `WarmKeyLogCopy`
 **Scope:** One async library on devshardd and the gateway. It long-polls the host-event ring for block changes and warm-key events, writes blocks into the existing `headertime.Source`, catches up from a height through that ring's store, and falls back to the chain when dapi is absent or stalled. dapi fills the ring from one ordered feed loop, one height at a time. `NODE_MANAGER_ADDR` on the gateway is optional and trusted when set. Comet headers are still commit-checked. The header-time map is optional.
 
 This is a plan. It does not change code by itself.
@@ -149,7 +149,7 @@ The memory ring grows from 4096 slots to 40960, ten times larger. With full head
 
 Two implementations, SQLite and Postgres. The process picks SQLite or Postgres from `DAPI_HOST_EVENTS_STORE` (empty is SQLite). An unknown backend fails startup.
 
-Every kind is stored: block, warm key, escrow, and maintenance. Rows whose `epoch_index` is older than `current_epoch − 4` are deleted. The extra epoch is a margin for a boundary block. On startup the store's head is checked against the head marker. If it passes, the hot tail is loaded into the memory ring, the generation, `next_seq`, and `emitted_height` are restored, and the feed resumes at `emitted_height + 1`. Heights missed while dapi was down are therefore appended in order, and a client inside the hot tail does not see `needs_reset`.
+Every kind is stored: block, warm key, escrow, and maintenance. Rows whose `epoch_index` is older than `current_epoch − 1` are deleted, so the store keeps the current and the previous epoch. On startup the store's head is checked against the head marker. If it passes, the hot tail is loaded into the memory ring, the generation, `next_seq`, and `emitted_height` are restored, and the feed resumes at `emitted_height + 1`. Heights missed while dapi was down are therefore appended in order, and a client inside the hot tail does not see `needs_reset`.
 
 ### `GetHostEvents`
 
@@ -337,7 +337,7 @@ devshardd skips this check. Its dapi is the same host's, so its block sink write
    - `HostEventStore` (SQLite, Postgres) with a `writer` column, committed durably before the ring.
    - A head marker on local disk, written when the walk is caught up or every K=64 committed heights, and checked at boot.
    - Restore and resume from `emitted_height + 1`.
-   - A stall on store failure, one process per writer on a dedicated lock connection, and retention through `current_epoch − 4`.
+   - A stall on store failure, one process per writer on a dedicated lock connection, and retention of the current and the previous epoch.
 4. **RPC.**
    - `supported_kinds`, the cursor and `after_height` rule, and pages of 1000 from the ring and the store.
    - `needs_reset` with `next_cursor = head`, and `Unavailable` while stalled.
@@ -373,7 +373,7 @@ Out of this plan: refusal from `started_at`, execution from `time(confirm stamp)
 - `EscrowLoad` reaches only escrow subscribers, and the gateway never replaces its load map.
 
 **Catch-up and paging**
-- A client offline for longer than the memory ring, but inside `current_epoch − 4`, receives escrow, maintenance, warm-key, and block events from the store. `needs_reset` is for a generation change, a cursor above head, or a cursor older than the store.
+- A client offline for longer than the memory ring, but inside the current and the previous epoch, receives escrow, maintenance, warm-key, and block events from the store. `needs_reset` is for a generation change, a cursor above head, or a cursor older than the store.
 - No response holds more than 1000 events. A client that passes height X with cursor 0, with the tip far above X, receives 1000 events without waiting, and the next call continues on the returned cursor without a gap or a duplicate.
 - A client at the tip holds until the next block or warm-key event.
 
