@@ -1607,6 +1607,7 @@ func (d deadStore) Head(context.Context) (StoreHead, error) {
 func (d deadStore) FeedHead(context.Context) (uint64, uint64, bool, error) {
 	return 0, 0, true, errors.New("unreadable")
 }
+func (d deadStore) Recreate(context.Context) error      { return errors.New("unreadable") }
 func (d deadStore) Reset(context.Context, uint64) error { return errors.New("unreadable") }
 func (d deadStore) Close() error                        { return nil }
 

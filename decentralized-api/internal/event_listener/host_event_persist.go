@@ -31,6 +31,10 @@ func bootHostEventFeed(ctx context.Context, f *HostEventFeed) {
 func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 	head, err := f.store.Head(ctx)
 	if err != nil {
+		if errors.Is(err, ErrStoreCorrupt) {
+			f.recreateCorruptStore(ctx)
+			return false
+		}
 		if errors.Is(err, ErrWriterLocked) {
 			logging.Warn("host_event_feed: writer lock held; feed stalled", types.EventProcessing, "writer", f.writer)
 		} else if bootCanceled(err) {
@@ -82,6 +86,10 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 	}
 	snap, err := f.store.Load(ctx)
 	if err != nil {
+		if errors.Is(err, ErrStoreCorrupt) {
+			f.recreateCorruptStore(ctx)
+			return false
+		}
 		if bootCanceled(err) {
 			logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
 		} else {
@@ -106,6 +114,16 @@ func (f *HostEventFeed) finishGeneration(ctx context.Context, generation uint64)
 	if err := f.writeMarker(generation, 0, 0); err != nil {
 		f.stalled.Store(true)
 		logging.Warn("host_event_feed: head marker", types.EventProcessing, "error", err)
+	}
+}
+
+// recreateCorruptStore moves a store image SQLite classifies as corrupt aside
+// and reopens it. The store stays live either way, so the next walk retries:
+// on success it reads an empty store, on failure the same error again.
+func (f *HostEventFeed) recreateCorruptStore(ctx context.Context) {
+	logging.Warn("host_event_feed: corrupt store; recreating", types.EventProcessing, "writer", f.writer)
+	if err := f.store.Recreate(ctx); err != nil {
+		logging.Warn("host_event_feed: recreate corrupt store", types.EventProcessing, "error", err)
 	}
 }
 

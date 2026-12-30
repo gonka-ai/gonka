@@ -30,6 +30,19 @@ import (
 // ErrWriterLocked means another process holds this writer's feed lock.
 var ErrWriterLocked = errors.New("host event writer lock is held")
 
+// ErrStoreCorrupt wraps a store error whose code SQLite itself classifies as a
+// corrupt image. The caller recovers by recreating the file, never by retrying.
+var ErrStoreCorrupt = errors.New("host event store is corrupt")
+
+// wrapStoreCorrupt marks errors SQLite classifies as a corrupt image; every
+// other error passes through unchanged.
+func wrapStoreCorrupt(err error) error {
+	if err == nil || !sqliteRecreate(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrStoreCorrupt, err)
+}
+
 // ErrFeedDiverged means the stored generation, next sequence, or emitted height
 // does not match the ring. The height was not written.
 var ErrFeedDiverged = errors.New("host event feed diverged")
@@ -88,6 +101,11 @@ type HostEventStore interface {
 	// FeedHead is Head for readers that only need the sequence and generation.
 	// empty is true when this writer has no rows.
 	FeedHead(ctx context.Context) (seq, generation uint64, empty bool, err error)
+	// Recreate moves a corrupt SQLite image aside and reopens the store at the
+	// same path. The pool and the writer flock stay live, so a failed recreate
+	// keeps serving and the caller retries. Postgres has no file to move and
+	// always errors.
+	Recreate(ctx context.Context) error
 	Reset(ctx context.Context, generation uint64) error
 	Close() error
 }
@@ -102,6 +120,17 @@ type dbStore struct {
 	sqliteLock *os.File
 	reconnect  bool
 	reloads    int
+
+	// path is the SQLite file this store opened; Recreate moves it aside.
+	path string
+	// recreateReopen reopens the SQLite file during Recreate. A test replaces
+	// it to fail the reopen after the rename.
+	recreateReopen func(path, writer string) (*dbStore, error)
+	// recreateMu is the recreate barrier: a reader holds the read side for one
+	// read transaction, Recreate holds the write side while it swaps s.db, so
+	// no read runs against s.db during the swap. Writers never take it, so a
+	// read never waits on an append.
+	recreateMu sync.RWMutex
 
 	generation     uint64
 	pruneCalls     int
@@ -249,6 +278,41 @@ func moveCorruptSQLite(path string) error {
 	return nil
 }
 
+// Recreate moves a corrupt SQLite image aside and reopens a fresh store at the
+// same path, under s.mu. The writer flock is held on s.sqliteLock and never
+// released, and the old pool stays live until the replacement is adopted, so a
+// failed rename or reopen leaves this store answering and the caller retries.
+func (s *dbStore) Recreate(ctx context.Context) error {
+	if s.dialect != "sqlite" {
+		return fmt.Errorf("host event store recreate: unsupported for %s", s.dialect)
+	}
+	// The barrier write side drains every read before the swap; s.mu then
+	// excludes the writers while fields are adopted.
+	s.recreateMu.Lock()
+	defer s.recreateMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := moveCorruptSQLite(s.path); err != nil {
+		return err
+	}
+	reopen := s.recreateReopen
+	if reopen == nil {
+		reopen = openSQLiteFile
+	}
+	fresh, err := reopen(s.path, s.writer)
+	if err != nil {
+		return err
+	}
+	oldConn, oldDB := s.conn, s.db
+	s.conn = fresh.conn
+	s.db = fresh.db
+	if oldConn != nil {
+		closeWriterConn(oldConn)
+	}
+	_ = oldDB.Close()
+	return nil
+}
+
 func openSQLiteFile(path, writer string) (*dbStore, error) {
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
@@ -256,7 +320,7 @@ func openSQLiteFile(path, writer string) (*dbStore, error) {
 	}
 	db.SetMaxOpenConns(sqliteReaderConns + 1)
 	db.SetMaxIdleConns(sqliteReaderConns)
-	s := &dbStore{dialect: "sqlite", writer: writer, db: db}
+	s := &dbStore{dialect: "sqlite", writer: writer, db: db, path: path}
 	if err := s.pingAndSchema(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -368,18 +432,32 @@ func (s *dbStore) dropConn() {
 	}
 	conn := s.conn
 	s.conn = nil
+	closeWriterConn(conn)
+}
+
+// closeWriterConn ends one writer session. Raw's ErrBadConn makes database/sql
+// call the driver Close.
+func closeWriterConn(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 	_ = conn.Close()
 }
 
-// beginRead opens a read-only transaction. Postgres uses REPEATABLE READ so
-// Load and Head see one commit across their feed-row and tail SELECTs.
-func (s *dbStore) beginRead(ctx context.Context) (*sql.Tx, error) {
+// beginRead opens a read-only transaction holding the recreate barrier's read
+// side until the caller releases it, so no read runs against s.db while
+// Recreate swaps it. Postgres uses REPEATABLE READ so Load and Head see one
+// commit across their feed-row and tail SELECTs.
+func (s *dbStore) beginRead(ctx context.Context) (*sql.Tx, func(), error) {
+	s.recreateMu.RLock()
 	opts := &sql.TxOptions{ReadOnly: true}
 	if s.dialect == "postgres" {
 		opts.Isolation = sql.LevelRepeatableRead
 	}
-	return s.db.BeginTx(ctx, opts)
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		s.recreateMu.RUnlock()
+		return nil, nil, err
+	}
+	return tx, s.recreateMu.RUnlock, nil
 }
 
 func (s *dbStore) begin(ctx context.Context) (*sql.Tx, error) {
@@ -594,10 +672,11 @@ func (s *dbStore) eventsForHeight(ctx context.Context, tx *sql.Tx, height int64)
 }
 
 func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.HostEventKind, limit int) ([]apiconfig.HostEvent, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -640,10 +719,11 @@ func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.H
 }
 
 func (s *dbStore) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return 0, true, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -661,10 +741,11 @@ func (s *dbStore) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
 }
 
 func (s *dbStore) ResolveBlock(ctx context.Context, height int64) (uint64, bool, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return 0, false, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -736,10 +817,11 @@ func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {
 	if s.loadErr != nil {
 		return HostEventSnapshot{}, s.loadErr
 	}
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
+	defer release()
 	defer tx.Rollback()
 	snap := HostEventSnapshot{NextSeq: 1, Empty: true}
 	err = tx.QueryRowContext(ctx, s.q(`SELECT generation, next_seq, emitted_height FROM host_event_feed WHERE writer = ?`), s.writer).
@@ -748,22 +830,22 @@ func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {
 		return snap, nil
 	}
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	if s.betweenRead != nil {
 		s.betweenRead()
 	}
 	if err := tx.QueryRowContext(ctx, s.q(`SELECT COALESCE(MIN(seq), 0) FROM host_events WHERE writer = ?`), s.writer).Scan(&snap.OldestSeq); err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	rows, err := tx.QueryContext(ctx, s.q(`SELECT seq, height, kind, epoch_index, observed_at_unix, payload FROM host_events WHERE writer = ? ORDER BY seq DESC LIMIT ?`), s.writer, hotTailRows)
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	tail, err := scanEvents(rows, hotTailRows)
 	_ = rows.Close()
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
 		tail[i], tail[j] = tail[j], tail[i]
@@ -784,15 +866,16 @@ func (s *dbStore) Head(ctx context.Context) (StoreHead, error) {
 		<-ctx.Done()
 		return StoreHead{}, ctx.Err()
 	}
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
+	defer release()
 	defer tx.Rollback()
 	head := StoreHead{Empty: true}
 	err = tx.QueryRowContext(ctx, s.q(`SELECT generation FROM host_event_feed WHERE writer = ?`), s.writer).Scan(&head.Generation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
 	if s.betweenRead != nil {
 		s.betweenRead()
@@ -802,7 +885,7 @@ func (s *dbStore) Head(ctx context.Context) (StoreHead, error) {
 		return head, nil
 	}
 	if err != nil {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
 	head.Empty = false
 	return head, nil

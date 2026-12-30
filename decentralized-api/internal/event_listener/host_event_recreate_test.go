@@ -1,0 +1,155 @@
+package event_listener
+
+import (
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// Test flow:
+// 1. Commit height 1 with a marker at the tip, then make Head report a corrupt store.
+// 2. bootHostEventFeed recreates: the corrupt file is moved aside, the path holds a fresh empty store, bootPending stays set.
+// 3. The next walk sees the empty store with the stale marker, resets to a new generation, and clears the stall.
+func TestHostEventFeed_RecreateCorruptStore(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-recreate")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	gen := ring.Generation()
+	dbPath := filepath.Join(dir, hostEventDBFile)
+
+	s.headErr = ErrStoreCorrupt
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	require.True(t, f.stalled.Load())
+	aside, err := filepath.Glob(dbPath + ".bad.*")
+	require.NoError(t, err)
+	require.Len(t, aside, 1)
+
+	s.headErr = nil
+	head, err := s.Head(t.Context())
+	require.NoError(t, err)
+	require.True(t, head.Empty)
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	require.False(t, f.bootPending.Load())
+	require.False(t, f.stalled.Load())
+	require.NotEqual(t, gen, ring.Generation())
+}
+
+// Test flow:
+// 1. Commit height 1, then make Head report a corrupt store and the reopen fail.
+// 2. bootHostEventFeed stalls: the corrupt file was renamed aside, but the old pool still answers and the writer flock is still held.
+// 3. A second boot attempt retries Head and Recreate and stalls again without closing the store.
+func TestHostEventFeed_RecreateFailureKeepsStoreLive(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, _ := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-retry")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	dbPath := filepath.Join(dir, hostEventDBFile)
+
+	s.headErr = ErrStoreCorrupt
+	s.recreateReopen = func(string, string) (*dbStore, error) { return nil, errors.New("injected reopen failure") }
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	require.True(t, f.stalled.Load())
+	aside, err := filepath.Glob(dbPath + ".bad.*")
+	require.NoError(t, err)
+	require.Len(t, aside, 1)
+
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = openSQLiteStore(dbPath, "writer-retry")
+	require.ErrorIs(t, err, ErrWriterLocked)
+
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	require.True(t, f.stalled.Load())
+	_, found, _, err = s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.True(t, found)
+}
+
+// Test flow:
+// 1. Commit height 1 so host_event_feed has a row, checkpoint the WAL into the main file.
+// 2. Overwrite the feed table's root page past its 8-byte B-tree header with 0xFF.
+// 3. A restarted store opens again (the schema page is intact) but Head reports the corruption as ErrStoreCorrupt.
+// 4. bootHostEventFeed recreates: file moved aside, bootPending stays set.
+// 5. The next walk resets to a new generation at the tip and clears the stall.
+func TestHostEventFeed_RecreateCorruptStoreOnRealPageCorruption(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-corrupt")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	gen := ring.Generation()
+	dbPath := filepath.Join(dir, hostEventDBFile)
+
+	_, err := s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	var rootpage int64
+	require.NoError(t, s.db.QueryRow(`SELECT rootpage FROM sqlite_schema WHERE name = 'host_event_feed'`).Scan(&rootpage))
+	corruptSQLitePage(t, dbPath, rootpage)
+	// A pool connection has the old page cached, so the live store is closed:
+	// the restart reads the file again, which is how production meets the corruption.
+	require.NoError(t, s.Close())
+
+	reopened, err := openSQLiteStore(dbPath, "writer-corrupt")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	_, err = reopened.Head(t.Context())
+	require.ErrorIs(t, err, ErrStoreCorrupt)
+
+	f2, bo2, ring2 := newTestFeed(t, rpc, defaultEpochs(), nil)
+	f2.store = reopened
+	f2.writer = reopened.Writer()
+	f2.markerPath = markerPath(dir)
+	f2.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f2.markerPath, m) }
+	bootHostEventFeed(t.Context(), f2)
+	require.True(t, f2.bootPending.Load())
+	aside, err := filepath.Glob(dbPath + ".bad.*")
+	require.NoError(t, err)
+	require.Len(t, aside, 1)
+	_, found, _, err := reopened.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	bo2.updateStatus(1, true)
+	f2.walk(t.Context())
+	require.False(t, f2.bootPending.Load())
+	require.False(t, f2.stalled.Load())
+	require.NotEqual(t, gen, ring2.Generation())
+}
+
+// corruptSQLitePage overwrites one database page past its 8-byte B-tree header,
+// so every cell pointer and cell in it is destroyed. The page size comes from
+// the file header (bytes 16–17, big-endian; 1 means 65536).
+func corruptSQLitePage(t *testing.T, path string, rootpage int64) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	pageSize := int(binary.BigEndian.Uint16(raw[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	start := (rootpage - 1) * int64(pageSize)
+	require.GreaterOrEqual(t, len(raw), int(start)+pageSize)
+	page := make([]byte, pageSize)
+	copy(page, raw[start:int(start)+pageSize])
+	for i := 8; i < pageSize; i++ {
+		page[i] = 0xFF
+	}
+	copy(raw[int(start):int(start)+pageSize], page)
+	require.NoError(t, os.WriteFile(path, raw, 0o644))
+}
