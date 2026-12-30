@@ -197,6 +197,36 @@ func TestHostEventFeed_RestoreRefusesCursorAheadOfRows(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit heights 1 and 2, then remove the marker and delete the feed row while the event rows survive.
+// 2. Boot a fresh feed on that orphan store: with no feed row the store cannot restore, so a new generation starts, the ring is empty, and the old rows are gone.
+func TestHostEventFeed_OrphanStoreStartsANewGeneration(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-orphan-store")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	bo.updateStatus(2, true)
+	f.walk(t.Context())
+	committedGen := ring.Generation()
+
+	require.NoError(t, os.Remove(markerPath(dir)))
+	_, err := s.db.Exec("DELETE FROM host_event_feed WHERE writer = ?", s.Writer())
+	require.NoError(t, err)
+
+	f2, _, ring2 := newTestFeed(t, rpc, defaultEpochs(), nil)
+	f2.store = s
+	f2.markerPath = markerPath(dir)
+	f2.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f2.markerPath, m) }
+	bootHostEventFeed(t.Context(), f2)
+
+	require.NotEqual(t, committedGen, ring2.Generation())
+	require.Equal(t, uint64(0), ring2.Head())
+	_, found, _, err := s.ResolveBlock(t.Context(), 1)
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+// Test flow:
 // 1. Write a marker with a directory fsync that returns EINVAL: the write succeeds.
 // 2. Write one whose directory fsync returns EIO: the write fails, which stalls the feed.
 // 3. Write one without the hook: the real directory fsync runs.
