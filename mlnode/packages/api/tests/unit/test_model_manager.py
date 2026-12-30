@@ -964,6 +964,68 @@ async def test_delete_model_forgets_model_and_keeps_lock_while_removing_files(mo
 
 @pytest.mark.asyncio
 @patch('api.models.manager.scan_cache_dir')
+async def test_cancelled_delete_model_keeps_lock_until_files_are_removed(mock_scan, manager, sample_model):
+    """The removal thread outlives a cancelled deletion, so no download of the model may start before it ends."""
+    removing, cancelled = threading.Event(), threading.Event()
+    lock_held_after_cancel = []
+    
+    def remove_files():
+        removing.set()
+        cancelled.wait(GUARD_TIMEOUT_SECONDS)
+        lock_held_after_cancel.append(manager._lock.locked())
+    
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = remove_files
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    
+    deletion = asyncio.create_task(manager.delete_model(sample_model))
+    try:
+        assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+        # A second cancellation must not release the lock either.
+        for _ in range(2):
+            deletion.cancel()
+            await asyncio.wait([deletion], timeout=0.05)
+    finally:
+        cancelled.set()
+    
+    with pytest.raises(asyncio.CancelledError):
+        await deletion
+    assert lock_held_after_cancel == [True]
+    assert not manager._lock.locked()
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_disk_space_is_not_read_while_files_are_being_removed(mock_scan, manager, sample_model):
+    """A scan that meets a deletion halfway fails and reports an empty cache, so it waits for the deletion."""
+    removing, finish = threading.Event(), threading.Event()
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = lambda: (removing.set(), finish.wait(GUARD_TIMEOUT_SECONDS))
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    space = DiskSpaceInfo(cache_size_gb=1.0, available_gb=2.0, cache_path="/tmp/test_cache")
+    
+    with patch.object(manager, 'get_disk_space', return_value=space) as read_space:
+        deletion = asyncio.create_task(manager.delete_model(sample_model))
+        try:
+            assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+            request = asyncio.create_task(manager.get_disk_space_async())
+            await asyncio.wait([request], timeout=0.05)
+            reads_during_removal = read_space.call_count
+        finally:
+            finish.set()
+        
+        assert await deletion == "deleted"
+        assert await request == space
+    
+    assert reads_during_removal == 0
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
 async def test_delete_model_cancels_download_that_is_being_added(mock_scan, manager, sample_model):
     """A delete that arrives while add_model still checks the cache must stop the download it starts."""
     mock_scan.return_value = MockCacheInfo([])

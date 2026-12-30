@@ -610,7 +610,17 @@ class ModelManager:
             del self._download_tasks[task_id]
             logger.debug(f"Removed {task_id} from download tasks")
         
-        await asyncio.to_thread(strategy.execute)
+        removal = asyncio.ensure_future(asyncio.to_thread(strategy.execute))
+        try:
+            await asyncio.shield(removal)
+        except asyncio.CancelledError:
+            # A thread cannot be stopped, so the lock is kept until the files are gone.
+            while not removal.done():
+                try:
+                    await asyncio.wait([removal])
+                except asyncio.CancelledError:
+                    pass
+            raise
         
         return "deleted"
     
@@ -684,4 +694,6 @@ class ModelManager:
             )
     
     async def get_disk_space_async(self) -> DiskSpaceInfo:
-        return await asyncio.to_thread(self.get_disk_space)
+        # Under the lock: a scan that meets a deletion halfway fails and reports an empty cache.
+        async with self._lock:
+            return await asyncio.to_thread(self.get_disk_space)
