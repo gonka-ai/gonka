@@ -70,8 +70,9 @@ func (c InferenceUpNodeCommand) Execute(ctx context.Context, worker *NodeWorker)
 	client := worker.GetClient()
 	state, stateErr := client.NodeState(ctx)
 	healthyServing := false
+	var healthErr error
 	if stateErr == nil && state.State == mlnodeclient.MlNodeState_INFERENCE {
-		healthyServing, _ = client.InferenceHealth(ctx)
+		healthyServing, healthErr = client.InferenceHealth(ctx)
 	}
 
 	selectedModel, err := selectInferenceModel(worker)
@@ -88,6 +89,16 @@ func (c InferenceUpNodeCommand) Execute(ctx context.Context, worker *NodeWorker)
 	}
 	localConfig := worker.node.Node.Models[selectedModel.Id]
 	deployment := worker.broker.ResolveModelDeployment(*selectedModel, localConfig)
+	// The node reports the right model but its inference port cannot be reached. A restart would not
+	// fix the connection and could stop a healthy vLLM, so leave it running and let the next reconciliation retry.
+	if mlnodeclient.IsConnectTimeout(healthErr) && !worker.node.State.DeploymentUpdatePending &&
+		(state.LoadedModel == "" || state.LoadedModel == deployment.LoadModel) {
+		logging.Warn("Inference port unreachable, not restarting the node", types.Nodes,
+			"node_id", worker.nodeId, "error", healthErr)
+		result.Error = fmt.Sprintf("inference port unreachable: %v", healthErr)
+		result.FinalStatus = types.HardwareNodeStatus_FAILED
+		return result
+	}
 	if healthyServing {
 		modelMatches := true
 		if state.LoadedModel != "" && state.LoadedModel != deployment.LoadModel {

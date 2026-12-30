@@ -3,10 +3,12 @@ package mlnodeclient
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStop_RejectsNon2xx(t *testing.T) {
@@ -94,5 +96,45 @@ func TestStopAndInferenceUp_SucceedOn2xxAndCloseBody(t *testing.T) {
 	}
 	if stopRequests != 1 || upRequests != 1 {
 		t.Fatalf("expected one stop and one up, got stop=%d up=%d", stopRequests, upRequests)
+	}
+}
+
+func TestInferenceHealth_ConnectTimeout(t *testing.T) {
+	t.Parallel()
+
+	badGateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no backend", http.StatusBadGateway)
+	}))
+	t.Cleanup(badGateway.Close)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+
+	cases := []struct {
+		name        string
+		url         string
+		dialTimeout time.Duration
+		want        bool
+	}{
+		{"no connection in time", badGateway.URL, time.Nanosecond, true},
+		{"connection refused", closed.URL, 0, false},
+		{"bad gateway", badGateway.URL, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := NewNodeClient(tc.url, tc.url)
+			client.client.Transport = &http.Transport{
+				DialContext:       (&net.Dialer{Timeout: tc.dialTimeout}).DialContext,
+				DisableKeepAlives: true,
+			}
+
+			healthy, err := client.InferenceHealth(context.Background())
+			if healthy || err == nil {
+				t.Fatalf("got healthy=%v err=%v, want a failed check", healthy, err)
+			}
+			if got := IsConnectTimeout(err); got != tc.want {
+				t.Fatalf("IsConnectTimeout(%v) = %v, want %v", err, got, tc.want)
+			}
+		})
 	}
 }
