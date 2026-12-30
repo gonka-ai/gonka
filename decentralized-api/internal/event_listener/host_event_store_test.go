@@ -705,11 +705,22 @@ func TestHostEventFeed_RestartMarker(t *testing.T) {
 	f3.markerPath = markerPath(dir)
 	f3.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f3.markerPath, m) }
 	bootHostEventFeed(t.Context(), f3)
-	require.NotEqual(t, gen, ring3.Generation())
-	require.Empty(t, ringEvents(t, ring3))
-	oldView := ring3.Since(1, gen, []apiconfig.HostEventKind{apiconfig.HostEventKindBlock})
-	require.True(t, oldView.Reset)
-	require.Empty(t, oldView.Events)
+	// A missing marker over a non-empty store restores from the store instead
+	// of resetting: same generation, rows resolvable, marker rewritten.
+	require.Equal(t, gen, ring3.Generation())
+	require.Equal(t, []int64{1, 2}, heightsOf(ringEvents(t, ring3)))
+	require.Equal(t, int64(2), f3.emitted.Load())
+	seq2, found, _, err := s.ResolveBlock(t.Context(), 2)
+	require.NoError(t, err)
+	require.True(t, found)
+	rewritten, ok, err := readHeadMarker(markerPath(dir))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, headMarker{Writer: s.Writer(), Generation: gen, Seq: seq2, Height: 2}, rewritten)
+	// A client that held the old generation keeps reading it: nothing reset.
+	oldView := ring3.Since(0, gen, []apiconfig.HostEventKind{apiconfig.HostEventKindBlock})
+	require.False(t, oldView.Reset)
+	require.Len(t, oldView.Events, 2)
 }
 
 func TestHostEventFeed_RestartStoreBehindMarker(t *testing.T) {
@@ -942,16 +953,23 @@ func TestHostEventFeed_BootRetriesBeforeAppend(t *testing.T) {
 		require.True(t, found)
 	})
 
-	t.Run("corrupt marker resets", func(t *testing.T) {
+	t.Run("corrupt marker restores", func(t *testing.T) {
 		f, _, ring, s := committedFeed(t)
 		require.NoError(t, os.WriteFile(f.markerPath, []byte("{"), 0o644))
-		before := ring.Generation()
 		bootHostEventFeed(t.Context(), f)
+		// A corrupt marker is a missing one: the store keeps its rows and the marker is rewritten.
 		require.False(t, f.bootPending.Load())
-		require.NotEqual(t, before, ring.Generation())
+		require.False(t, f.Stalled())
+		require.Equal(t, uint64(4), ring.Generation())
+		require.Equal(t, []int64{1}, heightsOf(ringEvents(t, ring)))
 		_, found, _, err := s.ResolveBlock(t.Context(), 1)
 		require.NoError(t, err)
-		require.False(t, found)
+		require.True(t, found)
+		rewritten, ok, err := readHeadMarker(f.markerPath)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, uint64(4), rewritten.Generation)
+		require.Equal(t, int64(1), rewritten.Height)
 	})
 }
 

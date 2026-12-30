@@ -25,9 +25,10 @@ func bootHostEventFeed(ctx context.Context, f *HostEventFeed) {
 
 // completeBoot compares the store with the head marker and restores the ring,
 // or starts a new generation when they disagree. A Head failure or a marker
-// I/O error returns false without resetting. A corrupt marker or a confirmed
-// mismatch starts a new generation. The caller keeps bootPending set and runs
-// this again on the next walk, before any append.
+// I/O error returns false without resetting. A missing or corrupt marker over
+// a non-empty store restores from the store and rewrites the marker; a
+// confirmed mismatch starts a new generation. The caller keeps bootPending set
+// and runs this again on the next walk, before any append.
 func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 	head, err := f.store.Head(ctx)
 	if err != nil {
@@ -49,18 +50,28 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		logging.Warn("host_event_feed: unreadable head marker", types.EventProcessing, "error", mErr)
 		return false
 	}
+	// A corrupt marker is a missing one: the store, not the file, carries the cursor.
 	if errors.Is(mErr, errCorruptHeadMarker) {
-		logging.Warn("host_event_feed: corrupt head marker", types.EventProcessing, "error", mErr)
-		hasMarker = true
-		marker = headMarker{}
+		logging.Warn("host_event_feed: corrupt head marker; treating it as missing", types.EventProcessing, "error", mErr)
+		hasMarker = false
 	}
-	if hasMarker && mErr == nil {
+	if hasMarker {
 		f.markerHeight = marker.Height
 	}
 	if !hasMarker && head.Empty {
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
 		return true
+	}
+	if !hasMarker && !head.Empty {
+		snap, err := f.restoreFromStore(ctx)
+		if err != nil {
+			return false
+		}
+		if snap.Generation != 0 {
+			return f.finishRestore(snap)
+		}
+		// Orphan store: no feed row to restore from, so the reset below starts fresh.
 	}
 	if !hasMarker || marker.Writer != f.writer || marker.Generation != head.Generation || head.Seq < marker.Seq {
 		gen := nextGeneration(f.ring.Generation())
@@ -84,17 +95,8 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		logging.Info("host_event_feed: store does not match head marker; new generation", types.EventProcessing, "generation", gen)
 		return true
 	}
-	snap, err := f.store.Load(ctx)
+	snap, err := f.restoreFromStore(ctx)
 	if err != nil {
-		if errors.Is(err, ErrStoreCorrupt) {
-			f.recreateCorruptStore(ctx)
-			return false
-		}
-		if bootCanceled(err) {
-			logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
-		} else {
-			logging.Warn("host_event_feed: load", types.EventProcessing, "error", err)
-		}
 		return false
 	}
 	if snap.Generation == 0 {
@@ -103,6 +105,41 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 	f.ring.Restore(snap.Generation, snap.NextSeq, snap.Tail)
 	f.emitted.Store(snap.EmittedHeight)
 	bindGeneration(f.store, snap.Generation)
+	f.stalled.Store(false)
+	return true
+}
+
+// restoreFromStore loads the store's cursor and hot tail for a boot. A Load
+// error is returned, so the boot stalls instead of reaching a reset; a corrupt
+// store is recreated, and the next walk reads it again.
+func (f *HostEventFeed) restoreFromStore(ctx context.Context) (HostEventSnapshot, error) {
+	snap, err := f.store.Load(ctx)
+	if err != nil {
+		if errors.Is(err, ErrStoreCorrupt) {
+			f.recreateCorruptStore(ctx)
+			return HostEventSnapshot{}, err
+		}
+		if bootCanceled(err) {
+			logging.Warn("host_event_feed: boot canceled", types.EventProcessing, "error", err)
+		} else {
+			logging.Warn("host_event_feed: load", types.EventProcessing, "error", err)
+		}
+		return HostEventSnapshot{}, err
+	}
+	return snap, nil
+}
+
+// finishRestore binds a restored snapshot to the ring and rewrites the head
+// marker. A failed marker write stalls the feed like any failed marker write.
+func (f *HostEventFeed) finishRestore(snap HostEventSnapshot) bool {
+	f.ring.Restore(snap.Generation, snap.NextSeq, snap.Tail)
+	f.emitted.Store(snap.EmittedHeight)
+	bindGeneration(f.store, snap.Generation)
+	if err := f.writeMarker(snap.Generation, snap.NextSeq-1, snap.EmittedHeight); err != nil {
+		f.stalled.Store(true)
+		logging.Warn("host_event_feed: head marker", types.EventProcessing, "error", err)
+		return false
+	}
 	f.stalled.Store(false)
 	return true
 }
