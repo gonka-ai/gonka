@@ -104,6 +104,39 @@ func TestHostEventFeed_RestoreMarkerWriteFailureStalls(t *testing.T) {
 }
 
 // Test flow:
+// 1. Commit height 1 with a marker, then make the marker write fail and remove the marker: a boot restores the ring and stalls.
+// 2. Make Head report a corrupt store and boot: the store is recreated empty while the ring still holds the restored rows.
+// 3. With Head healthy and the marker writer restored, boot again: the stale ring does not outlive the recreated store — a new generation starts, the ring is empty, and the store's feed row reports that generation.
+func TestHostEventFeed_StaleRingDoesNotOutliveRecreatedStore(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-stale-ring")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	preGen := ring.Generation()
+
+	f.writeHead = func(headMarker) error { return errors.New("marker down") }
+	require.NoError(t, os.Remove(markerPath(dir)))
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+
+	s.headErr = ErrStoreCorrupt
+	bootHostEventFeed(t.Context(), f)
+
+	s.headErr = nil
+	f.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f.markerPath, m) }
+	bootHostEventFeed(t.Context(), f)
+
+	require.False(t, f.bootPending.Load())
+	require.Equal(t, uint64(0), ring.Head())
+	require.NotEqual(t, preGen, ring.Generation())
+	require.Equal(t, int64(0), f.emitted.Load())
+	head, err := s.Head(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, ring.Generation(), head.Generation)
+}
+
+// Test flow:
 // 1. Write a marker with a directory fsync that returns EINVAL: the write succeeds.
 // 2. Write one whose directory fsync returns EIO: the write fails, which stalls the feed.
 // 3. Write one without the hook: the real directory fsync runs.

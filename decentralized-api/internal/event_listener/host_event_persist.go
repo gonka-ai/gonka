@@ -59,6 +59,18 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		f.markerHeight = marker.Height
 	}
 	if !hasMarker && head.Empty {
+		if f.ring.Head() != 0 || f.emitted.Load() != 0 {
+			// The store is empty but the ring still holds restored rows: a
+			// recreate after a failed restore would serve non-durable rows.
+			gen := nextGeneration(f.ring.Generation())
+			if err := f.store.Reset(ctx, gen); err != nil {
+				logging.Warn("host_event_feed: reset store", types.EventProcessing, "error", err)
+				return false
+			}
+			f.stalled.Store(false)
+			f.finishGeneration(ctx, gen)
+			return !f.stalled.Load()
+		}
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
 		return true
