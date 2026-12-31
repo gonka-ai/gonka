@@ -114,6 +114,7 @@ func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	if !ok {
 		return
 	}
+	sm.pruneStampMismatchWarned(stampFloorOf(src))
 	row, found := src.StoredAt(p.Height)
 	if !found || row.TimeMs <= 0 || row.TimeMs == p.TimeMs || !stampHashesAgree(p.Hash, row.Hash) {
 		return

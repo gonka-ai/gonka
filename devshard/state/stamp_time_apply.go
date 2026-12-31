@@ -376,6 +376,7 @@ func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	if src == nil {
 		return
 	}
+	sm.pruneStampMismatchWarned(stampFloorOf(src))
 	for _, t := range targets {
 		sm.warnStampVersusMap(src, t.label(), t.height, t.hash, t.stampMs, escrowID, hook)
 	}
@@ -418,6 +419,7 @@ func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader
 }
 
 func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64) {
+	sm.pruneStampMismatchWarned(stampFloorOf(src))
 	sm.warnStampVersusMap(src, leg, height, hash, stampMs, sm.state.EscrowID, sm.stampTimeMismatchHook)
 }
 
@@ -471,6 +473,40 @@ func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []
 	if hook != nil {
 		hook(leg, height, hash, stampMs, mapMs)
 	}
+}
+
+// stampFloor is a header map that exposes its retention floor. *headertime.Source
+// implements it; a source without a Floor keeps dedup keys until Close.
+type stampFloor interface {
+	Floor() uint64
+}
+
+// stampFloorOf reads the header map's retention floor, 0 when the map has none.
+func stampFloorOf(src storedHeaderReader) uint64 {
+	if src == nil {
+		return 0
+	}
+	if fl, ok := src.(stampFloor); ok && fl != nil {
+		return fl.Floor()
+	}
+	return 0
+}
+
+// pruneStampMismatchWarned deletes dedup keys whose height is below the header
+// retention floor. StoredAt already returns false below the floor, so a pruned
+// key can never match again. It takes stampMismatchMu (a leaf lock), so it is
+// safe under sm.mu or without it.
+func (sm *StateMachine) pruneStampMismatchWarned(floor uint64) {
+	if sm == nil || floor == 0 {
+		return
+	}
+	sm.stampMismatchMu.Lock()
+	for k := range sm.stampMismatchWarned {
+		if k.height < floor {
+			delete(sm.stampMismatchWarned, k)
+		}
+	}
+	sm.stampMismatchMu.Unlock()
 }
 
 // warnStartTimeAwayFromFloorLocked reports a start dated away from the floor it
@@ -534,6 +570,10 @@ func (sm *StateMachine) Close() {
 	if cancel != nil {
 		cancel()
 	}
+	sm.stampMismatchMu.Lock()
+	clear(sm.stampMismatchWarned)
+	sm.stampMismatchWarned = nil
+	sm.stampMismatchMu.Unlock()
 }
 
 // SetStampTimeMismatchHook registers a callback for deferred map disagrees
