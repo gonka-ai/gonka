@@ -387,6 +387,8 @@ class ModelManager:
                     logger.error(f"Download timeout (24 hours) for {task_id}")
                     task_obj.error_message = "Download timeout after 24 hours"
                     task_obj.cancelled = True
+                    # cancel() is a no-op once cancelled is set, and before that it would cancel this task.
+                    await task_obj.terminate_subprocess_for_retry()
                     break
                 
                 if task_obj.should_retry:
