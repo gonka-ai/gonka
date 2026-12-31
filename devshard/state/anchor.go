@@ -116,7 +116,7 @@ func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	}
 	sm.pruneStampMismatchWarned(stampFloorOf(src))
 	row, found := src.StoredAt(p.Height)
-	if !found || row.TimeMs <= 0 || row.TimeMs == p.TimeMs || !stampHashesAgree(p.Hash, row.Hash) {
+	if !found || !mapRowDisagrees(row, p.Hash, p.TimeMs) {
 		return
 	}
 	// The bespoke floor wording is emitted inside emitStampTimeMismatch on the

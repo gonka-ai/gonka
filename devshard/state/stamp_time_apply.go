@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/types"
@@ -325,6 +326,26 @@ func stampHashesAgree(a, b []byte) bool {
 	return bytes.Equal(a, b)
 }
 
+// mapRowDisagrees reports a stored map row whose time disagrees with a carried
+// stamp, the single skip rule shared by the scanner/apply path
+// (warnStampVersusMap) and the floor-read path (warnFloorTimeAgainstMapLocked).
+// A zero map time never disagrees; a pair of non-empty differing hashes never
+// disagrees (an empty or one-empty hash pair stays in agreement); an equal map
+// time never disagrees. Only a map row that clears all three is a disagreement
+// worth a warning. The caller handles a map miss (found == false) itself.
+func mapRowDisagrees(row headertime.Record, hash []byte, stampMs int64) bool {
+	if row.TimeMs <= 0 {
+		return false
+	}
+	if !stampHashesAgree(hash, row.Hash) {
+		return false
+	}
+	if row.TimeMs == stampMs {
+		return false
+	}
+	return true
+}
+
 // stampMismatchKey identifies one mismatch warning so a permanent mismatch is
 // logged once instead of on every scan.
 type stampMismatchKey struct {
@@ -451,13 +472,7 @@ func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg str
 
 func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
 	row, found := src.StoredAt(height)
-	if !found || row.TimeMs <= 0 {
-		return
-	}
-	if len(hash) > 0 && len(row.Hash) > 0 && !bytes.Equal(hash, row.Hash) {
-		return
-	}
-	if row.TimeMs == stampMs {
+	if !found || !mapRowDisagrees(row, hash, stampMs) {
 		return
 	}
 	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook)
