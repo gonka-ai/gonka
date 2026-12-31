@@ -2,6 +2,7 @@ package nodemanager
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -90,6 +91,113 @@ func TestNodeManager_GetHostEvents_EmptySubscribeInvalidArgument(t *testing.T) {
 	srv := NewServer(&mockBroker{}, nil, nil, WithHostEventRing(ring))
 	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{})
 	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// Test flow:
+// 1. Wire a server whose store reports no generation (FeedHead generation 0) and whose ring is still unrestored.
+// 2. GetHostEvents must answer Unavailable instead of spinning on a needs_reset with generation 0.
+func TestNodeManager_GetHostEvents_UnavailableWhileNoGeneration(t *testing.T) {
+	ring := apiconfig.NewHostEventRing(16, 999)
+	srv := NewServer(&mockBroker{}, nil, nil,
+		WithHostEventRing(ring),
+		WithHostEventLog(&memLog{generation: 0}),
+		WithHostEventStatus(&memLive{unrestored: true}),
+	)
+	resp, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:  allKinds(),
+		Generation: 7,
+	})
+	require.Nil(t, resp)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Contains(t, err.Error(), "no generation")
+}
+
+// Test flow:
+// 1. Build a subscribe list holding one kind the dapi does not emit.
+// 2. GetHostEvents must refuse it with InvalidArgument and return no events.
+func TestNodeManager_GetHostEvents_UnknownSubscribeKindInvalidArgument(t *testing.T) {
+	ring := testHostEventRing(t)
+	ring.Append(apiconfig.HostEvent{Kind: apiconfig.HostEventKindEscrowCreated, Escrow: &apiconfig.EscrowPayload{EscrowID: 3}})
+	srv := NewServer(&mockBroker{}, nil, nil, WithHostEventRing(ring))
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe: []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_BLOCK, gen.HostEventKind(0)},
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// Test flow:
+// 1. Send a subscribe list of 70,000 entries naming an unsupported kind.
+// 2. The refusal must come back as InvalidArgument before any ring or store read.
+func TestNodeManager_GetHostEvents_OversizedUnsupportedListInvalidArgument(t *testing.T) {
+	ring := testHostEventRing(t)
+	srv := NewServer(&mockBroker{}, nil, nil, WithHostEventRing(ring))
+	subscribe := make([]gen.HostEventKind, 70000)
+	for i := range subscribe {
+		subscribe[i] = gen.HostEventKind_HOST_EVENT_KIND_BLOCK
+	}
+	subscribe[len(subscribe)-1] = gen.HostEventKind(99)
+	_, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe: subscribe,
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// Test flow:
+//  1. Build a 70,000-entry subscribe list that repeats the two escrow kinds, so
+//     it is valid and collapses to two distinct kinds.
+//  2. Measure the heap one normalizeSubscribe call allocates on that list.
+//  3. The dedupe set must not scale with the raw list: the allocation stays under 1 MB.
+func TestNormalizeSubscribe_DedupeSetAllocationBounded(t *testing.T) {
+	subscribe := make([]gen.HostEventKind, 70000)
+	for i := range subscribe {
+		if i%2 == 0 {
+			subscribe[i] = gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED
+		} else {
+			subscribe[i] = gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED
+		}
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	out, err := normalizeSubscribe(subscribe)
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+
+	delta := after.TotalAlloc - before.TotalAlloc
+	require.Less(t, delta, uint64(1<<20), "dedupe set allocation must not scale with the raw subscribe list")
+}
+
+// Test flow:
+//  1. Append one escrow event, then subscribe with a list that repeats the two
+//     escrow kinds far beyond MaxHostEventKinds raw entries.
+//  2. The request is served: duplicates collapse to the distinct set, the events
+//     come back once, and the response still lists the supported kinds.
+func TestNodeManager_GetHostEvents_DuplicatedSubscribeStillServed(t *testing.T) {
+	ring := testHostEventRing(t)
+	ring.Append(apiconfig.HostEvent{Kind: apiconfig.HostEventKindEscrowCreated, Escrow: &apiconfig.EscrowPayload{EscrowID: 5}})
+	srv := NewServer(&mockBroker{}, nil, nil, WithHostEventRing(ring))
+	subscribe := make([]gen.HostEventKind, 0, apiconfig.MaxHostEventKinds*100)
+	for i := 0; i < 100; i++ {
+		subscribe = append(subscribe, escrowSubscribe()...)
+	}
+	resp, err := srv.GetHostEvents(context.Background(), &gen.GetHostEventsRequest{
+		Subscribe:  subscribe,
+		Generation: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Events, 1)
+	require.Equal(t, gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED, resp.Events[0].Kind)
+	require.ElementsMatch(t, []gen.HostEventKind{
+		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_CREATED,
+		gen.HostEventKind_HOST_EVENT_KIND_ESCROW_SETTLED,
+		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_SCHEDULED,
+		gen.HostEventKind_HOST_EVENT_KIND_MAINTENANCE_CANCELED,
+		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED,
+		gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED,
+		gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
+	}, resp.SupportedKinds)
 }
 
 func TestNodeManager_GetHostEvents_ImmediateWhenBehind(t *testing.T) {
