@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"devshard/chainoracle/blocks/headertime"
+	"devshard/types"
 )
 
 // countingStoredAtReader wraps a header map and counts StoredAt calls so a test
@@ -162,4 +163,78 @@ func TestDeferredStampIDCleanedWhenRecordGone(t *testing.T) {
 
 	d.sm.warnDeferredStampTimeMismatches()
 	require.False(t, deferredStampIDPending(d.sm, id), "a record gone from Inferences must be cleaned from the pending set")
+}
+
+// TestDeferredStampIDWaitsForEveryLegRow pins that a pending record with a
+// present start row and a delayed confirm row stays pending until the confirm
+// row arrives, then warns for it and resolves the id.
+func TestDeferredStampIDWaitsForEveryLegRow(t *testing.T) {
+	d, src := newHeaderTimeDriver(t)
+	startHash := []byte{0x78}
+	confirmHash := []byte{0x79}
+	d.raise(100, startHash)
+	const carried int64 = 9_000
+	src.set(100, time.Duration(carried)*time.Millisecond) // start row present and agreeing
+
+	id := d.next()
+	d.sm.mu.Lock()
+	d.sm.state.Inferences[id] = &types.InferenceRecord{
+		StartedAtHeight:      100,
+		StartedAtBlockHash:   startHash,
+		StartedAtTimeMs:      carried,
+		ConfirmedAtHeight:    101,
+		ConfirmedAtBlockHash: confirmHash,
+		ConfirmedAtTimeMs:    carried,
+	}
+	d.sm.deferredStampIDs = map[uint64]struct{}{id: {}}
+	d.sm.mu.Unlock()
+
+	var warns atomic.Int32
+	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) { warns.Add(1) })
+	d.sm.warnDeferredStampTimeMismatches()
+	require.Zero(t, warns.Load(), "a missing confirm row must not warn yet")
+	require.True(t, deferredStampIDPending(d.sm, id), "the id must stay pending while the confirm row is missing")
+
+	src.set(101, time.Duration(carried+1000)*time.Millisecond)
+	d.sm.warnDeferredStampTimeMismatches()
+	require.Equal(t, int32(1), warns.Load(), "the filled confirm row warns once")
+	require.False(t, deferredStampIDPending(d.sm, id), "the id resolves once every leg row is present")
+}
+
+// TestDeferredStampIDConfirmLegQueuedThenWarns covers the apply order for a
+// confirm: checkObservedStampTimeLocked queues the id before the record's
+// confirm fields are filled, and the scan warns once the confirm row arrives.
+func TestDeferredStampIDConfirmLegQueuedThenWarns(t *testing.T) {
+	d, src := newHeaderTimeDriver(t)
+	startHash := []byte{0x7a}
+	confirmHash := []byte{0x7b}
+	d.raise(100, startHash)
+	const carried int64 = 9_000
+	src.set(100, time.Duration(carried)*time.Millisecond)
+
+	id := d.next()
+	rec := &types.InferenceRecord{
+		StartedAtHeight:    100,
+		StartedAtBlockHash: startHash,
+		StartedAtTimeMs:    carried,
+	}
+	d.sm.mu.Lock()
+	d.sm.state.Inferences[id] = rec
+	require.NoError(t, d.sm.checkObservedStampTimeLocked("confirm", 101, confirmHash, carried+1000, id))
+	rec.ConfirmedAtHeight = 101
+	rec.ConfirmedAtBlockHash = confirmHash
+	rec.ConfirmedAtTimeMs = carried + 1000
+	d.sm.mu.Unlock()
+	require.True(t, deferredStampIDPending(d.sm, id), "the confirm map miss must queue the id")
+
+	var warns atomic.Int32
+	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) { warns.Add(1) })
+	d.sm.warnDeferredStampTimeMismatches()
+	require.Zero(t, warns.Load(), "confirm row still missing: no warn")
+	require.True(t, deferredStampIDPending(d.sm, id), "start row present must not resolve the confirm miss")
+
+	src.set(101, time.Duration(carried)*time.Millisecond)
+	d.sm.warnDeferredStampTimeMismatches()
+	require.Equal(t, int32(1), warns.Load(), "arrived confirm row warns once")
+	require.False(t, deferredStampIDPending(d.sm, id), "id resolves after the confirm row arrives")
 }

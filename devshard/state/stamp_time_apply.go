@@ -466,6 +466,16 @@ func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	for id := range gone {
 		resolved[id] = struct{}{}
 	}
+	// A pending record can carry both a start and a confirm target. Keep the
+	// id until every target leg has a stored row; otherwise a present start
+	// row would resolve the id before a delayed confirm row arrives and its
+	// deferred mismatch would be missed.
+	remaining := make(map[uint64]int, len(targets))
+	for _, t := range targets {
+		if t.hasID {
+			remaining[t.id]++
+		}
+	}
 	for _, t := range targets {
 		row, found := src.StoredAt(t.height)
 		if !found || row.TimeMs <= 0 {
@@ -475,7 +485,10 @@ func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 			sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook, 0)
 		}
 		if t.hasID {
-			resolved[t.id] = struct{}{}
+			remaining[t.id]--
+			if remaining[t.id] == 0 {
+				resolved[t.id] = struct{}{}
+			}
 		}
 	}
 	sm.deleteDeferredStampIDs(resolved)
