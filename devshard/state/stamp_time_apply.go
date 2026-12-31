@@ -495,15 +495,17 @@ func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []
 		mapMs:  mapMs,
 	}
 	sm.stampMismatchMu.Lock()
+	defer sm.stampMismatchMu.Unlock()
+	if sm.stampMismatchClosed {
+		return
+	}
 	if sm.stampMismatchWarned == nil {
 		sm.stampMismatchWarned = make(map[stampMismatchKey]struct{})
 	}
 	if _, seen := sm.stampMismatchWarned[key]; seen {
-		sm.stampMismatchMu.Unlock()
 		return
 	}
 	sm.stampMismatchWarned[key] = struct{}{}
-	sm.stampMismatchMu.Unlock()
 
 	if leg == "floor" {
 		logging.Warn("claimed floor time disagrees with the header map; a later dispute rolls back a timeout decided on this time",
@@ -651,6 +653,7 @@ func (sm *StateMachine) Close() {
 	clear(sm.stampMismatchWarned)
 	sm.stampMismatchWarned = nil
 	sm.lastPrunedFloor = 0
+	sm.stampMismatchClosed = true
 	sm.stampMismatchMu.Unlock()
 }
 

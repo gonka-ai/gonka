@@ -159,6 +159,11 @@ type StateMachine struct {
 	// advanced, so a stamped apply or floor read does not walk the whole
 	// dedup map on every call.
 	lastPrunedFloor uint64
+	// stampMismatchClosed is set by Close and read by emitStampTimeMismatch,
+	// both under stampMismatchMu. It suppresses a mismatch warn an in-flight
+	// deferred scan would otherwise emit (and a dedup map entry it would
+	// recreate) after Close has returned.
+	stampMismatchClosed bool
 
 	// stampWallClock is the composing gateway's clock, or a verifier's clock
 	// when this machine checks challenge evidence. Nil on apply-only replicas
