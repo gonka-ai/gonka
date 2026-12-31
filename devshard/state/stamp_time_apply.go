@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"devshard/heightsync"
 	"devshard/logging"
@@ -334,6 +335,31 @@ type stampMismatchKey struct {
 	mapMs   int64
 }
 
+// stampMismatchDedupLeg collapses the apply-path and deferred-scanner leg names
+// to one dedup identity, so one physical mismatch warns once instead of twice.
+// The apply path emits "start"/"confirm"; the deferred scanner emits
+// "started_at:<id>"/"confirmed_at:<id>". Both resolve to "started_at"/
+// "confirmed_at"; every other leg (floor, finish, heartbeat, height_ack) keys
+// unchanged. The display and hook leg keep their original value.
+func stampMismatchDedupLeg(leg string) string {
+	switch leg {
+	case "start":
+		return "started_at"
+	case "confirm":
+		return "confirmed_at"
+	}
+	base, _, ok := strings.Cut(leg, ":")
+	if !ok {
+		return leg
+	}
+	switch base {
+	case "started_at", "confirmed_at":
+		return base
+	default:
+		return leg
+	}
+}
+
 // stampWarnTarget is one carried stamp copied out from under sm.mu so the
 // header map lookup and warning run after the read lock is released.
 type stampWarnTarget struct {
@@ -444,7 +470,7 @@ func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, h
 
 func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []byte, stampMs, mapMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
 	key := stampMismatchKey{
-		leg:     leg,
+		leg:     stampMismatchDedupLeg(leg),
 		height:  height,
 		hash:    hex.EncodeToString(hash),
 		stampMs: stampMs,
