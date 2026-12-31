@@ -69,6 +69,11 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 			}
 			return f.finishGeneration(ctx, gen)
 		}
+		// A reset already committed this generation and only its marker write
+		// is pending: retry the write for the same generation.
+		if head.Generation != 0 && head.Generation == f.ring.Generation() {
+			return f.finishGeneration(ctx, head.Generation)
+		}
 		bindGeneration(f.store, f.ring.Generation())
 		f.stalled.Store(false)
 		return true
@@ -88,6 +93,11 @@ func (f *HostEventFeed) completeBoot(ctx context.Context) bool {
 		// Orphan store: no feed row to restore from, so the reset below starts fresh.
 	}
 	if !hasMarker || marker.Writer != f.writer || marker.Generation != head.Generation || head.Seq < marker.Seq {
+		// A committed reset whose marker write failed retries that write for
+		// the same generation instead of starting another one on every walk.
+		if marker.Writer == f.writer && head.Empty && head.Generation != 0 && head.Generation == f.ring.Generation() {
+			return f.finishGeneration(ctx, head.Generation)
+		}
 		return f.resetGeneration(ctx, head.Generation)
 	}
 	snap, err := f.restoreFromStore(ctx)
@@ -134,14 +144,32 @@ func (f *HostEventFeed) resetGeneration(ctx context.Context, headGeneration uint
 }
 
 // snapshotConsistent reports whether a loaded snapshot's cursor agrees with its
-// stored tail. AppendHeight writes next_seq as the last seq plus one in the
-// same transaction, so a cursor that does not equal the last stored seq plus
-// one means rows were lost while the feed metadata survived.
+// stored tail: the sequences in the tail are contiguous, the stored BLOCK
+// heights advance without a gap, and the last stored block is the emitted
+// height. AppendHeight writes next_seq as the last seq plus one in the same
+// transaction and stores one BLOCK per height, so any disagreement means rows
+// were lost while the feed metadata survived.
 func snapshotConsistent(snap HostEventSnapshot) bool {
 	if len(snap.Tail) == 0 {
-		return true
+		return snap.NextSeq <= 1 && snap.EmittedHeight == 0
 	}
-	return snap.Tail[len(snap.Tail)-1].Seq == snap.NextSeq-1
+	if snap.Tail[len(snap.Tail)-1].Seq != snap.NextSeq-1 || snap.EmittedHeight <= 0 {
+		return false
+	}
+	lastBlockHeight := int64(0)
+	for i, ev := range snap.Tail {
+		if i > 0 && ev.Seq != snap.Tail[i-1].Seq+1 {
+			return false
+		}
+		if ev.Kind != apiconfig.HostEventKindBlock || ev.Block == nil {
+			continue
+		}
+		if ev.Block.Height <= 0 || (lastBlockHeight != 0 && (ev.Block.Height < lastBlockHeight || ev.Block.Height > lastBlockHeight+1)) {
+			return false
+		}
+		lastBlockHeight = ev.Block.Height
+	}
+	return lastBlockHeight != 0 && lastBlockHeight == snap.EmittedHeight
 }
 
 // restoreFromStore loads the store's cursor and hot tail for a boot. A Load

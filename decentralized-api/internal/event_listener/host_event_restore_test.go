@@ -245,3 +245,123 @@ func TestWriteHeadMarkerFile_DirectoryFsyncErrnoSplit(t *testing.T) {
 	dirSyncHook = nil
 	require.NoError(t, writeHeadMarkerFile(path, m))
 }
+
+// Test flow:
+// 1. Commit height 1 so a marker exists, then recreate the store with the old marker still on disk.
+// 2. Fail the marker write: every boot attempt retries that write for the same generation.
+// 3. Let the write succeed: the marker lands with the same generation and boot completes.
+func TestHostEventFeed_FailedResetMarkerRetriesSameGeneration(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, _ := openFeedSQLite(t, f, "writer-reset-retry")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	s.headErr = ErrStoreCorrupt
+	bootHostEventFeed(t.Context(), f)
+	require.True(t, f.bootPending.Load())
+	s.headErr = nil
+
+	f.writeHead = func(headMarker) error { return errors.New("marker down") }
+	bootHostEventFeed(t.Context(), f)
+	require.Equal(t, uint64(8), ring.Generation())
+	bootHostEventFeed(t.Context(), f)
+	require.Equal(t, uint64(8), ring.Generation(), "a retry must keep the chosen generation")
+	require.True(t, f.bootPending.Load())
+
+	f.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f.markerPath, m) }
+	bootHostEventFeed(t.Context(), f)
+	require.False(t, f.bootPending.Load())
+	require.Equal(t, uint64(8), ring.Generation())
+	marker, ok, err := readHeadMarker(f.markerPath)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, headMarker{Writer: s.Writer(), Generation: 8, Seq: 0, Height: 0}, marker)
+}
+
+// Test flow:
+// 1. Commit height 1, recreate the store, and remove the marker: no marker is present.
+// 2. Fail the marker write: the boot stays pending and the generation does not advance.
+// 3. Let the write succeed: the marker is written for the same generation.
+func TestHostEventFeed_FailedResetMarkerRetriesSameGenerationNoMarker(t *testing.T) {
+	rpc := newFeedRPC()
+	f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+	s, dir := openFeedSQLite(t, f, "writer-reset-nomarker")
+	bo.updateStatus(1, true)
+	f.walk(t.Context())
+	s.headErr = ErrStoreCorrupt
+	bootHostEventFeed(t.Context(), f)
+	s.headErr = nil
+	require.NoError(t, os.Remove(markerPath(dir)))
+
+	f.writeHead = func(headMarker) error { return errors.New("marker down") }
+	bootHostEventFeed(t.Context(), f)
+	require.Equal(t, uint64(8), ring.Generation())
+	bootHostEventFeed(t.Context(), f)
+	require.Equal(t, uint64(8), ring.Generation(), "a retry must keep the chosen generation")
+	require.True(t, f.bootPending.Load())
+
+	f.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f.markerPath, m) }
+	bootHostEventFeed(t.Context(), f)
+	require.False(t, f.bootPending.Load())
+	require.Equal(t, uint64(8), ring.Generation())
+	marker, ok, err := readHeadMarker(f.markerPath)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, headMarker{Writer: s.Writer(), Generation: 8, Seq: 0, Height: 0}, marker)
+}
+
+// Test flow:
+//  1. Commit heights 1 to 3, then remove the marker and make the feed metadata
+//     disagree with the stored rows: an emitted height ahead of the last block,
+//     then an interior height removed.
+//  2. Boot: the restore must refuse both and start a new generation instead of
+//     serving the inconsistent tail under the committed one.
+func TestHostEventFeed_RestoreRefusesInconsistentTail(t *testing.T) {
+	t.Run("emitted height ahead of the last block", func(t *testing.T) {
+		rpc := newFeedRPC()
+		f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+		s, dir := openFeedSQLite(t, f, "writer-emitted-ahead")
+		for h := int64(1); h <= 3; h++ {
+			bo.updateStatus(h, true)
+			f.walk(t.Context())
+		}
+		committed := ring.Generation()
+		require.NoError(t, os.Remove(markerPath(dir)))
+		_, err := s.db.ExecContext(t.Context(), "UPDATE host_event_feed SET emitted_height = 4 WHERE writer = ?", s.Writer())
+		require.NoError(t, err)
+
+		f2, _, ring2 := newTestFeed(t, rpc, defaultEpochs(), nil)
+		f2.store = s
+		f2.writer = s.Writer()
+		f2.markerPath = markerPath(dir)
+		f2.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f2.markerPath, m) }
+		bootHostEventFeed(t.Context(), f2)
+		require.NotEqual(t, committed, ring2.Generation())
+		require.Empty(t, ringEvents(t, ring2))
+		require.False(t, f2.bootPending.Load())
+	})
+
+	t.Run("interior height removed", func(t *testing.T) {
+		rpc := newFeedRPC()
+		f, bo, ring := newTestFeed(t, rpc, defaultEpochs(), nil)
+		s, dir := openFeedSQLite(t, f, "writer-interior-gap")
+		for h := int64(1); h <= 3; h++ {
+			bo.updateStatus(h, true)
+			f.walk(t.Context())
+		}
+		committed := ring.Generation()
+		require.NoError(t, os.Remove(markerPath(dir)))
+		_, err := s.db.ExecContext(t.Context(), "DELETE FROM host_events WHERE writer = ? AND height = 2", s.Writer())
+		require.NoError(t, err)
+
+		f2, _, ring2 := newTestFeed(t, rpc, defaultEpochs(), nil)
+		f2.store = s
+		f2.writer = s.Writer()
+		f2.markerPath = markerPath(dir)
+		f2.writeHead = func(m headMarker) error { return writeHeadMarkerFile(f2.markerPath, m) }
+		bootHostEventFeed(t.Context(), f2)
+		require.NotEqual(t, committed, ring2.Generation())
+		require.Empty(t, ringEvents(t, ring2))
+		require.False(t, f2.bootPending.Load())
+	})
+}
