@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"sync"
 
+	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	coretypes "github.com/cometbft/cometbft/rpc/core/types"
 	"github.com/gorilla/websocket"
 	"github.com/productscience/inference/x/inference/types"
@@ -34,13 +36,21 @@ func getWebsocketUrl(chainNodeUrl string) string {
 	return u.String()
 }
 
+// statusClients keeps one RPC client per node URL: each new client is a new
+// transport, so every status poll (per block and every 5s) opened a TCP connection.
+var statusClients sync.Map
+
 func getStatus(chainNodeUrl string) (*coretypes.ResultStatus, error) {
-	client, err := cosmosclient.NewRpcClient(chainNodeUrl)
-	if err != nil {
-		return nil, err
+	c, ok := statusClients.Load(chainNodeUrl)
+	if !ok {
+		client, err := cosmosclient.NewRpcClient(chainNodeUrl)
+		if err != nil {
+			return nil, err
+		}
+		c, _ = statusClients.LoadOrStore(chainNodeUrl, client)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), hostEventRPCDeadline)
 	defer cancel()
-	return client.Status(ctx)
+	return c.(*rpchttp.HTTP).Status(ctx)
 }

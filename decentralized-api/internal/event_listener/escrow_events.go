@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"common/logging"
 	"decentralized-api/apiconfig"
@@ -111,6 +112,42 @@ func parseEscrowSettled(ev map[string][]string) (apiconfig.HostEvent, bool, erro
 			Remainder:   firstAttr(ev, escrowSettledEvent+".remainder"),
 		},
 	}, true, nil
+}
+
+// escrowSlotMemoCap bounds memo entries; escrows live <=3 epochs (~1.4k created per epoch on mainnet).
+const escrowSlotMemoCap = 8192
+
+// escrowSlotMemo keeps slot membership from escrow_created until escrow_settled:
+// slots are fixed at create, so settle needs no second chain query.
+type escrowSlotMemo struct {
+	mu    sync.Mutex
+	holds map[string]bool
+	order []string
+}
+
+func (m *escrowSlotMemo) put(escrowID string, holds bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.holds == nil {
+		m.holds = make(map[string]bool)
+	}
+	if _, ok := m.holds[escrowID]; !ok {
+		if len(m.order) >= escrowSlotMemoCap {
+			delete(m.holds, m.order[0])
+			m.order = m.order[1:]
+		}
+		m.order = append(m.order, escrowID)
+	}
+	m.holds[escrowID] = holds
+}
+
+// take returns and forgets the memoized membership; order keeps a stale id until evicted.
+func (m *escrowSlotMemo) take(escrowID string) (holds bool, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	holds, ok = m.holds[escrowID]
+	delete(m.holds, escrowID)
+	return holds, ok
 }
 
 // escrowMembership returns (holds, resolved). resolved=false means the query

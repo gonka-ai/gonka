@@ -175,8 +175,8 @@ func TestParseNewBlockInfo(t *testing.T) {
 }
 
 type hangQueryClient struct {
-	hangEpoch  bool
-	hangParams bool
+	hangEpoch    bool
+	hangVersions bool
 }
 
 func (c hangQueryClient) EpochInfo(ctx context.Context, _ *types.QueryEpochInfoRequest, _ ...grpc.CallOption) (*types.QueryEpochInfoResponse, error) {
@@ -185,21 +185,25 @@ func (c hangQueryClient) EpochInfo(ctx context.Context, _ *types.QueryEpochInfoR
 		return nil, ctx.Err()
 	}
 	return &types.QueryEpochInfoResponse{
-		Params:      types.Params{EpochParams: &types.EpochParams{}},
+		Params: types.Params{
+			EpochParams:          &types.EpochParams{},
+			ValidationParams:     &types.ValidationParams{},
+			DevshardEscrowParams: &types.DevshardEscrowParams{},
+		},
 		LatestEpoch: types.Epoch{Index: 1, PocStartBlockHeight: 1},
 		BlockHeight: 10,
 	}, nil
 }
 
-func (c hangQueryClient) Params(ctx context.Context, _ *types.QueryParamsRequest, _ ...grpc.CallOption) (*types.QueryParamsResponse, error) {
-	if c.hangParams {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
+func (c hangQueryClient) Params(context.Context, *types.QueryParamsRequest, ...grpc.CallOption) (*types.QueryParamsResponse, error) {
 	return &types.QueryParamsResponse{Params: types.Params{}}, nil
 }
 
-func (c hangQueryClient) DevshardApprovedVersions(context.Context, *types.QueryDevshardApprovedVersionsRequest, ...grpc.CallOption) (*types.QueryDevshardApprovedVersionsResponse, error) {
+func (c hangQueryClient) DevshardApprovedVersions(ctx context.Context, _ *types.QueryDevshardApprovedVersionsRequest, _ ...grpc.CallOption) (*types.QueryDevshardApprovedVersionsResponse, error) {
+	if c.hangVersions {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return &types.QueryDevshardApprovedVersionsResponse{}, nil
 }
 
@@ -235,13 +239,13 @@ func TestOnNewBlockDispatcher_HungEpochInfoReturnsWithinDeadline(t *testing.T) {
 	}
 }
 
-func TestOnNewBlockDispatcher_HungParamsReturnsWithinDeadline(t *testing.T) {
+func TestOnNewBlockDispatcher_HungVersionsReturnsWithinDeadline(t *testing.T) {
 	orig := hostEventRPCDeadline
 	hostEventRPCDeadline = 80 * time.Millisecond
 	t.Cleanup(func() { hostEventRPCDeadline = orig })
 
 	d := &OnNewBlockDispatcher{
-		queryClient:   hangQueryClient{hangParams: true},
+		queryClient:   hangQueryClient{hangVersions: true},
 		phaseTracker:  &chainphase.ChainPhaseTracker{},
 		configManager: &apiconfig.ConfigManager{},
 		getStatusFunc: func() (*coretypes.ResultStatus, error) {
@@ -258,6 +262,6 @@ func TestOnNewBlockDispatcher_HungParamsReturnsWithinDeadline(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(time.Second):
-		t.Fatal("ProcessNewBlock hung on Params")
+		t.Fatal("ProcessNewBlock hung on DevshardApprovedVersions")
 	}
 }
