@@ -147,6 +147,15 @@ type StateMachine struct {
 	// deferred map disagrees (warn-only; state is not rolled back). It runs
 	// without sm.mu on the scan path and with sm.mu held on the apply path.
 	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
+	// deferredStampIDs remembers live inference ids whose start/confirm stamp
+	// was accepted while the header map still lacked its row (a map miss or a
+	// zero-time row at apply). The deferred scan re-checks only these ids —
+	// plus the single tip floor point — on a later header store instead of
+	// walking every live inference, so the scan cost scales with missed rows,
+	// not live records. Guarded by mu: written on the apply path (under mu),
+	// snapshotted under RLock and resolved/deleted under mu by the scanner, and
+	// cleared by Close.
+	deferredStampIDs map[uint64]struct{}
 	// stampMismatchMu guards stampMismatchWarned, which remembers warned
 	// (leg, height, hash, map time) keys so one permanent mismatch is
 	// logged once. It is separate from mu because the scanner emits warnings

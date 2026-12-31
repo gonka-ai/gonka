@@ -444,15 +444,17 @@ func (sm *StateMachine) runStampMismatchScan() {
 
 // warnDeferredStampTimeMismatches compares carried clocks against the header
 // map after a later poller fill. Warn only; state and floor are not mutated.
-// Covers live start/confirm stamps and the tip floor TimeMs. It copies what it
-// needs under sm.mu (RLock) and releases the lock before any StoredAt map call
-// or warning, so the scan never blocks a state write under sm.mu.
+// It re-checks only the ids whose start/confirm stamp was accepted while the
+// map lacked its row (deferredStampIDs) plus the tip floor TimeMs, so the scan
+// cost is O(missed + 1), not O(live records). It copies what it needs under
+// sm.mu (RLock) and releases the lock before any StoredAt map call or warning,
+// so the scan never blocks a state write under sm.mu.
 func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	if sm == nil {
 		return
 	}
 	sm.mu.RLock()
-	src, targets := sm.snapshotDeferredStampTargetsLocked()
+	src, targets, gone := sm.snapshotDeferredStampTargetsLocked()
 	escrowID := sm.state.EscrowID
 	hook := sm.stampTimeMismatchHook
 	sm.mu.RUnlock()
@@ -460,21 +462,57 @@ func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 		return
 	}
 	sm.pruneStampMismatchWarned(stampFloorOf(src))
-	for _, t := range targets {
-		sm.warnStampTargetVersusMap(src, t, escrowID, hook)
+	resolved := make(map[uint64]struct{}, len(gone)+1)
+	for id := range gone {
+		resolved[id] = struct{}{}
 	}
+	for _, t := range targets {
+		row, found := src.StoredAt(t.height)
+		if !found || row.TimeMs <= 0 {
+			continue
+		}
+		if mapRowDisagrees(row, t.hash, t.stampMs) {
+			sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook, 0)
+		}
+		if t.hasID {
+			resolved[t.id] = struct{}{}
+		}
+	}
+	sm.deleteDeferredStampIDs(resolved)
 }
 
-// snapshotDeferredStampTargetsLocked copies the carried stamps the deferred
-// mismatch check needs. Caller holds sm.mu.
-func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader, []stampWarnTarget) {
+// deleteDeferredStampIDs removes resolved pending ids from deferredStampIDs.
+// It takes sm.mu (write), so it never runs while the caller still holds sm.mu;
+// the caller must have released sm.mu first.
+func (sm *StateMachine) deleteDeferredStampIDs(ids map[uint64]struct{}) {
+	if len(ids) == 0 {
+		return
+	}
+	sm.mu.Lock()
+	for id := range ids {
+		delete(sm.deferredStampIDs, id)
+	}
+	if len(sm.deferredStampIDs) == 0 {
+		sm.deferredStampIDs = nil
+	}
+	sm.mu.Unlock()
+}
+
+// snapshotDeferredStampTargetsLocked copies the carried stamps of the pending
+// ids the deferred mismatch check must re-check, plus the single tip floor
+// point. Pending ids whose record is no longer live (sealed/evicted) are
+// returned in gone for the caller to delete. Caller holds sm.mu.
+func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader, []stampWarnTarget, map[uint64]struct{}) {
 	src, ok := sm.storedHeadersLocked()
 	if !ok || src == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	targets := make([]stampWarnTarget, 0, 2*len(sm.state.Inferences)+1)
-	for id, rec := range sm.state.Inferences {
+	gone := make(map[uint64]struct{})
+	targets := make([]stampWarnTarget, 0, 2*len(sm.deferredStampIDs)+1)
+	for id := range sm.deferredStampIDs {
+		rec := sm.state.Inferences[id]
 		if rec == nil {
+			gone[id] = struct{}{}
 			continue
 		}
 		if rec.StartedAtTimeMs > 0 && rec.StartedAtHeight > 0 {
@@ -498,11 +536,29 @@ func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader
 			})
 		}
 	}
-	return src, targets
+	return src, targets, gone
 }
 
 func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, inferenceID uint64) {
-	sm.pruneStampMismatchWarned(stampFloorOf(src))
+	floor := stampFloorOf(src)
+	sm.pruneStampMismatchWarned(floor)
+	row, found := src.StoredAt(height)
+	if !found || row.TimeMs <= 0 {
+		// The map had no usable row at apply time, so the carried stamp is
+		// accepted as-is. Track the record so the deferred scan re-checks it
+		// when the row arrives, instead of walking every live inference. Only
+		// start/confirm record legs (with a real inference id) at or above the
+		// retention floor are deferred; heartbeat/height_ack (id 0) and finish
+		// are not re-checked. A row present at apply keeps the immediate
+		// compare/warn and is not tracked.
+		if inferenceID != 0 && (leg == "start" || leg == "confirm") && (floor == 0 || height >= floor) {
+			if sm.deferredStampIDs == nil {
+				sm.deferredStampIDs = make(map[uint64]struct{})
+			}
+			sm.deferredStampIDs[inferenceID] = struct{}{}
+		}
+		return
+	}
 	sm.warnStampVersusMap(src, leg, height, hash, stampMs, sm.state.EscrowID, sm.stampTimeMismatchHook, inferenceID)
 }
 
@@ -512,18 +568,6 @@ func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, h
 		return
 	}
 	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook, inferenceID)
-}
-
-// warnStampTargetVersusMap is warnStampVersusMap for a snapshot target: it
-// formats the display leg ("started_at:<id>", "confirmed_at:<id>", "floor")
-// only when the map row disagrees, so the common map-miss/time-agree fast path
-// allocates no label string.
-func (sm *StateMachine) warnStampTargetVersusMap(src storedHeaderReader, t stampWarnTarget, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
-	row, found := src.StoredAt(t.height)
-	if !found || !mapRowDisagrees(row, t.hash, t.stampMs) {
-		return
-	}
-	sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook, 0)
 }
 
 // emitStampTimeMismatchLocked logs and reports a mismatch once. Caller holds sm.mu.
@@ -692,6 +736,7 @@ func (sm *StateMachine) Close() {
 	cancel := sm.headerStampWatchCancel
 	sm.headerStampWatchCancel = nil
 	sm.closed = true
+	sm.deferredStampIDs = nil
 	sm.mu.Unlock()
 	if cancel != nil {
 		cancel()

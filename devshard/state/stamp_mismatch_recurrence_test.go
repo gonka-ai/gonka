@@ -9,10 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestStampMismatchWarnsOncePerMapTime pins that a permanent stamp-time
-// disagreement is warned once per distinct map time: changing the stored map
-// time for the same height/hash is a new mismatch key and warns again, while a
-// repeated scan of the same map time stays deduped.
+// TestStampMismatchWarnsOncePerMapTime pins that a start carried while the map
+// lacked its row warns once when the row fills, and is not re-checked (or
+// re-warned) on later scans, even if the stored map time changes.
 func TestStampMismatchWarnsOncePerMapTime(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x75}
@@ -20,7 +19,7 @@ func TestStampMismatchWarnsOncePerMapTime(t *testing.T) {
 
 	const carried int64 = 9_000
 	id := d.next()
-	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, carried))) // map empty: no apply-time mismatch
+	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, carried))) // map empty: no apply-time mismatch, id pending
 
 	var warns atomic.Int32
 	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) {
@@ -29,14 +28,14 @@ func TestStampMismatchWarnsOncePerMapTime(t *testing.T) {
 
 	src.set(100, 5*time.Second) // stored map row 5000 disagrees with carried 9000
 	d.sm.warnDeferredStampTimeMismatches()
-	require.Equal(t, int32(1), warns.Load(), "one map disagreement warns once")
+	require.Equal(t, int32(1), warns.Load(), "the pending id's first fill warns once")
 
 	src.set(100, 6*time.Second) // same height/hash, new map time 6000
 	d.sm.warnDeferredStampTimeMismatches()
-	require.Equal(t, int32(2), warns.Load(), "a new map time is a new mismatch and warns again")
+	require.Equal(t, int32(1), warns.Load(), "a resolved id is not re-checked on a later map-time change")
 
 	d.sm.warnDeferredStampTimeMismatches()
-	require.Equal(t, int32(2), warns.Load(), "a repeated scan of the same map time must stay deduped")
+	require.Equal(t, int32(1), warns.Load(), "a repeated scan of the same map time must stay deduped")
 }
 
 // TestConcurrentApplyAndScanDedupToOneWarn runs the apply-path emit (under
