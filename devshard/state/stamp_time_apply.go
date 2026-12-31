@@ -551,10 +551,13 @@ func stampFloorOf(src storedHeaderReader) uint64 {
 
 // pruneStampMismatchWarned deletes dedup keys whose height is below the header
 // retention floor. StoredAt already returns false below the floor, so a pruned
-// key can never match again. It takes stampMismatchMu (a leaf lock), so it is
-// safe under sm.mu or without it. A floor that has not advanced past the last
-// pruned floor returns without ranging the map, so an apply-stamp or floor
-// read whose header floor is unchanged skips the O(map) range.
+// key cannot match while the floor is monotone (the header floor is expected
+// to advance; if a floor ever regressed, a pruned key could match again and
+// its mismatch would be logged once more — warn-only). It takes stampMismatchMu
+// (a leaf lock), so it is safe under sm.mu or without it. A floor that has not
+// advanced past the last pruned floor returns without ranging the map, so an
+// apply-stamp or floor read whose header floor is unchanged skips the O(map)
+// range.
 func (sm *StateMachine) pruneStampMismatchWarned(floor uint64) {
 	if sm == nil || floor == 0 {
 		return
