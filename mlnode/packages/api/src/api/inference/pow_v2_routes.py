@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from common.logger import create_logger
+import api.proxy as proxy_module
 from api.proxy import (
     get_healthy_backends,
     pick_backend_for_pow_generate,
@@ -94,11 +95,14 @@ def _backend_payload(body) -> dict:
 @router.post("/init/generate")
 async def init_generate(body: PoCInitGenerateRequest) -> dict:
     """Fan-out /init/generate to all healthy backends with group_id injection."""
-    backends = get_healthy_backends()
+    healthy_ports = get_healthy_backends()
+    # Groups are numbered over all configured backends: one that recovers mid-stage must not repeat the nonces of those already generating.
+    configured_ports = proxy_module.vllm_backend_ports
+    backends = [(port, group_id) for group_id, port in enumerate(configured_ports) if port in healthy_ports]
     if not backends:
         raise HTTPException(status_code=503, detail="No vLLM backends available")
     
-    n_groups = len(backends)
+    n_groups = len(configured_ports)
     results = []
     errors = []
     
@@ -112,7 +116,7 @@ async def init_generate(body: PoCInitGenerateRequest) -> dict:
         except Exception as e:
             return port, 500, str(e)
     
-    tasks = [call_one(port, i) for i, port in enumerate(backends)]
+    tasks = [call_one(port, group_id) for port, group_id in backends]
     for coro in asyncio.as_completed(tasks):
         port, status, data = await coro
         if status == 200:
