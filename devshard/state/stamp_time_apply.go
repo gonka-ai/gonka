@@ -654,7 +654,8 @@ func (sm *StateMachine) Close() {
 }
 
 // SetStampTimeMismatchHook registers a callback for deferred map disagrees
-// (tests). Nil clears it.
+// (tests). Nil clears it. The callback runs without sm.mu on the deferred scan
+// path and with sm.mu held on the apply path; it must not take sm.mu itself.
 func (sm *StateMachine) SetStampTimeMismatchHook(fn func(leg string, height uint64, hash []byte, stampMs, mapMs int64)) {
 	if sm == nil {
 		return

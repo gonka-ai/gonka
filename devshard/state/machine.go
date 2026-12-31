@@ -144,7 +144,8 @@ type StateMachine struct {
 	// Read and written under mu.
 	closed bool
 	// stampTimeMismatchHook is an optional test/observability callback for
-	// deferred map disagrees (warn-only; state is not rolled back).
+	// deferred map disagrees (warn-only; state is not rolled back). It runs
+	// without sm.mu on the scan path and with sm.mu held on the apply path.
 	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
 	// stampMismatchMu guards stampMismatchWarned, which remembers warned
 	// (leg, height, hash, map time) keys so one permanent mismatch is
