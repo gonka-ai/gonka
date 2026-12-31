@@ -349,11 +349,10 @@ func mapRowDisagrees(row headertime.Record, hash []byte, stampMs int64) bool {
 // stampMismatchKey identifies one mismatch warning so a permanent mismatch is
 // logged once instead of on every scan.
 type stampMismatchKey struct {
-	leg     string
-	height  uint64
-	hash    string
-	stampMs int64
-	mapMs   int64
+	leg    string
+	height uint64
+	hash   string
+	mapMs  int64
 }
 
 // stampMismatchDedupLeg collapses the apply-path and deferred-scanner leg names
@@ -497,11 +496,10 @@ func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, h
 
 func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []byte, stampMs, mapMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
 	key := stampMismatchKey{
-		leg:     stampMismatchDedupLeg(leg),
-		height:  height,
-		hash:    hex.EncodeToString(hash),
-		stampMs: stampMs,
-		mapMs:   mapMs,
+		leg:    stampMismatchDedupLeg(leg),
+		height: height,
+		hash:   hex.EncodeToString(hash),
+		mapMs:  mapMs,
 	}
 	sm.stampMismatchMu.Lock()
 	if sm.stampMismatchWarned == nil {
