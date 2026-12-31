@@ -5845,6 +5845,9 @@ func (s *Session) Close() error {
 	if cancel != nil {
 		cancel()
 	}
+	if s.sm != nil {
+		s.sm.Close()
+	}
 	s.StopHeartbeatLoop()
 	s.stopHeightSeedLoop()
 	s.stopHeightSyncFlush()

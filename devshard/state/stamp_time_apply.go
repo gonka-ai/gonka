@@ -324,57 +324,104 @@ func stampHashesAgree(a, b []byte) bool {
 	return bytes.Equal(a, b)
 }
 
+// stampMismatchKey identifies one mismatch warning so a permanent mismatch is
+// logged once instead of on every scan.
+type stampMismatchKey struct {
+	leg     string
+	height  uint64
+	hash    string
+	stampMs int64
+	mapMs   int64
+}
+
+// stampWarnTarget is one carried stamp copied out from under sm.mu so the
+// header map lookup and warning run after the read lock is released.
+type stampWarnTarget struct {
+	leg     string
+	id      uint64
+	hasID   bool
+	height  uint64
+	hash    []byte
+	stampMs int64
+}
+
+func (t stampWarnTarget) label() string {
+	if t.hasID {
+		return fmt.Sprintf("%s:%d", t.leg, t.id)
+	}
+	return t.leg
+}
+
+func cloneStampHash(hash []byte) []byte {
+	if len(hash) == 0 {
+		return nil
+	}
+	return append([]byte(nil), hash...)
+}
+
 // warnDeferredStampTimeMismatches compares carried clocks against the header
 // map after a later poller fill. Warn only; state and floor are not mutated.
-// Covers live start/confirm stamps and the tip floor TimeMs. Safe without
-// sm.mu held (takes RLock).
+// Covers live start/confirm stamps and the tip floor TimeMs. It copies what it
+// needs under sm.mu (RLock) and releases the lock before any StoredAt map call
+// or warning, so the scan never blocks a state write under sm.mu.
 func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	if sm == nil {
 		return
 	}
 	sm.mu.RLock()
-	defer sm.mu.RUnlock()
-	sm.warnDeferredStampTimeMismatchesLocked()
-}
-
-func (sm *StateMachine) warnDeferredStampTimeMismatchesLocked() {
-	src, ok := sm.storedHeadersLocked()
-	if !ok {
+	src, targets := sm.snapshotDeferredStampTargetsLocked()
+	escrowID := sm.state.EscrowID
+	hook := sm.stampTimeMismatchHook
+	sm.mu.RUnlock()
+	if src == nil {
 		return
 	}
+	for _, t := range targets {
+		sm.warnStampVersusMap(src, t.label(), t.height, t.hash, t.stampMs, escrowID, hook)
+	}
+}
+
+// snapshotDeferredStampTargetsLocked copies the carried stamps the deferred
+// mismatch check needs. Caller holds sm.mu.
+func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader, []stampWarnTarget) {
+	src, ok := sm.storedHeadersLocked()
+	if !ok || src == nil {
+		return nil, nil
+	}
+	targets := make([]stampWarnTarget, 0, len(sm.state.Inferences))
 	for id, rec := range sm.state.Inferences {
 		if rec == nil {
 			continue
 		}
 		if rec.StartedAtTimeMs > 0 && rec.StartedAtHeight > 0 {
-			sm.warnRecordStampLocked(src, "started_at", id, rec.StartedAtHeight, rec.StartedAtBlockHash, rec.StartedAtTimeMs)
+			targets = append(targets, stampWarnTarget{
+				leg: "started_at", id: id, hasID: true,
+				height: rec.StartedAtHeight, hash: cloneStampHash(rec.StartedAtBlockHash), stampMs: rec.StartedAtTimeMs,
+			})
 		}
 		if rec.ConfirmedAtTimeMs > 0 && rec.ConfirmedAtHeight > 0 {
-			sm.warnRecordStampLocked(src, "confirmed_at", id, rec.ConfirmedAtHeight, rec.ConfirmedAtBlockHash, rec.ConfirmedAtTimeMs)
+			targets = append(targets, stampWarnTarget{
+				leg: "confirmed_at", id: id, hasID: true,
+				height: rec.ConfirmedAtHeight, hash: cloneStampHash(rec.ConfirmedAtBlockHash), stampMs: rec.ConfirmedAtTimeMs,
+			})
 		}
 	}
-	sm.warnFloorStampLocked(src)
-}
-
-// warnFloorStampLocked warns when the tip floor's carried TimeMs disagrees
-// with a later map row for the same (height, hash). Does not rewrite the floor.
-// Caller holds sm.mu.
-func (sm *StateMachine) warnFloorStampLocked(src storedHeaderReader) {
-	if !sm.floorReady || sm.heightSyncFloor == nil || src == nil {
-		return
+	if sm.floorReady && sm.heightSyncFloor != nil {
+		p, known := sm.heightSyncFloor.PointAsOf(sm.state.LatestNonce + 1)
+		if known && p.Height != 0 && p.TimeMs > 0 {
+			targets = append(targets, stampWarnTarget{
+				leg: "floor", height: p.Height, hash: cloneStampHash(p.Hash), stampMs: p.TimeMs,
+			})
+		}
 	}
-	p, known := sm.heightSyncFloor.PointAsOf(sm.state.LatestNonce + 1)
-	if !known || p.Height == 0 || p.TimeMs <= 0 {
-		return
-	}
-	sm.warnStampVersusMapLocked(src, "floor", p.Height, p.Hash, p.TimeMs)
-}
-
-func (sm *StateMachine) warnRecordStampLocked(src storedHeaderReader, leg string, id, height uint64, hash []byte, stampMs int64) {
-	sm.warnStampVersusMapLocked(src, fmt.Sprintf("%s:%d", leg, id), height, hash, stampMs)
+	return src, targets
 }
 
 func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64) {
+	sm.warnStampVersusMap(src, leg, height, hash, stampMs, sm.state.EscrowID, sm.stampTimeMismatchHook)
+}
+
+func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
 	row, found := src.StoredAt(height)
 	if !found || row.TimeMs <= 0 {
 		return
@@ -385,21 +432,44 @@ func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg str
 	if row.TimeMs == stampMs {
 		return
 	}
-	sm.emitStampTimeMismatchLocked(leg, height, hash, stampMs, row.TimeMs)
+	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook)
 }
 
+// emitStampTimeMismatchLocked logs and reports a mismatch once. Caller holds sm.mu.
 func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, hash []byte, stampMs, mapMs int64) {
+	sm.emitStampTimeMismatch(leg, height, hash, stampMs, mapMs, sm.state.EscrowID, sm.stampTimeMismatchHook)
+}
+
+func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []byte, stampMs, mapMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
+	key := stampMismatchKey{
+		leg:     leg,
+		height:  height,
+		hash:    hex.EncodeToString(hash),
+		stampMs: stampMs,
+		mapMs:   mapMs,
+	}
+	sm.stampMismatchMu.Lock()
+	if sm.stampMismatchWarned == nil {
+		sm.stampMismatchWarned = make(map[stampMismatchKey]struct{})
+	}
+	if _, seen := sm.stampMismatchWarned[key]; seen {
+		sm.stampMismatchMu.Unlock()
+		return
+	}
+	sm.stampMismatchWarned[key] = struct{}{}
+	sm.stampMismatchMu.Unlock()
+
 	logging.Warn("accepted stamp time disagrees with header map",
 		"subsystem", "state",
-		"escrow_id", sm.state.EscrowID,
+		"escrow_id", escrowID,
 		"leg", leg,
 		"height", height,
-		"hash", hex.EncodeToString(hash),
+		"hash", key.hash,
 		"stamp_time_ms", stampMs,
 		"map_time_ms", mapMs,
 	)
-	if sm.stampTimeMismatchHook != nil {
-		sm.stampTimeMismatchHook(leg, height, hash, stampMs, mapMs)
+	if hook != nil {
+		hook(leg, height, hash, stampMs, mapMs)
 	}
 }
 
@@ -448,6 +518,22 @@ func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	sm.mu.Lock()
 	sm.headerStampWatchCancel = cancel
 	sm.mu.Unlock()
+}
+
+// Close cancels the deferred stamp-time mismatch Watch installed on the
+// header map, so a closed session's machine stops scanning on later stores.
+// Safe to call multiple times.
+func (sm *StateMachine) Close() {
+	if sm == nil {
+		return
+	}
+	sm.mu.Lock()
+	cancel := sm.headerStampWatchCancel
+	sm.headerStampWatchCancel = nil
+	sm.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // SetStampTimeMismatchHook registers a callback for deferred map disagrees

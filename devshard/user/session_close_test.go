@@ -1,11 +1,13 @@
 package user
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"devshard/storage"
+	"devshard/types"
 )
 
 // closeCountingStore is a storage.Storage that records how many times Close is
@@ -50,4 +52,53 @@ func TestSession_Close_ClosesHostClients(t *testing.T) {
 	session.clients[0] = c
 	require.NoError(t, session.Close())
 	require.Equal(t, 1, c.n)
+}
+
+// closeWatchSource is a HeaderTimeSource + HeaderTimeWatch that records how
+// many deferred stamp-scan watchers are registered on it.
+type closeWatchSource struct {
+	mu        sync.Mutex
+	listeners int
+	cancelled int
+}
+
+func (c *closeWatchSource) HeaderTimeMs(uint64, []byte) (int64, error) {
+	return 0, types.ErrHeaderPending
+}
+
+func (c *closeWatchSource) Watch(func()) func() {
+	c.mu.Lock()
+	c.listeners++
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.listeners--
+			c.cancelled++
+			c.mu.Unlock()
+		})
+	}
+}
+
+func (c *closeWatchSource) counts() (listeners, cancelled int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listeners, c.cancelled
+}
+
+// TestSession_Close_CancelsStampWatch proves Session.Close cancels the state
+// machine's deferred stamp-time watch, not only the session's own floor-gate
+// watch, so a closed session no longer scans the shared header map.
+func TestSession_Close_CancelsStampWatch(t *testing.T) {
+	session, _, _ := setupSessionWithOptions(t, 1, 1_000_000, 0)
+	src := &closeWatchSource{}
+	session.sm.SetHeaderTimes(src)
+	before, _ := src.counts()
+	require.GreaterOrEqual(t, before, 2, "session gate and stamp scanner both watch the shared map")
+
+	require.NoError(t, session.Close())
+	listeners, cancelled := src.counts()
+	require.Zero(t, listeners, "the closed session's stamp scanner must be removed")
+	require.Equal(t, before, cancelled)
 }

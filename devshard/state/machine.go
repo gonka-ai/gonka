@@ -141,6 +141,12 @@ type StateMachine struct {
 	// stampTimeMismatchHook is an optional test/observability callback for
 	// deferred map disagrees (warn-only; state is not rolled back).
 	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
+	// stampMismatchMu guards stampMismatchWarned, which remembers warned
+	// (leg, height, hash, stamp, map time) keys so one permanent mismatch is
+	// logged once. It is separate from mu because the scanner emits warnings
+	// after releasing mu while apply emits them with mu held.
+	stampMismatchMu     sync.Mutex
+	stampMismatchWarned map[stampMismatchKey]struct{}
 
 	// stampWallClock is the composing gateway's clock, or a verifier's clock
 	// when this machine checks challenge evidence. Nil on apply-only replicas
