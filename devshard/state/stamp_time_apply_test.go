@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -146,7 +147,7 @@ func TestApplyStamp_LaterMapDisagreeWarns(t *testing.T) {
 	})
 
 	require.NoError(t, src.Seed(100, hash, 9_000))
-	require.Equal(t, int32(1), warns.Load(), "deferred map disagree must warn")
+	require.Eventually(t, func() bool { return warns.Load() == 1 }, 2*time.Second, time.Millisecond, "deferred map disagree must warn")
 
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
@@ -180,7 +181,7 @@ func TestDeferredMapDisagree_WarnsFloorTime(t *testing.T) {
 	})
 
 	require.NoError(t, src.Seed(100, hash, 9_000))
-	require.True(t, sawFloor.Load(), "deferred map fill must warn on floor TimeMs disagree")
+	require.Eventually(t, sawFloor.Load, 2*time.Second, time.Millisecond, "deferred map fill must warn on floor TimeMs disagree")
 	require.Positive(t, warns.Load())
 
 	p2, known := d.sm.HeightSyncFloorPointAsOf(d.sm.LatestNonce() + 1)
@@ -218,7 +219,7 @@ func TestDeferredMapDisagree_WarnsConfirmHeightHashTime(t *testing.T) {
 	})
 
 	require.NoError(t, src.Seed(100, hash, 8_000))
-	require.True(t, sawConfirm.Load(), "confirm carried time vs later map must warn")
+	require.Eventually(t, sawConfirm.Load, 2*time.Second, time.Millisecond, "confirm carried time vs later map must warn")
 }
 
 func TestApplyHeartbeat_MapHitDisagreeWarns(t *testing.T) {

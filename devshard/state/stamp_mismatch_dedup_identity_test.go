@@ -3,6 +3,7 @@ package state
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -29,5 +30,5 @@ func TestTwoSameBlockInferencesWarnIndependently(t *testing.T) {
 	var warns atomic.Int32
 	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) { warns.Add(1) })
 	require.NoError(t, src.Seed(100, hash, 5_000))
-	require.Equal(t, int32(2), warns.Load(), "each inference mismatch must warn once")
+	require.Eventually(t, func() bool { return warns.Load() == 2 }, 2*time.Second, time.Millisecond, "each inference mismatch must warn once")
 }

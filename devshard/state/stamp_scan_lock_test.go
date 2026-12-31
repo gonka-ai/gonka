@@ -100,7 +100,7 @@ func TestDeferredStampMismatchWarnsOnce(t *testing.T) {
 		require.Equal(t, int64(9_000), mapMs)
 	})
 	require.NoError(t, src.Seed(100, hash, 9_000))
-	require.Equal(t, int32(1), warns.Load(), "deferred map disagree warns once")
+	require.Eventually(t, func() bool { return warns.Load() == 1 }, 2*time.Second, time.Millisecond, "deferred map disagree warns once")
 	d.sm.warnDeferredStampTimeMismatches()
 	require.Equal(t, int32(1), warns.Load(), "a repeated scan must not log the same permanent mismatch again")
 }
@@ -126,4 +126,38 @@ func TestStateMachineCloseCancelsStampWatch(t *testing.T) {
 	d.sm.Close() // idempotent
 	require.NoError(t, src.Seed(100, hash, 9_000))
 	require.Zero(t, warns.Load(), "a closed machine must not scan on later header stores")
+}
+
+// TestStampScanRunsOffHeaderStore pins that a header store only schedules the
+// deferred scan; the store returns without waiting for StoredAt, and the scan
+// runs on its own goroutine and still emits its warning.
+func TestStampScanRunsOffHeaderStore(t *testing.T) {
+	src := headertime.New()
+	d := newFloorDriver(t)
+	d.sm.SetHeaderTimes(src)
+	hash := []byte{0x70}
+	d.raiseWithTime(100, hash, 5_000)
+	id := d.next()
+	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, 9_000)))
+
+	wrap := newBlockingStoredAtSource(src)
+	d.sm.SetHeaderTimes(wrap)
+	var warns atomic.Int32
+	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) {
+		warns.Add(1)
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- src.Seed(100, hash, 5_000) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("header store blocked on the deferred stamp scan")
+	}
+
+	waitBlockedScans(t, wrap, 1)
+	wrap.unblock()
+	require.Eventually(t, func() bool { return warns.Load() == 1 }, 2*time.Second, time.Millisecond,
+		"background stamp scan must emit its warning")
 }

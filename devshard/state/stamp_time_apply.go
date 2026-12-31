@@ -398,6 +398,50 @@ func cloneStampHash(hash []byte) []byte {
 	return append([]byte(nil), hash...)
 }
 
+// triggerStampMismatchScan schedules the deferred stamp scan on a background
+// goroutine instead of running it inline on the header-store goroutine. At
+// most one scan goroutine runs per StateMachine; triggers that arrive while it
+// is running coalesce into one pending pass.
+func (sm *StateMachine) triggerStampMismatchScan() {
+	if sm == nil {
+		return
+	}
+	sm.stampScanMu.Lock()
+	if sm.stampScanClosed {
+		sm.stampScanMu.Unlock()
+		return
+	}
+	if sm.stampScanScheduled {
+		sm.stampScanPending = true
+		sm.stampScanMu.Unlock()
+		return
+	}
+	sm.stampScanScheduled = true
+	sm.stampScanMu.Unlock()
+	go sm.runStampMismatchScan()
+}
+
+func (sm *StateMachine) runStampMismatchScan() {
+	for {
+		sm.warnDeferredStampTimeMismatches()
+		sm.stampScanMu.Lock()
+		if sm.stampScanClosed {
+			sm.stampScanPending = false
+			sm.stampScanScheduled = false
+			sm.stampScanMu.Unlock()
+			return
+		}
+		if sm.stampScanPending {
+			sm.stampScanPending = false
+			sm.stampScanMu.Unlock()
+			continue
+		}
+		sm.stampScanScheduled = false
+		sm.stampScanMu.Unlock()
+		return
+	}
+}
+
 // warnDeferredStampTimeMismatches compares carried clocks against the header
 // map after a later poller fill. Warn only; state and floor are not mutated.
 // Covers live start/confirm stamps and the tip floor TimeMs. It copies what it
@@ -624,7 +668,7 @@ func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	if !ok || w == nil {
 		return
 	}
-	cancel = w.Watch(func() { sm.warnDeferredStampTimeMismatches() })
+	cancel = w.Watch(func() { sm.triggerStampMismatchScan() })
 	sm.mu.Lock()
 	closed = sm.closed
 	if closed {
@@ -658,6 +702,10 @@ func (sm *StateMachine) Close() {
 	sm.lastPrunedFloor = 0
 	sm.stampMismatchClosed = true
 	sm.stampMismatchMu.Unlock()
+	sm.stampScanMu.Lock()
+	sm.stampScanClosed = true
+	sm.stampScanPending = false
+	sm.stampScanMu.Unlock()
 }
 
 // SetStampTimeMismatchHook registers a callback for deferred map disagrees

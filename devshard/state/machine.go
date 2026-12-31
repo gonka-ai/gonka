@@ -164,6 +164,14 @@ type StateMachine struct {
 	// deferred scan would otherwise emit (and a dedup map entry it would
 	// recreate) after Close has returned.
 	stampMismatchClosed bool
+	// stampScanMu guards the background deferred-scan scheduler: at most one
+	// goroutine per machine runs the scan, and header stores that arrive while
+	// it runs only mark one more pass pending (coalesced). stampScanClosed is
+	// set by Close so a queued or new trigger starts no scan after Close.
+	stampScanMu        sync.Mutex
+	stampScanScheduled bool
+	stampScanPending   bool
+	stampScanClosed    bool
 
 	// stampWallClock is the composing gateway's clock, or a verifier's clock
 	// when this machine checks challenge evidence. Nil on apply-only replicas
