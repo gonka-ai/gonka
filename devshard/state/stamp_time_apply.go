@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
-	"strings"
 
 	"devshard/chainoracle/blocks/headertime"
 	"devshard/heightsync"
@@ -33,8 +32,9 @@ const stampTimeRaiseDeferredMsg = "host stamp time is more than 45s ahead of the
 // hit that disagrees is a warning: apply keeps the carried time, and a
 // later dispute rolls back a timeout decided on it. Compose still rejects
 // that disagreement before signing. Never waits and never calls HeaderTimeMs.
-// Caller holds sm.mu.
-func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, hash []byte, observedTimeMs int64) error {
+// inferenceID identifies the record for the dedup key; legs without a record
+// (heartbeat, height_ack) pass 0. Caller holds sm.mu.
+func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, hash []byte, observedTimeMs int64, inferenceID uint64) error {
 	if height == 0 {
 		return nil
 	}
@@ -48,7 +48,7 @@ func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, 
 	if !ok {
 		return nil
 	}
-	sm.warnStampVersusMapLocked(src, leg, height, hash, observedTimeMs)
+	sm.warnStampVersusMapLocked(src, leg, height, hash, observedTimeMs, inferenceID)
 	return nil
 }
 
@@ -357,27 +357,20 @@ type stampMismatchKey struct {
 
 // stampMismatchDedupLeg collapses the apply-path and deferred-scanner leg names
 // to one dedup identity, so one physical mismatch warns once instead of twice.
-// The apply path emits "start"/"confirm"; the deferred scanner emits
-// "started_at:<id>"/"confirmed_at:<id>". Both resolve to "started_at"/
-// "confirmed_at"; every other leg (floor, finish, heartbeat, height_ack) keys
-// unchanged. The display and hook leg keep their original value.
-func stampMismatchDedupLeg(leg string) string {
+// The apply path emits the literal "start"/"confirm" plus the inference id; the
+// deferred scanner emits "started_at:<id>"/"confirmed_at:<id>". Both resolve to
+// "started_at:<id>"/"confirmed_at:<id>", keeping the id so distinct records at
+// one block key separately. Every other leg (floor, finish, heartbeat,
+// height_ack, and the scanner's already-qualified legs) keys unchanged. The
+// display and hook leg keep their original value.
+func stampMismatchDedupLeg(leg string, inferenceID uint64) string {
 	switch leg {
 	case "start":
-		return "started_at"
+		return fmt.Sprintf("started_at:%d", inferenceID)
 	case "confirm":
-		return "confirmed_at"
+		return fmt.Sprintf("confirmed_at:%d", inferenceID)
 	}
-	base, _, ok := strings.Cut(leg, ":")
-	if !ok {
-		return leg
-	}
-	switch base {
-	case "started_at", "confirmed_at":
-		return base
-	default:
-		return leg
-	}
+	return leg
 }
 
 // stampWarnTarget is one carried stamp copied out from under sm.mu so the
@@ -464,17 +457,17 @@ func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader
 	return src, targets
 }
 
-func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64) {
+func (sm *StateMachine) warnStampVersusMapLocked(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, inferenceID uint64) {
 	sm.pruneStampMismatchWarned(stampFloorOf(src))
-	sm.warnStampVersusMap(src, leg, height, hash, stampMs, sm.state.EscrowID, sm.stampTimeMismatchHook)
+	sm.warnStampVersusMap(src, leg, height, hash, stampMs, sm.state.EscrowID, sm.stampTimeMismatchHook, inferenceID)
 }
 
-func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
+func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, height uint64, hash []byte, stampMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64), inferenceID uint64) {
 	row, found := src.StoredAt(height)
 	if !found || !mapRowDisagrees(row, hash, stampMs) {
 		return
 	}
-	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook)
+	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook, inferenceID)
 }
 
 // warnStampTargetVersusMap is warnStampVersusMap for a snapshot target: it
@@ -486,17 +479,17 @@ func (sm *StateMachine) warnStampTargetVersusMap(src storedHeaderReader, t stamp
 	if !found || !mapRowDisagrees(row, t.hash, t.stampMs) {
 		return
 	}
-	sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook)
+	sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook, 0)
 }
 
 // emitStampTimeMismatchLocked logs and reports a mismatch once. Caller holds sm.mu.
 func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, hash []byte, stampMs, mapMs int64) {
-	sm.emitStampTimeMismatch(leg, height, hash, stampMs, mapMs, sm.state.EscrowID, sm.stampTimeMismatchHook)
+	sm.emitStampTimeMismatch(leg, height, hash, stampMs, mapMs, sm.state.EscrowID, sm.stampTimeMismatchHook, 0)
 }
 
-func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []byte, stampMs, mapMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
+func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []byte, stampMs, mapMs int64, escrowID string, hook func(string, uint64, []byte, int64, int64), inferenceID uint64) {
 	key := stampMismatchKey{
-		leg:    stampMismatchDedupLeg(leg),
+		leg:    stampMismatchDedupLeg(leg, inferenceID),
 		height: height,
 		hash:   hex.EncodeToString(hash),
 		mapMs:  mapMs,

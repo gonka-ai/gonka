@@ -1493,7 +1493,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("start", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
+	if err := sm.checkObservedStampTimeLocked("start", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
 		return err
 	}
 
@@ -1570,7 +1570,7 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
+	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
 		return err
 	}
 	if err := sm.checkConfirmObservedTimeLocked("apply", rec, anchor.Height, anchor.Hash, msg.ObservedTimeMs); err != nil {
@@ -1741,7 +1741,7 @@ func (sm *StateMachine) applyFinishInference(msg *types.MsgFinishInference) erro
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("finish", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
+	if err := sm.checkObservedStampTimeLocked("finish", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
 		return err
 	}
 	if err := sm.checkExecutorStampClockLocked("apply", "finish", msg.ObservedHeight, msg.ObservedTimeMs); err != nil {

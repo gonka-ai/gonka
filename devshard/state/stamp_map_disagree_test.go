@@ -86,7 +86,7 @@ func TestWarnStampVersusMapSharesDisagreePredicate(t *testing.T) {
 			var warns atomic.Int32
 			hook := func(string, uint64, []byte, int64, int64) { warns.Add(1) }
 			src := mapRowReader{row: headertime.Record{TimeMs: c.mapMs, Hash: c.mapHash}, found: c.found}
-			sm.warnStampVersusMap(src, "start", uint64(i+1), c.stampHash, c.stampMs, "escrow-1", hook)
+			sm.warnStampVersusMap(src, "start", uint64(i+1), c.stampHash, c.stampMs, "escrow-1", hook, 0)
 			require.Equal(t, wantWarnCount(c.wantWarn), warns.Load())
 		})
 	}

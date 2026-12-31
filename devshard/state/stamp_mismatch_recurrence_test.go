@@ -67,7 +67,7 @@ func TestConcurrentApplyAndScanDedupToOneWarn(t *testing.T) {
 			defer wg.Done()
 			// Apply-path emit: checkObservedStampTimeLocked runs under sm.mu.
 			d.sm.mu.Lock()
-			_ = d.sm.checkObservedStampTimeLocked("start", 100, hash, carried)
+			_ = d.sm.checkObservedStampTimeLocked("start", 100, hash, carried, id)
 			d.sm.mu.Unlock()
 		}()
 		go func() {
