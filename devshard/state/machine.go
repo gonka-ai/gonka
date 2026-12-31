@@ -1598,7 +1598,7 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
+	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, testenvRecordStampTimeMs(msg.ObservedTimeMs), msg.InferenceId); err != nil {
 		return err
 	}
 	if err := sm.checkConfirmObservedTimeLocked("apply", rec, anchor.Height, anchor.Hash, msg.ObservedTimeMs); err != nil {
@@ -1617,7 +1617,7 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 		rec.ConfirmedAtBlockHash = nil
 	}
 	if msg.ObservedTimeMs > 0 {
-		rec.ConfirmedAtTimeMs = msg.ObservedTimeMs
+		rec.ConfirmedAtTimeMs = testenvRecordStampTimeMs(msg.ObservedTimeMs)
 	}
 	logging.Debug("inference pending -> started", "subsystem", "state",
 		"inference_id", msg.InferenceId,
