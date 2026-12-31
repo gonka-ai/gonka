@@ -425,7 +425,7 @@ func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	}
 	sm.pruneStampMismatchWarned(stampFloorOf(src))
 	for _, t := range targets {
-		sm.warnStampVersusMap(src, t.label(), t.height, t.hash, t.stampMs, escrowID, hook)
+		sm.warnStampTargetVersusMap(src, t, escrowID, hook)
 	}
 }
 
@@ -436,7 +436,7 @@ func (sm *StateMachine) snapshotDeferredStampTargetsLocked() (storedHeaderReader
 	if !ok || src == nil {
 		return nil, nil
 	}
-	targets := make([]stampWarnTarget, 0, len(sm.state.Inferences))
+	targets := make([]stampWarnTarget, 0, 2*len(sm.state.Inferences)+1)
 	for id, rec := range sm.state.Inferences {
 		if rec == nil {
 			continue
@@ -476,6 +476,18 @@ func (sm *StateMachine) warnStampVersusMap(src storedHeaderReader, leg string, h
 		return
 	}
 	sm.emitStampTimeMismatch(leg, height, hash, stampMs, row.TimeMs, escrowID, hook)
+}
+
+// warnStampTargetVersusMap is warnStampVersusMap for a snapshot target: it
+// formats the display leg ("started_at:<id>", "confirmed_at:<id>", "floor")
+// only when the map row disagrees, so the common map-miss/time-agree fast path
+// allocates no label string.
+func (sm *StateMachine) warnStampTargetVersusMap(src storedHeaderReader, t stampWarnTarget, escrowID string, hook func(string, uint64, []byte, int64, int64)) {
+	row, found := src.StoredAt(t.height)
+	if !found || !mapRowDisagrees(row, t.hash, t.stampMs) {
+		return
+	}
+	sm.emitStampTimeMismatch(t.label(), t.height, t.hash, t.stampMs, row.TimeMs, escrowID, hook)
 }
 
 // emitStampTimeMismatchLocked logs and reports a mismatch once. Caller holds sm.mu.
