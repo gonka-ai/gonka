@@ -153,6 +153,12 @@ type StateMachine struct {
 	// after releasing mu while apply emits them with mu held.
 	stampMismatchMu     sync.Mutex
 	stampMismatchWarned map[stampMismatchKey]struct{}
+	// lastPrunedFloor is the highest header retention floor already pruned
+	// from stampMismatchWarned, guarded by stampMismatchMu. It lets
+	// pruneStampMismatchWarned skip the O(map) range when the floor has not
+	// advanced, so a stamped apply or floor read does not walk the whole
+	// dedup map on every call.
+	lastPrunedFloor uint64
 
 	// stampWallClock is the composing gateway's clock, or a verifier's clock
 	// when this machine checks challenge evidence. Nil on apply-only replicas
