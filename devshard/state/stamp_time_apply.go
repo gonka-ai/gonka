@@ -571,7 +571,10 @@ func (sm *StateMachine) warnStartTimeAwayFromFloorLocked(msg *types.MsgStartInfe
 }
 
 // wireHeaderStampWatch installs a Watch callback that warns on deferred map
-// disagrees. Cancel runs outside sm.mu.
+// disagrees. Cancel runs outside sm.mu. A closed machine is not re-armed: the
+// closed bit is checked under sm.mu before Watch, and again after Watch so a
+// Close that raced the registration still cancels the fresh listener instead
+// of leaving it stored.
 func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	if sm == nil {
 		return
@@ -579,9 +582,13 @@ func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	sm.mu.Lock()
 	cancel := sm.headerStampWatchCancel
 	sm.headerStampWatchCancel = nil
+	closed := sm.closed
 	sm.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if closed {
+		return
 	}
 	w, ok := src.(HeaderTimeWatch)
 	if !ok || w == nil {
@@ -589,13 +596,20 @@ func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	}
 	cancel = w.Watch(func() { sm.warnDeferredStampTimeMismatches() })
 	sm.mu.Lock()
+	closed = sm.closed
+	if closed {
+		sm.mu.Unlock()
+		cancel()
+		return
+	}
 	sm.headerStampWatchCancel = cancel
 	sm.mu.Unlock()
 }
 
 // Close cancels the deferred stamp-time mismatch Watch installed on the
 // header map, so a closed session's machine stops scanning on later stores.
-// Safe to call multiple times.
+// It also marks the machine closed so a later SetHeaderTimes cannot re-arm the
+// watch. Safe to call multiple times.
 func (sm *StateMachine) Close() {
 	if sm == nil {
 		return
@@ -603,6 +617,7 @@ func (sm *StateMachine) Close() {
 	sm.mu.Lock()
 	cancel := sm.headerStampWatchCancel
 	sm.headerStampWatchCancel = nil
+	sm.closed = true
 	sm.mu.Unlock()
 	if cancel != nil {
 		cancel()

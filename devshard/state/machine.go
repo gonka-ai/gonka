@@ -138,6 +138,11 @@ type StateMachine struct {
 	// headerStampWatchCancel removes the deferred stamp-time mismatch Watch
 	// installed on the current HeaderTimeWatch map.
 	headerStampWatchCancel func()
+	// closed is set by Close and read by wireHeaderStampWatch. It keeps a
+	// machine closed after Close: a later SetHeaderTimes (or a SetHeaderTimes
+	// racing Close) must not re-register the stamp watch on the shared map.
+	// Read and written under mu.
+	closed bool
 	// stampTimeMismatchHook is an optional test/observability callback for
 	// deferred map disagrees (warn-only; state is not rolled back).
 	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
