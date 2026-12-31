@@ -137,7 +137,7 @@ Rules:
 
 ## Ring and store
 
-The memory ring grows from 4096 slots to 40960, ten times larger. With full headers that is about 25 MB. It is the hot tail and the live wake. Three epochs of blocks still do not fit in it, so the store is the catch-up window.
+The memory ring grows from 4096 slots to 40960, ten times larger. With full headers that is about 25 MB. It is the hot tail and the live wake. Two epochs of blocks still do not fit in it, so the store is the catch-up window.
 
 `HostEventStore` is the persistence interface. It is opened for one `writer`, and every operation is scoped to it:
 
@@ -229,7 +229,7 @@ For a height that is already present:
 
 **Window.** The map does not keep three epochs. Its floor is the lower of the oldest open stamp's height and `tip − (longest timeout / block interval) − margin`, and entries below the floor are dropped. A hard cap of 200000 entries stays.
 
-Three-epoch retention is dapi's store only.
+Retention of the current and the previous epoch is dapi's store only.
 
 **Read helpers.**
 - `HighWater()` is the highest height with no gap below it, down to the floor.
