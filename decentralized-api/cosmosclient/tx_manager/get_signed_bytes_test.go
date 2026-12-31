@@ -26,8 +26,12 @@ const (
 
 func newSigningManager(t *testing.T, authzMode bool) *manager {
 	t.Helper()
+	return newSigningManagerWithRPC(t, mocks.NewRPCClient(t), authzMode)
+}
 
-	rpc := mocks.NewRPCClient(t)
+func newSigningManagerWithRPC(t *testing.T, rpc *mocks.RPCClient, authzMode bool) *manager {
+	t.Helper()
+
 	client := testutil.NewMockClient(t, rpc, signedBytesNetwork, signedBytesAccountName, signedBytesMnemonic, signedBytesPassphrase)
 	authztypes.RegisterInterfaces(client.Context().InterfaceRegistry)
 
