@@ -119,14 +119,8 @@ func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	if !found || row.TimeMs <= 0 || row.TimeMs == p.TimeMs || !stampHashesAgree(p.Hash, row.Hash) {
 		return
 	}
-	logging.Warn("claimed floor time disagrees with the header map; a later dispute rolls back a timeout decided on this time",
-		"subsystem", "state",
-		"escrow_id", sm.state.EscrowID,
-		"height", p.Height,
-		"hash", hex.EncodeToString(p.Hash),
-		"carried_time_ms", p.TimeMs,
-		"map_time_ms", row.TimeMs,
-	)
+	// The bespoke floor wording is emitted inside emitStampTimeMismatch on the
+	// dedup-miss branch, so a permanent floor mismatch logs it once.
 	sm.emitStampTimeMismatchLocked("floor", p.Height, p.Hash, p.TimeMs, row.TimeMs)
 }
 

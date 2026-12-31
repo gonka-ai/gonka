@@ -461,15 +461,26 @@ func (sm *StateMachine) emitStampTimeMismatch(leg string, height uint64, hash []
 	sm.stampMismatchWarned[key] = struct{}{}
 	sm.stampMismatchMu.Unlock()
 
-	logging.Warn("accepted stamp time disagrees with header map",
-		"subsystem", "state",
-		"escrow_id", escrowID,
-		"leg", leg,
-		"height", height,
-		"hash", key.hash,
-		"stamp_time_ms", stampMs,
-		"map_time_ms", mapMs,
-	)
+	if leg == "floor" {
+		logging.Warn("claimed floor time disagrees with the header map; a later dispute rolls back a timeout decided on this time",
+			"subsystem", "state",
+			"escrow_id", escrowID,
+			"height", height,
+			"hash", key.hash,
+			"carried_time_ms", stampMs,
+			"map_time_ms", mapMs,
+		)
+	} else {
+		logging.Warn("accepted stamp time disagrees with header map",
+			"subsystem", "state",
+			"escrow_id", escrowID,
+			"leg", leg,
+			"height", height,
+			"hash", key.hash,
+			"stamp_time_ms", stampMs,
+			"map_time_ms", mapMs,
+		)
+	}
 	if hook != nil {
 		hook(leg, height, hash, stampMs, mapMs)
 	}
