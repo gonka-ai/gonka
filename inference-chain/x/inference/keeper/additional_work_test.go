@@ -199,6 +199,9 @@ func TestAdditionalWorkCoinsAcrossModels(t *testing.T) {
 	// Each pool pays floor(17/3)=5. The invalid host's share and dust go to governance.
 	remainder, _ := types.GetCoins(24)
 	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", remainder, "additional_work_remainder")
+	// b is INVALID, so its unpaid work coins go to governance.
+	forfeited, _ := types.GetCoins(4)
+	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", forfeited, "forfeited_work_coins_to_governance:epoch=5")
 	bank.SendCoinsFromModuleToModule(gomock.Any(), "inference", "gov", gomock.Any(), "bitcoin_reward_to_governance:epoch=5").AnyTimes()
 	m.AccountKeeper.EXPECT().GetModuleAccount(gomock.Any(), types.ModuleName).Return(authtypes.NewEmptyModuleAccount(types.ModuleName, authtypes.Burner)).AnyTimes()
 	burn, _ := types.GetCoins(1)
