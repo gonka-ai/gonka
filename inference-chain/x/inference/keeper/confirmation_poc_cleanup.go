@@ -79,17 +79,28 @@ func guardConfirmationCleanupRemoval() error {
 
 // PruneConfirmationPoC deletes completed confirmation-trigger rows across
 // later blocks. One PocPruningMax budget covers validations, store commits,
-// weight distributions, and signer counters. The upgrade handler does not
-// call this.
+// and weight distributions. EndBlock also applies the shared block limit.
 func (k Keeper) PruneConfirmationPoC(ctx context.Context, currentEpochIndex int64) error {
 	params, err := k.GetParams(ctx)
 	if err != nil {
 		return err
 	}
+	return confirmationPoCPruner{params: params}.prune(ctx, k, currentEpochIndex, nil)
+}
+
+type confirmationPoCPruner struct {
+	params types.Params
+}
+
+func (p confirmationPoCPruner) prune(ctx context.Context, k Keeper, currentEpochIndex int64, shared *int64) error {
+	params := p.params
 	if params.PocParams == nil || params.EpochParams == nil {
 		return sdkerrors.Wrap(types.ErrIllegalState, "confirmation cleanup requires poc and epoch params")
 	}
 	budget := params.EpochParams.PocPruningMax
+	if shared != nil {
+		budget = min(budget, *shared)
+	}
 	if budget <= 0 {
 		return nil
 	}
@@ -162,6 +173,10 @@ func (k Keeper) PruneConfirmationPoC(ctx context.Context, currentEpochIndex int6
 
 		for cursor.Collection < confirmationCleanupCollectionCount {
 			removed, empty, err := k.deleteConfirmationPrefix(ctx, event.TriggerHeight, cursor.Collection, budget)
+			// Earlier removals still count if a later key failed.
+			if shared != nil {
+				*shared -= removed
+			}
 			if err != nil {
 				return err
 			}

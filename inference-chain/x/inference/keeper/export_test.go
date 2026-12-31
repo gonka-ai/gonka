@@ -49,6 +49,26 @@ func SetConfirmationCleanupFailAfterForTest(n int) {
 	confirmationCleanupFailAfter = n
 }
 
+func SetInferenceRawBytesForTesting(k Keeper, ctx sdk.Context, id string, bz []byte) error {
+	key, err := collections.EncodeKeyWithPrefix(types.InferencesPrefix, collections.StringKey, id)
+	if err != nil {
+		return err
+	}
+	return k.storeService.OpenKVStore(ctx).Set(key, bz)
+}
+
+// PruneEpochZeroInferencesForTesting runs the epoch-0 pass alone with remove in place of
+// Inferences.Remove.
+func PruneEpochZeroInferencesForTesting(k Keeper, ctx sdk.Context, currentEpochIndex int64, remove func(ctx context.Context, id string) error) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	p := k.GetEpochZeroInferencePruner(params)
+	p.remove = remove
+	return p.prune(ctx, k, currentEpochIndex, nil)
+}
+
 func (k Keeper) RemoveFromEpochGroupsForTesting(ctx sdk.Context, participant *types.Participant, reason calculations.ParticipantStatusReason) error {
 	return k.removeFromEpochGroups(ctx, participant, reason)
 }
@@ -72,4 +92,8 @@ func (k Keeper) SetRawDevshardEscrowForTest(ctx context.Context, id uint64, data
 		return err
 	}
 	return k.storeService.OpenKVStore(ctx).Set(key, data)
+}
+
+func PruneDeveloperStatsWithBudgetForTesting(k Keeper, ctx context.Context, budget *int64) error {
+	return developerStatsPruner{}.prune(ctx, k, 0, budget)
 }
