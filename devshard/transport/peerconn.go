@@ -256,13 +256,16 @@ type PeerConn struct {
 	// doors are escrow IDs of live RPCClient refs. First Attach (and
 	// re-Attach after a full session loss) must use one of these, not
 	// HostRPCEscrowID: checkAllow needs a real roster. deadDoors are
-	// settled / not-found ids that must not be retried.
+	// settled / not-found ids; only reopenRefusedDoor and reviveDoor bring one back.
 	doorMu     sync.Mutex
 	doors      map[string]int
-	deadDoors  map[string]struct{}
+	deadDoors  map[string]bool   // true: the host said settled
 	refusals   map[string]uint64 // dead-door answers per id; reviveDoor keeps them
 	hadDoor    bool              // set by the first real addDoor; empty doors then mean none
-	attachDoor string
+	attachDoor string            // door a caller last asked for; empty until then
+	// reopenRefusedDoor may act once reopenInterval has passed since reopenFrom, the reopening candidate's last refusal or the last reopening.
+	reopenFrom     time.Time
+	reopenInterval time.Duration
 	// authByDoor caches PeerAuth clients per escrow. The creator door is
 	// seeded from authDoor; other doors are built once and dropped with the door.
 	authByDoor       map[string]rpcpbconnect.PeerAuthServiceClient
@@ -355,9 +358,9 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 		waitCh:         make(chan struct{}),
 		doorCh:         make(chan struct{}),
 		doors:          make(map[string]int),
-		deadDoors:      make(map[string]struct{}),
+		deadDoors:      make(map[string]bool),
 		refusals:       make(map[string]uint64),
-		attachDoor:     cfg.DoorEscrowID,
+		reopenInterval: doorReopenInterval,
 		authByDoor:     make(map[string]rpcpbconnect.PeerAuthServiceClient),
 		authByDoorGRPC: make(map[string]rpcpbconnect.PeerAuthServiceClient),
 	}
@@ -585,7 +588,7 @@ func (p *PeerConn) loop() {
 	defer close(p.done)
 	backoff := time.Duration(0)
 	for {
-		if !p.liveSession() && !p.hasAttachDoor() {
+		if !p.liveSession() && !p.hasAttachDoor() && !p.reopenRefusedDoor() {
 			p.clearToken()
 			p.noteNoAttachDoor()
 			if !p.waitForAttachDoor() {
@@ -945,6 +948,7 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 	}
 	h2Tried := false
 	var lastErr error
+	skipped := map[string]bool{} // refused in this pass but still alive, so the next pass starts at the newest again
 	for {
 		if err := overall.Err(); err != nil {
 			if lastErr != nil {
@@ -952,7 +956,7 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 			}
 			return nil, time.Time{}, err
 		}
-		door := p.pickDoor()
+		door := p.pickDoorExcept(skipped)
 		if door == "" {
 			if lastErr != nil {
 				return nil, time.Time{}, lastErr
@@ -988,7 +992,12 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 			}
 			if isDeadDoorError(err) {
 				h2Tried = false
-				p.killDoor(door)
+				p.killDoor(door, isSettledDoorError(err))
+				continue
+			}
+			if isOneDoorError(err) {
+				h2Tried = false
+				skipped[door] = true
 				continue
 			}
 			if !isRPCH2Miss(err) {
@@ -1013,7 +1022,11 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 		}
 		lastErr = err
 		if isDeadDoorError(err) {
-			p.killDoor(door)
+			p.killDoor(door, isSettledDoorError(err))
+			continue
+		}
+		if isOneDoorError(err) {
+			skipped[door] = true
 			continue
 		}
 		return nil, time.Time{}, err
@@ -1132,6 +1145,7 @@ func (p *PeerConn) attachOnce(ctx context.Context, client rpcpbconnect.PeerAuthS
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	p.resetDoorReopenInterval()
 	p.budget.apply(resp.Msg.GetLimits(), p.cfg.now())
 	p.streams.applyPool(resp.Msg.GetLimits(), p.cfg.MaxConns)
 	return resp.Msg.GetSessionToken(), expires, nil
@@ -1607,10 +1621,7 @@ func watchReopen(err error) bool {
 	if err == nil || errors.Is(err, io.EOF) {
 		return true
 	}
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		return false
-	}
-	return strings.Contains(err.Error(), "host shutting down")
+	return isHostShuttingDown(err)
 }
 
 // hostRenewalLost is a refresh on `_` refused because the host does not

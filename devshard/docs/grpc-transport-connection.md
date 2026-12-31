@@ -168,6 +168,8 @@ Signature, host address, timestamp, and nonce checks still run first.
 door**, not a host-down: the client keeps the `PeerConn` and retries another
 bound escrow inside `DefaultAttachTimeout`.
 
+The client tries the door a caller last asked for (`WaitReady` or `ReviveDoor`), then the newest escrow (the highest id): an older one is likelier to be gone, and behind `versiond` each `escrow_not_found` spends one of two misses per minute and address. A refusal about one escrow that does not close its door (for example a version conflict, `chain_unavailable`, the host's own `escrow_lookup_limited`) moves the same `Attach` pass on to the next door, and the next pass starts at the newest again. When no usable door is left, it reopens the newest still-bound door refused with `escrow_not_found`, since the host's chain node may only have lagged; an `escrow_settled` door is not reopened this way. It reopens one minute after that door's last refusal and then doubles the wait after each reopening, up to 16 minutes, because every connection from one address shares the miss budget; a successful `Attach` or a new escrow door brings it back to one minute.
+
 Renewal is a new Attach with a **new** `attach_nonce`, not a TTL refresh of the old
 one:
 
@@ -202,7 +204,8 @@ request's escrow.
         v
   unauthenticated
         |  no usable door → WaitReady / Send fail-fast ("no attach door")
-        |                   attach loop BackoffMin; PeerConn stays until last Close
+        |                   attach loop waits for a door, at most BackoffMax; PeerConn stays until last Close
+        |                   not_found door still bound → reopened after 1 min, doubling to 16
         |
         |  Attach on /sessions/{door}/rpc
         |    (client UUID in attach_nonce, ECDSA over attach domain,
@@ -219,9 +222,7 @@ request's escrow.
         +-- Watch dies → clear token → Attach again on a live door
 ```
 
-`WaitReady` (Chat, GetPayload) prefers the waiter's own escrow as the next
-door so a later shard is not stranded behind a settled creator id. Most
-unaries fail fast on `tokenRequest` instead of waiting.
+`WaitReady` (Chat, GetPayload, a timeout vote) prefers the waiter's own escrow as the next door so a later shard is not stranded behind a settled creator id. Most unaries fail fast on `tokenRequest` instead of waiting.
 
 The client opens the Connect channel and picks a random **attachment id** (`attach_nonce`,
 16–32 bytes). This is not an inference or tx nonce; it only names this RPC attach.
@@ -277,7 +278,9 @@ While unauthenticated, later RPCs **fail fast**. They do not wait on Attach.
 When every bound door is dead or dropped, `WaitReady` / `Send` fail immediately
 (`no attach door`) instead of parking on Attach backoff. Reconnect uses
 jittered backoff (50 ms → 5 s), same idea as the CometBFT WS listener, except
-`errNoAttachDoor` stays at `BackoffMin` and does not `Close` the `PeerConn`.
+`errNoAttachDoor` waits until a door is added or revived, rechecking every `BackoffMax` (5 s), and does not `Close` the `PeerConn`.
+
+A timeout vote also reopens the verifier's own refused door. Like Chat and `GetPayload` it then waits up to 10 s for a session, and only after that counts the executor as unreachable. A verifier that has released its own peer returns an error instead of a vote.
 
 HTTP/1.1 keepalive is a **pool**, not one multiplexed connection. N concurrent RPCs need N TCP connections; a 30-minute `Chat` holds one for its whole life. `MaxConnsPerHost` must cover concurrent chats plus gossip, queries, and `Watch`; `MaxIdleConnsPerHost` is `min(MaxConnsPerHost, DefaultRPCMaxIdleConnsPerPeer)` (128), so a burst's extra connections close instead of waiting out `IdleConnTimeout`. That is the cost of phases 1–5 on this path. Phase 6 removes it by carrying HTTP/2 on the same port past nginx.
 
@@ -698,6 +701,12 @@ Versiond also checks the selected child on each H2 RPC: a route replaced by an
 H1 child returns 503 until ingress health checks select bounded H1 admission.
 This closes the gap between asynchronous capability checks and request routing.
 A public proxy restart still interrupts existing connections.
+
+### A refused or hanging Attach door
+
+With no live session, a timeout vote on a refused door tries that door again without waiting for the reopening backoff, so repeated votes still spend the address's miss budget on the host.
+
+A door whose Attach hangs is not skipped: the deadline ends the pass with an error and the next pass picks by the same rule (the door a caller last asked for, else the newest), so another door is tried only when a caller asks for it or a newer one is added.
 
 ### The updater does not probe the HTTP/2 path end to end
 

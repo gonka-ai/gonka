@@ -3,11 +3,19 @@ package transport
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 
 	"devshard/logging"
 	"devshard/transport/rpcpb/rpcpbconnect"
+)
+
+const (
+	// doorReopenInterval matches the host's unknown-escrow cache (defaultUnknownEscrowLookupTTL in cmd/devshardd/session), so an earlier retry gets the same answer.
+	doorReopenInterval = time.Minute
+	// doorReopenIntervalMax caps the doubling: the host's miss budget is per address, and every connection from it shares that.
+	doorReopenIntervalMax = 16 * time.Minute
 )
 
 func validAttachDoorID(id string) bool {
@@ -16,22 +24,44 @@ func validAttachDoorID(id string) bool {
 }
 
 func isDeadDoorError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ce *connect.Error
-	if !errors.As(err, &ce) {
-		return false
-	}
-	if ce.Code() != connect.CodeFailedPrecondition {
-		return false
-	}
-	switch ce.Meta().Get(HeaderDevshardError) {
-	case DevshardErrorEscrowNotFound, DevshardErrorEscrowSettled:
+	if isSettledDoorError(err) {
 		return true
 	}
-	msg := strings.ToLower(ce.Message())
-	return strings.Contains(msg, "escrow is not open") || strings.Contains(msg, "escrow settled")
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeFailedPrecondition {
+		return false
+	}
+	return ce.Meta().Get(HeaderDevshardError) == DevshardErrorEscrowNotFound ||
+		strings.Contains(strings.ToLower(ce.Message()), "escrow is not open")
+}
+
+// isSettledDoorError picks the dead-door answer that is final: not_found may only mean the host's chain node lags.
+func isSettledDoorError(err error) bool {
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeFailedPrecondition {
+		return false
+	}
+	return ce.Meta().Get(HeaderDevshardError) == DevshardErrorEscrowSettled ||
+		strings.Contains(strings.ToLower(ce.Message()), "escrow settled")
+}
+
+// isOneDoorError is a refusal about one escrow, not the host or the peer. An exhausted lookup budget is one too: a door the host already loaded needs no lookup.
+func isOneDoorError(err error) bool {
+	if isUnavailableWithCode(err, DevshardErrorChainUnavailable) || isEscrowLookupLimitedError(err) {
+		return true
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeFailedPrecondition:
+		return !isHostShuttingDown(err)
+	case connect.CodePermissionDenied, connect.CodeNotFound:
+		return true
+	}
+	return false
+}
+
+// isHostShuttingDown is a child on its way out, which says nothing about one escrow.
+func isHostShuttingDown(err error) bool {
+	return connect.CodeOf(err) == connect.CodeFailedPrecondition && strings.Contains(err.Error(), "host shutting down")
 }
 
 func (p *PeerConn) addDoor(id string) {
@@ -39,9 +69,12 @@ func (p *PeerConn) addDoor(id string) {
 		return
 	}
 	p.doorMu.Lock()
+	if _, dead := p.deadDoors[id]; !dead && p.doors[id] == 0 {
+		p.reopenInterval = doorReopenInterval
+	}
 	p.doors[id]++
 	p.hadDoor = true
-	wake := p.pickDoorLocked() != ""
+	wake := p.pickDoorLocked(nil) != ""
 	p.doorMu.Unlock()
 	if wake {
 		p.wakeDoors()
@@ -74,26 +107,32 @@ func (p *PeerConn) dropDoor(id string) {
 	} else {
 		p.doors[id] = n
 	}
-	gone := p.pickDoorLocked() == ""
+	gone := p.pickDoorLocked(nil) == ""
 	p.doorMu.Unlock()
 	if gone {
 		p.wakeWaiters()
 	}
 }
 
-func (p *PeerConn) killDoor(id string) {
+// killDoor retires a door the host refused; reopenRefusedDoor never reopens a settled one, though reviveDoor can.
+func (p *PeerConn) killDoor(id string, settled bool) {
 	if p == nil || !validAttachDoorID(id) {
 		return
 	}
 	p.doorMu.Lock()
 	p.refusals[id]++
-	if _, dead := p.deadDoors[id]; dead {
+	wasSettled, dead := p.deadDoors[id]
+	p.deadDoors[id] = wasSettled || settled
+	// Only the reopening candidate's refusal restarts the wait, so another door cannot postpone it.
+	if id == p.reopenTargetLocked() {
+		p.reopenFrom = p.cfg.now()
+	}
+	if dead {
 		p.doorMu.Unlock()
 		return
 	}
-	p.deadDoors[id] = struct{}{}
 	p.forgetAuthClientLocked(id)
-	gone := p.pickDoorLocked() == ""
+	gone := p.pickDoorLocked(nil) == ""
 	p.doorMu.Unlock()
 	logging.Warn("peer rpc attach door is gone; trying another escrow",
 		"subsystem", "transport",
@@ -103,6 +142,42 @@ func (p *PeerConn) killDoor(id string) {
 	if gone {
 		p.wakeWaiters()
 	}
+}
+
+// reopenRefusedDoor revives the newest held door the host did not find, so a connection with no usable door is not locked out. It waits reopenInterval after that door's last refusal or the last reopening, and each reopening doubles that up to doorReopenIntervalMax.
+func (p *PeerConn) reopenRefusedDoor() bool {
+	p.doorMu.Lock()
+	defer p.doorMu.Unlock()
+	now := p.cfg.now()
+	if now.Before(p.reopenFrom.Add(p.reopenInterval)) {
+		return false
+	}
+	newest := p.reopenTargetLocked()
+	if newest == "" {
+		return false
+	}
+	delete(p.deadDoors, newest)
+	p.reopenFrom = now
+	p.reopenInterval = min(2*p.reopenInterval, doorReopenIntervalMax)
+	return true
+}
+
+// reopenTargetLocked is the newest held door refused but not settled, or "".
+func (p *PeerConn) reopenTargetLocked() string {
+	newest := ""
+	for id, settled := range p.deadDoors {
+		if !settled && p.doors[id] > 0 && newerDoor(id, newest) {
+			newest = id
+		}
+	}
+	return newest
+}
+
+// resetDoorReopenInterval returns the reopening to its shortest wait, after a successful Attach.
+func (p *PeerConn) resetDoorReopenInterval() {
+	p.doorMu.Lock()
+	defer p.doorMu.Unlock()
+	p.reopenInterval = doorReopenInterval
 }
 
 // doorKilled reports that the host itself closed door id at Attach.
@@ -141,38 +216,45 @@ func (p *PeerConn) reviveDoor(id string) {
 }
 
 func (p *PeerConn) pickDoor() string {
+	return p.pickDoorExcept(nil)
+}
+
+func (p *PeerConn) pickDoorExcept(skipped map[string]bool) string {
 	if p == nil {
 		return ""
 	}
 	p.doorMu.Lock()
 	defer p.doorMu.Unlock()
-	return p.pickDoorLocked()
+	return p.pickDoorLocked(skipped)
 }
 
 func (p *PeerConn) hasAttachDoor() bool {
 	return p.pickDoor() != ""
 }
 
-func (p *PeerConn) pickDoorLocked() string {
-	if p.doorUsableLocked(p.attachDoor) {
+// pickDoorLocked prefers the door a caller asked for, then the newest escrow:
+// older doors are likelier to be gone, and each refusal of a gone one spends the
+// host's small per-IP miss budget.
+func (p *PeerConn) pickDoorLocked(skipped map[string]bool) string {
+	if p.doorUsableLocked(p.attachDoor) && !skipped[p.attachDoor] {
 		return p.attachDoor
 	}
-	if p.doorUsableLocked(p.cfg.DoorEscrowID) {
-		p.attachDoor = p.cfg.DoorEscrowID
-		return p.attachDoor
-	}
+	newest := ""
 	for id := range p.doors {
-		if p.doorUsableLocked(id) {
-			p.attachDoor = id
-			return id
+		if p.doorUsableLocked(id) && !skipped[id] && newerDoor(id, newest) {
+			newest = id
 		}
 	}
-	if !p.hadDoor && len(p.doors) == 0 && len(p.deadDoors) == 0 && validAttachDoorID(p.cfg.DoorEscrowID) {
-		p.attachDoor = p.cfg.DoorEscrowID
-		return p.attachDoor
+	if !p.hadDoor && len(p.deadDoors) == 0 && validAttachDoorID(p.cfg.DoorEscrowID) && !skipped[p.cfg.DoorEscrowID] {
+		return p.cfg.DoorEscrowID
 	}
-	p.attachDoor = ""
-	return ""
+	return newest
+}
+
+// newerDoor orders escrow ids, canonical decimals of the chain's counter: the
+// longer, else the lexically greater, is newer.
+func newerDoor(a, b string) bool {
+	return len(a) > len(b) || len(a) == len(b) && a > b
 }
 
 func (p *PeerConn) doorUsableLocked(id string) bool {

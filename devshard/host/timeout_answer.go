@@ -38,6 +38,9 @@ var ErrDuplicateChallenge = errors.New("timeout challenge already held")
 // flight on this host. ServeVerifyTimeout answers accept=false with no vote.
 var ErrAnswerBusy = errors.New("timeout answer capacity reached")
 
+// ErrPeerReleased is a call to the executor that failed because this process released its own peer, so it says nothing about the executor.
+var ErrPeerReleased = errors.New("peer released by this process")
+
 // maxConcurrentAnswers caps in-flight (held) verifier checks per host session.
 // Voted/remembered entries do not count. Each check may hold a goroutine and
 // map watcher for up to about AnswerWait (~60s).

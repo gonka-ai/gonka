@@ -243,6 +243,9 @@ func VerifyRefusedProgress(
 // refusalCursor chooses the first nonce to send. early means accept without a challenge.
 func refusalCursor(st types.EscrowState, nonce uint64, root []byte, queryErr error, journal RefusalJournal, unreachable func(error) bool) (cursor uint64, matched bool, early bool, err error) {
 	if queryErr != nil {
+		if errors.Is(queryErr, ErrPeerReleased) {
+			return 0, false, false, queryErr
+		}
 		if unreachable(queryErr) {
 			return 0, false, true, nil
 		}
@@ -359,6 +362,9 @@ func classifyChallenge(outcome refusedChallenge, err error, unreachable func(err
 		if !errors.As(err, &call) {
 			return false, true, err
 		}
+		if errors.Is(call.err, ErrPeerReleased) {
+			return false, true, call.err
+		}
 		if errors.Is(call.err, types.ErrDecodeLimit) || unreachable(call.err) {
 			return true, true, nil
 		}
@@ -406,6 +412,9 @@ func refusalAfterProgress(
 		}
 		if ownProbeTimeout(ctx, probeErr, queryErr) {
 			return true, nil
+		}
+		if errors.Is(queryErr, ErrPeerReleased) {
+			return false, queryErr
 		}
 		if queryErr != nil || nonce <= previous || nonce > st.LatestNonce || len(root) != 32 {
 			return true, nil
