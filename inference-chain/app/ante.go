@@ -47,6 +47,7 @@ type HandlerOptions struct {
 	BlsKeeper             BlsDealerAttemptKeeper
 	Codec                 codec.Codec
 	AuthzKeeper           AuthzAuthorizationKeeper
+	GenesisTransfer       GenesisTransferChecker
 }
 
 // Gas is still charged against the tx's gas limit; this only bypasses fee checks.
@@ -397,6 +398,8 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		// Bridge early-reject after sig verification: group membership / bridge-state
 		// reads must not run on unauthenticated txs.
 		NewBridgeExchangeEarlyRejectDecorator(options.InferenceKeeper),
+		NewNetworkDutySignerDecorator(options.InferenceKeeper, NewMsgExecAuthorizationDecorator(options.Codec, options.AuthzKeeper)),
+		NewGenesisTransferEarlyRejectDecorator(options.InferenceKeeper, options.GenesisTransfer),
 		// Per-(epoch, participant) attempt ceiling on MsgSubmitDealerPart before
 		// handler crypto runs; ante state commits even if SubmitDealerPart rejects.
 		NewBlsDealerAttemptDecorator(options.BlsKeeper, options.Codec, options.AuthzKeeper),
@@ -427,6 +430,7 @@ func (app *App) setAnteHandler(txConfig client.TxConfig, nodeConfig wasmtypes.No
 			BlsKeeper:             &app.BlsKeeper,
 			Codec:                 app.appCodec,
 			AuthzKeeper:           &app.AuthzKeeper,
+			GenesisTransfer:       app.GenesistransferKeeper,
 			TXCounterStoreService: runtime.NewKVStoreService(txCounterStoreKey),
 			AuthStoreService:      runtime.NewKVStoreService(app.GetKey(authtypes.StoreKey)),
 			CircuitKeeper:         &app.CircuitBreakerKeeper,

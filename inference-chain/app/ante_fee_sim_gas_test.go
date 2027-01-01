@@ -8,6 +8,7 @@ import (
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/stretchr/testify/require"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
@@ -294,6 +295,8 @@ func TestFeeDeductSimGasDecorator_BypassedDutyMatchesFeeCheckerGas(t *testing.T)
 	k, ctx := keepertest.InferenceKeeper(t)
 	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 	cdc := testMsgCodec(t)
 	bypass := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: cdc}
 	tx := zeroFeeTx(zeroNgonkaFee)

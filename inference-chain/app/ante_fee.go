@@ -151,7 +151,23 @@ func (d NetworkDutyFeeBypassDecorator) msgSignerIsParticipant(ctx sdk.Context, m
 }
 
 func (d NetworkDutyFeeBypassDecorator) participantSigner(ctx sdk.Context, msg sdk.Msg) (bool, error) {
-	return dutySignerIsParticipant(ctx, d.InferenceKeeper, d.Codec, msg)
+	registered, err := dutySignerIsParticipant(ctx, d.InferenceKeeper, d.Codec, msg)
+	if err != nil || !registered {
+		return false, err
+	}
+	return eligibleForDutyWaiver(ctx, d.InferenceKeeper, msg), nil
+}
+
+// A registered claimant must also satisfy the claim handler's current-or-previous epoch rule.
+func eligibleForDutyWaiver(ctx sdk.Context, ik *inferencemodulekeeper.Keeper, msg sdk.Msg) bool {
+	if !inferencetypes.IsNetworkDuty(msg) || ik == nil {
+		return false
+	}
+	claim, ok := msg.(*inferencetypes.MsgClaimRewards)
+	if !ok {
+		return true
+	}
+	return requireClaimEligibility(ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()), ik, claim) == nil
 }
 
 // dutySignerIsParticipant reports whether msg has exactly one signer and that
@@ -350,7 +366,9 @@ func GonkaFeeChecker(inferenceKeeper *inferencemodulekeeper.Keeper, cdc codec.Co
 
 		price := uint64(0)
 		if fp != nil {
-			price = fp.EnabledPayingPrice(inners, inferencetypes.IsNetworkDuty)
+			price = fp.EnabledPayingPrice(inners, func(msg sdk.Msg) bool {
+				return eligibleForDutyWaiver(ctx, inferenceKeeper, msg)
+			})
 		}
 
 		if price == 0 {

@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	protov2 "google.golang.org/protobuf/proto"
 
+	inferencemodulekeeper "github.com/productscience/inference/x/inference/keeper"
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 
 	"github.com/productscience/inference/testutil"
@@ -71,6 +73,8 @@ func TestNetworkDutyBypass_AllExemptMessages(t *testing.T) {
 			ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
 			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 			dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
 			called, seen, err := runBypass(dec, ctx, msg)
 			require.NoError(t, err)
@@ -145,6 +149,8 @@ func TestNetworkDutyBypass_GasCapEnforced(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
 
 	// Gas exceeds cap: should reject (participant passes the gate, then hits the cap).
@@ -517,6 +523,8 @@ func TestGonkaFeeChecker_OneLevelMsgExecPaysInner(t *testing.T) {
 	// checker rejects the tx outright instead of pricing it.
 	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 	mixed := authztypes.NewMsgExec(grantee, []sdk.Msg{
 		&inferencetypes.MsgClaimRewards{Creator: testutil.Creator},
 		&inferencetypes.MsgPoCV2StoreCommit{},
@@ -667,6 +675,8 @@ func TestNetworkDutyBypass_AuthzMsgExec_Participant_GetsBypass(t *testing.T) {
 	ctx = ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
 	require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 		inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 	dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: &k, Codec: testMsgCodec(t), GasCap: 10_000_000, Priority: 500_000}
 
 	inner, err := codectypes.NewAnyWithValue(&inferencetypes.MsgClaimRewards{Creator: testutil.Creator})
@@ -780,6 +790,8 @@ func TestGonkaFeeChecker_NonParticipantDuty(t *testing.T) {
 			k, ctx := keepertest.InferenceKeeper(t)
 			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 
 			_, _, err := GonkaFeeChecker(&k, testMsgCodec(t))(ctx, testFeeTx{msgs: tc.msgs(t), fee: sdk.Coins{}, gas: 100_000})
 			if tc.wantErr == nil {
@@ -820,6 +832,8 @@ func TestNetworkDutyParticipantCheck_ConsumesNoGas(t *testing.T) {
 			k, ctx := keepertest.InferenceKeeper(t)
 			require.NoError(t, k.Participants.Set(ctx, sdk.MustAccAddressFromBech32(testutil.Creator),
 				inferencetypes.Participant{Index: testutil.Creator, Address: testutil.Creator, Weight: -1}))
+			require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+			require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, sdk.MustAccAddressFromBech32(testutil.Creator))))
 			ctx = ctx.WithGasMeter(storetypes.NewGasMeter(1_000_000))
 			msg := &inferencetypes.MsgClaimRewards{Creator: tc.creator}
 			cdc := testMsgCodec(t)
@@ -831,6 +845,67 @@ func TestNetworkDutyParticipantCheck_ConsumesNoGas(t *testing.T) {
 
 			_ = rejectNonParticipantDuties(ctx, &k, cdc, []sdk.Msg{msg}) // outcome covered elsewhere; only gas matters here
 			require.Zero(t, ctx.GasMeter().GasConsumed(), "fee checker must not meter the participant lookup")
+		})
+	}
+}
+
+func dutyActor() sdk.AccAddress { return sdk.AccAddress([]byte("duty-actor-000000000")) }
+
+const dutyTestEpoch = uint64(400)
+
+func registeredDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
+	t.Helper()
+	k, ctx := registeredInactiveDutyKeeper(t, actor)
+	require.NoError(t, k.ActiveParticipantsSet.Set(ctx, collections.Join(dutyTestEpoch, actor)))
+	return k, ctx
+}
+
+// registeredInactiveDutyKeeper registers actor without making it active in any
+// epoch. Registration is open and free, so any account can reach this state.
+func registeredInactiveDutyKeeper(t *testing.T, actor sdk.AccAddress) (*inferencemodulekeeper.Keeper, sdk.Context) {
+	t.Helper()
+	k, ctx := keepertest.InferenceKeeper(t)
+	require.NoError(t, k.Participants.Set(ctx, actor, inferencetypes.Participant{
+		Index:   actor.String(),
+		Address: actor.String(),
+	}))
+	require.NoError(t, k.SetEffectiveEpochIndex(ctx, dutyTestEpoch))
+	return &k, ctx.WithMinGasPrices(sdk.DecCoins{sdk.NewDecCoin("ngonka", math.NewInt(10))})
+}
+
+// TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch: the fee waiver for
+// MsgClaimRewards follows the same Active | PreviousActive check as
+// NetworkDutySignerDecorator. The waiver is also consulted in DeliverTx, where
+// the signer decorator does not run, so the two layers must agree.
+func TestNetworkDutyBypass_ClaimRewardsRequiresActiveEpoch(t *testing.T) {
+	actor := dutyActor()
+	cases := []struct {
+		name      string
+		active    []uint64
+		wantClaim bool
+	}{
+		{name: "registered only", wantClaim: false},
+		{name: "active current epoch", active: []uint64{dutyTestEpoch}, wantClaim: true},
+		{name: "active previous epoch", active: []uint64{dutyTestEpoch - 1}, wantClaim: true},
+		{name: "active two epochs ago", active: []uint64{dutyTestEpoch - 2}, wantClaim: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Build bech32 strings only after the keeper fixture has set the
+			// gonka prefix: AccAddress.String() caches its first result.
+			ik, ctx := registeredInactiveDutyKeeper(t, actor)
+			for _, epoch := range tc.active {
+				require.NoError(t, ik.ActiveParticipantsSet.Set(ctx, collections.Join(epoch, actor)))
+			}
+			claim := &inferencetypes.MsgClaimRewards{Creator: actor.String()}
+			seed := &inferencetypes.MsgSubmitSeed{Creator: actor.String()}
+
+			dec := NetworkDutyFeeBypassDecorator{InferenceKeeper: ik, Codec: testMsgCodec(t)}
+			for _, msg := range []sdk.Msg{claim, seed} {
+				_, seen, err := runBypass(dec, ctx, msg)
+				require.NoError(t, err)
+				require.Equal(t, msg == seed || tc.wantClaim, IsNetworkDutyBypassed(seen))
+			}
 		})
 	}
 }
