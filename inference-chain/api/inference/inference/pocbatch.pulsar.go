@@ -2353,7 +2353,8 @@ func (x *PoCBatch) GetNodeId() string {
 	return ""
 }
 
-// ignite scaffold message SubmitPocValidation participant_address poc_stage_start_block_height:int nonces:array.int dist:array.int received_dist:array.int r_target:int fraud_threshold:int n_invalid:int probability_honest:int fraud_detected:bool
+//
+//ignite scaffold message SubmitPocValidation participant_address poc_stage_start_block_height:int nonces:array.int dist:array.int received_dist:array.int r_target:int fraud_threshold:int n_invalid:int probability_honest:int fraud_detected:bool
 type PoCValidation struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache

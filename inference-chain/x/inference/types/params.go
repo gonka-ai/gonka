@@ -1137,6 +1137,10 @@ func (p Params) Validate() error {
 		return err
 	}
 
+	if err := p.validateModelExitSchedules(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
