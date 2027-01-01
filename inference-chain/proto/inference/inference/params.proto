@@ -43,6 +43,8 @@ message Params {
   // v0.2.17 upgrade writes the initial values onto chains that do not have
   // this field yet.
   TxAdmissionParams tx_admission_params = 20;
+  // Empty by default. Enable only audited bridges with global request-id deduplication.
+  BridgeReissueParams bridge_reissue_params = 21;
 }
 
 // TxAdmissionParams defines governance-controlled limits that are checked
@@ -699,4 +701,17 @@ message MsgBytesParams {
   option (gogoproto.equal) = true;
   // Extra gas per byte of the encoded message. 0 = rule present but free.
   uint64 gas_per_unit = 1;
+}
+
+// BridgeReissueParams enables signature renewal for new requests to explicit destinations.
+// Governance must verify the deployed bytecode implements epoch-independent deduplication.
+message BridgeReissueParams {
+  option (gogoproto.equal) = true;
+  repeated BridgeReissueTarget allowed_targets = 1 [(gogoproto.nullable) = false];
+}
+
+message BridgeReissueTarget {
+  option (gogoproto.equal) = true;
+  string chain_id = 1;
+  string contract_address = 2;
 }

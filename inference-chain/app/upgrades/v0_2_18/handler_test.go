@@ -76,6 +76,10 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k, ctx := keepertest.InferenceKeeper(t)
 			ctx = ctx.WithBlockHeight(7110407)
+			params, err := k.GetParams(ctx)
+			require.NoError(t, err)
+			params.BridgeReissueParams = nil
+			require.NoError(t, k.SetParams(ctx, params))
 			require.NoError(t, k.SetApprovedVersion(ctx, types.DevshardApprovedVersion{
 				Name:   unpoliciedVersion,
 				Binary: "https://example.com/v4.1.zip",
@@ -103,6 +107,10 @@ func TestHandlerOnProductionVersionMap(t *testing.T) {
 
 			to, err := handler(ctx, upgradetypes.Plan{Name: UpgradeName}, from)
 			require.NoError(t, err)
+			params, err = k.GetParams(ctx)
+			require.NoError(t, err)
+			require.NotNil(t, params.BridgeReissueParams)
+			require.Empty(t, params.BridgeReissueParams.AllowedTargets)
 			require.Contains(t, fees.params.FeeParams.EnabledFeeGroups, types.FeeGroupGovernance)
 			require.NotContains(t, to, "capability")
 			require.NotContains(t, to, "feeibc")

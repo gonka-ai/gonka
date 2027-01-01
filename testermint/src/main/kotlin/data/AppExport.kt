@@ -99,6 +99,20 @@ data class InferenceParams(
     val delegationParams: DelegationParams? = null,
     @SerializedName("poc_challenge_params")
     val pocChallengeParams: PocChallengeParams? = null,
+    @SerializedName("bridge_reissue_params")
+    val bridgeReissueParams: BridgeReissueParams? = null,
+)
+
+data class BridgeReissueParams(
+    @SerializedName("allowed_targets")
+    val allowedTargets: List<BridgeReissueTarget> = emptyList(),
+)
+
+data class BridgeReissueTarget(
+    @SerializedName("chain_id")
+    val chainId: String,
+    @SerializedName("contract_address")
+    val contractAddress: String,
 )
 
 data class FeeParamsData(

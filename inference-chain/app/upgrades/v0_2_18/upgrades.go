@@ -82,6 +82,18 @@ func CreateUpgradeHandler(
 			return toVM, err
 		}
 
+		// Legacy bridges have no opt-in policy. A destination requires a separate governance decision.
+		params, err := k.GetParams(ctx)
+		if err != nil {
+			return toVM, err
+		}
+		if params.BridgeReissueParams == nil {
+			params.BridgeReissueParams = &types.BridgeReissueParams{}
+			if err := k.SetParams(ctx, params); err != nil {
+				return toVM, err
+			}
+		}
+
 		k.LogInfo("successfully upgraded", types.Upgrades, "version", UpgradeName)
 		return toVM, nil
 	}

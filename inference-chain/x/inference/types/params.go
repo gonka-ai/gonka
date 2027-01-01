@@ -378,6 +378,7 @@ func DefaultParams() Params {
 		PocChallengeParams:    DefaultPoCChallengeParams(),
 		EpochValidationParams: DefaultEpochValidationParams(),
 		TxAdmissionParams:     DefaultTxAdmissionParams(),
+		BridgeReissueParams:   &BridgeReissueParams{},
 	}
 }
 
@@ -969,6 +970,9 @@ func (d *DelegationParams) ValidateModelLimits(models []*PoCModelConfig) error {
 
 // Validate validates the set of params
 func (p Params) Validate() error {
+	if err := p.BridgeReissueParams.Validate(); err != nil {
+		return err
+	}
 	// Check for nil nested structs before calling their Validate() methods
 	if p.ValidationParams == nil {
 		return fmt.Errorf("validation params cannot be nil")

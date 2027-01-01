@@ -486,6 +486,12 @@ func (am AppModule) AutoCLIOptions() *autocliv1.ModuleOptions {
 					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "model_id"}, {ProtoField: "protocol_version"}, {ProtoField: "epoch"}, {ProtoField: "amount"}},
 				},
 				{
+					RpcMethod:      "ReissueBridgeSignature",
+					Use:            "reissue-bridge-signature [request-id]",
+					Short:          "Renew a bridge signature for an enabled destination without moving funds",
+					PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "request_id"}},
+				},
+				{
 					RpcMethod:      "CreateDevshardEscrow",
 					Use:            "create-devshard-escrow [amount] [model-id]",
 					Short:          "Create a devshard escrow",
