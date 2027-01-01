@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"cosmossdk.io/collections"
@@ -516,6 +517,20 @@ func (am AppModule) EndBlock(ctx context.Context) error {
 
 	if epochContext.IsStartOfPocStage(blockHeight) {
 		upcomingEpoch := createNewEpoch(*currentEpoch, blockHeight)
+		// UNRECOVERABLE: a due exit schedule must rewrite params before the PoC recipe and coefficient freeze.
+		exitedModels, exitErr := am.keeper.ApplyModelExitSchedules(ctx, upcomingEpoch.Index)
+		if exitErr != nil {
+			am.LogError("Unable to apply model exit schedules", types.PoC, "epoch", upcomingEpoch.Index, "error", exitErr.Error())
+			return exitErr
+		}
+		if len(exitedModels) > 0 {
+			am.LogInfo("Exited models after coefficient ramp", types.PoC, "epoch", upcomingEpoch.Index, "models", strings.Join(exitedModels, ","))
+		}
+		params, err = am.keeper.GetParams(ctx)
+		if err != nil {
+			am.LogError("Unable to reload parameters after model exit schedules", types.PoC, "error", err.Error())
+			return err
+		}
 		// UNRECOVERABLE: SetEpoch failure means the upcoming epoch cannot be persisted.
 		// Without a valid epoch record, all subsequent epoch processing would be invalid.
 		err = am.keeper.SetEpoch(ctx, upcomingEpoch)

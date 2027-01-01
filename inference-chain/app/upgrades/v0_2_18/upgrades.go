@@ -33,6 +33,9 @@ func CreateUpgradeHandler(
 		}
 
 		// Future v0.2.18 migration steps land below this line.
+		if err := migrateModelExitSchedules(ctx, k); err != nil {
+			return fromVM, err
+		}
 
 		toVM, err := mm.RunMigrations(ctx, configurator, fromVM)
 		if err != nil {
@@ -42,4 +45,19 @@ func CreateUpgradeHandler(
 		k.LogInfo("successfully upgraded", types.Upgrades, "version", UpgradeName)
 		return toVM, nil
 	}
+}
+
+func migrateModelExitSchedules(ctx context.Context, k keeper.Keeper) error {
+	params, err := k.GetParams(ctx)
+	if err != nil {
+		return err
+	}
+	if params.PocParams == nil {
+		return nil
+	}
+	if params.PocParams.ModelExitSchedules != nil {
+		return nil
+	}
+	params.PocParams.ModelExitSchedules = []*types.ModelExitSchedule{}
+	return k.SetParams(ctx, params)
 }

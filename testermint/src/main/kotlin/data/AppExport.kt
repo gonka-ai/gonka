@@ -460,6 +460,8 @@ data class PocParams(
     val pocNormalizationEnabled: Boolean = false,  // Disabled by default in tests
     @SerializedName("dynamic_coefficient_params")
     val dynamicCoefficientParams: DynamicCoefficientParams? = null,
+    @SerializedName("model_exit_schedules")
+    val modelExitSchedules: List<ModelExitSchedule> = emptyList(),
 ) {
     fun primaryModelConfig(): PoCModelConfig? {
         return models.firstOrNull()
@@ -524,6 +526,21 @@ data class DynamicCoefficientParams(
     val bootstrapStepMax: Decimal? = null,
     @SerializedName("bootstrap_share_bps")
     val bootstrapShareBps: Long = 0,
+)
+
+data class ModelExitSchedule(
+    @SerializedName("model_id")
+    val modelId: String? = null,
+    @SerializedName("start_epoch")
+    val startEpoch: Long = 0,
+    @SerializedName("steps")
+    val steps: Long = 0,
+    @SerializedName("initial_coefficient")
+    val initialCoefficient: Decimal? = null,
+    @SerializedName("initial_target_share_bps")
+    val initialTargetShareBps: Long = 0,
+    @SerializedName("replacement_initial_model_id")
+    val replacementInitialModelId: String? = null,
 )
 
 data class PoCStatTestParams(
