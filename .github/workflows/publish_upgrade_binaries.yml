@@ -6,6 +6,9 @@
 # publish only the host zip. -rcN is release candidate N. The protocol stamp
 # is vX.Y (v6.1.0 and v6.1.0-rc1 are both protocol v6.1). Other matching tags
 # publish inferenced + dapi + edge-api.
+#
+# Tag pushes fail unless the tagged commit contains main. release/devshard/
+# tags skip this check: they also ship maintenance builds of older host lines.
 name: Build and Release to race-releases
 
 on:
@@ -68,6 +71,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Check release contains main
+        if: github.event_name == 'push' && !startsWith(github.ref_name, 'release/devshard/')
+        run: |
+          set -euo pipefail
+          chmod +x .github/scripts/release-contains-main.sh
+          .github/scripts/release-contains-main.sh --main-ref origin/main --release-ref "$GITHUB_SHA"
 
       - name: Classify release
         id: meta
