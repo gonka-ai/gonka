@@ -93,6 +93,8 @@ First Attach, and any later Attach whose URL is a real escrow id, only succeed i
 
 If that door escrow is not open locally, Attach still admits a creator or slot member after a chain roster check — it does **not** CreateSession / bind a version. A stranger probing a cold id does not get a token. Signature, host address, timestamp, and nonce checks still run first. `escrow_not_found` / `escrow_settled` (`failed_precondition`) is a **dead door**, not a host-down: the client keeps the `PeerConn` and retries another bound escrow inside `DefaultAttachTimeout`.
 
+Door choice, refusals about one escrow and the reopening of a refused door are described in [peer connections](./peer-connections.md#starting-and-doors).
+
 Renewal is a new Attach with a **new** `attach_nonce`, not a TTL refresh of the old one:
 
 - Same nonce while it is still live → rejected (`attach_nonce already in use`).
@@ -110,7 +112,8 @@ The token itself is still host-wide: Attach via one escrow you belong to, then u
         v
   unauthenticated
         |  no usable door → WaitReady / Send fail-fast ("no attach door")
-        |                   attach loop BackoffMin; PeerConn stays until last Close
+        |                   attach loop waits for a door, at most BackoffMax; PeerConn stays until last Close
+        |                   not_found door still bound → reopened after 1 min, doubling to 16
         |
         |  Attach on /sessions/{door}/rpc
         |    (client UUID in attach_nonce, ECDSA over attach domain,
@@ -127,7 +130,7 @@ The token itself is still host-wide: Attach via one escrow you belong to, then u
         +-- Watch dies → clear token → Attach again on a live door
 ```
 
-`WaitReady` (Chat, GetPayload) prefers the waiter's own escrow as the next door so a later shard is not stranded behind a settled creator id. Most unaries fail fast on `tokenRequest` instead of waiting.
+`WaitReady` (Chat, GetPayload, a timeout vote) prefers the waiter's own escrow as the next door so a later shard is not stranded behind a settled creator id. Most unaries fail fast on `tokenRequest` instead of waiting.
 
 The client opens the Connect channel and picks a random **attachment id** (`attach_nonce`, 16–32 bytes). This is not an inference or tx nonce; it only names this RPC attach. That id is covered by the Attach signature together with the host gonka address and a timestamp. `AttachResponse.session_token` is a stateless HMAC tag over the peer, host, version, attach time, expiry, and `sha256(attach_nonce)` ([HA layout](./high-availability-architecture.md#peer-rpc-sessions-under-ha)). The attach time is the earlier of the signed timestamp and the host clock, so a future-dated signature does not buy lifetime. A replay of the same signed request returns the same token and cannot shorten another one. A new id from the same peer adds a token; earlier tokens stay valid until their own expiry.
 
@@ -148,9 +151,11 @@ The attachment id is still on the wire after Attach. `Watch` takes it in the pro
 
 **What Phase 1 actually checks.** `Attach` is the only RPC that does not require a session. Every other procedure — including `Watch` and `GetSignatures` — is admitted only after `x-devshard-session` looks up a live host-level token. Missing, forged, or expired tokens are dropped with `unauthenticated` (`handshake required`) before the handler runs. The same token is valid on escrow A and escrow B of this child. JSON `GET .../signatures` stays unauthenticated; the RPC path does not.
 
-While unauthenticated, later RPCs **fail fast**. They do not wait on Attach. When every bound door is dead or dropped, `WaitReady` / `Send` fail immediately (`no attach door`) instead of parking on Attach backoff. Reconnect uses jittered backoff (50 ms → 5 s), same idea as the CometBFT WS listener, except `errNoAttachDoor` waits at most `BackoffMin` (jittered; a pending 429 wait still applies) and does not `Close` the `PeerConn`.
+While unauthenticated, later RPCs **fail fast**. They do not wait on Attach. When every bound door is dead or dropped, `WaitReady` / `Send` fail immediately (`no attach door`) instead of parking on Attach backoff. Reconnect uses jittered backoff (50 ms → 5 s), same idea as the CometBFT WS listener, except `errNoAttachDoor` waits until a door is added or revived, rechecking every `BackoffMax` (5 s), then at most `BackoffMin` (jittered; a pending 429 wait still applies) before the next Attach, and does not `Close` the `PeerConn`.
 
 An Attach refused with HTTP 429 waits the larger of the ordinary jittered backoff and a 429 wait: the host's `Retry-After` (30 s when absent) plus up to half again, capped at 60 s. A plain 429 carries no usable `Retry-After` (connect-go drops headers on a bare 429) and may come from a limiter that counts over a sliding minute, so it waits the whole 60 s. Renewal of a live session keeps the ordinary backoff. A payload fetch that runs out of its Attach budget while the last Attach was refused with 429 is treated like a `GetPayload` 429, described under the per-peer limits below. A failing Attach logs the WARN `peer rpc attach failed` on the first failure of a run and at most once a minute per peer connection after that, with `failures` counting the failed attempts since the previous line. The first Attach that succeeds after a failure run logs the INFO `peer rpc attach recovered` with `total_failures` (the whole run) and `down` (how long it lasted).
+
+A timeout vote also reopens the verifier's own refused door. Like Chat and `GetPayload` it then waits up to 10 s for a session, and only after that counts the executor as unreachable. A verifier that has released its own peer returns an error instead of a vote.
 
 HTTP/1.1 keepalive is a **pool**, not one multiplexed connection. N concurrent RPCs need N TCP connections; a 30-minute `Chat` holds one for its whole life. `MaxConnsPerHost` must cover concurrent chats plus gossip, queries, and `Watch`; `MaxIdleConnsPerHost` is `min(MaxConnsPerHost, DefaultRPCMaxIdleConnsPerPeer)` (128), so a burst's extra connections close instead of waiting out `IdleConnTimeout`. That is the cost of phases 1–5 on this path. Phase 6 removes it by carrying HTTP/2 on the same port past nginx.
 
@@ -371,6 +376,12 @@ Until phase 7, any behavioral gap between the JSON route and the RPC path is a b
 ### Transport discovery and mixed versions
 
 Discovery is per origin and in band. Explicit protocol mismatch can delay H2 adoption by the cache TTL; connection closure uses the shorter exponential backoff described above. H1 and H2 Connect ingress share procedure limits on the updated proxy/policy pair. When the selected RPC twin is empty, a bounded H1 hop uses the original JSON placement maps. The public and inner routers each enforce a global active fallback budget; queue admission has a threshold and a short waiting deadline. These limits are independent of ordinary JSON capacity. Native gRPC cannot fall back through this hop and receives an unavailable error. Versiond also checks the selected child on each H2 RPC: a route replaced by an H1 child returns 503 until ingress health checks select bounded H1 admission. This closes the gap between asynchronous capability checks and request routing. A public proxy restart still interrupts existing connections.
+
+### A refused or hanging Attach door
+
+With no live session, a timeout vote on a refused door tries that door again without waiting for the reopening backoff, so repeated votes still spend the address's miss budget on the host.
+
+A door whose Attach hangs is not skipped: the deadline ends the pass with an error and the next pass picks by the same rule (the door a caller last asked for, else the newest), so another door is tried only when a caller asks for it or a newer one is added.
 
 ### The updater does not probe the HTTP/2 path end to end
 

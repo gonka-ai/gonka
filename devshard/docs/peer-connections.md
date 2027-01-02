@@ -18,13 +18,21 @@ The registry key is host child plus signer (`PeerConnConfig.registryKey`). The b
 
 A registry-backed connection starts from the first `NewRPCClient`, after `addDoor`, so that the first `Attach` has a door. A connection built with `NewPeerConn` directly (`refs` is 0) must be started by the caller.
 
-A door the host answers as settled or unknown goes to `deadDoors` and is not retried; `killDoor` moves on to the next one. `ReviveDoor` puts the caller's escrow back. `DoorRefused` reports the host's claim that this escrow is closed, and `DoorRefusals` counts those answers and is not reset by a revival, so a reader cannot be fooled by another caller reviving the door. When no door is left the loop clears the token, waits for one to appear and does not call `Attach`.
+A door the host answers as settled or unknown goes to `deadDoors`, and `killDoor` moves on to the next one. A settled door is not reopened by the attach loop; a door answered `escrow_not_found` can be, because that answer may only mean the host's chain node lags (see below). `ReviveDoor` puts the caller's escrow back, settled or not. `DoorRefused` reports the host's claim that this escrow is closed, and `DoorRefusals` counts those answers and is not reset by a revival, so a reader cannot be fooled by another caller reviving the door. When no door is left the loop clears the token, waits for one to appear and does not call `Attach`.
+
+The attach loop takes the door a caller last asked for (`WaitReady` or `ReviveDoor`), else the newest escrow: older doors are likelier to be gone, and each refusal of a gone one spends the host's small per-address miss budget. Escrow ids are canonical decimals of the chain's counter, so the longer id, else the lexically greater one, is newer.
+
+A refusal about one escrow that does not kill its door skips that door for the rest of the `Attach` pass: any other `FailedPrecondition` except "host shutting down" (a child on its way out, which says nothing about one escrow), `PermissionDenied`, `NotFound`, `chain_unavailable`, and an exhausted escrow lookup budget, because a door the host already loaded needs no lookup. A pass that fails after an exhausted lookup budget returns that refusal, so the loop still waits out the 429 (see "The attach loop and its waits").
+
+With no usable door and no live session, the loop reopens the newest still-held door that was refused but not settled. It waits `doorReopenInterval` (1 minute, matching the host's unknown-escrow cache, `defaultUnknownEscrowLookupTTL` in `cmd/devshardd/session`, so an earlier retry would get the same answer) from that door's last refusal or the last reopening. Each reopening doubles the wait up to `doorReopenIntervalMax` (16 minutes), because the miss budget is per address and shared by every connection from it. Only a refusal of the reopening candidate restarts the wait, so another door cannot postpone it. A successful `Attach`, or a new escrow door, brings the wait back to 1 minute.
+
+A test that runs the attach loop inside a `synctest` bubble must serve requests from an in-process handler, so the bubble holds no socket, and must swap in a peer release channel made inside the bubble: an attached session selects on it, and the package's own channel never blocks the bubble durably.
 
 Doors have their own condition channel (`doorWaitMu`, `doorCh`), separate from `waitCh`, so that the attach loop and `WaitReady` callers do not consume each other's wake-up. `waitCh` is closed and replaced on token publication, on `ready`, when the last door dies and on `Close`.
 
 ## Calls before a token exists
 
-A first attempt issued before `Attach` published a token fails with `ErrPeerNotReady`; it does not wait for `Attach`. `Chat` and `GetPayload` call `WaitReady` up front, bounded by `chatReadyTimeout` (10 s), and a retry of a unary call waits until its retry deadline (`waitReadyForRetry`). The bound is there so that a dead origin cannot hold an attempt until the inference or caller deadline.
+A first attempt issued before `Attach` published a token fails with `ErrPeerNotReady`; it does not wait for `Attach`. `Chat`, `GetPayload` and a timeout vote call `WaitReady` up front, bounded by `chatReadyTimeout` (10 s), and a retry of a unary call waits until its retry deadline (`waitReadyForRetry`). The bound is there so that a dead origin cannot hold an attempt until the inference or caller deadline.
 
 When that budget runs out while the caller is still waiting, the miss is a host transport failure. A caller cancel is not one. A payload fetch whose own wait expired, or whose token disappeared while the request was being built, returns `ErrPeerPayloadUnanswered`, which wraps `ErrPeerNotReady`. A connection that this process already closed stays a plain `ErrPeerNotReady`, because it says nothing about the executor.
 
@@ -78,7 +86,7 @@ Connect applies `WithReadMaxBytes` per client, not per call. The client keeps se
 
 ## Clones with another signer
 
-`RPCClient.cloneWithSigner` keeps the `PeerConn`, token and endpoint set and replaces the `HTTPClient` with a copy that has the new signer, no admission controller and the given timeout for queries and gossip. `signEnvelope` then signs with the new key, and the host rejects an address other than the one that attached (`PermissionDenied`, "envelope signer does not match handshake"). `RepairProbe` clones to the host's own signer, which works only because `SetPeerClients` stores host-signed clients. Do not `Attach` as the clone's signer: that would create a second `PeerConn`.
+`RPCClient.cloneWithSigner` keeps the `PeerConn`, token and endpoint set and replaces the `HTTPClient` with a copy that has the new signer, no admission controller and the given timeout for queries and gossip. `signEnvelope` then signs with the new key, and the host rejects an address other than the one that attached (`PermissionDenied`, "envelope signer does not match handshake"). `RepairProbe` clones to the host's own signer, which works only because `SetPeerClients` stores host-signed clients. Do not `Attach` as the clone's signer: that would create a second `PeerConn`. A clone, like the copy `WithoutAdmission` returns, holds its escrow's door too and must be closed; a repair probe closes its clone when the probe ends.
 
 ## HTTP/2 upgrade
 

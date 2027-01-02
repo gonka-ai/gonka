@@ -52,6 +52,7 @@ type retryRPCCore struct {
 	challengeHits *atomic.Int32
 	nonce         uint64
 	root          []byte
+	onState       func() error
 }
 
 func (c retryRPCCore) ServeGetSignatures(uint64) (map[uint32][]byte, error) {
@@ -62,6 +63,11 @@ func (c retryRPCCore) IsGroupMember(string) bool { return true }
 func (c retryRPCCore) ServeGetState() (uint64, []byte, error) {
 	if c.stateHits != nil {
 		c.stateHits.Add(1)
+	}
+	if c.onState != nil {
+		if err := c.onState(); err != nil {
+			return 0, nil, err
+		}
 	}
 	return c.nonce, append([]byte(nil), c.root...), nil
 }

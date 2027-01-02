@@ -24,6 +24,12 @@ At most `maxEvidenceChecks` (4) signatures are recovered per mempool scan: an ho
 
 The finish proposer signature is checked through `FinishProposerVerifier`, which the state machine implements. Do not write a second copy of that check in the host, where it could drift from what apply accepts.
 
+## Calls to the executor
+
+Before it reads the executor's tip (`SessionHead`) or sends a challenge, a Connect client waits for a session: it first revives its own door if that was refused and the connection has no session, then waits up to `chatReadyTimeout` (10 s), and only after that does the miss count against the executor. A wait cut short because the caller's context ended returns the context error, since it says nothing about the executor.
+
+A call that fails on a peer this process has released returns `ErrPeerReleased`. It says nothing about the executor either, so the refused and execution checks return an error instead of a vote.
+
 ## Refused
 
 Order of checks: the record is pending, the deadline has passed, no verified confirm is in the local mempool, and the payload is present and matches the on-chain record, including its start time (the gateway's send time; the executor's receipt clock is its own). A failure of these local checks is final and the executor is not contacted. Past the refusal proof window (`RefusalProofClosed`) the executor is not contacted either, and the verifier votes yes.

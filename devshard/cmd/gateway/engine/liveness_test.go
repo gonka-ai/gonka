@@ -505,20 +505,24 @@ func TestAllSilentHostsAtTheLimitWaitForTheBackstop(t *testing.T) {
 
 // Test flow:
 //  1. Start the same race of three role-only hosts, but let the first host wait to be fed after its role chunk.
-//  2. Move the clock to the third host's dispatch and then a further 84 seconds, past every write-off, and feed the first host a content chunk.
+//  2. Move the clock to the third host's dispatch, wait for its role chunk, then move a further 84 seconds, past every write-off, and feed the first host a content chunk.
 //  3. Assert the first host, long written off, is crowned and wins, with three attempts picked.
 func TestAWrittenOffHostAtTheLimitIsStillCrownedOnLateContent(t *testing.T) {
 	feed := make(chan string)
+	streaming := make(chan uint64, 1)
+	third := roleOnlyHost()
+	third.streaming = streaming
 	sim := newSimulator(t, livenessPolicy(), 3, qwenModel)
 	race := startRaceOver(t, sim,
 		&hostScript{receipt: true, chunks: []string{roleEvent}, feed: feed, confirmed: true, finished: true},
-		roleOnlyHost(), roleOnlyHost())
+		roleOnlyHost(), third)
 
 	sim.clock.fireAt(t, livenessFirstContent, "the first host's first-content deadline")
 	race.awaitDispatch(t, livenessNonceB)
 	sim.clock.fireAt(t, 2*livenessFirstContent, "the second host's first-content deadline")
 	sim.clock.fireAt(t, livenessFirstContent+livenessSilence, "the first host's write-off")
 	race.awaitDispatch(t, livenessNonceC)
+	waitForValue(t, streaming, "the third host's role chunk")
 	sim.clock.advance(84 * time.Second)
 	feedOrFail(t, feed, contentEvent("late"))
 	close(feed)

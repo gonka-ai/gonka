@@ -245,6 +245,9 @@ func (p *challengePage) take() ([]types.DiffWire, error) {
 }
 
 func (c *RPCClient) sendChallenge(ctx context.Context, client challengeClient, body challengeBody, page *challengePage) (*rpcpb.ChallengeReceiptResponse, error) {
+	if err := c.waitVoteSession(ctx); err != nil {
+		return nil, err
+	}
 	var out *rpcpb.ChallengeReceiptResponse
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceChallengeReceiptProcedure, func() error {
 		creq, err := tokenRequest(ctx, c, &challengeEnvelope{})
@@ -265,7 +268,7 @@ func (c *RPCClient) sendChallenge(ctx context.Context, client challengeClient, b
 		out = resp.Msg
 		return nil
 	})
-	return out, err
+	return out, c.releasedPeerError(err)
 }
 
 func (c *RPCClient) sealChallenge(env *challengeEnvelope, body challengeBody, wires []types.DiffWire) error {

@@ -406,7 +406,7 @@ func VerifyExecutionTimeout(
 
 	if executorClient != nil {
 		_, executorMempool, err := executorClient.ChallengeReceipt(ctx, inferenceID, nil, nil)
-		if errors.Is(err, types.ErrDecodeLimit) {
+		if errors.Is(err, types.ErrDecodeLimit) || errors.Is(err, ErrPeerReleased) {
 			return false, err
 		}
 		if err == nil {

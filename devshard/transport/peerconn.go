@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"cmp"
 	"context"
 	crand "crypto/rand"
 	"errors"
@@ -200,10 +201,12 @@ type PeerConn struct {
 
 	doorMu           sync.Mutex
 	doors            map[string]int
-	deadDoors        map[string]struct{}
+	deadDoors        map[string]bool
 	refusals         map[string]uint64
 	hadDoor          bool
 	attachDoor       string
+	reopenFrom       time.Time
+	reopenInterval   time.Duration
 	authByDoor       map[string]rpcpbconnect.PeerAuthServiceClient
 	authByDoorGRPC   map[string]rpcpbconnect.PeerAuthServiceClient
 	doorClientsBuilt int
@@ -289,9 +292,9 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 		waitCh:         make(chan struct{}),
 		doorCh:         make(chan struct{}),
 		doors:          make(map[string]int),
-		deadDoors:      make(map[string]struct{}),
+		deadDoors:      make(map[string]bool),
 		refusals:       make(map[string]uint64),
-		attachDoor:     cfg.DoorEscrowID,
+		reopenInterval: doorReopenInterval,
 		authByDoor:     make(map[string]rpcpbconnect.PeerAuthServiceClient),
 		authByDoorGRPC: make(map[string]rpcpbconnect.PeerAuthServiceClient),
 	}
@@ -497,7 +500,7 @@ func (p *PeerConn) loop() {
 	backoff := time.Duration(0)
 	var failLog attachFailureLog
 	for {
-		if !p.liveSession() && !p.hasAttachDoor() {
+		if !p.liveSession() && !p.hasAttachDoor() && !p.reopenRefusedDoor() {
 			p.clearToken()
 			p.noteNoAttachDoor()
 			if !p.waitForAttachDoor() {
@@ -846,17 +849,25 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 	}
 	h2Tried := false
 	var lastErr error
+	skipped := map[string]bool{}
+	var limitedErr error
+	skip := func(door string, err error) {
+		skipped[door] = true
+		if isAttachRateLimited(err) {
+			limitedErr = err
+		}
+	}
 	for {
 		if err := overall.Err(); err != nil {
 			if lastErr != nil {
-				return nil, time.Time{}, lastErr
+				return nil, time.Time{}, cmp.Or(limitedErr, lastErr)
 			}
 			return nil, time.Time{}, err
 		}
-		door := p.pickDoor()
+		door := p.pickDoorExcept(skipped)
 		if door == "" {
 			if lastErr != nil {
-				return nil, time.Time{}, lastErr
+				return nil, time.Time{}, cmp.Or(limitedErr, lastErr)
 			}
 			return nil, time.Time{}, errNoAttachDoor
 		}
@@ -884,11 +895,16 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 			}
 			if isDeadDoorError(err) {
 				h2Tried = false
-				p.killDoor(door)
+				p.killDoor(door, isSettledDoorError(err))
+				continue
+			}
+			if isOneDoorError(err) {
+				h2Tried = false
+				skip(door, err)
 				continue
 			}
 			if !isRPCH2Miss(err) {
-				return nil, time.Time{}, err
+				return nil, time.Time{}, cmp.Or(limitedErr, err)
 			}
 			p.noteH2Miss(err)
 			msg, err = p.newAttachRequest()
@@ -904,10 +920,14 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 		}
 		lastErr = err
 		if isDeadDoorError(err) {
-			p.killDoor(door)
+			p.killDoor(door, isSettledDoorError(err))
 			continue
 		}
-		return nil, time.Time{}, err
+		if isOneDoorError(err) {
+			skip(door, err)
+			continue
+		}
+		return nil, time.Time{}, cmp.Or(limitedErr, err)
 	}
 }
 
@@ -1002,6 +1022,7 @@ func (p *PeerConn) attachOnce(ctx context.Context, client rpcpbconnect.PeerAuthS
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	p.resetDoorReopenInterval()
 	p.budget.apply(resp.Msg.GetLimits(), p.cfg.now())
 	p.streams.applyPool(resp.Msg.GetLimits(), p.cfg.MaxConns)
 	return resp.Msg.GetSessionToken(), expires, nil
@@ -1438,10 +1459,7 @@ func watchReopen(err error) bool {
 	if err == nil || errors.Is(err, io.EOF) {
 		return true
 	}
-	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		return false
-	}
-	return strings.Contains(err.Error(), "host shutting down")
+	return isHostShuttingDown(err)
 }
 
 // See devshard/docs/peer-connections.md, "Token refresh".

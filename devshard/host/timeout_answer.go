@@ -29,6 +29,8 @@ var ErrDuplicateChallenge = errors.New("timeout challenge already held")
 
 var ErrAnswerBusy = errors.New("timeout answer capacity reached")
 
+var ErrPeerReleased = errors.New("peer released by this process")
+
 const maxConcurrentAnswers = 32
 
 type deferralKey struct {

@@ -104,6 +104,7 @@ func (s *Server) RepairProbe(ctx context.Context, targetSlot uint32, req *height
 		}
 	}
 	client := pc.CloneWithSigner(s.host.Signer(), timeout)
+	defer client.Close()
 	resp, err := client.HeightSyncRepair(ctx, req)
 	if err != nil {
 		return nil, err

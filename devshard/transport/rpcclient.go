@@ -151,6 +151,26 @@ func (c *RPCClient) ReviveDoor() {
 	c.conn.reviveDoor(c.HTTPClient.escrowID)
 }
 
+func (c *RPCClient) waitVoteSession(ctx context.Context) error {
+	if c.conn != nil && !c.conn.Ready() && c.DoorRefused() {
+		c.ReviveDoor()
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, chatReadyTimeout)
+	defer cancel()
+	err := c.WaitReady(readyCtx)
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return c.releasedPeerError(err)
+}
+
+func (c *RPCClient) releasedPeerError(err error) error {
+	if err == nil || c.conn == nil || (!OutboundPeersReleased() && c.conn.ctx.Err() == nil) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", host.ErrPeerReleased, err)
+}
+
 func (c *RPCClient) Close() {
 	if c == nil || c.closeOnce == nil {
 		return
@@ -463,6 +483,9 @@ func (c *RPCClient) SessionHead(ctx context.Context) (uint64, []byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if err := c.waitVoteSession(ctx); err != nil {
+		return 0, nil, fmt.Errorf("get state: %w", err)
+	}
 	var nonce uint64
 	var root []byte
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceGetStateProcedure, func() error {
@@ -479,7 +502,7 @@ func (c *RPCClient) SessionHead(ctx context.Context) (uint64, []byte, error) {
 		return nil
 	})
 	if err != nil {
-		return 0, nil, fmt.Errorf("get state: %w", err)
+		return 0, nil, fmt.Errorf("get state: %w", c.releasedPeerError(err))
 	}
 	return nonce, root, nil
 }
@@ -773,6 +796,9 @@ func (c *RPCClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint6
 func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte, []*types.DevshardTx, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.VerifyTimeout)
 	defer cancel()
+	if err := c.waitVoteSession(ctx); err != nil {
+		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
+	}
 	var receipt []byte
 	var mempool []*types.DevshardTx
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceChallengeReceiptProcedure, func() error {
@@ -793,7 +819,7 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
+		return nil, nil, fmt.Errorf("challenge-receipt: %w", c.releasedPeerError(err))
 	}
 	return receipt, mempool, nil
 }
