@@ -277,7 +277,9 @@ While unauthenticated, later RPCs **fail fast**. They do not wait on Attach.
 When every bound door is dead or dropped, `WaitReady` / `Send` fail immediately
 (`no attach door`) instead of parking on Attach backoff. Reconnect uses
 jittered backoff (50 ms → 5 s), same idea as the CometBFT WS listener, except
-`errNoAttachDoor` stays at `BackoffMin` and does not `Close` the `PeerConn`.
+`errNoAttachDoor` waits at most `BackoffMin` (jittered; a pending 429 wait still applies) and does not `Close` the `PeerConn`.
+
+An Attach refused with HTTP 429 waits the larger of the ordinary jittered backoff and a 429 wait: the host's `Retry-After` (30 s when absent) plus up to half again, capped at 60 s. A plain 429 carries no usable `Retry-After` (connect-go drops headers on a bare 429) and may come from a limiter that counts over a sliding minute, so it waits the whole 60 s. Renewal of a live session keeps the ordinary backoff. A payload fetch that runs out of its Attach budget while the last Attach was refused with 429 is treated like a `GetPayload` 429, described under the per-peer limits below. A failing Attach logs the WARN `peer rpc attach failed` on the first failure of a run and at most once a minute per peer connection after that, with `failures` counting the failed attempts since the previous line. The first Attach that succeeds after a failure run logs the INFO `peer rpc attach recovered` with `total_failures` (the whole run) and `down` (how long it lasted).
 
 HTTP/1.1 keepalive is a **pool**, not one multiplexed connection. N concurrent RPCs need N TCP connections; a 30-minute `Chat` holds one for its whole life. `MaxConnsPerHost` must cover concurrent chats plus gossip, queries, and `Watch`; `MaxIdleConnsPerHost` is `min(MaxConnsPerHost, DefaultRPCMaxIdleConnsPerPeer)` (128), so a burst's extra connections close instead of waiting out `IdleConnTimeout`. That is the cost of phases 1–5 on this path. Phase 6 removes it by carrying HTTP/2 on the same port past nginx.
 

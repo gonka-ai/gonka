@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -119,4 +121,54 @@ func ResetOutboundPeerReleaseForTest() {
 // ResetPeerReconnectsForTest clears outbound reconnect buckets.
 func ResetPeerReconnectsForTest() {
 	processReconnects = newReconnectStore()
+}
+
+type memoryListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func newMemoryListener() *memoryListener {
+	return &memoryListener{conns: make(chan net.Conn), done: make(chan struct{})}
+}
+
+func (l *memoryListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *memoryListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *memoryListener) Addr() net.Addr { return &net.UnixAddr{Name: "memory", Net: "memory"} }
+
+func (l *memoryListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *PeerConnConfig) ServeInMemoryForTest(handler http.Handler) (stop func()) {
+	listener := newMemoryListener()
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	roundTripper := &http.Transport{DialContext: listener.dial}
+	c.http1RoundTripper = roundTripper
+	return func() {
+		_ = server.Close()
+		roundTripper.CloseIdleConnections()
+	}
 }

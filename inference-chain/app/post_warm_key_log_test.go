@@ -51,7 +51,7 @@ func passThrough(ctx sdk.Context, _ sdk.Tx, _, _ bool) (sdk.Context, error) { re
 func TestWarmKeyLogDecoratorRecordsMarkerGrantsAndRevokes(t *testing.T) {
 	d, ctx, entries := newWarmKeyLogTestDecorator(t)
 	granter, grantee := postTestAddr(1), postTestAddr(2)
-	expires := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	expires := ctx.BlockTime().Add(time.Hour)
 
 	grant, err := authz.NewMsgGrant(granter, grantee, authz.NewGenericAuthorization(types.WarmKeyGrantMarkerTypeURL), &expires)
 	require.NoError(t, err)
