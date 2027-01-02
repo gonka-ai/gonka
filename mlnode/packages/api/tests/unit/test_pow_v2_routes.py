@@ -106,6 +106,41 @@ class TestInitGenerateFanout:
 
         assert response.status_code == 503
 
+    @patch('api.proxy.vllm_backend_ports', [5001, 5002, 5003])
+    @patch('api.proxy.vllm_healthy', {5001: True, 5002: False, 5003: True})
+    def test_recovered_backend_gets_its_own_group(self, client):
+        """A backend that recovers before a repeated start must not get nonces of the running backends."""
+        groups_by_port = {}
+
+        async def mock_post(url, json=None, timeout=None):
+            port = int(url.split(":")[2].split("/")[0])
+            if port in groups_by_port:
+                return make_mock_response(409, {"detail": "Already generating"})
+            groups_by_port[port] = (json["group_id"], json["n_groups"])
+            return make_mock_response(200, {"status": "OK", "pow_status": {"status": "GENERATING"}})
+
+        request_body = {
+            "block_hash": "0xabc123",
+            "block_height": 100,
+            "public_key": "pub_key_test",
+            "node_id": 0,
+            "node_count": 10,
+            "params": {"model": "test-model", "seq_len": 256}
+        }
+
+        with patch('api.proxy.vllm_client') as mock_client:
+            mock_client.post = AsyncMock(side_effect=mock_post)
+
+            first_start = client.post("/api/v1/inference/pow/init/generate", json=request_body)
+            with patch.dict('api.proxy.vllm_healthy', {5002: True}):
+                repeated_start = client.post("/api/v1/inference/pow/init/generate", json=request_body)
+
+        assert groups_by_port == {5001: (0, 3), 5002: (1, 3), 5003: (2, 3)}
+        assert first_start.json()["backends"] == 2
+        assert first_start.json()["n_groups"] == 3
+        assert repeated_start.json()["results"] == [{"port": 5002, "status": "OK"}]
+        assert repeated_start.json()["n_groups"] == 3
+
 
 class TestRoundRobinLoadBalancing:
     """Test that /generate uses round-robin across healthy backends."""
