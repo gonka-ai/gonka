@@ -3,6 +3,7 @@ package gossip
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -873,4 +874,19 @@ func TestRecovery_AttemptIsBoundedBySpan(t *testing.T) {
 
 	g.tryRecovery(context.Background())
 	require.Len(t, fetcher.calls, done, "the next attempt waits out RecoveryDelay")
+}
+
+// Test flow:
+//  1. Ask for the accept window at ordinary heights and around the point where it passes the uint64 bound.
+//  2. Assert it is lastApplied plus the recovery span, held at the bound.
+func TestAcceptWindowSaturatesAtTheUint64Bound(t *testing.T) {
+	for _, testCase := range []struct{ lastApplied, want uint64 }{
+		{0, maxRecoverySpan},
+		{math.MaxUint64 - maxRecoverySpan - 1, math.MaxUint64 - 1},
+		{math.MaxUint64 - maxRecoverySpan, math.MaxUint64},
+		{math.MaxUint64 - maxRecoverySpan + 1, math.MaxUint64},
+		{math.MaxUint64, math.MaxUint64},
+	} {
+		require.Equal(t, testCase.want, acceptWindow(testCase.lastApplied), "acceptWindow(%d)", testCase.lastApplied)
+	}
 }

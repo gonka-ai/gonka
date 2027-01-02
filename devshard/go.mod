@@ -4,12 +4,14 @@ go 1.25.9
 
 replace (
 	common => ../common
+	common/safemath => ../common/safemath
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps19-observability
 	github.com/productscience/inference => ../inference-chain
 )
 
 require (
 	common v0.0.0-00010101000000-000000000000
+	common/safemath v0.0.0-00010101000000-000000000000
 	connectrpc.com/connect v1.19.1
 	github.com/cometbft/cometbft v0.38.21
 	github.com/cosmos/btcutil v1.0.5

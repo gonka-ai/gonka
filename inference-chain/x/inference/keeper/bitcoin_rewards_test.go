@@ -1845,6 +1845,47 @@ func TestCalculateParticipantBitcoinRewards_UsesFullModelDenominator(t *testing.
 	require.Equal(t, uint64(10), results[0].Settle.RewardCoins)
 }
 
+// Test flow:
+//  1. Build an epoch whose participant weight times the fixed epoch reward does not fit uint64, and one whose int64 weights sum past uint64 so the denominator wraps to 1.
+//  2. Calculate the Bitcoin rewards for each.
+//  3. Assert the first pays the exact proportional share and the second caps each reward at math.MaxInt64.
+func TestCalculateParticipantBitcoinRewards_WideIntermediate(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		reward  uint64
+		weights []int64
+		want    []uint64
+	}{
+		{"the product needs 128 bits", 1_000_000_000_000, []int64{1 << 60, 1 << 60, 1 << 60, 1 << 60}, []uint64{250_000_000_000, 250_000_000_000, 250_000_000_000, 250_000_000_000}},
+		{"the quotient does not fit", math.MaxInt64, []int64{math.MaxInt64, math.MaxInt64, 3}, []uint64{math.MaxInt64, math.MaxInt64, math.MaxInt64}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			epochGroupData := &types.EpochGroupData{EpochIndex: 1}
+			participants := make([]types.Participant, len(testCase.weights))
+			for i, weight := range testCase.weights {
+				address := fmt.Sprintf("participant%d", i)
+				participants[i] = types.Participant{Address: address, Status: types.ParticipantStatus_ACTIVE, CurrentEpochStats: &types.CurrentEpochStats{}}
+				epochGroupData.ValidationWeights = append(epochGroupData.ValidationWeights,
+					&types.ValidationWeight{MemberAddress: address, Weight: weight, ConfirmationWeight: weight})
+			}
+
+			results, _, err := CalculateParticipantBitcoinRewards(
+				participants,
+				epochGroupData,
+				&types.BitcoinRewardParams{GenesisEpoch: 1, InitialEpochReward: testCase.reward, DecayRate: types.DecimalFromFloat(0)},
+				nil,
+				nil,
+				createTestLogger(t),
+			)
+			require.NoError(t, err)
+			require.Len(t, results, len(testCase.want))
+			for i, want := range testCase.want {
+				require.Equal(t, want, results[i].Settle.RewardCoins, "participant%d", i)
+			}
+		})
+	}
+}
+
 // Test confirmation capping WITH power capping
 func TestCalculateParticipantBitcoinRewards_ConfirmationAndPowerCapping(t *testing.T) {
 	t.Run("Power capping applies after confirmation capping", func(t *testing.T) {
@@ -2530,4 +2571,43 @@ func TestApplyPowerCappingForWeights_SinglePositiveAmongZeros(t *testing.T) {
 
 	require.False(t, wasCapped)
 	require.Equal(t, int64(12345), capped[2].Weight)
+}
+
+// Test flow:
+//  1. Transfer a whole 100 weight to a delegatee one short of the uint64 bound.
+//  2. Assert the delegatee holds at the bound instead of wrapping.
+func TestDelegationRewardTransferSaturatesAtTheUint64Bound(t *testing.T) {
+	weights := map[string]uint64{"alice": 100, "bob": math.MaxUint64 - 1}
+	transfers := []*types.DelegationRewardTransfer{{ModelId: "model1", From: "alice", To: "bob", Share: types.DecimalFromFloat(1)}}
+
+	applyDelegationRewardTransfers(weights, transfers, createTestLogger(t))
+
+	require.Equal(t, uint64(0), weights["alice"])
+	require.Equal(t, uint64(math.MaxUint64), weights["bob"])
+}
+
+// Test flow:
+//  1. Build epochs where one participant's own counts, or the sums across participants, pass the uint64 bound.
+//  2. Select the dynamic p0.
+//  3. Assert the fully missed epoch selects the 0.5 ceiling and skips punishment, which a wrapped count would not.
+func TestDynamicP0CountsSaturateAtTheUint64Bound(t *testing.T) {
+	for _, testCase := range []struct {
+		name               string
+		participants       int
+		inferences, missed uint64
+	}{
+		{"one participant's counts", 5, 1, math.MaxUint64},
+		{"the sums across participants", 6, 0, 1 << 63},
+	} {
+		participants := make([]types.Participant, testCase.participants)
+		for index := range participants {
+			participants[index].CurrentEpochStats = &types.CurrentEpochStats{InferenceCount: testCase.inferences, MissedRequests: testCase.missed}
+		}
+
+		p0, skipPunishment := getDynamicP0(participants, nil, 1, createTestLogger(t))
+
+		require.True(t, skipPunishment, testCase.name)
+		require.Equal(t, int64(500), p0.Value, testCase.name)
+		require.Equal(t, int32(-3), p0.Exponent, testCase.name)
+	}
 }

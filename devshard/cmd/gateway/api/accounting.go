@@ -7,9 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"common/safemath"
+
 	"devshard/cmd/gateway/engine"
 	"devshard/cmd/gateway/filters"
-	"devshard/cmd/gateway/internal/safemath"
 	"devshard/cmd/gateway/store"
 )
 
@@ -38,7 +39,7 @@ func requestRecord(outcome engine.RaceOutcome) store.RequestRecord {
 		BalanceExhausted:  outcome.Lifecycle.BalanceExhausted,
 	}
 	for _, attempt := range outcome.Attempts {
-		record.TotalOutputTokens = safemath.AddSaturating(record.TotalOutputTokens, attempt.OutputTokens())
+		record.TotalOutputTokens = safemath.AddSaturatingInt64(record.TotalOutputTokens, attempt.OutputTokens())
 		if !attempt.SendTime.IsZero() && (record.StartedAt.IsZero() || attempt.SendTime.Before(record.StartedAt)) {
 			record.StartedAt = attempt.SendTime
 		}

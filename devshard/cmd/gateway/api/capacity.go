@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"slices"
 
+	"common/safemath"
+
 	"devshard/cmd/gateway/accounting"
 	"devshard/cmd/gateway/escrow"
-	"devshard/cmd/gateway/internal/safemath"
 	"devshard/cmd/gateway/limits"
 )
 
@@ -20,8 +21,8 @@ type capacityTotals struct {
 
 func (t *capacityTotals) add(other capacityTotals) {
 	t.WindowTokens += other.WindowTokens
-	t.InflightTokens = safemath.AddSaturating(t.InflightTokens, other.InflightTokens)
-	t.HeadroomTokens = safemath.AddSaturating(t.HeadroomTokens, other.HeadroomTokens)
+	t.InflightTokens = safemath.AddSaturatingInt64(t.InflightTokens, other.InflightTokens)
+	t.HeadroomTokens = safemath.AddSaturatingInt64(t.HeadroomTokens, other.HeadroomTokens)
 }
 
 func totalsOf(windowTokens float64, inflight int64) capacityTotals {
@@ -224,13 +225,13 @@ func (s *Server) capacityOf(model string, windows []limits.HostWindow, state lim
 	for _, window := range windows {
 		if window.Cutoff == limits.CutoffOpen {
 			entry.CutOff.Hosts++
-			entry.CutOff.InflightRequests = safemath.AddSaturating(entry.CutOff.InflightRequests, window.InflightRequests)
-			entry.CutOff.InflightInputTokens = safemath.AddSaturating(entry.CutOff.InflightInputTokens, window.InflightInputTokens)
-			entry.CutOff.InflightOutputTokens = safemath.AddSaturating(entry.CutOff.InflightOutputTokens, window.InflightOutputTokens)
+			entry.CutOff.InflightRequests = safemath.AddSaturatingInt64(entry.CutOff.InflightRequests, window.InflightRequests)
+			entry.CutOff.InflightInputTokens = safemath.AddSaturatingInt64(entry.CutOff.InflightInputTokens, window.InflightInputTokens)
+			entry.CutOff.InflightOutputTokens = safemath.AddSaturatingInt64(entry.CutOff.InflightOutputTokens, window.InflightOutputTokens)
 			continue
 		}
 		entry.LiveHosts++
-		entry.InflightRequests = safemath.AddSaturating(entry.InflightRequests, window.InflightRequests)
+		entry.InflightRequests = safemath.AddSaturatingInt64(entry.InflightRequests, window.InflightRequests)
 		entry.Input.add(totalsOf(window.InputWindowTokens, window.InflightInputTokens))
 		entry.Output.add(totalsOf(window.OutputWindowTokens, window.InflightOutputTokens))
 	}
@@ -254,11 +255,11 @@ func (s *Server) capacityOf(model string, windows []limits.HostWindow, state lim
 func (s *Server) networkOf(models []capacityModel, epoch uint64) *capacityNetwork {
 	network := &capacityNetwork{}
 	for _, entry := range models {
-		network.InflightRequests = safemath.AddSaturating(network.InflightRequests, entry.InflightRequests)
+		network.InflightRequests = safemath.AddSaturatingInt64(network.InflightRequests, entry.InflightRequests)
 		network.Input.add(entry.Input)
 		network.Output.add(entry.Output)
-		network.Headroom.InputTokens = safemath.AddSaturating(network.Headroom.InputTokens, entry.Headroom.InputTokens)
-		network.Headroom.OutputTokens = safemath.AddSaturating(network.Headroom.OutputTokens, entry.Headroom.OutputTokens)
+		network.Headroom.InputTokens = safemath.AddSaturatingInt64(network.Headroom.InputTokens, entry.Headroom.InputTokens)
+		network.Headroom.OutputTokens = safemath.AddSaturatingInt64(network.Headroom.OutputTokens, entry.Headroom.OutputTokens)
 	}
 	if s.limiterBook != nil {
 		network.Rejections = s.limiterBook.LimiterRejectionsFor(epoch, accounting.AllModels)

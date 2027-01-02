@@ -1,6 +1,7 @@
 package state
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -115,4 +116,34 @@ func TestAssignedSurvivesSealingAndSettlementRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	require.Equal(t, st.HostStats, restored.SnapshotState().HostStats)
+}
+
+// Test flow:
+//  1. Put a slot's assigned count one below the uint64 bound, then on it.
+//  2. Apply a start that routes to that slot.
+//  3. Assert the first start counts up to the bound and the second is refused, naming the slot.
+func TestAssignedCountStopsAtTheUint64Bound(t *testing.T) {
+	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
+	user := testutil.MustGenerateKey(t)
+	group := testutil.MakeGroup(hosts)
+	config := testutil.DefaultConfig(3)
+	for _, testCase := range []struct {
+		assigned uint64
+		refused  bool
+	}{{math.MaxUint64 - 1, false}, {math.MaxUint64, true}} {
+		machine, err := NewStateMachine("escrow-1", config, group, 10000, user.Address(), signing.NewSecp256k1Verifier(),
+			testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000), WithStateRootAndProtocolVersion("v7"))
+		require.NoError(t, err)
+		seedFloor(t, machine, 100, []byte{0xaa})
+		machine.state.HostStats[1].Assigned = testCase.assigned
+
+		_, err = machine.ApplyLocal(1, restamp(t, machine, hosts, "escrow-1", 1, []*types.DevshardTx{startTx(1)}))
+
+		if testCase.refused {
+			require.ErrorContains(t, err, "assigned inference count overflow for slot 1")
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, uint64(math.MaxUint64), machine.SnapshotState().HostStats[1].Assigned)
+	}
 }

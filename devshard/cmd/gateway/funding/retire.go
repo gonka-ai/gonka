@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"devshard/cmd/gateway/internal/safemath"
+	"common/safemath"
 )
 
 const (

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -734,4 +735,32 @@ func TestChatFrameSink_LinearScanAndBoundedNewlineFreeLine(t *testing.T) {
 			require.NoError(t, sink.Close())
 		})
 	})
+}
+
+// Test flow:
+//  1. Send one frame to a reader whose compressed byte count is one short of the int64 bound, with the bound as its budget.
+//  2. Assert the chunk is delivered and the count holds at the bound instead of wrapping negative.
+func TestChatFrameReader_CompressedByteCountSaturates(t *testing.T) {
+	_, handler := rpcpbconnect.NewSessionServiceHandler(&scriptChatHandler{send: func(_ context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {
+		return stream.Send(&rpcpb.ChatFrame{Chunk: []byte("abc")})
+	}})
+	client := rpcpbconnect.NewSessionServiceClient(inMemoryClient{handler: handler}, "http://host.invalid")
+	stream, err := client.Chat(context.Background(), connect.NewRequest(&rpcpb.SignedEnvelope{}))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, stream.Close()) }()
+	reader := &chatFrameReader{stream: stream, compressedBytes: math.MaxInt64 - 1, maxCompressedBytes: math.MaxInt64}
+
+	read, err := reader.Read(make([]byte, 8))
+
+	require.NoError(t, err)
+	require.Equal(t, 3, read)
+	require.Equal(t, int64(math.MaxInt64), reader.compressedBytes)
+}
+
+type inMemoryClient struct{ handler http.Handler }
+
+func (c inMemoryClient) Do(request *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	c.handler.ServeHTTP(recorder, request)
+	return recorder.Result(), nil
 }

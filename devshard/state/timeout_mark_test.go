@@ -2,6 +2,7 @@ package state
 
 import (
 	"math"
+	"math/big"
 	"testing"
 	"time"
 
@@ -170,4 +171,34 @@ func TestRefusalProofClosesOnTheFloorAndNeverForAnUnarmedRecord(t *testing.T) {
 
 	neverArmed := newMachineAtBlockTime(t, blockTimeNowMs, map[uint64]*types.InferenceRecord{2: unarmed})
 	require.False(t, neverArmed.RefusalProofClosed(2), "an unarmed record never closes the proof window")
+}
+
+// Test flow:
+//  1. Place a confirm time and a start time around the point where adding the windows passes the int64 bound.
+//  2. Compute the timeout mark and the refusal proof mark.
+//  3. Assert each equals the math/big sum, held at the int64 bound.
+func TestTimeoutMarksSaturateAtTheInt64Bound(t *testing.T) {
+	config := types.SessionConfig{RefusalTimeout: 60, ExecutionTimeout: 1200}
+	clamped := func(terms ...int64) int64 {
+		sum := new(big.Int)
+		for _, term := range terms {
+			sum.Add(sum, big.NewInt(term))
+		}
+		if !sum.IsInt64() {
+			return math.MaxInt64
+		}
+		return sum.Int64()
+	}
+	proofWindowMs := secondsToMs(types.RefusalProofWindowSeconds)
+	for _, below := range []int64{0, 1, 59_999, 60_000, 60_001, 1_199_999, 1_200_000, 1_200_001, 60_000 + proofWindowMs, 60_001 + proofWindowMs} {
+		anchor := math.MaxInt64 - below
+
+		execution, err := TimeoutMarkMs(startedConfirmedAt(anchor), config, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
+		require.NoError(t, err)
+		require.Equal(t, clamped(anchor, 1_200_000), execution, "%d below the bound", below)
+
+		proof, err := RefusalProofMarkMs(&types.InferenceRecord{Status: types.StatusPending, StartedAtTimeMs: anchor}, config)
+		require.NoError(t, err)
+		require.Equal(t, clamped(anchor, 60_000, proofWindowMs), proof, "%d below the bound", below)
+	}
 }

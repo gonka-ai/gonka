@@ -6,11 +6,12 @@ import (
 	"strings"
 	"time"
 
+	"common/safemath"
+
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/config"
 	"devshard/cmd/gateway/filters"
 	"devshard/cmd/gateway/funding"
-	"devshard/cmd/gateway/internal/safemath"
 	"devshard/cmd/gateway/liquidity"
 	"devshard/cmd/gateway/scheduler"
 	"devshard/cmd/gateway/store"
@@ -263,8 +264,7 @@ func newModelPricing(modelID string, snapshot chain.PhaseSnapshot, configuration
 
 func (pricing modelPricing) at(tokenPrice, feePerNonce uint64) (fullCost, slot uint64, priced bool) {
 	fullCost, fullPriced := scheduler.RequestCost(pricing.reserveTokens, tokenPrice, feePerNonce)
-	slot = fullCost * pricing.attempts
-	slotPriced := fullCost == 0 || slot/fullCost == pricing.attempts
+	slot, slotPriced := safemath.MulCheckedUint64(fullCost, pricing.attempts)
 	return fullCost, slot, fullPriced && slotPriced
 }
 

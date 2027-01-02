@@ -85,27 +85,26 @@ The graph shows the layer packages, so the composition root, `app`, is not on it
 The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {{.Imports}}' ./...` reports them from `devshard/cmd/gateway`, with the standard library, third-party and `devshard/...` libraries left out:
 
 - `accounting` imports `engine`, `filters`, `scheduler`
-- `api` imports `chain`, `config`, `engine`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`
+- `api` imports `chain`, `config`, `engine`, `escrow`, `filters`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`
 - `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `hostrpc`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `warmup`
-- `chain` imports `internal/safemath`, `internal/strictjson`
+- `chain` imports `internal/strictjson`
 - `config` imports `chain`, `env`, `filters`
 - `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `perf`, `scheduler`
 - `env` imports `internal/logkey`
-- `escrow` imports `chain`, `config`, `filters`, `funding`, `internal/safemath`, `liquidity`, `scheduler`, `store`
+- `escrow` imports `chain`, `config`, `filters`, `funding`, `liquidity`, `scheduler`, `store`
 - `filters` imports `internal/strictjson`, `internal/tokensource`
-- `funding` imports `internal/safemath`, `liquidity`
+- `funding` imports `liquidity`
 - `heights` imports `config`, `internal/logkey`
 - `hostping` imports `config`, `internal/logkey`, `registry`
 - `hostrpc` imports `config`, `internal/logkey`, `registry`
 - `internal/leakcheck` imports no gateway package
 - `internal/logcapture` imports no gateway package
 - `internal/logkey` imports no gateway package
-- `internal/safemath` imports no gateway package
 - `internal/strictjson` imports no gateway package
 - `internal/tokensource` imports no gateway package
 - `journal` imports `accounting`, `chain`, `engine`, `internal/logkey`, `perf`, `scheduler`, `shadow`, `store`
-- `limits` imports `chain`, `config`, `internal/safemath`
-- `liquidity` imports `internal/safemath`
+- `limits` imports `chain`, `config`
+- `liquidity` imports no gateway package
 - `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`
 - `nonces` imports `accounting`, `chain`, `config`, `engine`, `internal/logkey`, `registry`, `scheduler`
 - `perf` imports `config`

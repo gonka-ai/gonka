@@ -3,6 +3,7 @@ package heightsync
 import (
 	"slices"
 
+	"common/safemath"
 	"devshard/types"
 )
 
@@ -313,7 +314,7 @@ func (t *TurnTracker) observeAck(nonce uint64, ack *types.MsgHeightAck) {
 	// to h_req + D_ack asks whether the answer was composed while the request
 	// still stood.
 	late := rec.State == TurnDegraded
-	if rec.HReq > 0 && ack.ObservedHeight > addSat(rec.HReq, t.ackDeadline) {
+	if rec.HReq > 0 && ack.ObservedHeight > safemath.AddSaturatingUint64(rec.HReq, t.ackDeadline) {
 		late = true
 	}
 	existing, had := rec.Acks[ack.SlotId]
@@ -390,7 +391,7 @@ func (t *TurnTracker) windowClosed(rec *SyncTurnRecord, hNow uint64) bool {
 	if rec.HReq == 0 {
 		return false
 	}
-	deadline := addSat(rec.HReq, t.ackDeadline)
+	deadline := safemath.AddSaturatingUint64(rec.HReq, t.ackDeadline)
 	if hNow > deadline {
 		return true
 	}

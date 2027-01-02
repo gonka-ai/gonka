@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"common/safemath"
 	"devshard/logging"
 	"devshard/storage"
 	"devshard/types"
@@ -203,10 +204,7 @@ func (g *Gossip) OnNonceReceived(nonce uint64, stateHash, stateSig []byte, sende
 // acceptWindow is the highest gossiped nonce accepted while this host is at
 // lastApplied.
 func acceptWindow(lastApplied uint64) uint64 {
-	if lastApplied > ^uint64(0)-maxRecoverySpan {
-		return ^uint64(0)
-	}
-	return lastApplied + maxRecoverySpan
+	return safemath.AddSaturatingUint64(lastApplied, maxRecoverySpan)
 }
 
 // NonceStatus returns the local record for a gossiped nonce.

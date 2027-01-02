@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -486,5 +487,17 @@ func TestAKeylessRowOfTheCurrentLabelIsNotFundedCapacity(t *testing.T) {
 	reading = manager.readModel(models[0], rows, nil, planningSnapshot(), configuration, manager.now())
 	if len(reading.state.Escrows) != 1 || !reading.state.Escrows[0].Unread {
 		t.Fatalf("readModel() with the key back escrows = %+v, want the row as one unread escrow", reading.state.Escrows)
+	}
+}
+
+// Test flow:
+//  1. Price a request whose cost is the largest uint64, with two attempts to fund.
+//  2. Assert the slot is reported unpriced and zero, not a wrapped product.
+func TestASlotPastTheUint64BoundIsUnpriced(t *testing.T) {
+	t.Parallel()
+
+	fullCost, slot, priced := modelPricing{reserveTokens: 1, attempts: 2}.at(math.MaxUint64, 0)
+	if fullCost != math.MaxUint64 || slot != 0 || priced {
+		t.Fatalf("at = %d, %d, %t, want %d, 0, false: a wrapped slot must not read as a priced one", fullCost, slot, priced, uint64(math.MaxUint64))
 	}
 }

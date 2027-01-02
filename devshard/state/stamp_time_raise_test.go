@@ -1,6 +1,7 @@
 package state
 
 import (
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -625,4 +626,37 @@ func TestComposeKeepsAReceiptStampedJustAheadOfALaggingTip(t *testing.T) {
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, record.Status)
 	require.Equal(t, 1, warnings.count(hostRaiseNeedsStrongProofMsg))
+}
+
+// Test flow:
+//  1. Poll a tip so close to the uint64 bound that tip + D, or tip + the reject bound, would wrap.
+//  2. Check a host ack stamped at the bound against it.
+//  3. Assert the stamp is kept, and that a stamp past the reject bound of an ordinary tip is still refused.
+func TestHostRaiseBoundsSaturateAtTheUint64Bound(t *testing.T) {
+	driver := v7Driver(t)
+	driver.sm.heightSyncFloor = nil
+	delta := driver.sm.heartbeatCfg.DeltaBlocks
+	if delta == 0 {
+		delta = heightsync.DefaultSyncDeltaBlocks
+	}
+	reject := max(heightsync.HostRaiseRejectBlocks, delta)
+	for _, testCase := range []struct {
+		name        string
+		tip, height uint64
+		refused     bool
+	}{
+		{"tip plus delta passes the bound", math.MaxUint64 - 1, math.MaxUint64, false},
+		{"tip plus reject passes the bound", math.MaxUint64 - delta - 1, math.MaxUint64, false},
+		{"ordinary tip", 1000, 1000 + reject + 1, true},
+	} {
+		driver.sm.SetHeaderTimes(storedTip{height: testCase.tip, timeMs: raiseTestT0})
+		err := driver.sm.checkHostRaiseWithinTipLocked(&types.DevshardTx{Tx: &types.DevshardTx_HeightAck{
+			HeightAck: &types.MsgHeightAck{ObservedHeight: testCase.height, ObservedBlockHash: []byte{0xaa}},
+		}})
+		if testCase.refused {
+			require.ErrorIs(t, err, types.ErrStampHeightAboveTip, testCase.name)
+			continue
+		}
+		require.NoError(t, err, testCase.name)
+	}
 }

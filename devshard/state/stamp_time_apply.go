@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"common/safemath"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/types"
@@ -148,7 +149,7 @@ func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) erro
 	if d == 0 {
 		d = heightsync.DefaultSyncDeltaBlocks
 	}
-	if height <= saturatingAdd(tip, d) {
+	if height <= safemath.AddSaturatingUint64(tip, d) {
 		return nil
 	}
 	reject := max(heightsync.HostRaiseRejectBlocks, d)
@@ -160,19 +161,12 @@ func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) erro
 		"delta_blocks", d,
 		"reject_blocks", reject,
 	}
-	if height <= saturatingAdd(tip, reject) {
+	if height <= safemath.AddSaturatingUint64(tip, reject) {
 		logging.Warn(hostRaiseNeedsStrongProofMsg, fields...)
 		return nil
 	}
 	logging.Warn(hostRaiseRejectedMsg, fields...)
 	return fmt.Errorf("%w: height %d tip %d reject %d", types.ErrStampHeightAboveTip, height, tip, reject)
-}
-
-func saturatingAdd(a, b uint64) uint64 {
-	if a > ^uint64(0)-b {
-		return ^uint64(0)
-	}
-	return a + b
 }
 
 // checkStampNotFutureLocked rejects a host stamp dated more than

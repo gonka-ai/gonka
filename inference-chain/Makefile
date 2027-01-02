@@ -99,6 +99,7 @@ define DOCKER_BUILD
 	@cp -r .[^.]* .docker-context/inference-chain/ 2>/dev/null || true
 	@rm -rf .docker-context/inference-chain/.docker-context
 	@mkdir -p .docker-context/cosmovisor && cp -r ../cosmovisor/* .docker-context/cosmovisor/
+	@mkdir -p .docker-context/common && cp -r ../common/safemath .docker-context/common/
 	@$(DOCKER_BUILD_PREFIX) \
 		--platform $(PLATFORM) \
 		--build-arg LDFLAGS='$(ldflags)' \
@@ -127,6 +128,7 @@ define DOCKER_BUILD_UPGRADE
 	@cp -r .[^.]* .docker-context/inference-chain/ 2>/dev/null || true
 	@rm -rf .docker-context/inference-chain/.docker-context
 	@mkdir -p .docker-context/cosmovisor && cp -r ../cosmovisor/* .docker-context/cosmovisor/
+	@mkdir -p .docker-context/common && cp -r ../common/safemath .docker-context/common/
 	@$(DOCKER_BUILD_UPGRADE_PREFIX) \
 		--platform $(PLATFORM) \
 		--build-arg LDFLAGS='$(ldflags)' \
@@ -216,6 +218,7 @@ build-windows-docker:
 	@mkdir -p build/windows/amd64
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
+		-v "$(PWD)/../common/safemath":/common/safemath:ro \
 		-w /workspace \
 		golang:1.24-bullseye \
 		bash -c '\
@@ -231,6 +234,7 @@ build-linux-docker:
 	@echo "Building linux/amd64..."
 	@docker run --rm --platform linux/amd64 \
 		-v "$(PWD)":/workspace \
+		-v "$(PWD)/../common/safemath":/common/safemath:ro \
 		-w /workspace \
 		golang:1.24-alpine \
 		sh -c '\
@@ -248,6 +252,7 @@ build-linux-docker:
 	@echo "Building linux/arm64..."
 	@docker run --rm --platform linux/arm64 \
 		-v "$(PWD)":/workspace \
+		-v "$(PWD)/../common/safemath":/common/safemath:ro \
 		-w /workspace \
 		golang:1.24-alpine \
 		sh -c '\

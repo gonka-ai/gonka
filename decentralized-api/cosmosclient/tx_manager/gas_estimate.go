@@ -1,6 +1,7 @@
 package tx_manager
 
 import (
+	"common/safemath"
 	"decentralized-api/apiconfig"
 
 	"cosmossdk.io/math"
@@ -369,21 +370,11 @@ func StoreCommitIntrinsicFromSim(simUsed, rate, base, dummyCount uint64) (uint64
 }
 
 func saturatingMul(a, b uint64) uint64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	prod := a * b
-	if prod/a != b {
-		return ^uint64(0)
-	}
-	return prod
+	return safemath.MulSaturatingUint64(a, b)
 }
 
 func saturatingAdd(a, b uint64) uint64 {
-	if a > ^uint64(0)-b {
-		return ^uint64(0)
-	}
-	return a + b
+	return safemath.AddSaturatingUint64(a, b)
 }
 
 // estimateBatchGas sums per-msg estimates + tx overhead, then doubles per

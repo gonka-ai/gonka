@@ -3,7 +3,6 @@ package heightsync
 import (
 	"bytes"
 	"fmt"
-	"math"
 	"sort"
 )
 
@@ -443,11 +442,4 @@ func FloorAuthorLabel(signer uint32) string {
 		return "sequencer"
 	}
 	return fmt.Sprintf("slot %d", signer)
-}
-
-func addSat(a, b uint64) uint64 {
-	if a > math.MaxUint64-b {
-		return math.MaxUint64
-	}
-	return a + b
 }

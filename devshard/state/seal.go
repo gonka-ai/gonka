@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 
+	"common/safemath"
 	"devshard/heightsync"
 	"devshard/logging"
 	"devshard/storage"
@@ -49,10 +49,7 @@ func FinishedClockRequiredSeconds(graceSeconds, executionTimeout int64) int64 {
 	if executionTimeout < 0 {
 		executionTimeout = 0
 	}
-	if graceSeconds > math.MaxInt64-executionTimeout {
-		return math.MaxInt64
-	}
-	return graceSeconds + executionTimeout
+	return safemath.AddSaturatingInt64(graceSeconds, executionTimeout)
 }
 
 // AutoSealEveryNNonces returns the compiled default auto-seal sweep interval.

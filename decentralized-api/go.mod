@@ -4,6 +4,7 @@ go 1.25.9
 
 require (
 	common v0.0.0-00010101000000-000000000000
+	common/safemath v0.0.0-00010101000000-000000000000
 	cosmossdk.io/math v1.5.3
 	cosmossdk.io/x/feegrant v0.1.1
 	cosmossdk.io/x/upgrade v0.1.4
@@ -322,6 +323,7 @@ require (
 
 replace (
 	common => ../common
+	common/safemath => ../common/safemath
 	github.com/cosmos/cosmos-sdk => github.com/gonka-ai/cosmos-sdk v0.53.3-ps19-observability
 	github.com/gogo/protobuf => github.com/regen-network/protobuf v1.3.3-alpha.regen.1
 	github.com/productscience/inference => ../inference-chain

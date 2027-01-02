@@ -1,6 +1,6 @@
 package limits
 
-import "devshard/cmd/gateway/internal/safemath"
+import "common/safemath"
 
 const growthEarnedAtPeakShare = 0.5
 
@@ -21,7 +21,7 @@ func fits(inflight, cost int64, window float64) bool {
 }
 
 func (w *window) take(tokens int64) {
-	w.inflight = safemath.AddSaturating(w.inflight, tokens)
+	w.inflight = safemath.AddSaturatingInt64(w.inflight, tokens)
 	if w.inflight > w.peak {
 		w.peak = w.inflight
 	}
