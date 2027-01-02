@@ -12,13 +12,9 @@ Every incoming diff goes through `diffWriter`. Requests queue their diffs; one w
 - Two queued copies of a nonce are the same diff if what the creator signed is equal (`sameDiff`); differing signature bytes apply the same state.
 - A waiter fails if any of its diffs is still ahead of memory at the end. A committed diff is reported as newly applied once, to the first waiter that succeeded with it, as if the requests had run one after another: heartbeat acks and receipts key off it.
 
-Test: `Host_ChunkIsOneBatchWrite`, `Host_QueuedRequestsShareOneBatch`, `Host_SharedBatchReportsEachNonceOnce`, `Host_RelayedDiffQueuedFirstDoesNotFailTheCreatorsRequest`, `ApplyRunReleasesLockBetweenChunks`.
-
 ### Cancellation and deadlines
 
 A request cancelled before the worker takes its diffs (`taken`, set under `diffWriter.mu`) writes nothing. Once taken, the batch runs to completion for it. `batchContext` is cancelled only when every waiter has cancelled, and has a deadline, the latest of the waiters', only when every waiter has one. An expired deadline is not a cancel: a batch that runs out of time reports storage busy.
-
-Test: `Host_CanceledQueuedRequestWritesNothing`, `Host_CancelDuringWriteCommitsButReturnsNoReceipt`, `Host_StorageBusySurfacesAndLeavesMemoryUnchanged`, `Host_PersistFirst_FailureLeavesMemoryUnchanged`.
 
 `diffWriter.claims` is guarded by `h.mu`.
 
@@ -29,8 +25,6 @@ A diff above `LatestNonce + 1` is healed from durable storage first (`applyDurab
 - Pages are read with `h.mu` dropped, `LatestNonce` is re-read before each, and already applied records are skipped, so a concurrent apply that reaches the target returns success.
 - A durable record is applied without `AppendDiff`.
 - `loadOneDiffPage` returns the contiguous prefix before a hole; the next call, starting at the hole, reports it. The host returns `ErrReconcileGap` when the store cannot supply a contiguous range.
-
-Test: `Host_ReconcileFastForwardOnGap`, `Host_ReconcileGapIncomplete_StopsAtHole`, `Host_ReconcileGapAtStart_DoesNotApply`, `Host_CatchUpFromStore_ConcurrentApplyIsNotRepeated`.
 
 State snapshots are taken every `SnapshotInterval` (500) nonces and on entering settlement: copied under `h.mu`, marshalled and written outside it. Periodic snapshots never overlap each other; the one taken on entering settlement skips that guard and can run alongside one.
 
@@ -47,8 +41,6 @@ A challenge request applies a range that may overlap other challenge requests. `
 - A hole stops the run: the prefix applies and the next pass reports the gap. Never return success for the page.
 - A request waits on others at most `challengeClaimAttempts` (8) times. A wait on a failed claim that has left the list does not count, so failing signatures cannot use up the cap. A failed claim still listed does count, or the loop would spin.
 - `queued` is closed at most once, `ended` is set under `h.mu`, and `done` is closed once and never replaced, so a blocked waiter does not race with the claimant.
-
-Test: `ChallengeClaimsDecodeEachNonceOnce`, `ChallengeBadSignatureStopsTheDecode`, `ChallengeClaimantCancelBeforeWriterWaitersApply`, `ChallengeStackedWaitCapReturnsGap`, `ChallengeStackedShrunkLowerClaimDoesNotApplyPastTheHole`, `ChallengeFailedClaimWaitDoesNotBurnTheCap`, `ChallengeHoleAfterAPrefixReportsTheGap`.
 
 ## Challenge pages
 

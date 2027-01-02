@@ -12,9 +12,7 @@ The floor is folded only on apply (`observeHeightSync`), never at the transport 
 
 `FloorIndex` stores running maxima only. A confirm that falls between two maxima is not in it, so the execution deadline uses the record's carried confirm time and reads the stored header row by height only when there is none. A nonce whose history is pruned is unknown even on a ready floor; that is an error (`ErrStampNotFloor`), and it is not the same condition as `floorReady` being false.
 
-Test: `HeightSyncFloor_SequencerHeartbeatDoesNotRaise`, `HeightSyncFloor_ReorgReturnsToTheLiveBranch`, `HeightSyncFloor_AdmissionRefusalCannotSplitTheFloor`.
-
-The size of a raise is judged where a transaction is composed, not in the fold. Do not add a raise bound to the fold: nothing lowers F, so a bound could hold the escrow's clock at an old value for the whole session. Test: `TestHeightSyncFloor_PoisonedLowFloorIsRepairedByAnHonestHost`.
+The size of a raise is judged where a transaction is composed, not in the fold. Do not add a raise bound to the fold: nothing lowers F, so a bound could hold the escrow's clock at an old value for the whole session.
 
 ## Stamp on a start and a confirm
 
@@ -22,15 +20,11 @@ A start must carry exactly the floor's height and hash (`checkFloorStampLocked`)
 
 A confirm (`checkStartStamp`) may be unstamped only when the start carried no floor. A stamped confirm on a start with no floor may name any block (the host's tip, which is what first raises the floor). Otherwise it must name the start's block exactly or a higher one; the same height with another hash is rejected. Both timeout clocks rely on this rule.
 
-Test: `StartMustCarryExactlyTheFloor`, `StartOnNewProtocolRejectsEmptyFloor`, `StartOnPreviousProtocolAllowsEmptyFloor`, `ConfirmSeedsTheFloorWhenTheStartHadNone`, `ReceiptOutlivesThePrunedFloorHistory`.
-
 ## Carried time, not the header map
 
 Each floor point keeps the block time its claim carried; the first non-zero time for a (height, hash) wins, and later disagreements are logged. Decisions use that carried time. The header map never supplies the floor's clock: a stored row with the same hash and another time is only a warning, both on apply and when the poller fills the height later (`warnDeferredStampTimeMismatches`), which changes neither state nor floor.
 
 A floor point with a height but no time gives `ErrFloorTimeMissing`. No clock waits for the header map: `waitFloorTimeIfMissing` is a no-op, and `withResolvedDecision` takes the lock and runs. Never call `HeaderTimeMs` (which may fetch or wait) under `sm.mu`; use the stored row (`StoredAt`, `LookupHeaderTimeMs`).
-
-Test: `FloorPoint_DisagreeKeepsFirst`, `FloorPoint_LegacyZeroUntilFilled`, `ApplyStamp_LaterMapDisagreeWarns`, `ApplyTimeout_StillIgnoresMap`, `TimeoutDue_DoesNotFetchUnderLockWhenFloorTimeMissing`.
 
 A header source that implements `HeaderTimeWatch` calls its `Watch` callback when a header time is stored. The chat gate and the deferred stamp-time warnings wait on that signal; do not replace it with polling under the session lock.
 
@@ -46,8 +40,6 @@ A header source that implements `HeaderTimeWatch` calls its `Watch` callback whe
 - The map fallback for a missing anchor exists only on the timeout-due path. A missing row is `ErrHeaderPending` and another hash is `ErrHeaderMismatch`. The drain clock never reads the map: replicas with different maps would settle differently.
 - An interval is due when `floor time - anchor >= window`. Window arithmetic saturates, so a huge configured window cannot wrap into an immediate timeout.
 - `RefusalProofClosed` is true for a pending record once the floor passes the refusal mark plus `RefusalProofWindowSeconds`. It is a function of journaled state, config and a protocol constant only, so every verifier that has the journal agrees. It is never true for a record with no start time.
-
-Test: `TimeoutCountsBlockTimeNotHeights`, `OneSlowBlockCoversTheWholeWindow`, `SealClockReadsCarriedFloorTime`, `LargeTimeoutWindowDoesNotOverflowIntoAnImmediateTimeout`, `RefusalProofClosesOnTheFloorAndNeverForAnUnarmedRecord`, `Issue12_SealNonce_FullVsEmptyMapEqualRoots`.
 
 ## Checks that apply makes on a stamp
 
@@ -68,13 +60,9 @@ These reject or omit on the composing gateway, and on challenge evidence where n
 
 A finish is omitted whole, because its stamp is inside the proposer signature. Omitting keeps one host from pinning the floor far ahead of the chain while a gateway feed a few blocks behind still accepts an honest receipt. A stamp at or below the floor is only a carry and is never omitted. The raise check reads the polled tip, and the future check reads the wall clock installed with `WithStampWallClock`. A missing header row is not an ack mismatch, because the poller may still be catching up. A replica applying a committed diff records a mismatched ack and logs it; it must not reject it. The newest-block check reads a header source that reports its latest block.
 
-Test: `ComposeDropsHostRaiseAboveTip`, `ComposeWarnsOnAHostRaisePastDAndOmitsOnePastTheRejectBound`, `ComposeKeepsAReceiptStampedJustAheadOfALaggingTip`, `ApplyFutureStampWithoutWallClockKeepsTime`, `CommittedAckStillAppliesWhenThePolledHashDiffers`, `AckAppliesWhileTheHeaderMapIsBehind`.
-
 ## Log plane and forced turns
 
 Heartbeats and height acks are accepted while the session is active, after `CheckDiffLogPlane`. The ack's signer check at that stage uses `CheckWarmKey` and must not bind, because the composer runs it on prefixes it may drop; the binding is written when the transaction is applied. Marks are recorded only on the apply path: a trial buffers them in `marksDeferred`, and a rejected apply discards them. The composer runs the checks without recording marks, and counts a reject only where it actually drops the transaction. A forced turn that opens while one already covers the nonce is ignored. The apply path has no context of its own, so the block-oracle lookup gets `context.TODO` and cannot block or be cancelled.
-
-Test: `LogPlane_DeterminismAcrossVerifiers`, `LogPlane_ApplyDiff_FabricatedAckRejected`, `ValidateDiff_FailedApplyTxDoesNotLeakMarks`, `ApplyLocalBestEffort_UnboundWarmAckDropped`.
 
 ## Restore
 
@@ -87,5 +75,3 @@ Test: `LogPlane_DeterminismAcrossVerifiers`, `LogPlane_ApplyDiff_FabricatedAckRe
 - The refold has no header source; times come only from the journaled transactions. Check any change to `floorClaims`, or to what apply feeds the floor, against restore as well as apply.
 
 `WarmUnfinishedHeaders` asks the header map, without waiting, to catch up from `LowestUnfinishedStartHeight` (zero means no live unfinished record with a start height).
-
-Test: `HeightSync_SnapshotRestoreAgreesOnRootAndFloor`, `HeightSync_RestoreGetDiffsErrorFailsClosed`, `HeightSync_FailedPagedReadInstallsSnapshotFloor`, `HeightSync_RestoreFoldsWithoutTheLock`, `HeightSync_PagedFoldMatchesAppliedJournal`.

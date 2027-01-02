@@ -12,25 +12,17 @@ If the request context has ended once the diffs are applied, they stay applied a
 
 A stale diff is skipped without being verified. The executor path therefore authorizes only from the record in applied state (`inference_id == nonce`, `sm.GetInference`), never from the `MsgStartInference` bytes in the request, and checks the payload against that record. If the start did not apply there is no record and no receipt.
 
-Test: `Host_StaleDiffDoesNotAuthorizeExecution`.
-
 ### Payload must cover the reservation
 
 `VerifyPayloadForSession` is used by both the executor and the refusal verifier, so both must stay on one function. The payload must match the record's prompt hash, model, input length and max tokens; the input length must equal the prompt byte length (the gateway's convention), and the declared max tokens must cover the effective limit in the body. Without this the executor would run more work than was reserved.
-
-Test: `Host_PayloadMismatch_InputLengthWorkload`, `Host_PayloadMismatch_MaxTokensWorkload`, `VerifyPayloadWorkload_RejectsZeroReservation`.
 
 ### Nonce limit
 
 With a `MaxNonceProvider`, the chain's `max_nonce` is enforced before a new diff is applied, keeping `FinalizeNonceReserve(groupSize)` nonces free so that settlement can still succeed on chain.
 
-Test: `Host_MaxNonce_RejectsActiveWorkPastCap`, `Host_MaxNonce_AllowsFinalizeAfterCap`.
-
 ### Withholding the state signature
 
 An `AcceptanceChecker` returning an error withholds the signature (`StateSig` nil); `CompositeChecker` stops at the first error. `WithGrace` adds `StalenessChecker`, which withholds while the mempool holds entries older than the grace window. Do not pair it with finish gossip: withholding would freeze settlement, and the settlement drain already protects the host ([state-machine.md](./state-machine.md#finalization-and-settlement)).
-
-Test: `Host_FinishGossipRecovery_StillSignsWithoutWithGrace`.
 
 `ChatFrameCheck` (`Invalid`, `TokenCountMismatch`, `DoneWithoutFinish`) is what the response reports about the chat frames. `EnvelopeHeight` is the height of the response leg, which the gateway uses to drop a host-signed floor raise that does not match this hop. `FrameSignerAllowedAny` takes every candidate address in one call, so the implementation can answer from what it holds locally before it asks the chain.
 
@@ -45,15 +37,11 @@ Reads outside the request path: `IsGroupMemberAddr` takes no lock because `addrT
 - A new receipt is stamped with the higher of the header just read and the floor as of the inference's nonce. With neither, `errConfirmAwaitingHeader`: the response carries no receipt, nothing is queued, and a later request for the same nonce signs.
 - A receipt is returned only while the record is pending. For any later status the gateway would queue it anyway.
 
-Test: `Host_RetryWhilePendingReturnsTheQueuedReceipt`, `Host_ConfirmWaitsUntilAHeaderExists`, `Host_ReceiptIgnoresPeerImportedConfirmStart`, `Mempool_QueuedConfirmStart`, `Host_ChallengeReceipt_PublishesConfirmStartSoFinishCanApply`.
-
 ## Execution
 
 ### The run is detached from the request
 
 Once the receipt is out the inference is owed. `ExecutionContext` removes cancellation, so a client or challenger that hangs up does not stop the model run, the payload store or the finish. The detached context still has a deadline, `executionBudget` (the session's `ExecutionTimeout`, else `defaultExecutionBudget`): past it verifiers accept an execution timeout, and `ReleaseExecution` runs only when `RunExecution` returns, so without a deadline a wedged engine would hold `executing[id]` for the life of the process. Engine node-acquire loops exit only through this context. A challenge request must not wait for the run, because its deadline is far shorter than a long generation; the chat request streams the run on the detached context.
-
-Test: `Host_ChallengeReceipt_ExecutionSurvivesRequestCancel`, `Host_ChallengeReceipt_ExecutionBudgetReleasesWedgedInference`.
 
 ### A repeated request
 
@@ -70,15 +58,11 @@ Only an inference that existed before the request can have a stored response, so
 
 The stored body is read outside `h.mu`, at the escrow epoch and then its neighbours, because execution stores under the chain phase epoch. A miss or read error sends the response without a body: the same response carries the state signature and mempool, which must not be lost to a payload store error.
 
-Test: `Host_ReconnectReplaysStoredResponse`, `Host_StartedInferenceWithoutFinishPublishesStoredFinish`, `Host_HeldPendingInferenceRecoversBeforeRunning`, `Host_ExecutionPayloadEpoch`, `Host_ReconnectFindsResponseInAdjacentEpoch`, `Host_StoredResponseReadErrorKeepsRequest`, `ReplayableStatus`.
-
 ## Mempool and recovery gossip
 
 The mempool holds transactions this host proposed or received that no applied diff has included; inclusion is matched by hash. The user is the only sequencer. If it does not absorb a finish (it disconnected before reading `devshard_meta`, or crashed mid-drain), it becomes due for recovery gossip once it is older than `finishGossipGraceRotations` (2) full slot rotations, which gives the user two round-robin chances to pick it up. Only the host's own finishes are re-gossiped (`ProposedAt > 0`), so hosts do not amplify each other. Gossip is best effort, asynchronous, and does not gate signing. Iteration order is unspecified and consumers must not depend on it.
 
 `AddTx` (a challenge response or gossip) drops a recovery transaction that can no longer apply to its record. The check runs under `h.mu`: the challenge ran on a snapshot without the lock, and a copy added after its diff applied would never be removed and would ride every response.
-
-Test: `Mempool_StaleFinishes`, `Host_FinishGossipRecovery_PeerImportedFinishNotAmplified`, `Host_RefusedChallengeAnsweredAfterItsConfirmAppliedLeavesNoCopy`.
 
 ## Height-sync duties
 
@@ -90,16 +74,12 @@ Test: `Mempool_StaleFinishes`, `Host_FinishGossipRecovery_PeerImportedFinishNotA
 - `MaybeRepair` probes missing acks after `D_ack`. It never attributes blame, broadcasts or writes a mark, overlapping runs are dropped, and the local tip on the probe is not folded into the turn tracker. The responder rejects unknown turns and exhausted budgets before reading the oracle, and replays an already signed answer byte for byte.
 - Close-ready arming depends on elapsed silence from the user and is re-checked on every `CloseReadyView().Armed()`, so correctness needs no tick.
 
-Test: `Host_HeartbeatAck_LagsButClearsHostFloor`, `Host_HeartbeatAck_CarriesAFloorFarAboveOwnTip`, `Host_NoHeightAckOnceFinalizing`, `Host_RepairHeightReplaysSignedResponse`, `Finish_FloorLiftEmptyMapUsesFloorTime`, `CloseReady_MinorityCannotClose`.
-
 - A zero `RepairConfig.Stagger` means no wait and is meant for tests; production passes `heightsync.RepairConfigFromSnapshot`, which lays the chain snapshot's non-zero probe stagger and probes per window over `DefaultRepairConfig()`. `SetCloseReadyArmed` is a test seam: in production only real user silence arms close-ready.
 - `LatestHeight` returns `ErrNoChainOracle` when no block oracle was injected. `SetTestChainTip` sets the package-level fallback oracle and is for tests only.
 
 ## Signatures and finalization
 
 A state signature received by gossip must recover to the sender's slot, and its state hash must equal the stored record's for that nonce. It is stored for all slots of that validator. A nonce is finalized above two thirds of slots. `SlotActors()` returns the identity set used for host signatures (cold keys, bound warm keys, live authz). It memoises lookups without synchronisation: reuse one value within a request and never share it between goroutines.
-
-Test: `Host_AccumulateGossipSig_WrongSigner`, `AccumulateGossipSig_WarmKey`, `Host_FinalizationThreshold`.
 
 At construction a warm key is matched to its slot without caching the binding in state, which would change the state root before any diff applied.
 
@@ -122,16 +102,10 @@ A zero time in `validationCooldown` is a hold, not an expiry.
 
 A lease conflict is not counted as a failed validation, since most are healthy. Only a skipped row, or a pending row older than its TTL, is actionable.
 
-Test: `Host_CollectValidationJobs_SkippedLeaseStaysHeld`, `LeaseConflictSeverity`, `Host_ValidateAsync_ErrorReleaseCooldownThenRecollects`.
-
 ### Shutdown and rolling update
 
 `StopValidationEnqueue` is process-wide and is set by `/rpc/release` before outbound peers close, so that the outgoing generation does not take a lease the new one should hold. Queued work that has not entered `Validate` must not take a lease; a call already inside continues. `Close` cancels `Validate` and waits for the workers so that leases are released while storage is still open. It is safe to call twice and on a host that never started. `Start` is called only once the host is registered somewhere that will `Close` it.
 
-Test: `Host_StopValidationEnqueue_SkipsNewWork`, `Host_InFlightValidationVotesAfterEnqueueStop`, `Host_CloseWaitsForInFlightLeaseRelease`.
-
 ### Validation observability
 
 Rows are recorded only after the diff is committed, because the trial apply is what rejects late and sealed validations. Do not move recording before commit. Writes run off the lock with an in-flight cap and are dropped when the store is slow, rather than written synchronously under `h.mu`; recovery rebuilds them from the diffs. The `finishObs` map is outside consensus and is swept at most once a minute, because a sweep per finish is O(entries) under `h.mu`.
-
-Test: `Host_ValidateAsync_DoesNotRecordObsBeforeDiff`, `Host_ValidationObs_DropsWhenSaturated`.

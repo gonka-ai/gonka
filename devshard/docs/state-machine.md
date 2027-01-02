@@ -14,13 +14,9 @@ The one decision that can reach the chain is admitting a warm key that no slot h
 
 The fee is charged after the transactions and only while the phase is still active. The diff that carries `MsgFinalizeRound` flips the phase first, so neither it nor any later diff is charged.
 
-Test: `ApplyDiff_AtomicRollback`, `ApplyDiff_FeePerNonce_InsufficientBalance_Rollback`, `ApplyDiff_FeePerNonce_NotChargedDuringFinalization`.
-
 ## Replaying a stored diff
 
 `ApplyLocalPersisted` and `ApplyLocalPersistedRecord` replay a diff this node already accepted and stored. They are the only paths that relax policy, and only for checks that guard the creation of new work: today the `MinReservationTokens` floor on a start, gated on `replayingPersisted`. Such a diff is already part of a recorded root, so refusing it would only keep the node from starting. Do not put any other kind of check behind `replayingPersisted`, and write that flag only under `sm.mu`. Replay uses the carried stamp and floor times and ignores the legacy `HeaderTimes` fields on a `DiffRecord`.
-
-Test: `ApplyPersisted_ReplaysAnInferenceWrittenBeforeTheFloor`, `ApplyPersisted_DoesNotRelaxTheFloorForNewWork`.
 
 ## Writing state inside an apply
 
@@ -33,8 +29,6 @@ Apply mutates the live maps in place and journals the inverse of every write (`m
 - Every return after `beginJournalLocked` goes through `closeJournalLocked`, which undoes the apply unless `kept` was set.
 - The host's owed-validation set is outside the state root but journaled with the records, so a rejected apply leaves no stale id.
 
-Test: `JournalPathsMatchDirectApply`, `JournalHeightSyncPathsMatchDirectApply`, `JournalUndoesEarlierTxInFailedDiff`, `JournalPreviewKeepsUntouchedObjects`.
-
 ## Persist-first
 
 The order is validate, persist, commit. `ValidateDiff` and `PreviewLocalBestEffort` apply, record the post-state of every touched key, undo, and return a `ValidatedDiff`. `CommitValidated` writes those values back without applying again.
@@ -43,8 +37,6 @@ The order is validate, persist, commit. `ValidateDiff` and `PreviewLocalBestEffo
 - Observability writes and height-sync marks made during a trial are buffered in the handle and flushed on commit, so a diff that never persisted leaves nothing behind. The row is built during the trial, because the record is restored afterwards. A failed flush is logged and does not fail the commit: recovery rebuilds the rows from the diffs.
 - `ValidateDiffs` stacks trial applies, each on the previous post-state, and undoes all of them before returning. It returns handles for the valid prefix plus the error that ended it; a bad user signature truncates the run at that diff. Commit the handles in order.
 - The owed-set gauge is published only for an apply that was kept or redone.
-
-Test: `ValidateDiff_DoesNotCommit`, `ValidateDiffs_ChainCommitEqualsSequentialApply`, `ValidateDiffs_StopsAtFirstInvalidDiff`, `ValidateDiffs_BadSignatureTruncatesRun`, `JournalStaleCommitKeepsOtherWriter`, `PersistFirst_ObsDeferredUntilCommit`, `ValidateDiff_MarksFlushOnlyOnCommit`.
 
 ## Composing a diff
 
@@ -57,27 +49,19 @@ Test: `ValidateDiff_DoesNotCommit`, `ValidateDiffs_ChainCommitEqualsSequentialAp
 - A transaction dropped with `ErrHeaderPending` is returned in `Deferred`. A dropped confirm is logged as a warning, because it is queued once and its inference then stays pending. Other drops are debug: mempool transactions are gossiped repeatedly and stale ones are ordinary.
 - `PreviewPendingBestEffort` subtracts the required transactions from the byte budget first. The first optional transaction that does not fit holds back every later optional one, which keeps their order. If nothing applies, the handle has no journal and cannot be committed.
 
-Test: `ApplyLocalBestEffort_LogPlaneInvalidFailsBeforeNonce`, `ApplyLocalBestEffort_LogPlaneInvalidAckDroppedKeepsHeartbeat`, `ApplyLocalBestEffort_FinalizingDropsHeartbeatAndAck`, `BestEffort_WarnsWhenItDiscardsAConfirmStart`, `BestEffort_DoesNotWarnOnOrdinaryStaleTransactions`, `BestEffortRejectedValidationDoesNotBindWarmKey`.
-
 ## Transaction rules
 
 ### Start
 
 `max_tokens` must be at least `MinReservationTokens`: the executor's payload check refuses a smaller reservation, so the inference would sit pending until a timeout or the settlement drain. The id must not be live or sealed. The executor is `group[inference_id % len(group)]`. A start with `observed_time_ms` is dated no earlier than the floor it copies, because the refusal deadline and the proof window count from that time; a difference is logged.
 
-Test: `ApplyDiff_StartInference_RejectsMaxTokensBelowFloor`, `ABackdatedStartIsRaisedTheSameOnEveryReplica`, `AStartDatedAwayFromItsFloorIsWarnedWithBothTimes`.
-
 ### Confirm
 
 `checkReceiptLocked` rebuilds `ExecutorReceiptContent` from the record and the message and verifies the executor signature over it, so a field added to the receipt must be added both here and where the host signs it. The stamp rules are in [height-floor.md](./height-floor.md#stamp-on-a-start-and-a-confirm). A stamped receipt anchors the record to the block it names; an unstamped one, allowed only when the start carried no floor, takes the floor as of its own diff, which may no longer be empty. The confirm may not be dated before the start.
 
-Test: `ConfirmMayRaiseAndAnchorsOnItsOwnStamp`, `ApplyConfirm_TimeBeforeStartRejects`, `ConfirmStart_TamperedObservedHeightFailsExecutorSig`.
-
 ### Finish and error miss
 
 A finish charges at most the reserved cost and releases the rest. `MsgErrorMiss` applies to a finished record with enough votes: it refunds the charged cost, takes it off the host's `Cost`, counts a miss, and removes the finished tally and validation passes that the finish earned.
-
-Test: `FinishInference_CostCapped`, `ApplyDiff_Timeout_Error_UnwindsFinishedAndPasses`.
 
 ### Validation and validation votes
 
@@ -89,13 +73,9 @@ Test: `FinishInference_CostCapped`, `ApplyDiff_Timeout_Error_UnwindsFinishedAndP
 - A challenge resolves when a side's weight is strictly above `VoteThreshold`, invalid first. The threshold is frozen in the session config.
 - Validations, votes and finishes carry the escrow id, which blocks replay across sessions.
 
-Test: `ApplyDiff_Validation_LateFalseOnChallengedInvalidates`, `ApplyDiff_Validation_DuplicateAddress`, `ApplyDiff_ValidationVote_MultiSlotDedup`, `ApplyDiff_ValidationVote_ExecutorAddressCannotVote`, `ReplayAttack_CrossEscrow`.
-
 ### Timeout
 
 Whether the interval has elapsed is decided by the gateway's trigger (`TimeoutDue`) and by each verifier before it votes. Apply checks that the reason matches the status (refused needs pending, execution needs started), that the record has a height or carried time to age from, and that accept votes, one per address and weighted by slots, exceed `VoteThreshold`. Apply must stay free of clocks, or replicas would reject signed diffs.
-
-Test: `ApplyDiff_Timeout_WrongReason`, `ApplyDiff_Timeout_MultiSlotWeight`, `ApplyDiff_Timeout_DuplicateVoterSlot`.
 
 A signed message that names another session's escrow is refused with `ErrEscrowIDMismatch`.
 
@@ -105,15 +85,11 @@ A signed message that names another session's escrow is refused with `ErrEscrowI
 
 `RejectFinishProposerSigLocal` rejects a finish before queueing only when local state decides it: the slot is already bound to another key, or there is no resolver. A nil result means "may enqueue", not "authenticated"; `VerifyFinishProposerSig` and apply still decide.
 
-Test: `CheckEvidence_ConfirmThenFinish`, `CheckEvidence_WarmKeyAcceptedWithoutBinding`, `CheckEvidence_BoundWarmKeyWins`, `RejectFinishProposerSigLocal`.
-
 ## Who may sign for a slot
 
 `hostSignerCachedLocked` answers from state alone: the slot's cold key, the slot's warm binding, or, only while the slot is unbound, a sibling slot's binding for the same validator (an authz grant is per address, so it is the same fact). `hostSignerAllowedLocked`, the apply path, additionally asks the resolver for an unbound slot and binds the key, which changes the state root. Read-only callers use `HostSignerAllowed`, `HostSignerAllowedAddr` or `CheckWarmKey`, which never bind.
 
 A bound slot accepts its cold key or its own binding. Asking the chain there would admit a second granted key that apply then rejects. `CheckWarmKey` turns a lookup error into a denial; use `CheckWarmKeyResult` where the difference matters. `InjectWarmKeys`, used in replay, never overwrites a binding. The full design is in [signature-verification.md](./signature-verification.md).
-
-Test: `ApplyConfirmStart_BoundSlotRejectsSiblingWarmKey`, `ApplyConfirmStart_SiblingWarmKeyNeedsNoBridgeCall`, `HostSignerAllowed_BoundSlotRejectsSecondGrantedKey`, `HostSignerAllowedAddr_AtMostOneBridgeCall`, `ApplyLocalBestEffort_UnboundWarmAckDropped`.
 
 ## Finalization and settlement
 
@@ -129,21 +105,15 @@ The session moves from finalizing to settlement on the deadline alone: `LatestNo
 
 If the drain clock cannot be read (for example the floor is not yet four blocks past a carried point) the drain returns the error and the diff is rejected. Settlement does not guess.
 
-Test: `FinalizeDeadlineDrainsLiveIntoSealedAcc`, `V2_FinalizeDrainDeterministicOrder`, `DrainSettle_UndueStartedRefundsUser`, `DrainSettle_ChallengedUnchanged`, `DrainReplay_EmptyMapNoHeaderTimes`.
-
 ### Verifying a settlement
 
 `VerifySettlement` recomputes the root from the payload with the phase fixed to settlement, verifies each host signature over `StateSignatureContent{state_root, escrow_id, nonce}` under the signer rule above, counts each cold address once with all its slots, and requires `2*len(group)/3 + 1` slots.
-
-Test: `VerifySettlement_WrongPhase`, `VerifySettlement_SiblingWarmKeySignatures`.
 
 ## Validation obligations
 
 `ShouldValidate` samples finished inferences from the host's seed and the inference id with integer-only 32-bit fixed-point arithmetic: a float would let architectures disagree. The probability's numerator is multiplied by 2^32 in 128 bits (`bits.Mul64`), because a plain shift drops bits. `OwedValidation` makes challenged inferences mandatory so that `VoteThreshold` stays reachable, and owes nothing for work the host executed or already took part in. It must stay pure, because the owed set is maintained at each record write.
 
 `SetOwedValidationPredicate` runs the predicate under `sm.mu`, so the predicate must not lock the machine. One host owns a machine; a later call replaces the rule. `rebuildOwedLocked` replaces the whole map and must not run while a journal is open. Older snapshots without an `Assigned` counter keep their roots; a snapshot of v7 or later is rejected (`validateAssignedSnapshot`) when a slot's counter is inconsistent with its live, missed or finished work, when the counters add up to more than the latest nonce, or when all are zero while `SealedAcc` is not.
-
-Test: `OwedValidationSetMatchesScan`, `AssignedSnapshotRejectsMissingV7Count`.
 
 `DeriveSeed` needs at least 8 signature bytes, takes the low 63 bits and maps zero to 1. `ShouldValidate` returns false when `totalSlots <= executorSlotCount`, which also keeps the rate division away from zero. The owed set follows the live inference map, so the settlement drain that seals every record empties it.
 

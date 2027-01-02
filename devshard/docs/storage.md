@@ -35,8 +35,6 @@ A callback registered with `OnPostgresPromoted` after the router has already bee
 - Identical replay relies on the gateway being the only sequencer of an escrow: duplicates from host instances are then byte-identical.
 - `AppendDiffBatch` is all or nothing, and a fork or conflict fails the whole batch. In Postgres the caller's context bounds only the wait for a pooled connection; SQLite and Memory check it once, before they start. In Postgres, once writing starts it runs to completion under the store's own budget. A caller that gives up never leaves half a batch.
 
-Test: `Memory_DuplicateNonce_IdenticalReplayOK`, `PostgresDiffBatch_ReplayIsIdempotentAndForkWritesNothing`, `PostgresDiffBatch_CanceledWhileWaitingWritesNothing`.
-
 ### Retrying a batch
 
 `PersistDiffBatch` bounds the caller's deadline by `DefaultPersistBudget` and backs off from 50 ms to at most 1 s with jitter.
@@ -53,8 +51,6 @@ A store without `DiffBatchWriter` gets one `AppendDiff` per record, and a retry 
 
 `AppendDiffWithRetryUnlocked` calls `unlock` before each backoff sleep and `lock` after it, on the cancel path too, so the caller always holds its lock again on return.
 
-Test: `AppendDiffWithRetry_ForkNoRetry`, `PostgresDiffBatch_PoolFullPastDeadlineIsStorageBusy`.
-
 `RequireDurableCommits` sets the SQLite epoch writer to `synchronous=FULL`, so that a resolving diff is on disk before the journal entries it resolves are deleted.
 
 ## Reading diffs
@@ -65,8 +61,6 @@ Test: `AppendDiffWithRetry_ForkNoRetry`, `PostgresDiffBatch_PoolFullPastDeadline
 - `DiffSizes`, `DiffStateHash` and `GetDiffWires` do not decode transactions. In Postgres `DiffSizes` uses `octet_length`, read from the TOAST header.
 - `GetDiffs` reads diffs and signatures as two statements in one snapshot. Never join them: a join repeats the transaction blob once per signature.
 - Legacy `header_times_json` on old rows is decoded and ignored.
-
-Test: `SQLiteStoredDiffReportsDecodeLimitAsCorruption`, `SQLite_HeaderTimesLegacyDecodeOnly`.
 
 `attachDiffSignatureRows` merges two result sets by nonce: the signature rows must be ordered by nonce, and a signature without a diff row is dropped.
 
@@ -92,8 +86,6 @@ A rebuild replays the whole diff journal: clear both tables, record page by page
 - `RunValidationObsRebuild` sets the durable pending mark on the session row before anything is cleared and removes it only on success, so a recovery that finds the mark repeats the rebuild instead of trusting the rows. SQLite-to-Postgres migration copies the mark even when no rows exist, which is the state left by a rebuild that died after its clear.
 - `LockValidationObsRebuild` does not wait; it reports `acquired=false` to a second holder, which `RunValidationObsRebuild` returns as `ErrValidationObsRebuildBusy`. In Postgres it is a session advisory lock on a connection taken out of the pool, released by closing it, so a dead holder releases it and a stale row cannot.
 
-Test: `RebuildValidationObsFromDiffs_Idempotent`, `RecordValidationsAppliedOnce_NotDedupedAfterDrain`, `Postgres_ValidationObsRebuildLockIsExclusiveAcrossPools`.
-
 The rebuild flushes accumulated entries once they reach `validationObsRebuildChunk` (500), checked after each whole diff, so one record write can exceed it. Postgres drains ids in transactions of that size. Entries accumulate across diffs before a flush; the result equals per-nonce writes because the insert ignores conflicts on `(inference_id, slot_id)`.
 
 ### Rebuilding while serving
@@ -108,8 +100,6 @@ The rebuild flushes accumulated entries once they reach `validationObsRebuildChu
 - Draining stops after `maxObsDrainRounds` (64), so a busy escrow cannot hold the gate open; the rest is applied with writes already passing through. Closing happens under the gate lock.
 - A concurrent repair of the same escrow is rejected, not queued.
 
-Test: `ObsRepairGate_QueuedWriteSurvivesTheClear`, `ObsRepairGate_FlushesAndClosesAfterRebuildFailure`, `ObsRepairGate_QueueOverflowIsReported`, `ObsRepairGate_RejectsConcurrentRepairForSameEscrow`.
-
 `ImportValidationObs` (used by the HA migration) writes the live and sealed rows it is given: Postgres upserts them in one transaction and leaves the escrow's other rows in place, while the memory backend replaces them.
 
 ## Validation leases
@@ -122,8 +112,6 @@ Leases stop instances that share a database from validating one inference twice.
 - In Postgres, `SetResult` acts only on a pending lease the caller owns in that epoch (`ErrLeaseNotOwned`). `Release` of a lease that is not owned and pending does nothing.
 - `DescribeLease` is a separate read after a refused `Acquire`, so it can see a row committed by a concurrent insert. It is diagnostic only: never gate behaviour on it.
 - SQLite is single-instance: `Acquire` always grants, `OwnsPendingLease` is always true, the stale-lease calls claim nothing, `DescribeLease` finds nothing, `SetResult` and `Release` do nothing, and its epoch schema has no lease table. Several instances require Postgres.
-
-Test: `PostgresLease_Identity`, `PostgresLease_AcquireOneStale_PicksStaleSubmitted`, `SQLiteLease_Release_NoOp`.
 
 Tests compare the database `now()` with the host clock and allow `leaseClockSkew` for drift of the container clock.
 
@@ -152,8 +140,6 @@ Chain escrow metadata cached ahead of binding creates no session, stamps no vers
 - `AppendDiffs` takes only new nonces.
 - A deployment preflight proves through `StorageProof` that processes share one live writable database. Identity alone proves nothing, since snapshots and replicas keep it.
 
-Test: `Postgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills`, `PostgresFenceSessionLossIsTerminal`, `EnsurePartition_CreatesAllParentPartitionsOnce`, `StorageProofRejectsClonedIdentityOnIndependentDatabase`.
-
 - The connect timeout (`postgresConnectTimeout`) is longer than `pgtimeouts.DefaultConnectTimeout` because opening the store rebuilds the escrow index.
 - The health probe owns one connection outside the application pool; the monitor is its only caller, so it needs no locking.
 - The index repair deletes rows with no matching session or a wrong epoch, inserts missing ones and leaves matching rows alone.
@@ -176,8 +162,6 @@ One file per epoch plus `_meta.db`, which holds only the escrow-to-epoch index. 
 - SQLite runs each step in its own transaction.
 - Step ids increase and are never reused or removed, including retired ones. Postgres 12 was used by an unreleased prototype and stays unused; 15 to 17 are recorded on earlier releases; 18 and 19 are unused but remain so that ids stay stable. Postgres skips any id in the ledger, while SQLite applies only ids above the highest recorded one, so a step inserted below it never runs there. [check-storage-ddl.sh](../../scripts/check-storage-ddl.sh) rejects drop, rename and column-alter statements.
 - In `postgres` storage mode boot copies every SQLite escrow into Postgres before serving traffic. The copy is safe to repeat and aborts on a conflicting destination row. In `hybrid` mode SQLite escrows drain in place.
-
-Test: `PostgresMigrationSteps_V6IDsStayPut`, `MigrateSQLiteSessions_RoundTrip`.
 
 When a step has `SQLiteRun`, SQLite runs it instead of the step's `Statements`.
 

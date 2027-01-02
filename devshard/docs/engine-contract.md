@@ -24,9 +24,7 @@ A refused acquire means only that some row was in the way: this instance's own r
 
 ## Chain limits and availability
 
-The maximum nonce comes from the chain's escrow parameters and is read on each new diff, to enforce it and to reserve headroom for finalization. The host hot path reads availability from a process-local snapshot (`AvailabilityTracker` in `availability.go`), and a host without one treats devshard as enabled.
-
-`AvailabilityTracker` is a process-local snapshot read on the host's hot path. Standalone `devshardd` is meant to receive this state from a devshard-owned mainnet params provider, not from dapi-specific wiring.
+The maximum nonce comes from the chain's escrow parameters and is read on each new diff, to enforce it and to reserve headroom for finalization. The host hot path reads availability from a process-local snapshot (`AvailabilityTracker` in `availability.go`), and a host without one treats devshard as enabled. Standalone `devshardd` is meant to receive this state from a devshard-owned mainnet params provider, not from dapi-specific wiring.
 
 ## Routes
 
