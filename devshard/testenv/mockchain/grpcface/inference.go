@@ -174,3 +174,8 @@ func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestB
 		},
 	}, nil
 }
+
+func (s *InferenceServer) PreservedNodesSnapshot(_ context.Context, _ *inferencetypes.QueryPreservedNodesSnapshotRequest) (*inferencetypes.QueryPreservedNodesSnapshotResponse, error) {
+	snapshot := s.store.GetPreservedNodesSnapshot()
+	return &inferencetypes.QueryPreservedNodesSnapshotResponse{Snapshot: snapshot, Found: snapshot != nil}, nil
+}

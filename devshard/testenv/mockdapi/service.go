@@ -357,7 +357,7 @@ func (s *Service) gatewayPhaseState(ctx context.Context) (gatewayphase.State, er
 		return gatewayphase.State{}, fmt.Errorf("mock-chain participants: %w", err)
 	}
 	for _, p := range participants {
-		st.Participants = append(st.Participants, gatewayphase.Participant{Address: p.Address, InferenceURL: p.InferenceURL})
+		st.Participants = append(st.Participants, gatewayphase.Participant{Address: p.Address, InferenceURL: p.InferenceURL, Models: p.Models})
 	}
 	return st, nil
 }

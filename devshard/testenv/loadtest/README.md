@@ -32,6 +32,99 @@ Run artifacts are written under
 different directory and `-keep-stack` to leave the Docker stack running for
 post-run inspection.
 
+## External gateway
+
+Run client traffic against an existing gateway without starting Docker:
+
+```bash
+cp devshard/testenv/.env.remote-load.example devshard/testenv/.env.remote-load
+# Set GONKA_API_KEY and GONKA_BASE; GONKA_MODEL overrides a single-model scenario.
+make -C devshard/testenv loadtest-remote SCENARIO=normal-load
+```
+
+The Make target sources the trusted `.env.remote-load` file when present and
+exports its values; otherwise it uses exported environment variables. The API
+key is not saved in artifacts, and the local env file is ignored by Git.
+For single-model YAML, `GONKA_MODEL` or the explicit `-model` CLI flag selects
+the target model. For `request.mix.models`, IDs and weights come from YAML;
+`GONKA_MODEL` is ignored and an explicit `-model` override is rejected.
+
+Every remote run performs the environment preflight described below. It checks
+all selected models before sending inference requests and does not provision
+or change escrows. Preflight is always part of the load-test run. Host faults and
+scenario events are rejected. Local topology, settlement, accounting, and host
+state assertions are not evaluated by the remote client runner.
+
+Duration, concurrency, traffic and request settings normally come from YAML.
+The direct CLI also supports `-duration`, `-concurrency`, `-stream` (common
+synthetic request setting), `-request-timeout`, and `-report-interval` overrides.
+Only explicit overrides change YAML values. `workload.request_timeout` is
+supported for compatibility and takes precedence over `request.timeout`;
+without either, the entire HTTP exchange defaults to a 30-second timeout.
+Report windows default to five seconds when the scenario does not set one.
+Requests already in flight can finish after the workload window. Interrupting
+a run saves partial results and exits nonzero.
+
+For the two-model JSONL fixture, from the repository root:
+
+```bash
+make -C devshard/testenv loadtest-remote \
+  SCENARIO=qwen-two-models-smoke \
+  LOAD_DATASET=loadtest/resources/qwen-two-models-250.jsonl
+```
+
+Both local and remote Make targets accept `LOAD_DATASET`; paths are relative
+to `devshard/testenv`, or absolute. The generator selects a model using YAML
+weights, then selects a complete row from that model's samples. It preserves
+the row's model, messages, temperature, max_tokens and stream settings. Every
+configured model must have samples. Extra dataset models are ignored, and
+row counts do not change YAML weights. Samples are selected deterministically
+with replacement, so a run need not send every row. Original sample indices
+and fingerprints are saved in `requests.jsonl`.
+
+Remote datasets may omit `response`: fixture responses are not sent or
+compared to real model answers. Local Mock ML replay still requires response
+fixtures. Model IDs are not rewritten to a single target when using the remote
+CLI. The legacy `GeneratorConfig.ReplayModel` API remains available for callers
+that explicitly need the older single-target dataset override.
+
+By default, remote requests validate JSON response structure or successful
+SSE completion, as well as HTTP status. For legacy HTTP-status-only checks,
+pass `-http-status-only` to `cmd/remote-loadtest`. In that opt-in mode the body
+is still consumed for timing; read errors are recorded separately and do not
+turn an expected HTTP status into a failure. Such timings can end at a read
+error rather than a complete response. A passing client verdict requires at
+least one successful request and error/drop rates within scenario bounds.
+
+The incoming `remote-long-load` scenario remains available: ten minutes,
+two concurrent requests, a three-minute request timeout and thirty-second
+report windows. Use it with a single deployed model selected by `GONKA_MODEL`.
+Dataset rows, if supplied, must contain that exact model ID. Large prompts
+and output limits are not silently rewritten or tokenized by the runner.
+
+Artifacts in a fresh `loadtest/results/remote-<timestamp>/` directory include
+`run.yaml`, `environment.json`, `summary.json`, `requests.jsonl`,
+`assertions.json`, failure bundles, Markdown `report.md` and plain-text
+`report.txt`. JSON latencies are nanoseconds. The console and text report
+show the per-model comparison described below. Success latency excludes
+failed requests; drops remain separate from request errors. Repeated runs may
+hit gateway caches and do not measure uncached model performance.
+
+Remote runs also collect `GET <GONKA_BASE>/metrics` at 0%, 10%, ..., 100% of
+the configured workload duration, then after final responses. Scrapes are
+sequential, each with a five-second deadline; requested progress and actual
+timestamps are recorded separately. The baseline completes before traffic
+starts. Raw Prometheus responses are saved in `metrics/*.prom`, samples in
+`metrics.jsonl`, and baseline/final values and peaks in `metrics-summary.json`.
+Collection errors do not change the client verdict.
+
+Process metrics cover the gateway. Model counters are filtered to the target
+in a single-model run and aggregated across gateway models in a multi-model
+run; the scope is printed and saved. These shared gateway observations may
+include other clients and are separate from per-model client request stats.
+Counter deltas are omitted after a detected process change; missing metrics
+are unavailable, not zero. Collection neither clears nor bypasses the cache.
+
 ## The gateway under test
 
 Every scenario runs against `devshard/cmd/gateway` (Docker target `gateway-runtime`). Make it with `make -C devshard/testenv loadtest SCENARIO=normal-load` or `cd devshard/testenv && go run ./cmd/loadtest -scenario loadtest/scenarios/faults-gateway-restart.yaml`.
@@ -96,6 +189,13 @@ must be ordered and not overlap; different hosts run independently.
 
 `host_faults` is an alias for `pause` entries of `workload.events` (see
 [Event timeline](#event-timeline)); entry N becomes event `host_faults-N`.
+Both forms accept an optional `recovery` duration, default `60s`, which bounds
+the exclusion of throttled/catching-up burns after the actual unpause time.
+Use `recovery: 0s` to count those burns immediately after resume. Invalid or
+negative durations are rejected. This bound is independent of protocol sweep
+grace and does not extend other invariant windows. Keep workload time after
+recovery so a participant that stays behind can exceed the ghost-rate limit;
+`missrate-catch-up` uses `recovery: 30s` to leave a 20s observation tail.
 Each event produces an `events.<id>.<action>.<target>.applied` assertion
 checking that the action and its revert succeeded. Host catch-up validation is
 separate from fault injection and is not performed here.
@@ -143,7 +243,7 @@ workload:
 
 | Action | Target | Apply / revert |
 | --- | --- | --- |
-| `pause` | versiond host | `docker compose pause` / `unpause`; `until` required |
+| `pause` | versiond host | `docker compose pause` / `unpause`; `until` required; optional `recovery` bounds expected catch-up burns after resume (default `60s`) |
 | `throttle` | versiond host | read the container's `HostConfig.NanoCpus`, then `docker update --cpus <params.cpus>` / `docker update --cpus` back to the read limit, or to the Docker host's `NCPU` if it had none, since `docker update --cpus 0` leaves the limit unchanged and Docker offers no update that removes it; `until` required |
 | `container_restart` | versiond host | `docker compose restart` / `start`; no `until` |
 | `container_kill` | versiond host | `docker compose kill -s <params.signal, default KILL>` / `start` at `until` (or at once) |
@@ -151,15 +251,47 @@ workload:
 | `ml_fault` | mock_ml node | `POST /testenv/fault <params.patch>` / the same keys at zero values (lifting `pause_stream` also releases held streams) |
 | `tripfile` | versiond host | `touch` / `rm -f` of `params.file` in the executor fault dir (`/tmp` by default) |
 | `chain_participant` | versiond host | mock-chain `POST /testenv/participant {address, mode}` with `params.mode` `unavailable` or `absent` / mode `ok` |
+| `epoch_advance` | `mock-chain` (implicit) | without `until`: mock-chain `POST /testenv/epoch {advance: true}`, no revert. With `until`: mock-dapi `POST /testenv/phase` with `params.phases` (`at=phase,...` from the window start; default PoCGenerate, then PoCValidate for the last third) / epoch advance, then phase back to Inference |
+| `poc_window` | `mock-dapi` (implicit) | block new ML allocations and abort active mock ML work on non-preserved identities, then publish the generation phase and preserved set / unblock hosts and restore Inference; `until` and `params.preserved` required; `params.kind: poc` (default) or `cpoc`; does not advance the epoch |
 | `epoch_advance` | `mock-chain` (implicit) | without `until`: mock-chain `POST /testenv/epoch {advance: true}`, no revert; the new epoch carries every model snapshot of the one before it, so validations keep their threshold. With `until`: mock-dapi `POST /testenv/phase` with `params.phases` (`at=phase,...` from the window start; default PoCGenerate, then PoCValidate for the last third) / epoch advance, then phase back to Inference |
 | `dapi_challenge` | versiond host | mock-dapi `POST /testenv/challenge {host, on: true}` / `on: false` |
 | `marker` | versiond host | nothing; gives a fault caused by topology or traffic (such as a tight peer budget) a window and a case; `until` required |
 
 Events on one host must not overlap; an `ml_fault` on a node bound to
 a host (`topology.mock_ml.nodes[].host`) counts as that host. `gateway_restart`
-and `epoch_advance` are global and must not overlap each other.
+and `epoch_advance` are global and must not overlap each other. A `poc_window`
+affects the whole topology and cannot overlap any other non-background event.
 
-`events.json` holds one record per event: `id, case, action, target, params, planned_start, planned_end, started_at, ended_at, error`. Times are RFC 3339; `started_at`/`ended_at` are null when the step did not happen. `started_at` is when the apply step began, because the fault takes effect somewhere inside it (a `docker compose kill` of the gateway cuts connections up to two seconds before the command returns); `ended_at` is when the revert step returned.
+For a PoC window, set `gateway.poc_request_mode: relaxed`, configure explicit
+`topology.participants` (at least two), and bind at least one mock ML node to
+every versiond container with `topology.mock_ml.nodes[].host`. For example,
+in a topology containing `versiond-0`:
+
+```yaml
+gateway:
+  poc_request_mode: relaxed
+
+workload:
+  events:
+    - id: poc-preserved-p0
+      action: poc_window
+      at: 2m
+      until: 4m
+      params:
+        preserved: versiond-0
+        kind: poc
+```
+
+`params.preserved` preserves the named host's entire participant identity,
+including HA replicas. Set `kind: cpoc` to publish confirmation PoC generation
+instead of epoch PoC generation. Cleanup also runs after cancellation or a
+partially failed apply. This simulates inference interruption and routing;
+it does not run GPU PoC generation. See [PoC with one preserved participant](#poc-with-one-preserved-participant)
+for the complete 16-minute scenario, recovery windows and collected metrics.
+Use `epoch_advance` for an epoch switch; use `dapi_challenge` for an allocation
+refusal on a single host without the phase change and active-request aborts.
+
+`events.json` holds one record per event: `id, case, action, target, params, planned_start, planned_end, started_at, ended_at, error`, plus optional `recovery` when configured. Times are RFC 3339; `started_at`/`ended_at` are null when the step did not happen. `started_at` is when the apply step began, because the fault takes effect somewhere inside it (a `docker compose kill` of the gateway cuts connections up to two seconds before the command returns); `ended_at` is when the revert step returned. Saved-run rechecks use the recorded `recovery`, or the `60s` default for older pause records.
 
 Checks whose `case` has `known_bug` set are reported as `XFAIL` when they fail and do not fail the run. A passing one is `XPASS` and logged as a warning; `-strict-xfail` makes it fail the run. An XPASS means the bug did not reproduce in that run, not that it is fixed: `timeout-vote-fanout` reproduced in 1 of 3 runs of identical code. Every judged run, live or `-recheck`, adds its XPASS and XFAIL checks to `check-history.json` in the parent of the run directory (or the file `-check-history` names), one record per scenario, check and run start, so judging a run again replaces its record. An XPASS check's details count the runs in a row up to this one that passed (`XPASS 2 runs in a row of the 5 needed to drop the marker`), and say `drop the marker` from 5 on. Keep run directories of one VM under one parent, or point `-check-history` at one file, for the count to span them. The same file keeps every run's `max_pending_age` outcome (see below).
 
@@ -186,8 +318,7 @@ are the honest controls. P2 = `versiond-3`, P3 = `versiond-4`, P4 =
 `versiond-5`. Each container has its own `prod-like` mock ML node, so an ML
 fault lands on one participant. Traffic is 1m@8, 1m@16, 8m@16, 2m at the
 peak and 3m@16 rps over `model-a` (70 %, settles) and `model-b` (30 %,
-`settlement_enabled: false`), half streamed and half with logprobs. All
-quarantines are 45 s, so a host is back before its next case. P4 boots with
+`settlement_enabled: false`), half streamed and half with logprobs. P4 boots with
 `rpc_chats_per_min: 300`: the runner sets `DEVSHARD_RPC_MSGS_PER_MIN` to 300 x
 `transport.RPCWeightChat`, so the budget keeps biting if the Chat weight
 changes. The peak is one knob, `workload.traffic.peak_rps` (default 32), used
@@ -240,8 +371,7 @@ no grace, so its grace is the default 4m10s (5 s + 90 s + 2m5s + 30 s).
 
 P4's budget is set at boot, so `host-over-peer-chat-budget` is a
 `background: true` marker over the whole workload. A background window may
-overlap other events on its host; misses and quarantines inside those events'
-windows count for them, not for the marker, except a quarantine transition whose reason family the marker produced on its own, outside every foreground window of that host: that transition counts for the marker, since the marker's long tail of `http_throttle_quarantine` transitions would otherwise land in whichever fault window it reaches by timing. It is left out of the
+overlap other events on its host; misses inside those events' windows count for them. The marker is left out of the
 per-event and quiet split of `error-rate-and-latency`, out of
 `recovery-after-fault` and out of the catch-up exclusion of
 `honest-hosts-agree-on-state`. `observe: host_rate_limited` makes
@@ -592,6 +722,48 @@ workload:
       models: [{value: model-a, weight: 70}, {value: model-b, weight: 30}]
 ```
 
+Common fixed fields (`messages`, `max_tokens`, `temperature`, `stream`,
+`logprobs`, and `top_logprobs`) can be overridden inside each `models` entry.
+Each model may also have its own parameter `mix`:
+
+```yaml
+workload:
+  request:
+    messages: [{role: user, content: "common prompt"}]
+    max_tokens: 128
+    stream: false
+    mix:
+      models:
+        - value: model-a
+          weight: 70
+          # Inherits the common prompt and parameters.
+        - value: model-b
+          weight: 30
+          messages: [{role: user, content: "explain escrow in detail"}]
+          max_tokens: 1024
+          temperature: 0
+          stream: true
+          mix:
+            max_tokens: [{value: 512, weight: 80}, {value: 1024, weight: 20}]
+            stream_ratio: 0.5
+            prompts:
+              - {value: [{role: user, content: "explain escrow"}], weight: 60}
+              - {value: [{role: user, content: "explain validation"}], weight: 40}
+```
+
+Precedence is common fixed fields, common parameter mix, model fixed fields,
+then the model's local parameter mix. Missing fields inherit the previous
+value; explicit `false`, `temperature: 0`, and ratios of `0` override it.
+Local mixes support `stream_ratio`, `logprobs_ratio`, `top_logprobs`,
+`max_tokens`, `temperature`, and `prompts`; nested `models` are rejected.
+The short `{value: model-a, weight: 70}` format remains supported. Model IDs
+must be unique, and weights must be positive and finite.
+
+For a single model, keep using `request.model` with fixed parameters or a
+common mix. When `mix.models` is present, it supplies all selectable model IDs
+and `request.model` is not selected separately. Common `messages` may be
+omitted if every model supplies messages or a local prompt mix.
+
 With more than one mix model the runner creates one escrow and epoch group per
 model, as for replay datasets. Streamed responses are classified per request in
 `requests.jsonl` (`stream_outcome`) and counted in `summary.json`
@@ -623,8 +795,9 @@ as `MOCK_ML_NODE_HOSTS` (`node=host` pairs) with `MOCK_DAPI_HOST_ADDRS`
 model; other models keep the global `settlement_enabled`.
 
 There is no separate `thresholds` or fail-fast configuration. A run evaluates
-all enabled assertions and prints every result before returning a failure.
-`assertions.requests.error_rate` is the maximum permitted error rate over the requests sent to the gateway. `assertions.requests.dropped_rate` bounds the share of planned requests the generator never sent, dropped at `max_in_flight` or skipped as `generator_behind`; when unset it takes the `error_rate` value. The long-escrow scenarios allow 0.5% with `error_rate: 0`: a stall of a few seconds on the VM fills `max_in_flight` and drops a burst (91 of 57 600 requests, 0.16%, in one 8 s stall of a saved 30 min run), while drops that go on for longer than about 0.5% of the run still fail. A bound on drops confined to one 10 s bucket was not used: whether a burst of a few seconds fits one bucket depends on where it falls on the grid.
+all enabled assertions and saves every result. The console summarizes statuses
+and shows checks needing attention before returning a failure.
+`assertions.requests.error_rate` is the maximum permitted error rate over the requests sent to the gateway. `assertions.requests.dropped_rate` bounds the share of planned requests the generator never sent, dropped at `max_in_flight` or skipped as `generator_behind`; when unset it takes the `error_rate` value.
 
 ## Traffic profiles
 
@@ -726,10 +899,36 @@ go run ./cmd/loadtest \
 ```
 
 Each line contains `model`, `stream`, `temperature`, `max_tokens`,
-`messages`, and `response`. The runner loads the complete file into memory,
-selects samples pseudo-randomly with replacement using `seed`, and registers
-every unique captured model before starting the Gateway. There is no separate
-model flag.
+`messages`, and `response`; `logprobs` and `top_logprobs` are also supported.
+The runner loads the complete file into memory and groups samples by `model`.
+YAML determines the selectable models: `request.model` for one model, or
+`request.mix.models` and its weights for several. For example, a dataset
+containing `model-a` and `model-b` can use:
+
+```yaml
+workload:
+  request:
+    mix:
+      models:
+        - {value: model-a, weight: 70}
+        - {value: model-b, weight: 30}
+```
+
+For each request the generator first chooses a model by the YAML weights, then
+selects a row uniformly with replacement from that model's samples using
+`seed`. Dataset row counts do not affect the model weights. The selected row
+supplies the complete request; YAML prompts, parameters, and parameter mixes
+do not override it. Explicit `temperature: 0` is preserved, and an omitted
+temperature stays omitted. YAML messages may be omitted when `-load-dataset`
+is supplied.
+
+Every configured model must have at least one dataset row. Otherwise the
+runner returns `dataset has no samples for configured model "model-b"` before
+starting the stack. Extra dataset models are ignored for traffic and runtime
+registration, with a log message. Unlike the previous replay behavior, dataset
+models are no longer registered automatically: declare them in YAML first.
+In the command above, `normal-load.yaml` selects `test-model`, so the dataset
+must include `test-model` or the scenario must be updated to its actual IDs.
 
 Mock ML does not choose an independent response. It looks up the response by
 the selected request fingerprint, so concurrent and speculative requests stay
@@ -737,8 +936,109 @@ associated with the correct fixture. Request selections and fingerprints are
 recorded in `requests.jsonl`; replay hits and misses are included in
 `ml-stats.json` and the terminal summary.
 
-Dataset replay can create one initial escrow per unique model. Keep this in
+Dataset replay creates one initial escrow per configured YAML model. Keep this in
 mind when interpreting escrow IDs and when designing an escrow-rotation run.
+
+## Remote environment preflight
+
+Only `cmd/remote-loadtest` and `make loadtest-remote` inspect the existing
+environment before sending client traffic. The local Docker runner does not
+perform these remote checks. The same preflight handles a single model
+(`request.model`, including the final `GONKA_MODEL` or `-model` override) and
+multiple models (`request.mix.models`, without a single-model override).
+
+The runner makes three read-only GET requests in parallel:
+
+- `<GONKA_BASE>/v1/models` for advertised model IDs, context/output limits and
+  supported parameter metadata.
+- `<GONKA_BASE>/v1/status` for per-model live capacity, admission limits,
+  requests in flight, available concurrency slots and escrow state.
+- `/v1/epochs/latest` on the same origin for phase, cPOC state, block height,
+  epoch index and the next PoC start block. This public probe is sent without
+  the API key; the two gateway probes use the configured authorization.
+
+Models are matched by exact ID against the YAML and any dataset. Preflight
+blocks the entire workload if a required model is missing, has known zero
+live capacity, is not routable, has disabled access, or has no usable escrow.
+An explicit zero effective concurrency limit blocks when its configured limit
+is positive; a configured unlimited limit of zero is not treated as exhausted.
+A requested output cap above the model's advertised completion limit also
+blocks. The runner does not silently remove unavailable models or change the
+traffic weights. PoC/cPOC alone is informational and does not block a model
+with usable capacity.
+
+Model discovery must succeed. Missing or inaccessible optional status/epoch
+endpoints produce notes, and unexposed values are displayed as `unknown`.
+Balances are shown in raw API units; nonce headroom and an affordable request
+count are not inferred without the necessary limits and pricing. Context
+length is reported, but prompt token counts are not estimated.
+
+Every remote run saves `environment.json` with timestamps, normalized model
+comparisons and raw JSON probe responses. The preflight snapshot is printed as
+plain text and included in `report.md`. On a blocked preflight, the snapshot,
+`run.yaml`, `assertions.json` and `report.md` remain available; no inference
+requests are sent and no workload summary is fabricated. Probe timeout is
+five seconds per endpoint and can be changed with `-preflight-timeout` on the
+remote CLI. The snapshot does not reserve capacity or guarantee that PoC or
+host availability remains unchanged throughout the run.
+
+Remote console output is separated by asterisk banners: `PRE-FLIGHT CHECK`
+contains the target and environment snapshot, `LOAD TEST` contains workload
+settings and progress, and `REPORT SUMMARY` contains the verdict and model
+comparison. Blocked runs omit the load block and explicitly
+report that the workload did not start. The saved Markdown report retains its
+document headings.
+
+Preflight is an automatic stage of every remote load test. After it succeeds,
+the runner starts the configured workload; there is no separate inspection
+mode. For example, from the repository root:
+
+```bash
+make -C devshard/testenv loadtest-remote \
+  SCENARIO=qwen-two-models-smoke \
+  LOAD_DATASET=loadtest/resources/qwen-two-models-250.jsonl
+```
+
+For a single model, use a single-model scenario such as
+`SCENARIO=normal-load` and set `GONKA_MODEL` in `.env.remote-load`.
+
+## Per model report summary
+
+The console displays the model comparison as aligned plain text, with compact
+unique model headings and a mapping to the full model IDs. Durations use short
+units with two decimals where applicable (for example `105.94ms` or `1.33s`).
+The saved `report.md` keeps its Markdown table and full model IDs. Both formats
+read the same statistics from `summary.json`; no terminal utility is required.
+
+Local and remote reports end with a model comparison table. Model IDs are
+columns (in YAML order), followed by a Total column; metrics are rows:
+
+- Client result against the configured error and drop thresholds.
+- Planned, sent, dropped, and successful request counts.
+- Success rate among sent requests and successful share of planned requests.
+- Errors total, followed only by categories with a nonzero count in the run.
+  HTTP status codes, timeouts, other network failures, invalid JSON responses,
+  and SSE failures are mutually exclusive categories. If one model has a
+  category and another does not, the latter displays zero in that row.
+- Successful-response latency sample count, P50, P95, P99, and maximum.
+- Successful requests per second over the configured workload duration.
+
+Drops are never counted as request errors. Newly recorded drops retain the
+model selected by the seed and request sequence, including generator-behind
+arrivals. A legacy result without a model ID is shown as Unattributed rather
+than assigned to a model.
+
+Latency covers the full successful JSON or SSE response, and failed-request
+durations are excluded from this table. Total percentiles are computed from
+pooled successful samples, not averaged model percentiles. With no successful
+samples, latency displays a dash. P99 is descriptive and unstable for small
+sample counts. The existing top-level summary latency fields retain their
+previous behavior; this successful-only comparison is stored separately in
+`summary.json` under `model_breakdown` with `models` and `total` entries.
+
+The remote headline separates planned requests, sent requests, successful
+requests, errors, and drops. Model client results do not evaluate server state
+or settlement assertions and do not replace the overall verdict.
 
 ## Gateway and drain settings
 
@@ -789,7 +1089,13 @@ finalization and settlement. This keeps the test aligned with the same
 
 When `assertions.devshard.no_orphaned_work` is enabled, the runner polls `/v1/debug/inferences` until every non-ghost record of an active escrow has a terminal status (`finished`, `validated`, `invalidated`, or `timed_out`). With escrow rotation it reads every runtime the gateway lists: an unfinished record of a deactivated escrow counts as `sealed`, because settlement closes it as it stands and `escrow-accounting-reconciles` judges that settlement, including escrows whose model has settlement off. A `challenged` record is the exception when invariants are enabled, and its escrow's state on the mock chain (`/testenv/escrows`, read before each drain poll and again after drain for the verdict) and its model's `settlement_enabled` decide where it lands. While its escrow is deactivated but its settlement is due and not on chain yet, it is judged by age like a record of an active escrow: until the escrow settles, Finalize still folds the hosts' challenge votes in. Once the chain has settled the escrow, or the escrow is parked because its model has settlement off, the record is final: settlement seals a still-challenged nonce as it stands and pays its executor, and a parked escrow gets no further diff (the testenv never sets the gateway's `rotation_previous_epoch_settlement_enabled`, which would settle it later). It then counts as `sealed` and also as `challenged_at_seal`, given per escrow in the check's actual value and in the `challenged_at_seal` block of `run-summary.json`. An escrow the chain read does not list, or a run without that read, keeps the age rule. The gateway deletes a settled escrow's row, so the drain read sees only parked escrows and escrows not settled yet. `challenged_at_seal` is reported, not judged: judging the share of challenges left unresolved at settle needs a read taken after Finalize, before the gateway deletes the escrow's row, or from the gateway ledger's `UnresolvedChallenges`. With invariants enabled, an unfinished record of an active escrow younger than the pending-age bound of `no-nonce-left-pending` counts as `in_flight`: the timeout sweep has not reached it yet. The check fails only on `orphaned` records, those past that bound or with no `started_at_time_ms` anchor to age them by, or, without invariants, any unfinished one at the drain deadline. The DevShard record count does not have to equal the number of client requests: cache hits, speculative attempts, and ghost probes can make those counts different. An empty successful debug snapshot is also considered clean.
 
-A ghost is a nonce the gateway committed and never sent (it burned the nonce). The runner reads every `nonce burned for nobody` line of `compose-pre-drain.log`, in the text or the JSON log format, with its escrow, nonce, host and reason; the host is the last 8 characters of the participant address. Ghosts are not orphans, and the ghost rate is ghosts over records. A burn with reason `participant_ejected_no_send` or `participant_cut_off_no_send` is left out of both while its host is inside one of its fault windows, grace included (the windows of `misses-only-in-fault-windows`): the fault made the gateway eject or cut off that host. A burn with reason `participant_throttled_no_send` or `participant_catching_up_no_send` is left out while its host is inside a window of a fault that observes `host_rate_limited`, background windows included: a host over its peer Chat budget refuses Chats, so the gateway throttles it and it falls behind (in `prod-like-steady` that is P4 for the whole run). Burns outside those windows, and burns for any other reason, still count. The check's actual value reports the left-out burns as `ghost_excluded=N`.
+A ghost is a nonce the gateway committed and never sent (it burned the nonce). The runner reads every `ghost_probe_skipped` line of `compose-pre-drain.log`, in the text or the JSON log format, with its escrow, nonce, host and reason; the host is the last 8 characters of the participant address. Ghosts are not orphans, and the ghost rate is ghosts over records.
+
+A burn with reason `participant_ejected_no_send` or `participant_cut_off_no_send` is left out of both while its host is inside one of its fault windows, grace included (the windows of `misses-only-in-fault-windows`): the fault made the gateway eject or cut off that host.
+
+A burn with reason `participant_throttled_no_send` or `participant_catching_up_no_send` is left out during its host's pause and until `recovery` after the actual resume (default `60s`, including the `host_faults` alias). The interval ends exclusively: a burn exactly at resume plus recovery already counts. This uses its own recovery bound, not the protocol sweep grace. A host still catching up after that bound contributes to the ghost rate and can fail the check even if redundancy keeps all client requests successful.
+
+Those two reasons are also left out in a window of a fault that observes `host_rate_limited`, with the existing sweep grace and background windows included: a host over its peer Chat budget refuses Chats, so the gateway throttles it and it falls behind (in `prod-like-steady` that is P4 for the whole run). Burns outside those windows, and burns for any other reason, still count. The check's actual value reports the left-out burns as `ghost_excluded=N`.
 
 ## Assertions
 
@@ -839,12 +1145,12 @@ Two bounds in detail:
 
 Event params can set `waive_misses: true` and `max_error_rate`. A `dapi_challenge` event waives misses by default. `faults-fired-and-ml-nodes-bound` checks that each event fired; it never becomes XFAIL, because a fault that did not fire makes the run invalid.
 
-The final report prints each check with its expected value, actual value, and
-diagnostic details. Failed checks are also listed in `assertions.json`.
+The full file report includes every check with its expected value, actual value,
+and diagnostic details. All checks are also listed in `assertions.json`.
 
 ### Run report
 
-Every run ends with `report.md` in its directory, also printed to the console, built from `summary.json`, `assertions.json`, `events.json` and `invariants.json` only. Its template does not change between runs: a verdict line counting every status, the run's stalled share (`harness_health.invalid_fraction`) right under it, then (1) client traffic with the error and drop bounds and the quiet window, (2) one row per fault with its own requests, errors, bound and recovery, (3) the overlaps several faults touched at once, (4) the end state (orphans, settlement, pending age, resident runtimes), and (5) every check sorted by status. Each check carries one status:
+Every run saves a complete Markdown `report.md` in its directory, built from `summary.json`, `assertions.json`, `events.json` and `invariants.json` only. Its template does not change between runs: a verdict line counting every status, the run's stalled share (`harness_health.invalid_fraction`) right under it, then (1) client traffic with the error and drop bounds and the quiet window, (2) one row per fault with its own requests, errors, bound and recovery, (3) the overlaps several faults touched at once, (4) the end state (orphans, settlement, pending age, resident runtimes), and (5) every check sorted by status. Each check carries one status:
 
 | Status | Meaning |
 | --- | --- |
@@ -855,7 +1161,52 @@ Every run ends with `report.md` in its directory, also printed to the console, b
 | `NOT_JUDGED` | The run left no data for the check, such as a fault every request of which another fault also touched. |
 | `PASS` | The bound held. |
 
-`go run ./cmd/loadtest -report <run directory>` rebuilds the report of an earlier run without starting a stack.
+The console uses plain text with aligned columns, short duration values and
+wrapped diagnostics. It shows client traffic, load/PoC windows, nonempty overlap
+windows, end state, and details for checks needing attention; successful checks
+are counted rather than repeated individually. Live runs also print ML-node,
+process memory/CPU and profile diagnostics once. The per-model comparison is
+printed once as aligned plain text alongside the PoC summary. Markdown tables
+and the full check listing remain in `report.md`.
+
+`go run ./cmd/loadtest -report <run directory>` rebuilds `report.md` and
+`timeline.html`, and prints the console summary of an earlier run without
+starting a stack. `-recheck` uses the same output format.
+
+Each live run, `-report` and `-recheck` also generates an offline `timeline.html`
+in the run's results directory. The page has English labels and descriptions,
+with aligned charts for successful/scheduled RPS, generator drops/request errors,
+RSS and Go heap for the gateway and each devshardd process. Hovering shares a
+cursor across charts; click/tap pins it, Escape releases it, and legend buttons
+toggle individual series. Actual applied event windows are shaded; events that never applied are
+omitted. PoC/CPoC windows are numbered separately in chronological order
+(`PoC 1`, `PoC 2`, `CPoC 1`). Affected node names appear on the bands when
+space permits, and full names plus preserved HA replicas appear in descriptions
+and tooltips. These node roles come from host-state samples inside the applied
+window; when samples are unavailable, the report keeps only the known preserved
+host instead of inferring affected nodes from service numbering.
+
+The HTML embeds data, styles and chart code, so it opens locally without network
+access or a server. The final console report prints a clickable file link using
+OSC 8 in supporting terminals, or a plain escaped `file://` URL in redirected
+logs. On macOS, open it directly with `open <run directory>/timeline.html`.
+
+Traffic is grouped by request start, using 10-second bins; final short bins use
+their actual duration. Scheduled RPS includes generator drops. Errors divide by
+sent requests, while drops divide by scheduled requests. These drops do not
+measure TCP/IP packet loss. Memory is the median of available samples per
+5-second bin in MiB; missing metrics remain unavailable. For long runs the bins
+automatically widen to limit file size. Memory includes drain samples where
+available. If requests are unavailable, the page uses summary traffic windows
+and displays a note; missing memory data is also stated explicitly. Malformed
+inputs produce a diagnostic without failing the existing text report.
+
+To create charts for a saved run:
+
+```bash
+cd devshard/testenv
+go run ./cmd/loadtest -report loadtest/results/<run directory>
+```
 
 `go run ./cmd/loadtest -recheck <run directory>` judges every check of an earlier run again without a stack, from the files in its directory, and rewrites `assertions.json`, `invariants.json` and `report.md` there; copy the directory first to keep the run's own result. It exits 1 when a check fails. A live run judges its checks the same way: it writes what it read from the stack after the workload to `run-inputs.json`, then evaluates from the directory with the same code, so `-recheck` on a run made by the same binary gives the same `assertions.json`. A run saved before `run-inputs.json` existed is judged from what its other files hold. Its host-to-participant map comes from `host-stats.jsonl`, its allocations from `ml-stats.json` and its burns from `compose-pre-drain.log` (decompress `compose-pre-drain.log.gz` first). The drain check, the escrow-rotation check and the checks that need the gateway devshard list, the chain ledger or the lease table report `unavailable`, and the runner logs a `recheck:` line for each of these gaps.
 
@@ -934,6 +1285,7 @@ records, summaries, state snapshots, and logs:
 | `requests.jsonl` | One record per generated request and response outcome. |
 | `assertions.json` | All evaluated assertions and `failed_assertions`. |
 | `report.md` | The run report in its fixed template; see [Run report](#run-report). |
+| `timeline.html` | Offline interactive RPS, drop/error, RSS and Go heap charts with recorded event windows. |
 | `run-summary.json` | One flat record of the run; see [Comparing runs](#comparing-runs). |
 | `ml-stats.json` | Per-node allocations, responses, failures, timeouts, and replay counters. |
 | `gateway-inferences.json` | Gateway inference records collected for diagnosis. |
@@ -954,3 +1306,180 @@ what happened during and after the drain.
 | `resources/` | Optional captured request datasets. |
 | `traffic.go` | Traffic-profile validation and request scheduling. |
 | `results/` | Local artifacts from completed and failed runs; not committed. |
+
+## Preserved snapshots in mock-chain
+
+`poc_window` publishes a preserved snapshot before enabling the PoC/cPoC phase. The gateway reads it through the existing `PreservedNodesSnapshot` gRPC query; its normal participant cache stays enabled. Model IDs and ML-node IDs are stable from stack startup, and `active_participants.epoch_id` identifies the cached epoch.
+
+The internal admin endpoint accepts a ready snapshot:
+
+```http
+POST /testenv/preserved-snapshot
+Content-Type: application/json
+
+{
+  "snapshot": {
+    "episode_anchor_height": 150,
+    "model_preserved_nodes": [{
+      "model_id": "test-model",
+      "participants": [{
+        "participant_id": "<participant address>",
+        "node_ids": ["<participant address>-node"]
+      }]
+    }]
+  }
+}
+```
+
+The runner uses the current mock-chain block height as the episode anchor and passes the same value to the phase schedule as `episode_anchor_height`. It remains fixed while blocks advance: PoC reports it as `poc_start_block_height`, and cPoC as `trigger_height`. A snapshot with a different anchor does not describe the current episode.
+
+`{"snapshot": null}` clears the override; the gRPC query then returns `found: false`. An explicit snapshot with an empty `model_preserved_nodes` list returns `found: true` and preserves nobody. Cleanup returns the phase to Inference before clearing the snapshot. If the phase reset fails, cleanup keeps the snapshot so the still-active phase can continue to read it.
+
+## PoC with one preserved participant
+
+`poc-preserved-load` runs four participant identities at a constant 32 RPS for
+16 minutes, with 128-token streaming responses and seeded `prod-like` ML timing:
+
+```bash
+make -C devshard/testenv loadtest SCENARIO=poc-preserved-load
+```
+
+| Workload offset | State |
+| --- | --- |
+| 0–2m | All four participants serve; baseline |
+| 2–4m | P0 (`versiond-0/1`, one HA identity) preserved; P1/P2/P3 in PoC |
+| 4–10m | All four serve; six minutes of recovery |
+| 10–12m | P1 (`versiond-2`) preserved; P0/P2/P3 in PoC |
+| 12–16m | All four serve; four minutes of final recovery |
+
+The `poc_window` event requires `gateway.poc_request_mode: relaxed` and one
+bound mock ML node per container. `params.preserved` names a versiond service;
+its whole identity, including HA replicas, is preserved. `params.kind` is `poc`
+(default) or `cpoc` (confirmation generation). Change both events to `cpoc` for
+the corresponding experiment. Windows cannot overlap other injected events.
+
+On entry the runner blocks new ML allocations on the other participants,
+interrupts their active mock ML requests with the one-shot `abort_active` fault,
+and publishes PoC generation plus the per-model preserved set to the gateway.
+On exit (also on cancellation or a partially failed apply), it unblocks all
+affected hosts and restores Inference. It does not advance the epoch. The
+second PoC window is followed by four minutes of traffic with all hosts
+available, before drain.
+
+This simulates the inference interruption and routing lifecycle, without doing
+GPU PoC generation or implementing the proposed signed CPoC skip protocol.
+Small gateway probes and protocol/state traffic to non-preserved hosts remain
+permitted; new ML requests and allocations must stop. Checks require positive
+ML traffic on every identity in baseline/recovery and on the preserved identity
+during PoC, zero new ML work on the other three in the sampled interior, and
+positive aborted work on each affected identity at entry. A transition without
+active work fails rather than claiming cancellation was exercised. HA standby
+replicas are not required to serve individually.
+
+`report.md` and `invariants.json` (`tables.poc-load`) show all five windows:
+completed cohort RPS, p95/p99, failures, generator drops, sampled nonce growth,
+approximate nonces/completion, all unsent burns, and per-participant assigned
+nonces, protocol misses, host missed, ML requests and abort counts. Misses are
+measured without an assumed zero-miss requirement for PoC. Missing/reset counters
+are unavailable, not zero. Counter deltas cover interior samples; accounting
+sample timestamps are included in JSON. RPS uses eventual completions of
+requests started in each window, so requests can finish after the window.
+Generator drops are client admission losses, not TCP/IP packet-loss measurements.
+
+Raw evidence: `accounting-snapshots.jsonl` (10s throughout the workload, including final recovery, plus event boundaries),
+`dapi-host-stats.jsonl` (10s, also includes ML stats), `metrics.jsonl`,
+`requests.jsonl`, `events.json` and container logs. CPU profiles of the gateway
+and all host containers are collected at 1m, 3m, 5m, 9m, 11m and 15m for 30s each. Late
+misses can appear in recovery/drain; the normal pending/accounting checks still
+run, with the full 4m10s protocol grace. Request failures above 10% or unsent
+ghost rate above 2% fail the scenario; these bounds do not suppress the observed
+counts.
+
+## Standalone gateway from qd/v7/gateway
+
+The additional `gateway-v7-smoke` and `poc-gateway-v7` scenarios use the
+prebuilt local image `local/gateway:46ce696a-v2` with protocol `v2`.
+See [scenario details and commands](scenarios/README.md#poc-gateway-v7).
+Selecting the standalone implementation is explicit:
+
+```yaml
+gateway:
+  implementation: gateway
+  image: local/gateway:46ce696a-v2
+  protocol: v2
+  poc_request_mode: relaxed
+  engine_loser_grace: 30s
+  escrow_rotation: {enabled: false}
+```
+
+The runner configures the standalone binary, single-escrow seed, native admin
+settings and scoped diagnostic routes. `assertions.invariants.checks` optionally
+selects evaluator groups by name; omitted means all groups. Unknown groups are
+rejected, and a PoC scenario cannot select a subset without `poc-load`.
+Standalone scenarios reject legacy redundancy/throttle settings and currently
+require rotation disabled. A supplied `-build` must name the same protocol as the scenario.
+The gateway image selection order is `-gateway-image` > `-build` > scenario YAML.
+
+Override the standalone image without editing the scenario:
+
+```bash
+make -C devshard/testenv loadtest \
+  SCENARIO=poc-gateway-v7 \
+  GATEWAY_IMAGE=local/gateway:46ce696a-v2
+```
+
+`GATEWAY_IMAGE` is passed as the runner's `-gateway-image` flag. It selects
+only the standalone image; implementation and protocol stay in the scenario.
+The effective image is saved in `run.yaml`, and its actual ID in
+`gateway-image.json`. The source scenario and build manifest are not modified.
+
+For a complete set of prebuilt artifacts:
+
+```bash
+make -C devshard/testenv loadtest \
+  SCENARIO=poc-gateway-v7 \
+  BUILD=/absolute/path/build.yaml \
+  GATEWAY_IMAGE=local/gateway:46ce696a-v2
+```
+
+With `BUILD`, Make skips `build-devshardd` and uses the manifest's `devshardd`
+binary plus the versiond/router images. Relative manifest paths are resolved
+from `devshard/testenv`; relative binary paths inside a manifest are resolved
+from the manifest's directory. The manifest protocol must match the scenario.
+`devshardd` is mounted into versiond containers as a separate binary, so
+changing a host container image alone does not replace the tested DevShard.
+
+Reuse an already built testenv DevShard binary while changing only Gateway:
+
+```bash
+make -C devshard/testenv loadtest \
+  SCENARIO=poc-preserved-load-gateway-v7 \
+  GATEWAY_IMAGE=local/gateway:46ce696a-v2 \
+  SKIP_DEVSHARDD_BUILD=1
+```
+
+This skips only the Make prerequisite that rebuilds `build/devshardd`.
+The binary must already exist and match the testenv host architecture and
+protocol; scenario-required testenv hooks must also be present. Runner checks
+still apply. Other stack images may still be built by Compose. Omit the flag
+to rebuild DevShard after source changes, or use `BUILD` for a complete
+prebuilt artifact manifest (which already skips this prerequisite).
+
+## Run duration and cancellation
+
+Preparation and workload have no overall timeout by default. Pass `-timeout` to bound preparation and workload together. Traffic duration is controlled by `workload.duration`; individual requests use the scenario's request timeout. Ctrl+C cancels preparation or workload.
+
+Final diagnostics use a separate internal budget of the scenario drain timeout
+plus 2 minutes, at least 5 minutes, so partial results can still be collected
+after cancellation. Stack removal has a separate two-minute limit. These
+internal limits are not configurable through Make or CLI flags.
+
+The Make prerequisite that builds `devshardd` happens before the runner starts;
+`SKIP_DEVSHARDD_BUILD=1` reuses that binary.
+
+An interrupted workload keeps `summary.json`, `requests.jsonl` and its partial
+result. Its reason is saved in `run-inputs.json` as `run_error` and displayed
+in the report; `run.completed` prevents a later recheck from declaring an
+interrupted run successful. Failures after traffic starts are no longer
+reported as "workload did not start". Final HTTP reads and Compose log
+collection use the independent diagnostics context.
