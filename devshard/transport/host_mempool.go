@@ -13,9 +13,8 @@ import (
 
 var ErrMempoolCountLimit = txListLimit()
 
-// maxSSEMempoolEntries bounds retained transactions across chunks. At
-// types.MaxHostTxBytes per transaction, 4096 entries carry at most 8 MiB of
-// protobuf payload, including when many small entries fit the SSE byte limit.
+// See devshard/docs/transport-streams.md, "A JSON answer to a streaming request".
+// See devshard/docs/transport-streams.md, "Decoding within budget".
 const maxSSEMempoolEntries = 4096
 
 type sseMempoolRetention struct {
@@ -34,8 +33,6 @@ func (m *sseMempoolRetention) append(txs, chunk []*types.DevshardTx) []*types.De
 	count := min(len(chunk), maxSSEMempoolEntries-len(txs))
 	txs = append(txs, chunk[:count]...)
 
-	// Older hosts can still send the full pool in arbitrary order. Keep
-	// reading their chunks and retain the current Finish if it arrives late.
 	for _, tx := range chunk[count:] {
 		if !m.isCurrentFinish(tx) {
 			continue

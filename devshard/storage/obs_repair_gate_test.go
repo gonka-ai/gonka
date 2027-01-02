@@ -31,7 +31,6 @@ func gateObsForSlot(t *testing.T, store Storage, slotID uint32) SlotValidationOb
 	return SlotValidationObs{SlotID: slotID}
 }
 
-// With no repair running the gate must be invisible.
 func TestObsRepairGate_PassesThroughWhenIdle(t *testing.T) {
 	gate := newGateTestStore(t)
 
@@ -41,8 +40,6 @@ func TestObsRepairGate_PassesThroughWhenIdle(t *testing.T) {
 	require.Equal(t, uint32(1), gateObsForSlot(t, gate, 2).CompletedValidations)
 }
 
-// The rebuild's own writes must bypass the queue, or it would queue its work
-// behind itself and deadlock its own flush.
 func TestObsRepairGate_RebuildWritesBypassTheQueue(t *testing.T) {
 	gate := newGateTestStore(t)
 
@@ -58,8 +55,6 @@ func TestObsRepairGate_RebuildWritesBypassTheQueue(t *testing.T) {
 	require.Equal(t, uint32(1), gateObsForSlot(t, gate, 2).CompletedValidations)
 }
 
-// A live write during the window must land after the rebuild, not be lost and
-// not be counted twice.
 func TestObsRepairGate_QueuedWriteAppliedAfterRebuild(t *testing.T) {
 	gate := newGateTestStore(t)
 
@@ -69,7 +64,6 @@ func TestObsRepairGate_QueuedWriteAppliedAfterRebuild(t *testing.T) {
 		}}, nil); err != nil {
 			return err
 		}
-		// Stands in for the live apply path writing while the rebuild runs.
 		require.NoError(t, gate.RecordValidationsAppliedOnce("escrow-1",
 			[]ValidationObsEntry{{InferenceID: 9, SlotID: 3}}))
 		require.Equal(t, uint32(0), gateObsForSlot(t, gate, 3).CompletedValidations,
@@ -82,13 +76,10 @@ func TestObsRepairGate_QueuedWriteAppliedAfterRebuild(t *testing.T) {
 	require.Equal(t, uint32(1), gateObsForSlot(t, gate, 3).CompletedValidations, "queued row")
 }
 
-// The clear would otherwise wipe a live write, and re-recording a drained
-// inference would double count it. Queueing must avoid both.
 func TestObsRepairGate_QueuedWriteSurvivesTheClear(t *testing.T) {
 	gate := newGateTestStore(t)
 
 	err := gate.RepairValidationObs("escrow-1", func(inner Storage) error {
-		// Live write arrives before the rebuild clears the tables.
 		require.NoError(t, gate.RecordValidationsAppliedOnce("escrow-1",
 			[]ValidationObsEntry{{InferenceID: 9, SlotID: 3}}))
 		return RebuildValidationObsFromDiffs(inner, "escrow-1", []types.DiffRecord{{
@@ -101,8 +92,6 @@ func TestObsRepairGate_QueuedWriteSurvivesTheClear(t *testing.T) {
 		"a write queued before the clear must still be applied once")
 }
 
-// Queued drains have to keep their order relative to the record they follow,
-// otherwise the drain runs against a row that does not exist yet.
 func TestObsRepairGate_QueuePreservesRecordThenDrainOrder(t *testing.T) {
 	gate := newGateTestStore(t)
 
@@ -114,8 +103,6 @@ func TestObsRepairGate_QueuePreservesRecordThenDrainOrder(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// The drain moved the row into sealed storage; the union still reports it
-	// exactly once.
 	require.Equal(t, uint32(1), gateObsForSlot(t, gate, 3).CompletedValidations)
 }
 
@@ -131,8 +118,6 @@ func TestObsRepairGate_RejectsConcurrentRepairForSameEscrow(t *testing.T) {
 	require.ErrorContains(t, err, "already running")
 }
 
-// Queueing is keyed per escrow, so a repair on one must not swallow another's
-// live writes.
 func TestObsRepairGate_OtherEscrowsAreUnaffected(t *testing.T) {
 	inner := NewMemory()
 	require.NoError(t, inner.CreateSession(CreateSessionParams{EscrowID: "escrow-1", EpochID: 1, Version: "test"}))
@@ -162,8 +147,6 @@ func TestObsRepairGate_QueueOverflowIsReported(t *testing.T) {
 	require.ErrorContains(t, err, "dropped 5 queued writes")
 }
 
-// A rebuild failure must not strand the gate: the queue still has to flush and
-// the escrow has to return to write-through.
 func TestObsRepairGate_FlushesAndClosesAfterRebuildFailure(t *testing.T) {
 	gate := newGateTestStore(t)
 

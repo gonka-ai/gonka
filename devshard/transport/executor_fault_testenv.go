@@ -11,25 +11,14 @@ import (
 	"devshard/types"
 )
 
-// Executor faults for testenv timeout scenarios, each switched by a trip file
-// so a citest can flip it with docker exec while the stack runs. Production
-// builds compile executor_fault_prod.go instead and never read these files.
 const (
 	envTestenvExecutorFaultDir = "DEVSHARD_TESTENV_EXECUTOR_FAULT_DIR"
 	defaultExecutorFaultDir    = "/tmp"
 
-	// ExecutorFaultDropPayloadFile makes ServeInference discard the inference
-	// payload: diffs still apply and the state is signed, but no receipt is
-	// signed and nothing runs, so the user sees a refusal.
-	ExecutorFaultDropPayloadFile = "devshard-fault-drop-payload"
-	// ExecutorFaultForgeChallengeFile makes ServeChallengeReceipt answer with
-	// evidence that names the inference, escrow, and executor slot but carries
-	// no valid executor signature.
+	ExecutorFaultDropPayloadFile    = "devshard-fault-drop-payload"
 	ExecutorFaultForgeChallengeFile = "devshard-fault-forge-challenge"
 )
 
-// ForgedChallengeSig is the receipt and proposer signature a forged
-// challenge answer carries.
 var ForgedChallengeSig = []byte("testenv-forged-executor-sig")
 
 func executorFaultActive(name string) bool {

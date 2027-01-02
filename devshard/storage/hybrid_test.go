@@ -190,8 +190,6 @@ func (f *failingPGStorage) HasAnySessionsLive() (bool, error) {
 	return f.liveHasRows, f.liveErr
 }
 
-// failingPGStorageNoLive fails creates but cannot prove emptiness against the
-// database. The router must keep .pg-bound conservatively.
 type failingPGStorageNoLive struct {
 	recordingStorage
 	err error
@@ -515,9 +513,6 @@ func TestHybridStorage_KeepsPGBoundAfterFailedPGCreateWhenPGHasSessions(t *testi
 }
 
 func TestHybridStorage_KeepsPGBoundWhenLiveCheckFailsDuringOutage(t *testing.T) {
-	// A create that times out during a PG outage is ambiguous: the insert may
-	// have committed server-side. With the live emptiness check also failing,
-	// the marker must be kept.
 	createErr := errors.New("pg insert timed out")
 	pg := &failingPGStorage{err: createErr, liveErr: errors.New("pg unreachable")}
 	storeDir := t.TempDir()
@@ -534,8 +529,6 @@ func TestHybridStorage_KeepsPGBoundWhenLiveCheckFailsDuringOutage(t *testing.T) 
 }
 
 func TestHybridStorage_KeepsPGBoundWhenFailedCreateActuallyCommitted(t *testing.T) {
-	// Ack-lost commit: the client saw an error but the DB has the row. The
-	// live check sees it and the marker must be kept.
 	createErr := errors.New("pg commit ack lost")
 	pg := &failingPGStorage{err: createErr, liveHasRows: true}
 	storeDir := t.TempDir()

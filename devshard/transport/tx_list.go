@@ -398,8 +398,6 @@ func decodeTxListJSON(data []byte, target any) error {
 	return json.Unmarshal(data, target)
 }
 
-// UnmarshalJSON enforces the transaction count before decoding any mempool
-// entries, including when a caller unmarshals an SSE event directly.
 func (m *DevshardMetaEvent) UnmarshalJSON(data []byte) error {
 	if err := checkJSONTxList(data, "mempool"); err != nil {
 		return err

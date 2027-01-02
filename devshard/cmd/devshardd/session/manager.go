@@ -46,7 +46,7 @@ import (
 	"devshard/types"
 )
 
-// HostManager manages per-escrow devshard sessions with lazy creation.
+// See devshard/docs/devshardd-sessions.md#lookups-of-unknown-escrows.
 type HostManager struct {
 	sessionsMutex      sync.RWMutex
 	sessions           map[string]*transport.Server
@@ -55,17 +55,10 @@ type HostManager struct {
 	escrowLookups      map[string]escrowLookupEntry
 	escrowLookupPeer   map[string][]time.Time
 	escrowLookupFloor  []time.Time
-	// knownCreators are signers that own a session here or proved creatorship
-	// on a lookup. Their lookups skip escrowLookupFloor.
-	knownCreators map[string]time.Time
-	// rosterEscrows keeps chain escrows inside retention (current epoch and
-	// the two before it). Unknown ids stay in escrowLookups. peers on each
-	// entry is the unbound GetPayload warm-key decision for that escrow.
-	rosterEscrows map[string]*rosterEscrow
-	// rosterPeerSF collapses concurrent warm-key scans for one escrow and
-	// peer. It is not the session-create group: those keys are escrow ids.
-	rosterPeerSF singleflight.Group
-	sf           singleflight.Group
+	knownCreators      map[string]time.Time
+	rosterEscrows      map[string]*rosterEscrow
+	rosterPeerSF       singleflight.Group
+	sf                 singleflight.Group
 
 	store              storage.Storage
 	signer             *signing.Secp256k1Signer
@@ -86,8 +79,6 @@ type HostManager struct {
 	backlogDrained atomic.Bool
 	recoveryCounts recoveryCounters
 
-	// obsGate is the same value as store, kept typed so obs rebuilds can run
-	// against the wrapped store while the live writes queue.
 	obsGate     *storage.ObsRepairGate
 	obsRepairWG sync.WaitGroup
 
@@ -102,52 +93,34 @@ type HostManager struct {
 
 	binaryVersion string
 
-	// Testenv-only payload withholding (DEVSHARD_TESTENV_PAYLOAD_*). Zero status is off.
 	payloadFaultStatus int
 	payloadFaultAddr   string
 
-	// Height-sync scheduler (NodeManager GetBlockHeader or chain client). Nil when neither is available.
 	chainOracle      blocks.BlockOracle
 	headerTimes      *headertime.Source
 	hostEvents       *hostevents.Poller
 	heightSync       *heightsync.AnchorScheduler
 	heightSyncCloser func()
 	heightSyncTip    interface{ Observe(h *blocks.Header) }
-	// cometLiveness is captured at wiring so CloseHeightSync can drop the
-	// scheduler without racing the chain-events goroutine.
-	cometLiveness func(bool)
+	cometLiveness    func(bool)
 
 	rpcAuth       atomic.Pointer[rpcserver.PeerAuthHandler]
 	rpcAuthOnce   sync.Once
 	rpcAuthClosed atomic.Bool
 }
 
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 const (
 	recoverSessionsConcurrency = 8
 	resolutionFailureTTL       = 30 * time.Second
-	// notFoundResolutionTTL bounds a miss that another replica may have
-	// filled in. Five seconds still collapses a retry onto one GetSessionMeta.
-	// Other failures stay on resolutionFailureTTL; settled and conflicts stay
-	// on permanentFailureTTL.
-	notFoundResolutionTTL = 5 * time.Second
-	permanentFailureTTL   = 10 * time.Minute
-	maxResolutionFailures = 1024
-	// resolutionFailureLowWater is the size the tombstone map is trimmed to
-	// once it exceeds maxResolutionFailures. Trimming below the cap amortises
-	// the eviction sort over many inserts; trimming exactly to the cap would
-	// re-sort on every insert while the map sits at the bound, and that sort
-	// runs under the sessionsMutex write lock that all lookups contend on.
-	resolutionFailureLowWater = maxResolutionFailures * 3 / 4
+	notFoundResolutionTTL      = 5 * time.Second
+	permanentFailureTTL        = 10 * time.Minute
+	maxResolutionFailures      = 1024
+	resolutionFailureLowWater  = maxResolutionFailures * 3 / 4
 
-	// recoveryEscrowCheckTimeout bounds the per-session chain query that
-	// RecoverSessions makes before replaying a locally-active row.
+	// See devshard/docs/devshardd-sessions.md#settled-check-before-replay.
 	recoveryEscrowCheckTimeout = 5 * time.Second
-	// recoveryEscrowCheckBudget bounds those queries in aggregate. Recovery is
-	// synchronous in host startup and a host can hold many sessions, so a
-	// per-call timeout alone would still let an unresponsive chain add
-	// sessions*timeout to boot. Past the budget the remaining escrows skip the
-	// check and recover, same as any other query failure.
-	recoveryEscrowCheckBudget = 30 * time.Second
+	recoveryEscrowCheckBudget  = 30 * time.Second
 )
 
 type resolutionFailure struct {
@@ -155,13 +128,6 @@ type resolutionFailure struct {
 	expiresAt time.Time
 }
 
-// recoveryCounters is the recovery progress /ready reports. They were log-only
-// on the completion line, which made "drained with three corrupt sessions"
-// indistinguishable from a clean boot to anything watching a rolling update.
-//
-// repairs counts in-flight validation-obs / sealed-index rebuilds. A
-// full-replay escrow is published long before that work finishes, and a
-// cutover that treated that as warm would route traffic at a host mid-wipe.
 type recoveryCounters struct {
 	total          atomic.Int64
 	recovered      atomic.Int64
@@ -171,8 +137,6 @@ type recoveryCounters struct {
 	repairs        atomic.Int64
 }
 
-// RecoveryProgress is the /ready body's view of session recovery. Complete is
-// what a version cutover polls; the counters say why it is not true yet.
 type RecoveryProgress struct {
 	Complete       bool  `json:"recovery_complete"`
 	Total          int64 `json:"sessions_total"`
@@ -182,13 +146,7 @@ type RecoveryProgress struct {
 	Pending        int64 `json:"sessions_pending"`
 }
 
-// recoveryGate lets sessions a live caller asked for jump ahead of the cold
-// recovery backlog. Every escrow that reaches getOrCreate is remembered for the
-// rest of the recovery window, which does two things: the queue hands those
-// escrows out first, and a worker already recovering one of them keeps running
-// instead of parking, since that work is exactly what the caller is waiting on.
-// Only workers about to pick up a cold session park while a request is
-// in flight, so a request waits at most for the cold sessions already running.
+// See devshard/docs/devshardd-sessions.md#demand-priority.
 type recoveryGate struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
@@ -198,11 +156,8 @@ type recoveryGate struct {
 	stopped   bool
 }
 
-// maxRequestedRecoveryEscrows bounds the demand set. Past the cap the oldest
-// demand is dropped so a later genuine request still enters.
 const maxRequestedRecoveryEscrows = 4096
 
-// condLocked lazily builds the cond so a zero-value HostManager still works.
 func (g *recoveryGate) condLocked() *sync.Cond {
 	if g.cond == nil {
 		g.cond = sync.NewCond(&g.mu)
@@ -210,9 +165,6 @@ func (g *recoveryGate) condLocked() *sync.Cond {
 	return g.cond
 }
 
-// begin marks an escrow as demanded and records an in-flight on-demand load.
-// The broadcast lets a worker parked on this escrow notice it is now
-// prioritized and resume instead of waiting for the request to finish.
 func (g *recoveryGate) begin(escrowID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -232,8 +184,6 @@ func (g *recoveryGate) begin(escrowID string) {
 	g.condLocked().Broadcast()
 }
 
-// end releases one on-demand load. The escrow stays in the demand set so a
-// later backlog pass still treats it as warm.
 func (g *recoveryGate) end() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -245,7 +195,6 @@ func (g *recoveryGate) end() {
 	}
 }
 
-// isRequested reports whether a live caller has asked for this escrow.
 func (g *recoveryGate) isRequested(escrowID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -253,9 +202,6 @@ func (g *recoveryGate) isRequested(escrowID string) bool {
 	return ok
 }
 
-// firstRemainingRequested is the demand lookup for recoveryQueue: O(demand),
-// not O(backlog). Which demanded escrow is chosen is unspecified; any remaining
-// demanded ID beats cold list order.
 func (g *recoveryGate) firstRemainingRequested(remaining map[string]storage.ActiveSession) (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -267,9 +213,7 @@ func (g *recoveryGate) firstRemainingRequested(remaining map[string]storage.Acti
 	return "", false
 }
 
-// waitTurn parks a background worker that is about to recover a cold session
-// while on-demand loads are in flight. Workers assigned an already-demanded
-// escrow are never parked: pausing them would only delay the caller.
+// See devshard/docs/devshardd-sessions.md#demand-priority.
 func (g *recoveryGate) waitTurn(escrowID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -284,7 +228,6 @@ func (g *recoveryGate) waitTurn(escrowID string) {
 	}
 }
 
-// stop releases parked workers so shutdown cannot block behind the gate.
 func (g *recoveryGate) stop() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -292,14 +235,6 @@ func (g *recoveryGate) stop() {
 	g.condLocked().Broadcast()
 }
 
-// recoveryQueue hands backlog sessions to the recovery workers, preferring
-// escrows a live caller has already asked for. Requests that arrive mid
-// recovery reorder whatever is left, so demand keeps overtaking cold sessions
-// instead of being fixed at startup.
-//
-// Remaining sessions are indexed by ID once at construction. next() walks the
-// (bounded) demand set and looks those IDs up, rather than scanning the
-// backlog to ask whether each row is demanded.
 type recoveryQueue struct {
 	mu       sync.Mutex
 	byID     map[string]storage.ActiveSession
@@ -327,7 +262,6 @@ func (q *recoveryQueue) takeLocked(id string) (storage.ActiveSession, bool) {
 	return sess, true
 }
 
-// next returns the highest-priority remaining session, or false when drained.
 func (q *recoveryQueue) next() (storage.ActiveSession, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -373,8 +307,6 @@ func NewHostManager(
 		slog.Warn("devshardd: payload fault injection active; testenv build only",
 			"http_status", faultStatus, "only_validator", faultAddr)
 	}
-	// Everything downstream (hosts, state machines, transport) writes through
-	// the gate, which is a pass-through until a rebuild claims an escrow.
 	gate := storage.NewObsRepairGate(store)
 	return &HostManager{
 		sessions:           make(map[string]*transport.Server),
@@ -402,7 +334,6 @@ func NewHostManager(
 	}
 }
 
-// SetAvailabilityProvider gates completion requests on devshard_requests_enabled.
 func (m *HostManager) SetAvailabilityProvider(p devshardpkg.AvailabilityProvider) {
 	m.availability = p
 }
@@ -451,9 +382,6 @@ func (m *HostManager) allowRPCPeer(ctx context.Context, addr string) (bool, erro
 	if !escrowLookupEligible(escrow, nil, addr) {
 		return false, nil
 	}
-	// Current and current-1 admit Attach so GetPayload on that same escrow
-	// can run. current-2 stays cached and does not admit. An unknown clock
-	// keeps the door open.
 	if !m.attachDoorOpen(escrow.EpochID) {
 		return false, nil
 	}
@@ -464,8 +392,6 @@ func escrowNotOpen(escrowID string, err error) (*transport.Server, error) {
 	return nil, fmt.Errorf("escrow %s is not open on this host: %w", escrowID, err)
 }
 
-// StorageReady reports whether the backing storage is ready to serve. When the
-// store does not expose readiness (e.g. pure SQLite), it is considered ready.
 func (m *HostManager) StorageReady() bool {
 	if r, ok := m.store.(interface{ Ready() bool }); ok {
 		return r.Ready()
@@ -473,8 +399,6 @@ func (m *HostManager) StorageReady() bool {
 	return true
 }
 
-// StorageFatalErrors reports storage failures that require replacing this
-// devshardd process rather than waiting for readiness recovery.
 func (m *HostManager) StorageFatalErrors() <-chan error {
 	if reporter, ok := m.store.(interface{ FatalErrors() <-chan error }); ok {
 		return reporter.FatalErrors()
@@ -482,8 +406,6 @@ func (m *HostManager) StorageFatalErrors() <-chan error {
 	return nil
 }
 
-// StorageProof uses the same storage object as inference and session traffic.
-// Deployment checks therefore cannot accidentally validate a separate pool.
 func (m *HostManager) StorageProof(
 	ctx context.Context,
 	operation storage.ProofOperation,
@@ -496,26 +418,19 @@ func (m *HostManager) StorageProof(
 	return provider.StorageProof(ctx, operation, nonce)
 }
 
-// SetMaxNonceProvider enforces chain max_nonce on every host.
 func (m *HostManager) SetMaxNonceProvider(p devshardpkg.MaxNonceProvider) {
 	m.maxNonce = p
 }
 
-// SetParamsProvider overlays runtime height-sync scheduling knobs on new and
-// recovered sessions. Evaluation knobs stay compiled inside HeartbeatConfigFromSnapshot.
 func (m *HostManager) SetParamsProvider(p runtimeparams.Provider) {
 	m.params = p
 }
 
-// SetBinaryVersion sets the link-time / log build id exposed on stats endpoints
-// (same value as --print-binary-version / DEVSHARD_BINARY_LOG_VERSION).
 func (m *HostManager) SetBinaryVersion(v string) {
 	m.binaryVersion = strings.TrimSpace(v)
 }
 
-// CloseHosts cancels in-flight Validate and waits for workers to Release
-// pending leases, without closing storage. Shutdown must do this before
-// closing the ML client or store so the DELETE still has a live pool.
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) CloseHosts() {
 	m.sessionsMutex.Lock()
 	sessions := make(map[string]*transport.Server, len(m.sessions))
@@ -534,7 +449,6 @@ func (m *HostManager) CloseHosts() {
 	}
 }
 
-// Close stops all live session hosts and releases storage resources.
 func (m *HostManager) Close() error {
 	m.ClosePeerRPC()
 	m.CloseHosts()
@@ -542,15 +456,11 @@ func (m *HostManager) Close() error {
 	return m.store.Close()
 }
 
-// SessionServer resolves or creates the per-escrow transport server.
-// Prefer BindOwnerChat for HTTP chat; this remains for tests and explicit bind.
 func (m *HostManager) SessionServer(escrowID string) (*transport.Server, error) {
 	return m.getOrCreate(escrowID, nil)
 }
 
-// SessionServerExisting returns a live or recovered session server.
-// It never CreateSession / binds a protocol version. Missing sessions return
-// storage.ErrSessionNotFound.
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) SessionServerExisting(escrowID string) (*transport.Server, error) {
 	if srv, ok := m.existingServer(escrowID); ok {
 		return srv, nil
@@ -559,8 +469,6 @@ func (m *HostManager) SessionServerExisting(escrowID string) (*transport.Server,
 	if err := m.cachedResolutionFailure(escrowID, now); err != nil {
 		return nil, err
 	}
-	// Peek the store before occupying the recovery gate. A miss must not
-	// fill the demand set or park cold recovery.
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
 		return nil, err
 	}
@@ -579,10 +487,7 @@ func (m *HostManager) SessionServerExisting(escrowID string) (*transport.Server,
 	return srv, nil
 }
 
-// ReloadStaleSession drops a live session whose in-memory nonce fell behind
-// the shared store (the overlap-warm case) and recovers it again. A client
-// that keeps sending a nonce that is simply wrong hits RememberStaleNonce
-// after the retry still fails, so this cannot spin on every request.
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) ReloadStaleSession(escrowID string, stale *transport.Server) (*transport.Server, error) {
 	now := time.Now()
 	if err := m.cachedResolutionFailure(escrowID, now); err != nil {
@@ -600,9 +505,6 @@ func (m *HostManager) ReloadStaleSession(escrowID string, stale *transport.Serve
 	return srv, nil
 }
 
-// RememberStaleNonce negative-caches a nonce mismatch that survived a reload,
-// so a bogus client cannot evict-and-recover on every request. Short TTL: a
-// genuine catch-up during overlap is not a permanent failure.
 func (m *HostManager) RememberStaleNonce(escrowID string) {
 	m.rememberResolutionFailure(escrowID, types.ErrInvalidNonce, time.Now())
 }
@@ -620,11 +522,7 @@ func (m *HostManager) evictSession(escrowID string, stale *transport.Server) {
 	observability.DeleteEscrowMetrics(escrowID)
 }
 
-// ownerEscrow is the chain record for an owner bind with no local session.
-// A fresh escrow_cache row decides the lane before any charge: a row naming
-// another creator refuses without a query, and a row naming addr takes the
-// uncharged fetchOwnerEscrow. Only an id with no row goes through the
-// unknown-id budget.
+// See devshard/docs/devshardd-sessions.md#lookups-of-unknown-escrows.
 func (m *HostManager) ownerEscrow(escrowID, addr string) (*bridge.EscrowInfo, error) {
 	warmed := m.warmedEscrow(escrowID)
 	switch {
@@ -637,12 +535,7 @@ func (m *HostManager) ownerEscrow(escrowID, addr string) (*bridge.EscrowInfo, er
 	}
 }
 
-// sessionForOwner is BindOwnerChat without POST auth: Existing + IsOwner,
-// or CreateSession only when addr is the escrow creator. Slot members
-// get (nil, nil). Chat and height-sync seed use this.
-// ChallengeReceipt, VerifyTimeout, and VerifyErrorMiss use sessionForStartProof
-// so a peer cannot pick the version: a cold host binds only from the
-// creator-signed MsgStartInference in the diffs.
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) sessionForOwner(escrowID, addr string) (*transport.Server, error) {
 	srv, err := m.SessionServerExisting(escrowID)
 	if err == nil {
@@ -671,7 +564,6 @@ func (m *HostManager) sessionForOwner(escrowID, addr string) (*transport.Server,
 		return nil, fmt.Errorf("%w: escrow %s", bridge.ErrEscrowSettled, escrowID)
 	}
 
-	// Pass the already-fetched escrow so create() does not GetEscrow again.
 	srv, err = m.getOrCreate(escrowID, escrow)
 	if err != nil {
 		return nil, err
@@ -682,9 +574,6 @@ func (m *HostManager) sessionForOwner(escrowID, addr string) (*transport.Server,
 	return srv, nil
 }
 
-// BindOwnerChat verifies the request as the escrow owner (gateway), then
-// returns an existing session or binds a new one with this process's
-// boundVersion. Auth context (sender + body) is injected for HandleInference.
 func (m *HostManager) BindOwnerChat(c echo.Context) (*transport.Server, error) {
 	escrowID := c.Param("id")
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
@@ -706,10 +595,7 @@ func (m *HostManager) BindOwnerChat(c echo.Context) (*transport.Server, error) {
 	return srv, nil
 }
 
-// BindGroupPeer authenticates a creator or slot member. Gossip / repair use an
-// existing session only. Challenge / verify may CreateSession when the body
-// carries a gateway-signed MsgStartInference whose protocol_version matches
-// this child's boundVersion.
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) BindGroupPeer(c echo.Context) (*transport.Server, error) {
 	escrowID := c.Param("id")
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
@@ -730,8 +616,6 @@ func (m *HostManager) BindGroupPeer(c echo.Context) (*transport.Server, error) {
 	return srv, nil
 }
 
-// HandleSettlementFinalized marks the session inactive and drops the live
-// transport server so RecoverSessions will not resurrect settled escrows.
 func (m *HostManager) HandleSettlementFinalized(escrowID string) error {
 	m.sessionsMutex.Lock()
 	srv, hadSession := m.sessions[escrowID]
@@ -742,8 +626,6 @@ func (m *HostManager) HandleSettlementFinalized(escrowID string) error {
 		observability.DeleteEscrowMetrics(escrowID)
 	}
 
-	// Negative-cache so a concurrent/next bind does not recoverStoredSession
-	// the just-settled row (getOrCreate also rejects non-active meta).
 	m.rememberResolutionFailure(escrowID, bridge.ErrEscrowSettled, time.Now())
 
 	if err := m.store.MarkSettled(escrowID); err != nil {
@@ -755,9 +637,6 @@ func (m *HostManager) HandleSettlementFinalized(escrowID string) error {
 	return nil
 }
 
-// getOrCreate returns a live session, recovering from store or creating.
-// When escrow is non-nil (BindOwnerChat / start-proof bind),
-// create reuses it and skips a second bridge.GetEscrow.
 func (m *HostManager) getOrCreate(escrowID string, escrow *bridge.EscrowInfo) (*transport.Server, error) {
 	if srv, ok := m.existingServer(escrowID); ok {
 		return srv, nil
@@ -774,7 +653,6 @@ func (m *HostManager) getOrCreate(escrowID string, escrow *bridge.EscrowInfo) (*
 			return nil, err
 		}
 
-		// Prefer recovering an already-bound session over CreateSession.
 		srv, obsRepair, err := func() (*transport.Server, *obsRepairJob, error) {
 			m.recoveryGate.begin(escrowID)
 			defer m.recoveryGate.end()
@@ -825,10 +703,7 @@ func (m *HostManager) cachedResolutionFailure(escrowID string, now time.Time) er
 	return cached.err
 }
 
-// cachedCreateBlockingFailure is the tombstone getOrCreate honors.
-// SessionServerExisting caches a miss so GET /signatures does not recover
-// on every request. BindOwnerChat and ChallengeReceipt start-proof bind
-// call Existing first, then getOrCreate; that miss must not block CreateSession.
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) cachedCreateBlockingFailure(escrowID string, now time.Time) error {
 	err := m.cachedResolutionFailure(escrowID, now)
 	if errors.Is(err, storage.ErrSessionNotFound) {
@@ -852,10 +727,6 @@ func (m *HostManager) rememberResolutionFailure(escrowID string, err error, now 
 	m.resolutionFailures[escrowID] = resolutionFailure{err: err, expiresAt: now.Add(ttl)}
 	if len(m.resolutionFailures) > maxResolutionFailures {
 		m.sweepExpiredResolutionFailuresLocked(now)
-		// Sweeping only drops expired entries, so it cannot hold the bound on
-		// its own: settlement events arrive for every escrow this host holds a
-		// slot in, each parking a live 10-minute tombstone. Evict the entries
-		// closest to expiry so a burst cannot grow the map without limit.
 		m.evictOldestResolutionFailuresLocked(resolutionFailureLowWater)
 	}
 	m.sessionsMutex.Unlock()
@@ -869,9 +740,7 @@ func (m *HostManager) sweepExpiredResolutionFailuresLocked(now time.Time) {
 	}
 }
 
-// evictOldestResolutionFailuresLocked trims the map down to limit, dropping the
-// entries nearest expiry first. Dropping a live tombstone only costs a repeated
-// resolution attempt, which then re-caches the failure.
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) evictOldestResolutionFailuresLocked(limit int) {
 	if limit <= 0 || len(m.resolutionFailures) <= limit {
 		return
@@ -900,10 +769,7 @@ func isPermanentResolutionFailure(err error) bool {
 		errors.Is(err, bridge.ErrEscrowSettled)
 }
 
-// storeSessionIfAbsent installs srv unless the escrow was settled while the
-// caller was building it. The settled tombstone is re-checked under
-// sessionsMutex so a settlement racing create/recover cannot be erased by the
-// unconditional resolutionFailures delete below.
+// See devshard/docs/devshardd-sessions.md#settlement-racing-creation.
 func (m *HostManager) storeSessionIfAbsent(escrowID string, srv *transport.Server) (*transport.Server, error) {
 	installed, settled := m.installSession(escrowID, srv, time.Now())
 	if settled {
@@ -937,8 +803,6 @@ func (m *HostManager) installSession(escrowID string, srv *transport.Server, now
 	return srv, false
 }
 
-// pruneCutoff is the exclusive epoch lower bound from ManagedStorage, or 0
-// when the store does not expose a retention horizon (tests, raw SQLite).
 func (m *HostManager) pruneCutoff() uint64 {
 	if h, ok := m.store.(interface{ PruneCutoff() uint64 }); ok {
 		return h.PruneCutoff()
@@ -946,10 +810,6 @@ func (m *HostManager) pruneCutoff() uint64 {
 	return 0
 }
 
-// EvictBefore drops in-memory sessions whose epoch is below cutoffEpoch and
-// closes their hosts. Returns the number of evicted sessions. Boot prunes
-// the store first and then recovers, so this is for live epoch changes, not
-// for kicking sessions that recovery just rebuilt.
 func (m *HostManager) EvictBefore(cutoffEpoch uint64) int {
 	if cutoffEpoch == 0 {
 		return 0
@@ -1035,25 +895,10 @@ func (m *HostManager) create(escrowID string, escrow *bridge.EscrowInfo) (*trans
 	return srv, nil
 }
 
-// RecoverSessions rebuilds in-memory sessions from the shared store.
-// For each locally-active session it asks the chain whether the escrow is
-// already settled and, if so, finalizes instead of replaying. Transient
-// GetEscrow failures fail-open so a chain blip at boot does not drop work
-// this host already bound. Remaining sessions restore a host snapshot when
-// one exists, then replay only the post-snapshot diffs through a fresh
-// StateMachine. Recovery runs up to recoverSessionsConcurrency workers in
-// parallel. Call this on startup after constructing the HostManager.
 func (m *HostManager) RecoverSessions() error {
 	return m.RecoverSessionsContext(context.Background())
 }
 
-// StartRecovery runs recovery in the background so the HTTP listener can bind
-// immediately instead of waiting out the backlog; sessions that are requested
-// before their turn are recovered on demand by getOrCreate. The returned func
-// waits for the backlog to drain and is safe to call after ctx is cancelled.
-//
-// /ready reports 200 throughout: recovery gates the warm signal in the body,
-// not the status code.
 func (m *HostManager) StartRecovery(ctx context.Context) func() {
 	done := make(chan struct{})
 	go func() {
@@ -1072,17 +917,10 @@ func (m *HostManager) StartRecovery(ctx context.Context) func() {
 	}
 }
 
-// RecoveryComplete reports whether this process is warm: the backlog has
-// drained (including when recovery was cancelled or failed) and no background
-// obs / sealed-index rebuild is still running. A cutover that ignored the
-// second half would publish a host whose sealed-inference index is mid-rebuild.
 func (m *HostManager) RecoveryComplete() bool {
 	return m.backlogDrained.Load() && m.recoveryCounts.repairs.Load() == 0
 }
 
-// RecoveryProgressSnapshot is the /ready body's recovery view. Pending counts
-// the sessions still queued plus the repairs still running; the counters are
-// read without a lock, so a snapshot taken mid-increment can lag by one.
 func (m *HostManager) RecoveryProgressSnapshot() RecoveryProgress {
 	c := &m.recoveryCounts
 	total := c.total.Load()
@@ -1103,15 +941,12 @@ func (m *HostManager) RecoveryProgressSnapshot() RecoveryProgress {
 	}
 }
 
-// publishRecoveryProgress mirrors the snapshot onto Prometheus so a rolling
-// update can be watched without polling probe bodies.
 func (m *HostManager) publishRecoveryProgress() {
 	p := m.RecoveryProgressSnapshot()
 	observability.SetSessionRecovery(p.Total, p.Recovered, p.Failed, p.VersionSkipped, p.Pending, p.Complete)
 }
 
-// RecoverSessionsContext is RecoverSessions with cancellation: a cancelled ctx
-// stops the workers between sessions and leaves the rest to lazy recovery.
+// See devshard/docs/devshardd-sessions.md#settled-check-before-replay.
 func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 	startedAt := time.Now()
 	active, err := m.store.ListActiveSessions()
@@ -1130,28 +965,11 @@ func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 			}
 			continue
 		}
-		// Retention already dropped these rows when prune ran first. Skip
-		// leftover rows if prune failed or the cutoff moved before PruneOnce
-		// finished, so recovery does not rebuild a host EvictBefore would
-		// immediately close.
 		if cutoff := m.pruneCutoff(); cutoff > 0 && sess.EpochID < cutoff {
 			logging.Info("skipping recovery of prune-bound session", inferenceTypes.System,
 				"escrow_id", sess.EscrowID, "epoch_id", sess.EpochID, "cutoff", cutoff)
 			continue
 		}
-		// Local status is "active" only. A missed ESCROW_SETTLED (or a
-		// settlement that aged out of the dapi ring) leaves that row in place,
-		// and recoverStoredSession never asks the chain. One GetEscrow here
-		// prevents serving work that VerifyDevshardSettlement will refuse to
-		// pay for. Transient query failures fail-open: recover the row.
-		//
-		// HandleSettlementFinalized persists MarkSettled, so a chain node that
-		// wrongly reports Settled retires the session for good. That is
-		// deliberate: its in-memory tombstone expires after permanentFailureTTL,
-		// after which the still-active row would be recovered by the next bind
-		// and serve unpayable work until the following restart. Durable state is
-		// the only way to make the decision stick, and a node that lies about
-		// Settled is already outside the trust model create() relies on.
 		if m.chainReportsSettled(sess.EscrowID, checkDeadline) {
 			if err := m.HandleSettlementFinalized(sess.EscrowID); err != nil {
 				logging.Error("failed to finalize chain-settled escrow during recovery", inferenceTypes.System,
@@ -1204,8 +1022,6 @@ func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 					m.publishRecoveryProgress()
 					continue
 				}
-				// A session a caller already asked for runs immediately; a
-				// cold one yields until no request is in flight.
 				if m.recoveryGate.isRequested(sess.EscrowID) {
 					prioritizedCount.Add(1)
 				} else {
@@ -1250,12 +1066,6 @@ func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 	return nil
 }
 
-// chainReportsSettled is true only when the live query says the escrow is
-// settled. A missing bridge, a nil info, or any query error (including chain
-// unavailable) returns false so RecoverSessions still brings the local row up.
-//
-// Each query is bounded by recoveryEscrowCheckTimeout and all of them together
-// by deadline, because recovery is synchronous in host startup.
 func (m *HostManager) chainReportsSettled(escrowID string, deadline time.Time) bool {
 	budget := time.Until(deadline)
 	if budget > recoveryEscrowCheckTimeout {
@@ -1295,11 +1105,7 @@ func (m *HostManager) recoverAndStoreSession(escrowID string) (*transport.Server
 	return v.(*transport.Server), nil
 }
 
-// recoverStoredSession rebuilds a single session from storage. A host snapshot
-// at nonce N skips replaying diffs 1..N; only N+1..latest are applied. Decode
-// or load failures fall back to a full journal replay (v3 HostManager behavior).
-// A non-nil obsRepairJob means the caller should hand it to startObsRepair once
-// the session is published.
+// See devshard/docs/devshardd-sessions.md#snapshot-restore.
 func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server, obsRepair *obsRepairJob, err error) {
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
 		return nil, nil, err
@@ -1364,8 +1170,6 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 				} else {
 					sm.RestoreSealedNonces(sealedNonces)
 					if verifyErr := verifySnapshotRoot(m.store, sm, escrowID, snapNonce); verifyErr != nil {
-						// Restore already mutated sm, so the rejected state has to
-						// be thrown away rather than replayed on top of.
 						logging.Error("devshard snapshot failed root check, replaying full history", inferenceTypes.System,
 							"escrow_id", escrowID, "snapshot_nonce", snapNonce, "error", verifyErr)
 						if sm, err = newStateMachine(); err != nil {
@@ -1406,21 +1210,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 			}
 		}
 
-		// Validation obs is written by the live apply path and is durable, so a
-		// restart already has the rows for every nonce a snapshot covers.
-		// Only a full journal replay needs a rebuild, because ApplyLocal
-		// records no obs and the clear-then-replay is the self-heal for
-		// batches the live path dropped under backpressure. Re-recording a
-		// partial range is not an option: the drain removes the live row that
-		// RecordValidationsAppliedOnce dedups against, so a tail replayed
-		// twice would double count.
-		//
-		// Hand it to the gate instead of running it here: it is the expensive
-		// half of recovery (a write transaction per historical seal) and it
-		// would otherwise keep the caller of a cold bind waiting. The replay
-		// loop does not keep the journal. The job pages it from the store
-		// after the session is published; seals landing later reach the
-		// rebuild through the gate queue.
+		// See devshard/docs/devshardd-sessions.md#validation-observability-and-sealed-index.
 		if replayFrom == 1 {
 			obsRepair = &obsRepairJob{
 				from:   1,
@@ -1438,8 +1228,6 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 				"escrow_id", escrowID, "inserted", inserted,
 				"sealed_ids", sm.SealedNonceCount(),
 				"duration", time.Since(fillStarted))
-			// The rows a snapshot covers are on disk unless an earlier
-			// rebuild cleared them and never finished, which the mark records.
 			pending, pendingErr := m.store.ValidationObsRebuildPending(escrowID)
 			if pendingErr != nil {
 				logging.Warn("failed to read validation obs rebuild mark", inferenceTypes.System,
@@ -1464,9 +1252,6 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 		}
 	}
 
-	// Replay does not wait on the header map. Catch up from the lowest
-	// unfinished start height so later timeout checks can read those rows
-	// without blocking restart.
 	sm.WarmUnfinishedHeaders()
 
 	h, err := host.NewHost(sm, m.signer, m.engine, escrowID, meta.Group, nil, m.hostOpts(meta.EpochID)...)
@@ -1484,11 +1269,6 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 	return srv, obsRepair, nil
 }
 
-// hostRPCLookup is the Connect session resolver. Observability GETs and
-// gossip/repair use Existing (no CreateSession). ChallengeReceipt,
-// VerifyTimeout, and VerifyErrorMiss bind via SessionForStartProof
-// (creator-signed start + version). Chat and seed use SessionForOwner
-// (creator only).
 type hostRPCLookup struct{ m *HostManager }
 
 func (l hostRPCLookup) SessionServerExisting(id string) (rpcserver.SessionCore, error) {
@@ -1535,9 +1315,7 @@ func (l hostRPCLookup) SessionForStartProof(id, addr string, decode func() ([]ty
 	return srv, nil
 }
 
-// Register mounts devshard session routes on the given echo group.
-// Stats routes are registered before lazy session routes so they are not
-// wrapped by the session EchoMiddleware applied inside RegisterLazySessionRoutes.
+// See devshard/docs/devshardd-sessions.md#route-order.
 func (m *HostManager) Register(g *echo.Group) {
 	g.GET("/stats/shards", m.handleStatsShards)
 	g.GET("/stats/shards/:escrow_id", m.handleStatsShard)
@@ -1597,8 +1375,6 @@ func (m *HostManager) peerAuthHandler() *rpcserver.PeerAuthHandler {
 	return m.rpcAuth.Load()
 }
 
-// ClosePeerRPC closes the peer auth handler and ends open Watches.
-// Safe if RPC was never mounted.
 func (m *HostManager) ClosePeerRPC() {
 	m.rpcAuthClosed.Store(true)
 	m.rpcAuthOnce.Do(func() {})
@@ -1608,7 +1384,6 @@ func (m *HostManager) ClosePeerRPC() {
 	observability.SetPeerRPCEnabled(false)
 }
 
-// PayloadAuthInput is the validator-auth material from HTTP headers or GetPayloadRequest.
 type PayloadAuthInput struct {
 	InferenceID      string
 	ValidatorAddress string
@@ -1617,9 +1392,7 @@ type PayloadAuthInput struct {
 	Signature        string
 }
 
-// HandlePayloads serves payloads to validators for devshard validation.
-// Authenticates that the requester is a member of the session group (or a warm key
-// for a group member), then returns signed payloads.
+// See devshard/docs/devshardd-sessions.md#serving-payloads.
 func (m *HostManager) HandlePayloads(c echo.Context, srv *transport.Server) error {
 	escrowID := srv.Host().EscrowID()
 	ctx := c.Request().Context()
@@ -1649,15 +1422,10 @@ func (m *HostManager) HandlePayloads(c echo.Context, srv *transport.Server) erro
 	return nil
 }
 
-// ServeGetPayload is the transport-neutral core behind GET .../payloads and
-// PayloadService.GetPayload.
 func (m *HostManager) ServeGetPayload(ctx context.Context, srv *transport.Server, in PayloadAuthInput) (*validationpkg.PayloadResponse, error) {
 	return m.serveGetPayload(ctx, srv.Host().EscrowID(), srv.Host().Group(), in)
 }
 
-// ServeUnboundGetPayload serves a payload when this host has no session row.
-// The chain roster is the group gate. Current and current-1 are served.
-// It does not CreateSession. A chain load uses the same budget as Attach.
 func (m *HostManager) ServeUnboundGetPayload(ctx context.Context, peer string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
 	if req == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("nil request"))
@@ -1758,8 +1526,6 @@ func (m *HostManager) serveGetPayload(ctx context.Context, escrowID string, grou
 	}, nil
 }
 
-// ServeRPCGetPayload is the Connect adapter for PayloadService.GetPayload.
-// PayloadHandler already resolved srv and checked group membership.
 func (m *HostManager) ServeRPCGetPayload(ctx context.Context, core rpcserver.SessionCore, _ string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {
 	srv, ok := core.(*transport.Server)
 	if !ok {
@@ -1770,7 +1536,7 @@ func (m *HostManager) ServeRPCGetPayload(ctx context.Context, core rpcserver.Ses
 		ValidatorAddress: req.GetValidatorAddress(),
 		Timestamp:        req.GetTimestamp(),
 		EpochID:          req.GetEpochId(),
-		Signature:        string(req.GetSignature()), // HTTP Authorization text (base64), not raw ECDSA
+		Signature:        string(req.GetSignature()),
 	}
 	resp, err := m.ServeGetPayload(ctx, srv, in)
 	if err != nil {
@@ -1851,10 +1617,6 @@ func payloadAuthFromEcho(c echo.Context) (PayloadAuthInput, error) {
 	}, nil
 }
 
-// authenticatePayloadRequest validates headers, timestamp, group membership,
-// and signature for a payload retrieval request. Returns the parsed epochID,
-// the observability reason for the failure (or ReasonOK), and the *echo.HTTPError
-// suitable to return directly to the client.
 func (m *HostManager) authenticatePayloadRequest(c echo.Context, group []types.SlotAssignment) (uint64, observability.Reason, error) {
 	in, err := payloadAuthFromEcho(c)
 	if err != nil {
@@ -1932,18 +1694,13 @@ func (m *HostManager) authenticatePayloadAuth(ctx context.Context, group []types
 	return in.EpochID, observability.ReasonOK, nil
 }
 
-// findGranterInGroup returns the group member address that the validator
-// represents. If validatorAddress is a direct group member, returns it.
-// Otherwise checks if validatorAddress is a warm key for any group member.
 func (m *HostManager) findGranterInGroup(validatorAddress string, group []types.SlotAssignment) (string, error) {
-	// Direct membership check
 	for _, slot := range group {
 		if slot.ValidatorAddress == validatorAddress {
 			return validatorAddress, nil
 		}
 	}
 
-	// Warm key check: see if validatorAddress is authorized by any group member
 	for _, slot := range group {
 		isWarm, err := m.bridge.VerifyWarmKey(validatorAddress, slot.ValidatorAddress)
 		if err != nil {
@@ -1957,14 +1714,10 @@ func (m *HostManager) findGranterInGroup(validatorAddress string, group []types.
 	return "", fmt.Errorf("address %s is not a group member or warm key", validatorAddress)
 }
 
-// getValidatorPubKeys collects all pubkeys (cold + warm) that can sign on
-// behalf of the validator. granterAddress is the group member address that
-// the validator represents (may be the same as validatorAddress for direct members).
 func (m *HostManager) getValidatorPubKeys(ctx context.Context, validatorAddress, granterAddress string) ([]string, error) {
 	var pubkeys []string
 	queryClient := m.recorder.NewInferenceQueryClient()
 
-	// Account pubkey (secp256k1) -- the key used for signing payload requests
 	participant, err := queryClient.AccountByAddress(ctx, &inferenceTypes.QueryAccountByAddressRequest{
 		Address: granterAddress,
 	})
@@ -1972,7 +1725,6 @@ func (m *HostManager) getValidatorPubKeys(ctx context.Context, validatorAddress,
 		pubkeys = append(pubkeys, participant.Pubkey)
 	}
 
-	// Warm keys via grantees query
 	grantees, err := queryClient.GranteesByMessageType(ctx, &inferenceTypes.QueryGranteesByMessageTypeRequest{
 		GranterAddress: granterAddress,
 		MessageTypeUrl: "/inference.inference.MsgStartInference",
@@ -1990,8 +1742,6 @@ func (m *HostManager) getValidatorPubKeys(ctx context.Context, validatorAddress,
 	return pubkeys, nil
 }
 
-// retrievePayloadsWithAdjacentEpochs tries to retrieve payloads from storage,
-// checking adjacent epochs if not found under the primary epochId.
 func (m *HostManager) retrievePayloadsWithAdjacentEpochs(ctx context.Context, escrowID string, inferenceID string, epochID uint64) ([]byte, []byte, uint64, error) {
 	parsedID, err := strconv.ParseUint(inferenceID, 10, 64)
 	if err != nil {
@@ -2005,7 +1755,6 @@ func (m *HostManager) retrievePayloadsWithAdjacentEpochs(ctx context.Context, es
 		return nil, nil, 0, err
 	}
 
-	// Try adjacent epochs (epoch boundary race condition)
 	adjacentEpochs := []uint64{}
 	if epochID > 0 {
 		adjacentEpochs = append(adjacentEpochs, epochID-1)
@@ -2025,7 +1774,6 @@ func (m *HostManager) retrievePayloadsWithAdjacentEpochs(ctx context.Context, es
 	return nil, nil, 0, payloads.ErrNotFound
 }
 
-// signPayloadResponse signs the payload response using the same scheme as the public endpoint.
 func (m *HostManager) signPayloadResponse(inferenceID string, promptPayload, responsePayload []byte) (string, error) {
 	promptHash := utils.GenerateSHA256HashBytes(promptPayload)
 	responseHash := utils.GenerateSHA256HashBytes(responsePayload)
@@ -2041,7 +1789,6 @@ func (m *HostManager) signPayloadResponse(inferenceID string, promptPayload, res
 	return calculations.Sign(m.recorder, components, calculations.Developer)
 }
 
-// SessionMemory is the retained-map sizes across loaded sessions.
 type SessionMemory struct {
 	Sessions    int
 	Live        int
@@ -2053,10 +1800,7 @@ type SessionMemory struct {
 	FattestLive int
 }
 
-// SessionMemoryCounts sums map lengths across loaded sessions. It copies the
-// server list under the session lock, then reads each host after releasing it,
-// so a large live map is never walked and the session lock is not held across
-// host locks.
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) SessionMemoryCounts() SessionMemory {
 	if m == nil {
 		return SessionMemory{}
@@ -2088,8 +1832,6 @@ func (m *HostManager) SessionMemoryCounts() SessionMemory {
 	return out
 }
 
-// ActiveEscrowIDs returns the escrow IDs of all currently loaded sessions.
-// The returned slice is a snapshot; the set may change after this call.
 func (m *HostManager) ActiveEscrowIDs() []string {
 	m.sessionsMutex.RLock()
 	defer m.sessionsMutex.RUnlock()
@@ -2100,9 +1842,6 @@ func (m *HostManager) ActiveEscrowIDs() []string {
 	return ids
 }
 
-// TryLoadFromStorage recovers a session from the local SQLite store if it
-// exists and is not already in memory. Returns nil if the session is not in
-// this instance's store (i.e. it belongs to another instance).
 func (m *HostManager) TryLoadFromStorage(escrowID string) error {
 	if _, loaded := m.existingServer(escrowID); loaded {
 		return nil
@@ -2117,8 +1856,6 @@ func (m *HostManager) TryLoadFromStorage(escrowID string) error {
 	return nil
 }
 
-// existingServer returns the transport server for an already-loaded session.
-// Returns (nil, false) if the session is not currently in memory.
 func (m *HostManager) existingServer(escrowID string) (*transport.Server, bool) {
 	m.sessionsMutex.RLock()
 	defer m.sessionsMutex.RUnlock()
@@ -2134,12 +1871,7 @@ func (m *HostManager) hostSnapshot(escrowID string) (hostSnap, bool) {
 	return srv.Host(), true
 }
 
-// verifySnapshotRoot checks a restored snapshot against the state root the
-// journal recorded at the snapshot nonce. Diff replay verifies every nonce this
-// way; without it the snapshot path would trust the blob outright, which
-// matters because the store can be shared between hosts and a snapshot is not
-// self-authenticating. Journals pruned past the snapshot, and records written
-// before state_hash existed, carry no root and cannot be checked.
+// See devshard/docs/devshardd-sessions.md#snapshot-restore.
 func verifySnapshotRoot(store storage.Storage, sm *state.StateMachine, escrowID string, snapNonce uint64) error {
 	records, err := store.GetDiffs(escrowID, snapNonce, snapNonce)
 	if err != nil {
@@ -2159,23 +1891,13 @@ func verifySnapshotRoot(store storage.Storage, sm *state.StateMachine, escrowID 
 	return nil
 }
 
-// obsRepairJob carries the inputs for a deferred validation-obs rebuild: the
-// nonce range of the journal, and the seal set as of that journal's last
-// nonce. The replay loop does not retain the diffs. startObsRepair pages the
-// range after the session is published. Anything the live path writes while
-// the rebuild runs is queued by the gate and applied after it, so the two
-// never overlap.
 type obsRepairJob struct {
 	from, to uint64
 	sealed   []uint64
 	sm       *state.StateMachine
 }
 
-// startObsRepair rebuilds validation obs and the sealed-inference index for a
-// freshly published full-replay session in the background. The gate queues the
-// session's obs writes for the duration, so the rebuild gets exclusive access
-// without holding up the apply path. Failures leave the counters stale, which
-// is why nothing outside the stats API may depend on them.
+// See devshard/docs/devshardd-sessions.md#validation-observability-and-sealed-index.
 func (m *HostManager) startObsRepair(escrowID string, job *obsRepairJob) {
 	if job == nil || m.obsGate == nil {
 		return
@@ -2194,8 +1916,6 @@ func (m *HostManager) startObsRepair(escrowID string, job *obsRepairJob) {
 			m.publishRecoveryProgress()
 		}()
 		startedAt := time.Now()
-		// The mark is cleared only after the queued live writes are flushed,
-		// so a restart at any point before that repeats the whole repair.
 		err := storage.RunValidationObsRebuild(m.store, escrowID, func() error {
 			return m.obsGate.RepairValidationObs(escrowID, func(inner storage.Storage) error {
 				if err := storage.RebuildValidationObsFromJournal(inner, escrowID, job.from, job.to, job.sealed, nil); err != nil {
@@ -2223,10 +1943,6 @@ func (m *HostManager) startObsRepair(escrowID string, job *obsRepairJob) {
 	}()
 }
 
-// WaitRecoveryRepairs blocks until background recovery rebuilds finish
-// (validation obs and the sealed-inference index). Shutdown should call it: a
-// rebuild interrupted after its clear leaves those rows empty until the next
-// recovery repeats it from the pending mark.
 func (m *HostManager) WaitRecoveryRepairs() {
 	m.obsRepairWG.Wait()
 }
@@ -2259,9 +1975,6 @@ func (m *HostManager) hostOpts(epochID uint64) []host.HostOption {
 	}
 	if m.payloadStore != nil {
 		ps := m.payloadStore
-		// One epoch per call. The host probes the neighboring epochs itself,
-		// matching the boundary between the escrow epoch and the phase epoch
-		// used when the payload was stored.
 		opts = append(opts, host.WithStoredResponse(func(ctx context.Context, escrowID string, inferenceID, epochID uint64) ([]byte, error) {
 			_, response, err := ps.Retrieve(ctx, escrowID, inferenceID, epochID)
 			if err != nil {
@@ -2297,16 +2010,7 @@ func closeTransportServer(srv *transport.Server) {
 	}
 }
 
-// wireHostToHost stores host-signed SelectTransport clients so repair probes
-// and timeout verify exist on a production child. A refused timeout reads the
-// executor tip with GetState and ChallengeReceipt sends the missing diffs.
-// Both go through the peer RPC client. Attach identity is m.signer. Gossip stays
-// unwired: s.gossip is nil, so inbound gossip nonces and txs are dropped and
-// nothing is broadcast.
-//
-// Chat never uses these clients, so binding does not wait for them: every
-// slot is resolved in the background, and a slot whose URL lookup fails is
-// retried on its next use instead of failing the session.
+// See devshard/docs/devshardd-sessions.md#peer-clients.
 func (m *HostManager) wireHostToHost(srv *transport.Server, escrowID string, group []types.SlotAssignment) {
 	if srv == nil || m.signer == nil || m.bridge == nil {
 		return
@@ -2323,8 +2027,6 @@ func (m *HostManager) wireHostToHost(srv *transport.Server, escrowID string, gro
 	srv.StartPeerLookups(slots...)
 }
 
-// peerResolver builds the host-signed client for one slot from the chain URL, falling back to escrow_cache when the query fails or returns none. With no URL from either it returns the query error, or transport.ErrPeerURLMissing if the query succeeded.
-// Failures are logged here because the lookup runs off the bind path.
 func (m *HostManager) peerResolver(escrowID string, group []types.SlotAssignment) transport.PeerResolver {
 	routePrefix := devshardpkg.DefaultRoutePrefix()
 	if v := strings.TrimSpace(m.boundVersion); v != "" {

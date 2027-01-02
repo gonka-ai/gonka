@@ -10,19 +10,14 @@ import (
 	"devshard/testenv/mockchain/store"
 )
 
-// PhaseRequest moves the chain's reported epoch phase and says which participants survive it. Absent
-// fields are left as they were, so a scenario can set the phase without restating the group.
 type PhaseRequest struct {
 	Phase                 *string  `json:"phase,omitempty"`
 	ConfirmationPoCActive *bool    `json:"confirmation_poc_active,omitempty"`
 	PreservedAddresses    []string `json:"preserved_addresses,omitempty"`
 	PoCWeight             *uint64  `json:"poc_weight,omitempty"`
-	// PublishParticipants turns the participants response on. Left off, the group stays empty, which is
-	// what every stand saw before this route existed.
-	PublishParticipants *bool `json:"publish_participants,omitempty"`
+	PublishParticipants   *bool    `json:"publish_participants,omitempty"`
 }
 
-// phaseOverride is what POST /testenv/phase last asked for, read on every public-API request.
 type phaseOverride struct {
 	mu                    sync.RWMutex
 	phase                 string
@@ -55,8 +50,6 @@ func (o *phaseOverride) apply(req PhaseRequest) {
 	}
 }
 
-// read folds the override over the store's participants. A participant is preserved unless the scenario
-// named a set that leaves it out, so publishing a group does not silently withhold everyone.
 func (o *phaseOverride) read(st *store.Store) (string, bool, []gatewayphase.Participant) {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
@@ -84,7 +77,6 @@ func (o *phaseOverride) read(st *store.Store) (string, bool, []gatewayphase.Part
 	return o.phase, o.confirmationPoCActive, participants
 }
 
-// MountPhase registers POST /testenv/phase.
 func MountPhase(g *echo.Group, override *phaseOverride) {
 	if g == nil || override == nil {
 		return

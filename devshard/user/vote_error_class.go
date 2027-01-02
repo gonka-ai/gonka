@@ -9,10 +9,7 @@ import (
 	"devshard/transport"
 )
 
-// Vote failure classes. A timeout that gathered no votes reports which way the verifiers failed,
-// because the outcome alone ("vote collection failed") only repeats what the tally already said. The
-// set is deliberately small: this string reaches accounting's counter key, where every distinct value
-// multiplies the rows a participant carries, so it names classes and never counts or addresses.
+// See devshard/docs/user-timeouts.md, "Failure classes".
 const (
 	VoteErrorVersionUnsupported = "verifier_version_unsupported"
 	VoteErrorEscrowMissing      = "verifier_escrow_missing"
@@ -22,18 +19,11 @@ const (
 	VoteErrorRPCTimeout         = "verifier_rpc_timeout"
 )
 
-// errVerifierQueueExpired wraps an acquire wait that never got a slot. Distinct
-// from a VerifyTimeout that was sent and then hit a deadline, so classifyVoteError
-// can split the two.
 var errVerifierQueueExpired = errors.New("verifier queue wait expired")
 
-// errVoteNotSent wraps a round abandoned after the slot was won but before the
-// RPC left the gateway. The caller's own deadline can surface here, and a
-// deadline the verifier never saw must not read as one it failed to answer.
 var errVoteNotSent = errors.New("vote not sent")
 
-// classifyVoteError names a failed vote. Anything that never got far enough to say more counts as
-// unreachable, which is what a verifier that answered nothing at all amounts to.
+// See devshard/docs/user-timeouts.md, "Failure classes".
 func classifyVoteError(err error) string {
 	switch {
 	case errors.Is(err, errVerifierQueueExpired):
@@ -66,9 +56,6 @@ func classifyUpstreamStatus(upstream *transport.UpstreamStatusError) string {
 	return VoteErrorUnreachable
 }
 
-// dominantVoteError returns the class that failed most, so one string can stand for the round. Ties
-// break alphabetically: map order is random, and a reason that differed between identical rounds
-// would split one situation across two counters.
 func dominantVoteError(counts map[string]int) string {
 	dominant, dominantCount := "", 0
 	for class, count := range counts {

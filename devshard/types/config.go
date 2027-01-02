@@ -1,51 +1,22 @@
 package types
 
 const (
-	defaultInferenceSealGraceMultiplier = 1 // for tests
-	minInferenceSealGraceNonces         = 20
-	// DefaultInferenceSealGraceSeconds is the extra state-clock grace after
-	// ExecutionTimeout before sealing stale-finished inferences.
-	// The Finished clock gate is
-	// stateClock - ConfirmedAt >= InferenceSealGraceSeconds + ExecutionTimeout.
-	// Must match inference-chain DefaultDevshardInferenceSealGraceSeconds (3600 = 1 hour).
-	DefaultInferenceSealGraceSeconds = 3600
-	// DefaultAutoSealEveryNNonces is how often auto-seal runs during Active phase.
-	// Must match inference-chain DefaultDevshardAutoSealEveryNNonces.
-	DefaultAutoSealEveryNNonces uint32 = 150
-	// DefaultValidationRate is used when the escrow carries no rate. It is not
-	// the chain default: inference-chain DefaultDevshardValidationRate is 1000.
-	DefaultValidationRate uint32 = 5000
-	// DefaultRefusalTimeoutSeconds is how long a host may hold an inference before verifiers vote to refuse it.
-	DefaultRefusalTimeoutSeconds = 10
-	// DefaultExecutionTimeoutSeconds is how long the chain still settles an inference. Work held past it
-	// can no longer be paid for, so callers bound their own waits by it.
-	DefaultExecutionTimeoutSeconds = 32 * 60
-	// RefusalProofWindowSeconds is how long past its refusal deadline a pending
-	// inference waits for the executor to answer a verifier's refusal check.
-	// After it, verifiers vote from the evidence they already hold.
-	RefusalProofWindowSeconds = 5 * 60
-	// ChatFrameUnset means a Join or SignEvery field should take its default.
-	ChatFrameUnset uint32 = 0
-	// DefaultChatFrameJoin is how many content tokens share one gzip chunk
-	// after the first. Must match inference-chain DefaultDevshardChatFrameJoin.
-	DefaultChatFrameJoin uint32 = 5
-	// DefaultChatFrameSignEvery is how many content tokens share one signature.
-	// The escrow stores this token count; it is not a chunk count and is not scaled by Join.
-	DefaultChatFrameSignEvery uint32 = 61
-	// MaxChatFrameJoin bounds Join on a schedule the gateway or a request sets.
-	// A joined group holds tokens until it fills. The inter-chunk stall does not grow with Join.
-	MaxChatFrameJoin uint32 = 64
-	// MinChatFrameSignEvery is the fewest content tokens per signature.
-	// Eleven tokens of the shortest 47-byte content event clear the verifier's
-	// 512-byte cadence (11×47 = 517). Zero still means the default.
-	MinChatFrameSignEvery uint32 = 11
-	// MaxChatFrameSignEvery bounds how many content tokens can pass between signatures.
-	MaxChatFrameSignEvery uint32 = 4096
+	defaultInferenceSealGraceMultiplier        = 1
+	minInferenceSealGraceNonces                = 20
+	DefaultInferenceSealGraceSeconds           = 3600
+	DefaultAutoSealEveryNNonces         uint32 = 150
+	DefaultValidationRate               uint32 = 5000
+	DefaultRefusalTimeoutSeconds               = 10
+	DefaultExecutionTimeoutSeconds             = 32 * 60
+	RefusalProofWindowSeconds                  = 5 * 60
+	ChatFrameUnset                      uint32 = 0
+	DefaultChatFrameJoin                uint32 = 5
+	DefaultChatFrameSignEvery           uint32 = 61
+	MaxChatFrameJoin                    uint32 = 64
+	MinChatFrameSignEvery               uint32 = 11
+	MaxChatFrameSignEvery               uint32 = 4096
 )
 
-// DefaultInferenceSealGraceNonces returns the canonical seal grace for a session group.
-// Phase 1 uses a nonce gate of 10 * groupSize with a floor of 20 so small
-// groups still leave enough room for post-terminal traffic before sealing.
 func DefaultInferenceSealGraceNonces(groupSize int) uint32 {
 	grace := groupSize * defaultInferenceSealGraceMultiplier
 	if grace < minInferenceSealGraceNonces {
@@ -54,10 +25,6 @@ func DefaultInferenceSealGraceNonces(groupSize int) uint32 {
 	return uint32(grace)
 }
 
-// NormalizeSessionConfig applies derived defaults that must be fixed once a
-// session is created. Zero values that have protocol meaning (such as timeout=0)
-// are preserved; only fields with explicit "unset means use canonical default"
-// semantics are filled here.
 func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	if cfg.InferenceSealGraceNonces == 0 {
 		cfg.InferenceSealGraceNonces = DefaultInferenceSealGraceNonces(groupSize)
@@ -72,7 +39,7 @@ func NormalizeSessionConfig(cfg SessionConfig, groupSize int) SessionConfig {
 	return cfg
 }
 
-// NormalizeChatFrameSchedule fills an unset join or sign-every with its default, clamps join to MaxChatFrameJoin, and clamps sign-every into [MinChatFrameSignEvery, MaxChatFrameSignEvery]. Zero is unset.
+// See README.md, "Chat-frame schedule".
 func NormalizeChatFrameSchedule(join, signEvery uint32) (uint32, uint32) {
 	if join == ChatFrameUnset {
 		join = DefaultChatFrameJoin
@@ -92,9 +59,6 @@ func NormalizeChatFrameSchedule(join, signEvery uint32) (uint32, uint32) {
 	return join, signEvery
 }
 
-// DefaultSessionConfig returns the canonical session config that both user and
-// host must use. A single source of truth prevents state root divergence caused
-// by config mismatches (e.g. different ValidationRate values).
 func DefaultSessionConfig(groupSize int) SessionConfig {
 	return NormalizeSessionConfig(SessionConfig{
 		RefusalTimeout:     DefaultRefusalTimeoutSeconds,
@@ -109,9 +73,6 @@ func DefaultSessionConfig(groupSize int) SessionConfig {
 	}, groupSize)
 }
 
-// EscrowSessionFields collects per-escrow parameters frozen onto DevshardEscrow
-// at create. Every field is "zero means use the compiled default" so callers can
-// populate only what the chain returned.
 type EscrowSessionFields struct {
 	TokenPrice                uint64
 	CreateDevshardFee         uint64
@@ -120,22 +81,14 @@ type EscrowSessionFields struct {
 	InferenceSealGraceSeconds uint32
 	AutoSealEveryNNonces      uint32
 	ValidationRate            uint32
-	VoteThresholdFactor       uint32 // percent; 0 == legacy groupSize/2
+	VoteThresholdFactor       uint32
 	RefusalTimeout            int64
 	ExecutionTimeout          int64
 	HeightsyncTimeoutClock    bool
-	// ChatFrameJoin is content tokens per gzip chunk after the first. Zero
-	// means the compiled default.
-	ChatFrameJoin uint32
-	// ChatFrameSignEvery is content tokens between signatures. Zero means the
-	// compiled default (61). Values below MinChatFrameSignEvery are raised to
-	// that floor. Copied as tokens; not a chunk count.
-	ChatFrameSignEvery uint32
+	ChatFrameJoin             uint32
+	ChatFrameSignEvery        uint32
 }
 
-// ComputeVoteThreshold derives the slot-majority vote threshold from group
-// size and governance vote_threshold_factor (percent). factor == 0 uses the
-// legacy groupSize/2 fallback.
 func ComputeVoteThreshold(groupSize int, factor uint32) uint32 {
 	if factor == 0 {
 		return uint32(groupSize) / 2
@@ -143,12 +96,7 @@ func ComputeVoteThreshold(groupSize int, factor uint32) uint32 {
 	return uint32(groupSize) * factor / 100
 }
 
-// SessionConfigFromEscrow builds a SessionConfig by starting from the
-// compiled DefaultSessionConfig and overlaying any non-zero per-escrow values.
-//
-// Zero fields fall through to defaults so legacy escrows (no snapshot)
-// keep today's behavior. ChatFrameSignEvery is copied as a content-token
-// count with no Join conversion.
+// See README.md, "Session configuration".
 func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionConfig {
 	cfg := DefaultSessionConfig(groupSize)
 	if fields.TokenPrice > 0 {
@@ -189,12 +137,7 @@ func SessionConfigFromEscrow(groupSize int, fields EscrowSessionFields) SessionC
 	return NormalizeSessionConfig(cfg, groupSize)
 }
 
-// SessionConfigWithPrice returns a session config with a custom token price.
-// tokenPrice == 0 is treated as 1 for backward compatibility.
-//
-// Deprecated: use SessionConfigFromEscrow with EscrowSessionFields{TokenPrice:
-// tokenPrice}. Kept as a thin wrapper so existing callers (tests, transitional
-// code) keep compiling while phase 1 of session-config-flow-plan.md lands.
+// Deprecated: use SessionConfigFromEscrow with EscrowSessionFields{TokenPrice: tokenPrice}.
 func SessionConfigWithPrice(groupSize int, tokenPrice uint64) SessionConfig {
 	return SessionConfigFromEscrow(groupSize, EscrowSessionFields{TokenPrice: tokenPrice})
 }

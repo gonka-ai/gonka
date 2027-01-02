@@ -427,8 +427,6 @@ func TestCheckEvidenceFutureStamp(t *testing.T) {
 	require.ErrorIs(t, d.sm.CheckEvidence(&finishRec, futureFinish), types.ErrStampTimeInFuture)
 }
 
-// storedTip is a header map whose only fact is the polled tip. It implements
-// latestHeaderClock so compose can cap a floor raise. It stores no rows.
 type storedTip struct {
 	height uint64
 	timeMs int64
@@ -538,7 +536,6 @@ func TestComposeDropsHostRaiseAboveTip(t *testing.T) {
 		require.Equal(t, types.StatusStarted, rec.Status)
 		require.Equal(t, raiseTestFarther, floorHeight(t, d.sm))
 
-		// A second inference stays at the real tip, so its finish is the raise.
 		d2 := v7Driver(t)
 		d2.sm.SetHeaderTimes(storedTip{height: tip, timeMs: now})
 		d2.raiseWithTime(tip, hash, now)
@@ -559,7 +556,6 @@ func TestComposeDropsHostRaiseAboveTip(t *testing.T) {
 	})
 }
 
-// raiseAckAboveTip composes one host ack that claims height on a floor at the polled tip, and returns what compose signed.
 func raiseAckAboveTip(t *testing.T, height uint64) (*floorDriver, []*types.DevshardTx) {
 	t.Helper()
 	d := v7Driver(t)

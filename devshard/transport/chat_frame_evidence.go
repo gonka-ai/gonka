@@ -9,7 +9,6 @@ import (
 	"devshard/types"
 )
 
-// ChatFrameEvidence is the cleartext a check needs for one signed chat frame.
 type ChatFrameEvidence struct {
 	EscrowID         string
 	InferenceID      uint64
@@ -19,7 +18,6 @@ type ChatFrameEvidence struct {
 	Signature        []byte
 }
 
-// NewChatFrameEvidence copies the hash, per-event counts, and the signature.
 func NewChatFrameEvidence(escrowID string, inferenceID uint64, contentHash []byte, tokenCount uint64, eventTokenCounts []uint64, signature []byte) ChatFrameEvidence {
 	return ChatFrameEvidence{
 		EscrowID:         escrowID,
@@ -31,12 +29,10 @@ func NewChatFrameEvidence(escrowID string, inferenceID uint64, contentHash []byt
 	}
 }
 
-// Preimage returns the bytes the executor signs for these values.
 func (e ChatFrameEvidence) Preimage() ([]byte, error) {
 	return chatFramePreimage(e.EscrowID, e.InferenceID, e.ContentHash, e.TokenCount, e.EventTokenCounts)
 }
 
-// Validate reports whether the signed cleartext is a structurally legal attestation.
 func (e ChatFrameEvidence) Validate() error {
 	if len(e.ContentHash) != sha256.Size {
 		return fmt.Errorf("content hash is %d bytes, want %d", len(e.ContentHash), sha256.Size)
@@ -63,7 +59,6 @@ func (e ChatFrameEvidence) Validate() error {
 	return nil
 }
 
-// Verify reports whether the public key signed Preimage.
 func (e ChatFrameEvidence) Verify(pubkey []byte) bool {
 	preimage, err := e.Preimage()
 	if err != nil {
@@ -72,7 +67,6 @@ func (e ChatFrameEvidence) Verify(pubkey []byte) bool {
 	return signing.VerifyCompact(pubkey, preimage, e.Signature)
 }
 
-// ChatFrameEventCountEvidence opens one finished SSE event against a signed per-event count.
 type ChatFrameEventCountEvidence struct {
 	PrevContentHash  []byte
 	EventHashes      [][]byte
@@ -82,10 +76,8 @@ type ChatFrameEventCountEvidence struct {
 	WindowTokenCount uint64
 }
 
-// ChatFrameChunkCountEvidence is the earlier name of ChatFrameEventCountEvidence.
 type ChatFrameChunkCountEvidence = ChatFrameEventCountEvidence
 
-// Validate reports whether this open is a structurally legal single-event count proof.
 func (e ChatFrameEventCountEvidence) Validate() error {
 	n := len(e.EventHashes)
 	if n == 0 {
@@ -132,7 +124,6 @@ func (e ChatFrameEventCountEvidence) Validate() error {
 	return nil
 }
 
-// ContentHash rebuilds the signed content hash with the opened event in its slot.
 func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
 	if err := e.Validate(); err != nil {
 		warnInvalidChatFrameEvidence(err)
@@ -148,7 +139,6 @@ func (e ChatFrameEventCountEvidence) ContentHash() ([]byte, error) {
 	return sum, nil
 }
 
-// CountMismatch reports whether the opened event disagrees with its claimed count.
 func (e ChatFrameEventCountEvidence) CountMismatch() bool {
 	if err := e.Validate(); err != nil {
 		warnInvalidChatFrameEvidence(err)

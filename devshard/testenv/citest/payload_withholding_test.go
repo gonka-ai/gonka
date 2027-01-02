@@ -86,9 +86,6 @@ func TestPayloadWithholding_D7Off_LeaseReleasedAndReacquired(t *testing.T) {
 	harness.Step(t, "drive chat so HA validators acquire while D7 keeps fetch failure as an error")
 	drivePayloadWithholdingChats(t, client, eps.GatewayHTTP, model, "first", 6)
 
-	// Acquire inserts a pending row and Release deletes it before Validate
-	// returns, so the row often never overlaps a poll. payload_fetch_err is
-	// the attempt: it is logged only after Acquire succeeded.
 	waitPayloadFetchErrCounts(t, stack)
 	released := harness.WaitLeasePendingZero(t, stack, cfg, 45*time.Second)
 	require.Equal(t, 0, released.Submitted,
@@ -99,13 +96,8 @@ func TestPayloadWithholding_D7Off_LeaseReleasedAndReacquired(t *testing.T) {
 
 	harness.Step(t, "more traffic after cooldown; the same inference must be fetched again")
 	time.Sleep(35 * time.Second)
-	// Snapshot after the cooldown, so the first wave's errors are the baseline
-	// and only a later fetch of one of those inferences counts as a re-acquire.
 	before := payloadFetchErrCounts(t, stack)
 	require.NotEmpty(t, before)
-	// New prompts miss the gateway response cache (TTL is an hour). A cache
-	// hit never reaches a host, and the owed inference is re-fetched only
-	// when a later host request runs collectValidationJobs.
 	drivePayloadWithholdingChats(t, client, eps.GatewayHTTP, model, "again", 6)
 
 	var again string
@@ -124,7 +116,6 @@ func TestPayloadWithholding_D7Off_LeaseReleasedAndReacquired(t *testing.T) {
 	require.Equal(t, 0, settled.Total, "released retry must not leave a parked lease (pending=%d skipped=%d)", settled.Pending, settled.Skipped)
 }
 
-// Typed JSON is "inference_id":8. Text logs still use inference_id=8.
 var payloadFetchErrInference = regexp.MustCompile(`(?:"inference_id":|inference_id=)(\d+)`)
 
 func payloadWithholdingHosts() []string {

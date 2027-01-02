@@ -16,9 +16,7 @@ import (
 	"devshard/types"
 )
 
-// sessionForParticipant returns a live session when addr is allowed on it.
-// It never CreateSession: only the escrow creator (BindOwnerChat) or a
-// participant that presents a gateway-signed start proof may bind a version.
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) sessionForParticipant(escrowID, addr string) (*transport.Server, error) {
 	srv, err := m.SessionServerExisting(escrowID)
 	if err != nil {

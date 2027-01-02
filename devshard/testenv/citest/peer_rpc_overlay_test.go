@@ -20,11 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPeerRPCOverlayHop is §8.3. The proxy overlay is on and is the pooled
-// InferenceUrl. Peer RPC is HTTP/2 through proxy:8080, the same port that
-// carries JSON, and one connection per peer on every hop. When that port
-// stops speaking HTTP/2 (an older wrapping), the same peers continue over
-// Connect on HTTP/1.1 through the same port.
 func TestPeerRPCOverlayHop(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireOverlayRPC(t)
@@ -57,8 +52,6 @@ func TestPeerRPCOverlayHop(t *testing.T) {
 	require.NoError(t, err, "proxy must publish %s", proxyAddr)
 	_ = conn.Close()
 
-	// The overlay proxy is the InferenceUrl. There is no separate port and
-	// no dial override: the gateway and the hosts find HTTP/2 in band.
 	require.NotEmpty(t, cfg.Participants)
 	for _, p := range cfg.Participants {
 		require.Equal(t, config.ProxyOverlayURL, p.InferenceURL, "participant %s", p.Address)
@@ -76,12 +69,8 @@ func TestPeerRPCOverlayHop(t *testing.T) {
 	requireRouterSawPeerRPC(t, stack, "HTTP/2.0", 0)
 
 	proxyIP := procIPv4(overlayProxyIP(cfg))
-	// The gateway keeps one mux to the proxy for peer RPC. JSON hops to
-	// the same port do not outlive the keep-alive window.
 	gatewayConns := outlivingKeepAliveTCP(t, stack, "gateway", proxyIP, config.DefaultProxyPort)
 	require.Equal(t, 1, gatewayConns, "gateway must hold exactly one peer mux to the proxy")
-	// The proxy muxes that peer onto one HTTP/2 connection to the router's
-	// :8081. A host peer dial through the same proxy can hold a second one.
 	proxyBackend := settledPersistentTCP(t, stack, "proxy", "", 8081)
 	require.GreaterOrEqual(t, proxyBackend, 1)
 	require.LessOrEqual(t, proxyBackend, 2, "proxy opened more than a gateway mux and one other peer dial to versiond-router:8081")
@@ -90,17 +79,12 @@ func TestPeerRPCOverlayHop(t *testing.T) {
 	hostID := harness.HostIDForUpstream(cfg, upstream)
 	require.NotEmpty(t, hostID, "upstream %q", upstream)
 	hostIP := hostIPByID(t, cfg, hostID)
-	// The version pool and the host-level pool each keep a mux and a
-	// check connection on this listen. Concurrent RPCs must ride those,
-	// not open another.
 	routerConns := outlivingKeepAliveTCP(t, stack, "versiond-router", procIPv4(hostIP), 8080)
 	require.GreaterOrEqual(t, routerConns, 1)
 	require.LessOrEqual(t, routerConns, 4, "versiond-router opened more than a mux and a check per pool to %s", hostID)
 	requireChildMux(t, stack, hostID)
 
 	launchParallelChats(t, client, eps, cfg, 4)
-	// The h2-only hop first: an extra proxy mux would close on the h2
-	// idle timeout before a keep-alive-length reading elsewhere ends.
 	require.Equal(t, proxyBackend, settledPersistentTCP(t, stack, "proxy", "", 8081),
 		"parallel RPCs opened new proxy connections to versiond-router:8081")
 	require.Equal(t, gatewayConns, outlivingKeepAliveTCP(t, stack, "gateway", proxyIP, config.DefaultProxyPort),
@@ -116,13 +100,6 @@ func TestPeerRPCOverlayHop(t *testing.T) {
 	requireChildUnpublished(t, stack, hostID)
 	requireHTTP11PeerRPCServed(t, client, eps.RouterHTTP, version)
 
-	// The public port stops speaking HTTP/2: the proxy resets the preface
-	// instead of handing it to rpc_h2. A fresh gateway finds that out on
-	// its first Attach and continues over Connect on HTTP/1.1 through the
-	// same port; chat still completes and the router sees HTTP/1.1 Attach.
-	// The HTTP/1.1 Attach above already appears in the router log; the
-	// fallback must add Attach lines of its own on HTTP/1.1 and none on
-	// HTTP/2 beyond those already there.
 	h1Before := routerAttachCount(t, stack, "HTTP/1.1")
 	h2Before := routerAttachCount(t, stack, "HTTP/2.0")
 	harness.RejectProxyH2(t, stack)
@@ -149,7 +126,6 @@ func requireOverlayRPC(t *testing.T) {
 	}
 }
 
-// overlayProxyIP is the overlay proxy's pinned address (docker-compose.proxy.yml).
 func overlayProxyIP(cfg *config.File) string {
 	base := "172.30.0"
 	if cfg != nil && cfg.Network.BaseIP != "" {
@@ -158,9 +134,6 @@ func overlayProxyIP(cfg *config.File) string {
 	return base + ".70"
 }
 
-// routerAttachCount counts Attach request lines on the given HTTP version in
-// versiond-router's log. The router logs the request line, so this is the
-// wire protocol between the proxy and the router.
 func routerAttachCount(t *testing.T, stack *harness.Stack, proto string) int {
 	t.Helper()
 	logs, err := stack.ComposeLogsTail(5000, "versiond-router")
@@ -168,8 +141,6 @@ func routerAttachCount(t *testing.T, stack *harness.Stack, proto string) int {
 	return strings.Count(logs, "PeerAuthService/Attach "+proto)
 }
 
-// requireRouterSawPeerRPC waits until the router has logged more Attach
-// lines on the given HTTP version than seen.
 func requireRouterSawPeerRPC(t *testing.T, stack *harness.Stack, proto string, seen int) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -239,19 +210,12 @@ func gatewayMetrics(t *testing.T, client *http.Client, gateway string) string {
 	return string(body)
 }
 
-// requireHTTP11PeerRPCServed sends a Connect Attach over HTTP/1.1 to the
-// router's :8080. The HTTP/1.1 fallback rides this path, so the router must
-// route it to the peer-RPC twin and the child must answer it (a Connect
-// error for an empty request), not a router 404.
 func requireHTTP11PeerRPCServed(t *testing.T, client *http.Client, router, version string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost,
 		router+"/"+version+"/sessions/1/rpc/devshard.transport.v1.PeerAuthService/Attach",
 		strings.NewReader("{}"))
 	require.NoError(t, err)
-	// Attach is unary: Connect expects application/json here and answers
-	// 415 to the streaming application/connect+json before it looks at
-	// the body or the protocol version header.
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	resp, err := client.Do(req)
@@ -278,11 +242,6 @@ func requireChildMux(t *testing.T, stack *harness.Stack, hostID string) {
 	t.Helper()
 	ports := loopbackListenPorts(procNetTCP(t, stack, hostID))
 	require.NotEmpty(t, ports)
-	// net/http2 dials a second TCP when another request starts before the
-	// first child conn is in the pool. That socket stays until
-	// IdleConnTimeout (120s). A third connection means RPCs stopped sharing
-	// the mux. The admin listen keeps its own connection, so more than one
-	// loopback port can be connected.
 	const maxChildConns = 2
 	connected := 0
 	for _, port := range ports {
@@ -295,12 +254,6 @@ func requireChildMux(t *testing.T, stack *harness.Stack, hostID string) {
 	require.GreaterOrEqual(t, connected, 1, "%s must keep an HTTP/2 mux to the child", hostID)
 }
 
-// settledPersistentTCP returns the persistent connection count to
-// remIPHex:remPort once it has stopped changing. Use it on a hop that
-// carries only peer RPC muxes (proxy to versiond-router:8081): an extra
-// mux opened for parallel RPCs is seen even if the h2 idle timeout would
-// close it later. A one-shot health check does not survive the
-// four-sample window of one reading.
 func settledPersistentTCP(t *testing.T, stack *harness.Stack, service, remIPHex string, remPort uint16) int {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -324,13 +277,6 @@ func settledPersistentTCP(t *testing.T, stack *harness.Stack, service, remIPHex 
 	}
 }
 
-// outlivingKeepAliveTCP counts the connections to remIPHex:remPort that
-// stay established for longer than HAProxy's http-keep-alive (10s). Use it
-// on a hop that also carries JSON: idle JSON hops from the gateway share
-// the public port and live up to that long, and versiond-router passes
-// them on to the host. Watch and the check connections outlive the window.
-// A count that merely stopped changing for a few seconds would include
-// such a hop while it idles.
 func outlivingKeepAliveTCP(t *testing.T, stack *harness.Stack, service, remIPHex string, remPort uint16) int {
 	t.Helper()
 	const window = 12 * time.Second

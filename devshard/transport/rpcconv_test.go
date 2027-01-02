@@ -157,7 +157,6 @@ func TestDiffsJSON_EmptyAndNil(t *testing.T) {
 	require.Nil(t, diffsJSONFromProto(nil))
 	require.Nil(t, diffsJSONFromProto([]*rpcpb.Diff{}))
 
-	// Empty collapses to nil on round-trip; JSON unmarshal of "[]" would keep a non-nil slice.
 	empty := VerifyTimeoutRequest{InferenceID: 1, Diffs: []DiffJSON{}}
 	got := VerifyTimeoutRequestFromProto(VerifyTimeoutRequestToProto(empty))
 	require.Nil(t, got.Diffs)
@@ -178,7 +177,6 @@ func TestGossipTxs_BytesRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, raw, 1)
 
-	// Same path as RPCClient.GossipTxs / GossipHandler.Txs: no rpcconv ToProto pair.
 	wire, err := proto.Marshal(&rpcpb.GossipTxsRequest{Txs: raw})
 	require.NoError(t, err)
 	var inner rpcpb.GossipTxsRequest

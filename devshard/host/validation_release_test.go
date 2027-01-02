@@ -251,8 +251,6 @@ func TestHost_ValidateAsync_ReleasesOnNonSubmitPaths(t *testing.T) {
 			wantCooldown: true,
 		},
 		{
-			// Releasing here would free a row this attempt never acquired.
-			// The row is still there, so the next request waits out the cooldown.
 			name:   "lease conflict",
 			status: types.StatusFinished,
 			validator: scriptedValidationEngine{err: &devshard.LeaseConflict{
@@ -368,7 +366,6 @@ func TestHost_ValidateAsync_ReleasesOnNonSubmitPaths(t *testing.T) {
 			initialStatus := tt.status
 			if tt.skipApply || tt.status == types.StatusStarted {
 				initialStatus = types.StatusFinished
-				// Keep exercising state changes after the new preflight check.
 				validator.beforeReturn = func() {
 					snapshot := h.sm.SnapshotState()
 					if tt.skipApply {
@@ -417,8 +414,6 @@ func TestHost_ValidateAsync_CanceledReleases(t *testing.T) {
 	require.Equal(t, 1, release, "aborted Validate must free the lease for sibling re-acquire")
 }
 
-// releaseOnErrorEngine mimics LeaseValidator: DELETE the pending row when
-// inner Validate fails, including context cancel on shutdown.
 type releaseOnErrorEngine struct {
 	inner    devshard.ValidationEngine
 	releases atomic.Int32
@@ -479,9 +474,6 @@ func TestHost_CloseWithoutStartDoesNotBlock(t *testing.T) {
 	}
 }
 
-// TestLeaseConflictSeverity pins which conflicts are worth a warning. A
-// submitted row and a young pending row are the dedup guard working, so grading
-// them as errors is what made this path unreadable in the first place.
 func TestLeaseConflictSeverity(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -781,9 +773,6 @@ func TestHost_FetchFailureVerdict_PublishesInvalidValidation(t *testing.T) {
 	require.Equal(t, 0, release)
 }
 
-// restoreWithLiveFloor swaps in an edited snapshot. These hosts run without a
-// store, so the state machine's store holds no journal to fold; the live
-// floor is the snapshot floor a real restore would carry.
 func restoreWithLiveFloor(t *testing.T, sm *state.StateMachine, st *types.EscrowState) {
 	t.Helper()
 	floor, err := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, sm.ExportHeightSyncFloor())

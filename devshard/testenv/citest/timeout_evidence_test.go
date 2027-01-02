@@ -15,20 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestTimeoutEvidence drives refusal and execution timeouts through the full
-// stack and checks what verifiers make of the executor's answer when they
-// challenge it. Every host carries the fault, so each attempt of a request
-// fails the same way and the gateway votes a timeout for all of them.
-//
-//   - refusal, honest executor: the payload never arrives, so no receipt is
-//     signed; challenged, the executor signs one. Verifiers check it, decline,
-//     and hand it back as recovery, so the inference starts and nobody misses.
-//   - refusal, forging executor: the challenge answer carries an unsigned
-//     receipt. Verifiers vote the timeout and the executor takes a miss.
-//   - execution, honest executor: the model 503s after the receipt, so there
-//     is no finish. Verifiers vote the timeout.
-//   - execution, forging executor: same, and the challenge answer carries a
-//     stub finish for the inference. Verifiers still vote the timeout.
 func TestTimeoutEvidence(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

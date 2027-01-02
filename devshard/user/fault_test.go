@@ -21,8 +21,6 @@ import (
 	"devshard/types"
 )
 
-// KillableClient wraps a HostClient. Once Kill() is called, all Send calls
-// return an error, simulating a dead host.
 type KillableClient struct {
 	inner  HostClient
 	killed atomic.Bool
@@ -43,8 +41,8 @@ const (
 	faultModel      = "llama-3.1-70b"
 	faultInputLen   = 200
 	faultMaxTokens  = 100
-	faultCostPerInf = 120 // stub: (80+40)*1
-	faultRounds     = 3   // 3 full rounds = 48 total inferences
+	faultCostPerInf = 120
+	faultRounds     = 3
 )
 
 func TestFault(t *testing.T) {
@@ -59,7 +57,6 @@ func runFault(t *testing.T, failPct int) {
 	halfInf := totalInf / 2
 	grace := uint64(totalInf + 100)
 
-	// --- Setup ---
 	hostSigners := make([]*signing.Secp256k1Signer, faultNumHosts)
 	for i := range hostSigners {
 		hostSigners[i] = testutil.MustGenerateKey(t)
@@ -102,25 +99,19 @@ func runFault(t *testing.T, failPct int) {
 		StartedAt:   1000,
 	}
 
-	// --- Phase 1: healthy inferences ---
 	for i := 0; i < halfInf; i++ {
 		_, err := session.SendInference(ctx, params)
 		require.NoError(t, err, "healthy inference %d failed", i+1)
 	}
 	healthyCount := halfInf
 
-	// --- Kill hosts ---
 	numDead := int(math.Ceil(float64(faultNumHosts) * float64(failPct) / 100.0))
 	deadSlots := make(map[uint32]bool, numDead)
-	// Kill hosts with highest slot IDs (deterministic).
 	for i := faultNumHosts - numDead; i < faultNumHosts; i++ {
 		killables[i].Kill()
 		deadSlots[uint32(i)] = true
 	}
 
-	// --- Compute expected failures ---
-	// Each inference at nonce n routes to host n % numHosts.
-	// Degraded inferences have nonces from halfInf+1 to totalInf.
 	expectedFailures := 0
 	for n := halfInf + 1; n <= totalInf; n++ {
 		hostIdx := n % faultNumHosts
@@ -129,7 +120,6 @@ func runFault(t *testing.T, failPct int) {
 		}
 	}
 
-	// --- Phase 2: degraded inferences ---
 	var degradedSuccess, degradedFail int
 	for i := 0; i < halfInf; i++ {
 		_, err := session.SendInference(ctx, params)
@@ -143,43 +133,28 @@ func runFault(t *testing.T, failPct int) {
 	require.Equal(t, expectedFailures, degradedFail,
 		"expected %d failures from dead hosts, got %d", expectedFailures, degradedFail)
 
-	// --- Nonce check ---
-	// Nonce advances for every attempt (PrepareInference applies locally before send).
-	// At this point, nonce == totalInf since Finalize hasn't run yet.
 	require.Equal(t, uint64(totalInf), session.Nonce(),
 		"nonce should advance for all %d attempts", totalInf)
 
-	// --- Pre-finalize state checks ---
 	stPre := session.StateMachine().SnapshotState()
 
-	// All inferences are applied locally (PrepareInference runs before Send),
-	// so every attempt appears in state regardless of send outcome.
 	require.Len(t, stPre.Inferences, totalInf,
 		"all %d inferences should exist in state", totalInf)
 
-	// Count inferences by status for reporting.
 	statusCountsPre := make(map[types.InferenceStatus]int)
 	for _, rec := range stPre.Inferences {
 		statusCountsPre[rec.Status]++
 	}
 
-	// Failed sends leave inferences without host response, so their confirm
-	// and finish messages never arrive. Due to pipelining, the last
-	// successful inference before a dead-host failure may also remain
-	// unfinished. Verify that at least degradedFail inferences are pending.
 	pendingCount := statusCountsPre[types.StatusPending]
 	require.GreaterOrEqual(t, pendingCount, degradedFail,
 		"at least %d inferences should be pending (got %d)", degradedFail, pendingCount)
 
-	// Finished inferences should not exceed total successes.
 	finishedCount := statusCountsPre[types.StatusFinished]
 	require.LessOrEqual(t, finishedCount, healthyCount+degradedSuccess,
 		"finished count %d should not exceed successful sends %d",
 		finishedCount, healthyCount+degradedSuccess)
 
-	// Balance check: each MsgStartInference reserves tokenPrice*(inputLength+maxTokens).
-	// MsgFinishInference refunds (reserved - actual). Unfinished inferences keep the
-	// full reserved cost locked.
 	reservedCostPerInf := uint64(faultInputLen + faultMaxTokens)
 	refundPerFinished := reservedCostPerInf - faultCostPerInf
 	totalDeducted := uint64(totalInf)*reservedCostPerInf - uint64(finishedCount)*refundPerFinished
@@ -187,9 +162,6 @@ func runFault(t *testing.T, failPct int) {
 	require.Equal(t, expectedBalance, stPre.Balance,
 		"balance: got %d expected %d", stPre.Balance, expectedBalance)
 
-	// --- Phase 3: queue timeout txs for dead-host pending inferences ---
-
-	// Build timeout verifiers from alive hosts.
 	verifiers := map[int]TimeoutVerifier{}
 	for i, slot := range group {
 		if deadSlots[slot.SlotID] {
@@ -204,7 +176,6 @@ func runFault(t *testing.T, failPct int) {
 		}
 	}
 
-	// Collect pending inferences routed to dead hosts (sorted for determinism).
 	var pendingDeadIDs []uint64
 	for id, rec := range stPre.Inferences {
 		if rec.Status == types.StatusPending && deadSlots[rec.ExecutorSlot] {
@@ -233,7 +204,6 @@ func runFault(t *testing.T, failPct int) {
 		}})
 	}
 
-	// --- Phase 4: Finalize (tolerates dead hosts if quorum is met) ---
 	preFinNonce := session.Nonce()
 	err = session.Finalize(ctx)
 
@@ -250,12 +220,8 @@ func runFault(t *testing.T, failPct int) {
 	}
 	postFinNonce := session.Nonce()
 
-	// --- Post-finalize state snapshot ---
 	st := session.StateMachine().SnapshotState()
 
-	// --- Signature check ---
-	// Dead hosts may have signed during the healthy phase (before kill).
-	// After the kill nonce, no dead host should have new signatures.
 	killNonce := uint64(halfInf)
 	sigs := session.Signatures()
 	for nonce, slotSigs := range sigs {
@@ -268,7 +234,6 @@ func runFault(t *testing.T, failPct int) {
 		}
 	}
 
-	// Count alive hosts that signed at any nonce.
 	signedAlive := make(map[uint32]bool)
 	for _, slotSigs := range sigs {
 		for slotID := range slotSigs {
@@ -278,23 +243,16 @@ func runFault(t *testing.T, failPct int) {
 		}
 	}
 
-	// --- Post-finalize status counts ---
-	// Terminal records seal once the nonce grace clears, and settlement drains
-	// every remaining live record into SealedAcc, so status accounting must
-	// read the merged live + sealed view rather than st.Inferences.
 	allRecords := session.StateMachine().ExportAllInferenceRecords()
 	statusCounts := make(map[types.InferenceStatus]int)
 	for _, rec := range allRecords {
 		statusCounts[rec.Status]++
 	}
 
-	// --- Timeout assertions ---
-	// All pending dead-host inferences should now be timed out.
 	timedOutCount := statusCounts[types.StatusTimedOut]
 	require.Equal(t, len(pendingDeadIDs), timedOutCount,
 		"timed out inferences: expected %d, got %d", len(pendingDeadIDs), timedOutCount)
 
-	// Dead executor slots with pending inferences should have missed > 0.
 	deadSlotsWithMissed := make(map[uint32]bool)
 	for _, infID := range pendingDeadIDs {
 		rec, ok := allRecords[infID]
@@ -313,9 +271,6 @@ func runFault(t *testing.T, failPct int) {
 	require.Equal(t, len(pendingDeadIDs), totalMissed,
 		"total missed across dead slots should equal %d, got %d", len(pendingDeadIDs), totalMissed)
 
-	// Balance: timed-out inferences refund reserved cost, so the exact
-	// post-finalize balance is hard to predict. Verify balance increased
-	// relative to pre-finalize by at least the timeout refund amount.
 	timedOutRefund := uint64(len(pendingDeadIDs)) * reservedCostPerInf
 	require.GreaterOrEqual(t, st.Balance, expectedBalance+timedOutRefund,
 		"balance should increase by at least timeout refund: pre=%d post=%d refund=%d",
@@ -329,7 +284,6 @@ func runFault(t *testing.T, failPct int) {
 			"slot %d should keep CompletedValidations at 0", slot)
 	}
 
-	// --- Report ---
 	t.Logf("")
 	t.Logf("--- fault test report (%d%% failure) ---", failPct)
 	t.Logf("config: hosts=%d dead=%d alive=%d rounds=%d total_inferences=%d",

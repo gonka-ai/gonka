@@ -41,7 +41,6 @@ func safeAdd(a, b uint64) (uint64, bool) {
 	return result, true
 }
 
-// tokenCost computes (a + b) * price with overflow checks.
 func tokenCost(a, b, price uint64) (uint64, error) {
 	sum, ok := safeAdd(a, b)
 	if !ok {
@@ -54,7 +53,7 @@ func tokenCost(a, b, price uint64) (uint64, error) {
 	return cost, nil
 }
 
-// MinReservationTokens is the smallest max_tokens a MsgStartInference may reserve.
+// See docs/state-machine.md, "Start".
 const MinReservationTokens = 1
 
 func ReservedCost(inputLength, maxTokens, tokenPrice uint64) (uint64, error) {
@@ -78,7 +77,6 @@ func copyInferenceRecord(v *types.InferenceRecord) *types.InferenceRecord {
 	return &cp
 }
 
-// copyInferences deep-copies an inferences map.
 func copyInferences(src map[uint64]*types.InferenceRecord) map[uint64]*types.InferenceRecord {
 	dst := make(map[uint64]*types.InferenceRecord, len(src))
 	for k, v := range src {
@@ -87,119 +85,61 @@ func copyInferences(src map[uint64]*types.InferenceRecord) map[uint64]*types.Inf
 	return dst
 }
 
-// WarmKeyResolver checks whether warmAddr is authorized to act on behalf of
-// coldAddr. Injected callback, wraps a cached bridge query. Called at most
-// once per slot. Set to nil when warm keys are not used.
 type WarmKeyResolver func(warmAddr, coldAddr string) (bool, error)
 
-// StateMachine applies diffs and tracks session state.
-// The embedded RWMutex protects mutable fields in state (Inferences,
-// HostStats, WarmKeys, Balance, Phase, nonces).
-// Immutable lookup maps (slotToAddress, etc.) are safe to read without locking.
+// See docs/state-machine.md, "Apply must be deterministic".
 type StateMachine struct {
-	mu          sync.RWMutex
-	state       *types.EscrowState
-	verifier    signing.Verifier
-	userAddress string
-	// committedEntries keeps the canonical protobuf bytes for each live
-	// inference: the same bytes a fresh marshal of Inferences would produce.
-	// Seal and settlement drain delete an id from this map and from Inferences
-	// together. liveEntrySum is that Ristretto255 sum kept as a point, so an
-	// insert or delete does not decode and encode it. The 32-byte encoding
-	// is produced when the state root is read. It changes only when a blob
-	// is inserted, replaced, or removed.
-	committedEntries map[uint64][]byte
-	liveEntrySum     ristretto255.Element
-	// sealedNonces remembers the nonce at which each evicted inference was
-	// sealed. It is the only piece of per-id seal metadata that survives in
-	// the durable sealed-inference index; everything else needed for cold-path
-	// validation lives in committedEntries (and on disk in the snapshot).
-	sealedNonces   map[uint64]uint64
-	inferenceStore storage.Storage
-	// replayingPersisted is written only under mu, by ApplyLocalPersisted.
+	mu                 sync.RWMutex
+	state              *types.EscrowState
+	verifier           signing.Verifier
+	userAddress        string
+	committedEntries   map[uint64][]byte
+	liveEntrySum       ristretto255.Element
+	sealedNonces       map[uint64]uint64
+	inferenceStore     storage.Storage
 	replayingPersisted bool
 
-	// Lookup maps derived from group at construction time.
 	slotToAddress      map[uint32]string
 	addressToSlotCount map[string]uint32
-	addressToSlots     map[string][]uint32 // address -> sorted slot IDs
+	addressToSlots     map[string][]uint32
 	totalSlots         uint32
 
-	warmResolver WarmKeyResolver // optional, nil = no warm key support
-	headerTimes  HeaderTimeSource
-	deferred     []*types.DevshardTx
-	// headerWait bounds the settlement wait when floor TimeMs is still 0
-	// (waitFloorTimeIfMissing). Zero uses headertime.AnswerWait. Replay and
-	// TimeoutDue do not use this field.
-	headerWait time.Duration
-	// headerSourceHook is told the current map, including after SetHeaderTimes.
-	// The session uses it to watch for a stored time. Called without sm.mu.
-	headerSourceHook func(HeaderTimeSource)
-	// headerStampWatchCancel removes the deferred stamp-time mismatch Watch
-	// installed on the current HeaderTimeWatch map.
+	warmResolver           WarmKeyResolver
+	headerTimes            HeaderTimeSource
+	deferred               []*types.DevshardTx
+	headerWait             time.Duration
+	headerSourceHook       func(HeaderTimeSource)
 	headerStampWatchCancel func()
-	// stampTimeMismatchHook is an optional test/observability callback for
-	// deferred map disagrees (warn-only; state is not rolled back).
-	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
+	stampTimeMismatchHook  func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
 
-	// stampWallClock is the composing gateway's clock, or a verifier's clock
-	// when this machine checks challenge evidence. Nil on apply-only replicas
-	// and in tests. Apply never reads it.
 	stampWallClock func() time.Time
 
 	heartbeatCfg    heightsync.HeartbeatConfig
 	turnTracker     *heightsync.TurnTracker
 	heightSyncFloor *heightsync.FloorIndex
 	heightSyncMarks *heightsync.MarkLog
-	// floorReady is true when heightSyncFloor is a consistent fold of
-	// diffs 1..LatestNonce (including genesis, where that range is empty).
-	// It is not AsOf's known flag: a pruned nonce is unknown on a ready floor.
-	floorReady bool
+	floorReady      bool
 
-	// obsDeferred, when non-nil, redirects observability writes made during a
-	// trial apply (ValidateDiff / PreviewLocalBestEffort) into a buffer instead
-	// of the inference store. The buffer is flushed by CommitValidated once the
-	// diff is durably persisted, so persist-first neither double-writes obs
-	// (validate + apply) nor leaves obs rows for a diff that never committed.
-	// Set only while sm.mu is held during a trial apply.
 	obsDeferred *[]deferredObsWrite
 
-	// marksDeferred is the same shape for height-sync marks: trial apply
-	// records into the buffer, CommitValidated / a successful live apply
-	// flushes to heightSyncMarks. A rejected apply discards the buffer.
 	marksDeferred *[]heightsync.AttributableMark
 
-	// journal is the undo log of the apply in progress, nil between applies.
-	// Set only while sm.mu is held.
 	journal *mutationJournal
 
-	// owedPredicate, when set, maintains owed: live inference ids this host
-	// still owes a validation for. Nil on user sequencers and on machines no
-	// host has attached. The set is host-local bookkeeping, not part of the
-	// state root, and is journaled with the inference map.
 	owedPredicate OwedValidationPredicate
 	owed          map[uint64]struct{}
 }
 
-// deferredObsWrite is a single observability-store write captured during a
-// trial apply and replayed at commit time. All obs writes are observability
-// only (never part of post_state_root) and best-effort on replay: recovery
-// rebuilds obs from the diff journal.
 type deferredObsWrite struct {
 	id    uint64
 	row   storage.InferenceRow
 	drain bool
 }
 
-// ValidatedDiff carries the precomputed result of a trial apply so a subsequent
-// CommitValidated can install the post-state without re-running applyCore.
-// The detached journal holds the post value of every key the apply wrote, so
-// redoing it is equivalent to re-applying (minus the obs writes, which are
-// buffered in obs and flushed on commit).
 type ValidatedDiff struct {
 	Root      []byte
 	WarmAfter map[uint32]string
-	Applied   []*types.DevshardTx // populated for the best-effort (gateway) path
+	Applied   []*types.DevshardTx
 	Deferred  []*types.DevshardTx
 	nonce     uint64
 	journal   *mutationJournal
@@ -207,49 +147,32 @@ type ValidatedDiff struct {
 	marks     []heightsync.AttributableMark
 }
 
-// Nonce reports the nonce this validated diff will commit.
 func (vd *ValidatedDiff) Nonce() uint64 { return vd.nonce }
 
-// SMOption configures optional StateMachine behavior.
 type SMOption func(*StateMachine)
 
-// WithWarmKeyResolver sets a callback for warm key verification.
 func WithWarmKeyResolver(r WarmKeyResolver) SMOption {
 	return func(sm *StateMachine) { sm.warmResolver = r }
 }
 
-// WithStateRootAndProtocolVersion binds the state-root and settlement protocol
-// tag (not the versiond runtime name). Callers must pass a non-empty value.
 func WithStateRootAndProtocolVersion(version string) SMOption {
 	return func(sm *StateMachine) {
 		sm.state.StateRootAndProtocolVersion = version
 	}
 }
 
-// WithVersion is an alias for WithStateRootAndProtocolVersion.
 func WithVersion(version string) SMOption {
 	return WithStateRootAndProtocolVersion(version)
 }
 
-// SetFixtureProtocolVersion pins the version NewStateMachine uses when the
-// caller does not pass one. The pin lives in types so test support packages
-// can read it without importing the package under test. Production leaves it
-// empty and gets EffectiveStateRootAndProtocolVersion (v7 unstamped).
-// WithStateRootAndProtocolVersion still wins.
 func SetFixtureProtocolVersion(version string) {
 	types.SetFixtureProtocolVersion(version)
 }
 
-// FixtureProtocolVersion is the pinned fixture version, empty in production.
-// Session stores written under the pin must record the same version, or a
-// recovered session replays under a different tag than the live apply and the
-// state roots diverge at the first diff.
 func FixtureProtocolVersion() string {
 	return types.FixtureProtocolVersion()
 }
 
-// WithHeartbeatConfig sets log-plane heartbeat knobs (K_hb, D_ack, D). Zero
-// fields fall back to compiled defaults.
 func WithHeartbeatConfig(cfg heightsync.HeartbeatConfig) SMOption {
 	return func(sm *StateMachine) { sm.heartbeatCfg = cfg }
 }
@@ -258,22 +181,14 @@ func WithHeaderTimes(src HeaderTimeSource) SMOption {
 	return func(sm *StateMachine) { sm.headerTimes = src }
 }
 
-// WithStampWallClock sets the clock compose and challenge evidence use to
-// drop a host stamp more than StampFutureSkew ahead of now. Nil leaves those
-// checks clock-free. Apply does not read it.
 func WithStampWallClock(now func() time.Time) SMOption {
 	return func(sm *StateMachine) { sm.stampWallClock = now }
 }
 
-// WithHeaderWait bounds waitFloorTimeIfMissing on settlement drain when
-// carried floor TimeMs is 0. Zero keeps headertime.AnswerWait.
 func WithHeaderWait(d time.Duration) SMOption {
 	return func(sm *StateMachine) { sm.headerWait = d }
 }
 
-// SetHeaderTimes replaces the map this machine reads. A nil source restores
-// the process fallback. The refusal deadline does not call it; tests swap the
-// map to show that a refusal does not move when the map does.
 func (sm *StateMachine) SetHeaderTimes(src HeaderTimeSource) {
 	if sm == nil {
 		return
@@ -291,8 +206,6 @@ func (sm *StateMachine) SetHeaderTimes(src HeaderTimeSource) {
 	}
 }
 
-// SetHeaderSourceHook registers fn and calls it with the current map.
-// Later SetHeaderTimes calls it again, without sm.mu.
 func (sm *StateMachine) SetHeaderSourceHook(fn func(HeaderTimeSource)) {
 	if sm == nil {
 		return
@@ -306,7 +219,6 @@ func (sm *StateMachine) SetHeaderSourceHook(fn func(HeaderTimeSource)) {
 	}
 }
 
-// HeaderTimes is the map this machine reads. Nil means none is installed.
 func (sm *StateMachine) HeaderTimes() HeaderTimeSource {
 	if sm == nil {
 		return nil
@@ -316,9 +228,6 @@ func (sm *StateMachine) HeaderTimes() HeaderTimeSource {
 	return sm.headerTimes
 }
 
-// LookupHeaderTimeMs reads the stored map only. It never calls HeaderTimeMs
-// (no filler fetch, no miss wait). A miss, including a time that has not been
-// stored or a hash that disagrees with the row, reports false. It does not wait.
 func (sm *StateMachine) LookupHeaderTimeMs(height uint64, hash []byte) (int64, bool) {
 	if height == 0 || !heightsync.StampPresent(hash) {
 		return 0, false
@@ -326,7 +235,6 @@ func (sm *StateMachine) LookupHeaderTimeMs(height uint64, hash []byte) (int64, b
 	return sm.StampHeaderTime(height, hash)
 }
 
-// AppliedHeaderTimes returns the header-time source installed by opts.
 func AppliedHeaderTimes(opts ...SMOption) HeaderTimeSource {
 	sm := &StateMachine{}
 	for _, opt := range opts {
@@ -337,12 +245,10 @@ func AppliedHeaderTimes(opts ...SMOption) HeaderTimeSource {
 	return sm.headerTimes
 }
 
-// HeartbeatConfig is the log-plane config this machine was constructed with.
 func (sm *StateMachine) HeartbeatConfig() heightsync.HeartbeatConfig {
 	return sm.heartbeatCfg
 }
 
-// ProtocolVersion is the destshard runtime tag stamped at session bind.
 func (sm *StateMachine) ProtocolVersion() string {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -352,8 +258,6 @@ func (sm *StateMachine) ProtocolVersion() string {
 	return sm.state.StateRootAndProtocolVersion
 }
 
-// EffectiveV2Composition reports whether this session uses Phase 1 v2
-// state-root composition. This binary always returns true (sealed accumulator).
 func (sm *StateMachine) EffectiveV2Composition() bool {
 	return true
 }
@@ -395,7 +299,6 @@ func NewStateMachine(
 		slices.Sort(slots)
 	}
 
-	// Charge the one-time devshard creation fee at state initialization.
 	if balance < config.CreateDevshardFee {
 		return nil, fmt.Errorf("%w: create devshard fee %d exceeds escrow amount %d",
 			types.ErrInsufficientBalance, config.CreateDevshardFee, balance)
@@ -457,10 +360,7 @@ func NewStateMachine(
 	return sm, nil
 }
 
-// ApplyDiff validates user signature and post_state_root, then applies the diff.
-// Returns the computed state root. Seal/drain clocks prefer the header map when
-// present, else carried floor time; live apply waits for the map only when
-// floor TimeMs is still 0. Timeout apply counts votes only.
+// See docs/state-machine.md, "Rejecting a diff".
 func (sm *StateMachine) ApplyDiff(diff types.Diff) ([]byte, error) {
 	if err := sm.verifyDiffUserSig(diff); err != nil {
 		return nil, err
@@ -474,12 +374,7 @@ func (sm *StateMachine) ApplyDiff(diff types.Diff) ([]byte, error) {
 	return root, err
 }
 
-// ValidateDiff verifies the user signature and trial-applies the diff (nonce,
-// txs, post_state_root), then undoes it through the journal before return. The
-// live state is unchanged. Used for persist-first: validate → persist →
-// CommitValidated. The returned handle carries the precomputed post-state so
-// CommitValidated installs it without a second applyCore, and buffers the obs
-// writes so they are flushed exactly once, on commit.
+// See docs/state-machine.md, "Persist-first".
 func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 	if err := sm.verifyDiffUserSig(diff); err != nil {
 		return nil, err
@@ -494,7 +389,6 @@ func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 		sm.obsDeferred = nil
 		sm.marksDeferred = nil
 		if err != nil {
-			// applyCore undoes its journal on every error path.
 			return err
 		}
 		warmAfter := copyStringMap(sm.state.WarmKeys)
@@ -507,11 +401,6 @@ func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 	return vd, err
 }
 
-// ValidateDiffs is ValidateDiff for a contiguous run. Each diff is
-// trial-applied on top of the previous one's post-state, and the whole run is
-// undone before return, so the live state is unchanged. It returns a handle
-// for every diff of the valid prefix, in order, and the error that ended it.
-// The handles must be committed in order with CommitValidated.
 func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, error) {
 	var sigErr error
 	for i, diff := range diffs {
@@ -530,8 +419,6 @@ func (sm *StateMachine) ValidateDiffs(diffs []types.Diff) ([]*ValidatedDiff, err
 	return out, sigErr
 }
 
-// tryValidateDiffsLocked trial-applies diffs on top of each other. Journals are
-// undone before return; the handles keep them for CommitValidated. Caller holds sm.mu.
 func (sm *StateMachine) tryValidateDiffsLocked(diffs []types.Diff) (out []*ValidatedDiff, err error) {
 	defer func() {
 		for i := len(out) - 1; i >= 0; i-- {
@@ -563,14 +450,10 @@ func (sm *StateMachine) verifyDiffUserSig(diff types.Diff) error {
 	return VerifyDiffUserSig(sm.verifier, sm.userAddress, sm.state.EscrowID, diff)
 }
 
-// VerifyDiffUserSig checks that the escrow creator signed diff. It takes no
-// lock: the verifier, creator and escrow id never change.
 func (sm *StateMachine) VerifyDiffUserSig(diff types.Diff) error {
 	return sm.verifyDiffUserSig(diff)
 }
 
-// ApplyLocal applies txs without signature verification. Used by the user
-// to compute the post_state_root before signing the diff.
 func (sm *StateMachine) ApplyLocal(nonce uint64, txs []*types.DevshardTx) ([]byte, error) {
 	var root []byte
 	err := sm.withResolvedDecision(nonce, txs, false, func() error {
@@ -581,15 +464,11 @@ func (sm *StateMachine) ApplyLocal(nonce uint64, txs []*types.DevshardTx) ([]byt
 	return root, err
 }
 
-// ApplyLocalPersisted replays a diff this node already accepted and persisted. It is the only path that
-// relaxes policy, and it relaxes it only for checks that guard the creation of new work.
-// Seal and drain use carried stamp/floor times; replay does not wait on the map.
 func (sm *StateMachine) ApplyLocalPersisted(nonce uint64, txs []*types.DevshardTx) ([]byte, error) {
 	return sm.ApplyLocalPersistedRecord(types.DiffRecord{Diff: types.Diff{Nonce: nonce, Txs: txs}})
 }
 
-// ApplyLocalPersistedRecord replays rec from carried stamp/floor times only.
-// Legacy HeaderTimes fields on the record are ignored.
+// See docs/state-machine.md, "Replaying a stored diff".
 func (sm *StateMachine) ApplyLocalPersistedRecord(rec types.DiffRecord) ([]byte, error) {
 	var root []byte
 	err := sm.withResolvedDecision(rec.Nonce, rec.Txs, true, func() error {
@@ -600,10 +479,6 @@ func (sm *StateMachine) ApplyLocalPersistedRecord(rec types.DiffRecord) ([]byte,
 	return root, err
 }
 
-// ApplyLocalBestEffort applies txs one by one, skipping any that fail.
-// Returns the post-state root and the subset of txs that were applied.
-// Used by the user to compose diffs from pending txs that may be stale.
-// Failed non-mandatory txs are dropped (logged), not retried later.
 func (sm *StateMachine) ApplyLocalBestEffort(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
 	var root []byte
 	var applied []*types.DevshardTx
@@ -615,11 +490,6 @@ func (sm *StateMachine) ApplyLocalBestEffort(nonce uint64, txs []*types.Devshard
 	return root, applied, err
 }
 
-// PreviewLocalBestEffort is the validate-on-clone form of ApplyLocalBestEffort:
-// it trial-applies candidates and returns a handle carrying root, the applied
-// subset, warm keys and the detached journal, then undoes the apply so the live
-// SM is unchanged. Used for persist-first compose: preview →
-// persist → CommitValidated (which installs the post-state without recompute).
 func (sm *StateMachine) PreviewLocalBestEffort(nonce uint64, txs []*types.DevshardTx) (*ValidatedDiff, error) {
 	return sm.previewLocalBestEffort(nonce, txs, nil)
 }
@@ -658,7 +528,6 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	sm.obsDeferred = nil
 	sm.marksDeferred = nil
 	if err != nil {
-		// localBestEffortLocked undoes its journal on every error path.
 		return nil, err
 	}
 	if j == nil {
@@ -669,19 +538,11 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
 }
 
-// CommitValidated installs a previously validated diff's post-state and flushes
-// its buffered observability writes. It reports false without mutating state
-// when the live nonce already advanced to or past the validated nonce (another
-// writer committed the same nonce while persist was in flight); the caller must
-// then treat the diff as already applied. Caller must not hold sm.mu.
+// See docs/state-machine.md, "Persist-first".
 func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	// The journal was recorded against LatestNonce == vd.nonce-1. It is only
-	// valid to redo when the live state is still at that point. Any mutation
-	// to this SM advances the nonce, so an unchanged nonce means no
-	// intervening change; a mismatch means someone else already committed.
 	if vd.journal == nil || vd.nonce != sm.state.LatestNonce+1 {
 		return false
 	}
@@ -691,10 +552,6 @@ func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	return true
 }
 
-// flushDeferredObsLocked replays observability writes buffered during a trial
-// apply. Best-effort: obs is never part of post_state_root and recovery
-// rebuilds it from the diff journal, so a storage blip here must not fail the
-// commit. Caller must hold sm.mu.
 func (sm *StateMachine) flushDeferredObsLocked(writes []deferredObsWrite) {
 	for _, w := range writes {
 		if err := sm.inferenceStore.InsertSealedInference(sm.state.EscrowID, w.row); err != nil {
@@ -719,9 +576,6 @@ func (sm *StateMachine) flushDeferredObsLocked(writes []deferredObsWrite) {
 	}
 }
 
-// logDroppedTx reports what best-effort composition discarded. A dropped ConfirmStart is queued once
-// per inference and leaves it pending forever, so it warns; mempool txs are gossiped repeatedly and
-// stale ones are ordinary, so they stay at debug.
 func logDroppedTx(nonce uint64, tx *types.DevshardTx, err error) {
 	if confirm := tx.GetConfirmStart(); confirm != nil {
 		logging.Warn("dropped confirm start", "subsystem", "state",
@@ -748,20 +602,14 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 	return tx != nil && (tx.GetHeartbeat() != nil || tx.GetHeightAck() != nil)
 }
 
-// localBestEffortLocked implements ApplyLocalBestEffort. It applies txs one by
-// one (skipping non-mandatory failures and log-plane-invalid height-sync txs)
-// and, on success, leaves the mutable state advanced to nonce. On any error it
-// undoes its journal before returning. Caller must hold sm.mu. The
-// preview/undo-on-success and warm-key capture that persist-first needs are
-// handled by the PreviewLocalBestEffort wrapper.
+// See docs/state-machine.md, "Composing a diff".
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
 	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
-// localBestEffortJournaled is localBestEffortLocked that also returns the
-// closed journal of a successful apply.
+// See docs/state-machine.md, "Composing a diff".
 func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
 	sm.deferred = nil
 	expectedNonce := sm.state.LatestNonce + 1
@@ -769,7 +617,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		return nil, nil, nil, fmt.Errorf("%w: expected %d, got %d", types.ErrInvalidNonce, expectedNonce, nonce)
 	}
 
-	// Same pre-check as applyCore: at most one MsgStartInference, with id == nonce.
 	startCount := 0
 	for _, tx := range txs {
 		if start := tx.GetStartInference(); start != nil {
@@ -793,23 +640,12 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	scope := sm.pushMarkScopeLocked()
 	defer scope.discard()
 
-	// Fee charging and root computation stay atomic with this nonce, matching
-	// applyCore: every error return below is undone by closeJournalLocked.
 	j, err := sm.beginJournalLocked()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	defer sm.closeJournalLocked(j)
 
-	// Height-sync txs also have to survive CheckDiffLogPlane: applyTx for
-	// heartbeat/ack is admission-only, and skipping L0–L3 here would persist
-	// a nonce every host will INVALID. Invalid txs are dropped from mixed
-	// sets so a poisoned mempool ack cannot stall a heartbeat; if nothing
-	// valid remains, fail without consuming the nonce.
-	//
-	// Once MsgFinalizeRound has flipped the phase, heartbeats and height acks
-	// are over: skip them before the log plane so a leftover mempool ack
-	// cannot abort the N+1 finalize rounds.
 	var applied, logPlaneTxs []*types.DevshardTx
 	var logPlaneReject error
 	cut := false
@@ -838,8 +674,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		if len(trial) != len(logPlaneTxs) {
 			reason, err := sm.logPlaneErrLocked(nonce, trial)
 			if err != nil {
-				// Counted once here, where the tx is actually dropped: the same
-				// prefix is re-checked for every later tx in the set.
 				heightsync.ObserveLogPlaneReject(reason)
 				if tx.GetStartInference() != nil {
 					return nil, nil, nil, err
@@ -887,10 +721,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 	}
 	sm.observeHeightSyncLocked(nonce, applied)
 
-	// Charge per applied nonce only during the active phase.
-	// NOTE: During the finalization round, the `txs` slice will contain a [types.MsgFinalizeRound] message,
-	// the call to [StateMachine.applyTx] above will transition the state machine's phase to [types.PhaseFinalizing],
-	// and this block will be skipped.
 	if sm.state.Phase == types.PhaseActive {
 		if sm.state.Balance < sm.state.Config.FeePerNonce {
 			return nil, nil, nil, types.ErrInsufficientBalance
@@ -915,10 +745,6 @@ func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.Devs
 		}
 	}
 
-	// Deterministically seal inferences whose grace gates have cleared, before
-	// the root is computed, so the user's signed post_state_root commits to the
-	// same seal the host will fold. Reads only state (nonce + ConfirmedAt clock,
-	// with Finished requiring InferenceSealGraceSeconds + ExecutionTimeout).
 	if sm.state.Phase == types.PhaseActive && shouldAutoSealAtNonce(sm.autoSealIntervalLocked(), nonce) {
 		if _, _, err := sm.autoSealLocked("user", nonce); err != nil {
 			return nil, nil, nil, fmt.Errorf("auto-seal: %w", err)
@@ -978,9 +804,6 @@ func copyStringMap(m map[uint32]string) map[uint32]string {
 	return cp
 }
 
-// markScope buffers height-sync marks for one apply. If the caller already
-// installed marksDeferred (ValidateDiff / Preview), this is a no-op wrapper.
-// Otherwise marks are held until commit() on a successful apply.
 type markScope struct {
 	sm    *StateMachine
 	owned bool
@@ -1017,25 +840,18 @@ func (s *markScope) commit() {
 	s.discard()
 }
 
-// applyCore validates nonce, applies txs, updates nonce, and returns the state root.
-// If postStateRoot is non-nil, the computed root must match; on mismatch the entire
-// operation is rolled back (including nonce) and an error is returned.
 func (sm *StateMachine) applyCore(nonce uint64, txs []*types.DevshardTx, postStateRoot []byte, side string) ([]byte, error) {
 	root, j, err := sm.applyCoreJournaled(nonce, txs, postStateRoot, side)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, err
 }
 
-// applyCoreJournaled is applyCore that also returns the closed journal of a
-// successful apply, for callers that detach it.
 func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx, postStateRoot []byte, side string) ([]byte, *mutationJournal, error) {
-	// 1. Validate nonce.
 	expectedNonce := sm.state.LatestNonce + 1
 	if nonce != expectedNonce {
 		return nil, nil, fmt.Errorf("%w: expected %d, got %d", types.ErrInvalidNonce, expectedNonce, nonce)
 	}
 
-	// 2. Validate at most one MsgStartInference per diff, and inference_id == nonce.
 	startCount := 0
 	for _, tx := range txs {
 		if start := tx.GetStartInference(); start != nil {
@@ -1063,14 +879,12 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 		return nil, nil, err
 	}
 
-	// 3. Journal every write so any error below undoes the whole diff.
 	j, err := sm.beginJournalLocked()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer sm.closeJournalLocked(j)
 
-	// 4. Apply each tx.
 	for _, tx := range txs {
 		if err := sm.applyTx(tx, nonce); err != nil {
 			return nil, nil, err
@@ -1078,7 +892,6 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	}
 	sm.observeHeightSyncLocked(nonce, txs)
 
-	// 5. Charge per applied nonce only during the active phase.
 	if sm.state.Phase == types.PhaseActive {
 		if sm.state.Balance < sm.state.Config.FeePerNonce {
 			return nil, nil, types.ErrInsufficientBalance
@@ -1087,35 +900,23 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 		sm.state.Fees += sm.state.Config.FeePerNonce
 	}
 
-	// 6. Update nonce.
 	sm.state.LatestNonce = nonce
 	sm.clearExpiredHeightSyncFlags()
 
-	// Track FinalizeNonce: the nonce at which finalization started.
 	if sm.state.Phase == types.PhaseFinalizing && sm.state.FinalizeNonce == 0 {
 		sm.state.FinalizeNonce = nonce
 	}
 
 	if sm.state.Phase == types.PhaseFinalizing {
-		// Auto-transition Finalizing -> Settlement on deadline only.
 		deadlinePassed := sm.state.LatestNonce >= sm.state.FinalizeNonce+uint64(len(sm.state.Group))
 		if deadlinePassed {
 			sm.state.Phase = types.PhaseSettlement
-			// Under v2 composition, settling is the natural moment to drain
-			// any record still live into the sealed accumulator. This keeps
-			// the settlement payload size bounded (no live records on the
-			// wire) and lets the chain recompute rest_hash from sealed_acc
-			// alone. See devshard/docs/inferences-pruning.md \u00a71.4.
 			if err := sm.drainLiveIntoSealedAccLocked(sm.state.LatestNonce); err != nil {
 				return nil, nil, fmt.Errorf("drain live into sealed_acc: %w", err)
 			}
 		}
 	}
 
-	// 6b. Deterministically seal inferences whose grace gates have cleared,
-	// folding them into SealedAcc before the root is computed so the seal is
-	// part of post_state_root. Finished uses time(F) - time(ConfirmedAtHeight)
-	// against InferenceSealGraceSeconds + ExecutionTimeout.
 	var sealClockWin StateClockWindow
 	if sm.state.Phase == types.PhaseActive && shouldAutoSealAtNonce(sm.autoSealIntervalLocked(), nonce) {
 		var err error
@@ -1125,15 +926,12 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 		}
 	}
 
-	// 7. Compute state root. Keep the component hashes so a mismatch can
-	// report them without walking the live inference set a second time.
 	parts, err := sm.rootComponentsLocked()
 	if err != nil {
 		return nil, nil, fmt.Errorf("compute state root: %w", err)
 	}
 	root := parts.root
 
-	// 8. Verify post_state_root if present. On mismatch, roll back everything.
 	if len(postStateRoot) > 0 && !bytes.Equal(root, postStateRoot) {
 		inputs := sm.rootInputsFromComponents(nonce, parts)
 		sm.logStateRootMismatchDiagnosticLocked(StateRootMismatchOpts{
@@ -1156,7 +954,6 @@ func (sm *StateMachine) applyCoreJournaled(nonce uint64, txs []*types.DevshardTx
 	return root, j, nil
 }
 
-// LatestNonce returns the current nonce without deep-copying state.
 func (sm *StateMachine) LatestNonce() uint64 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1169,48 +966,37 @@ func (sm *StateMachine) FinalizeNonce() uint64 {
 	return sm.state.FinalizeNonce
 }
 
-// Phase returns the current session phase.
 func (sm *StateMachine) Phase() types.SessionPhase {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.state.Phase
 }
 
-// Balance returns the current escrow balance.
 func (sm *StateMachine) Balance() uint64 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.state.Balance
 }
 
-// Config returns a copy of the session config (a small value type). Use this
-// instead of SnapshotState().Config to avoid deep-copying the inference map.
 func (sm *StateMachine) Config() types.SessionConfig {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.state.Config
 }
 
-// SnapshotState returns a deep copy of the current escrow state.
+// See docs/state-machine.md, "Locking and hot-path reads".
 func (sm *StateMachine) SnapshotState() types.EscrowState {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return *cloneEscrowState(sm.state)
 }
 
-// SnapshotStateNoInferences returns a deep copy of the escrow state with the
-// (potentially large) inference map omitted. All other fields, including the
-// small per-slot maps, are copied. Use it for summary/state endpoints that do
-// not render individual inference records, avoiding the cost of copying up to
-// tens of thousands of them.
 func (sm *StateMachine) SnapshotStateNoInferences() types.EscrowState {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return snapshotNoInferencesLocked(sm.state)
 }
 
-// SnapshotWithInference copies the escrow summary and one inference record
-// under the same lock. The returned state has a nil inference map.
 func (sm *StateMachine) SnapshotWithInference(id uint64) (types.EscrowState, *types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1223,9 +1009,6 @@ func (sm *StateMachine) SnapshotWithInference(id uint64) (types.EscrowState, *ty
 }
 
 func snapshotNoInferencesLocked(src *types.EscrowState) types.EscrowState {
-	// Shallow struct copy; SealedAcc ([]byte) is shared deliberately: it is
-	// only ever replaced wholesale (append to a nil slice), never mutated in
-	// place, so readers of the snapshot see a stable value.
 	s := *src
 	s.Inferences = nil
 
@@ -1244,9 +1027,6 @@ func snapshotNoInferencesLocked(src *types.EscrowState) types.EscrowState {
 	return s
 }
 
-// HostStatsFor returns one slot's tallies. Use it instead of
-// SnapshotStateNoInferences, which copies every slot plus the group and warm-key
-// maps, when a caller needs a single slot on a hot path.
 func (sm *StateMachine) HostStatsFor(slot uint32) (types.HostStats, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1257,30 +1037,16 @@ func (sm *StateMachine) HostStatsFor(slot uint32) (types.HostStats, bool) {
 	return *stats, true
 }
 
-// ExportState returns a deep-copied pointer form used by recovery snapshots.
 func (sm *StateMachine) ExportState() *types.EscrowState {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return cloneEscrowState(sm.state)
 }
 
-// RestoreState replaces the current escrow state with a deep copy from storage.
-// The height-sync floor is rebuilt from the journal, or from a snapshot blob
-// supplied via RestoreStateWithFloor when the journal cannot be replayed.
 func (sm *StateMachine) RestoreState(state *types.EscrowState) error {
 	return sm.RestoreStateWithFloor(state, nil)
 }
 
-// RestoreStateWithFloor is RestoreState with an optional snapshot floor.
-// The journal is preferred so the turn tracker is reconstructed. That read
-// is paged. A non-nil floor is installed when the read fails, which is the
-// restore hole that previously served an empty index and skipped L0. If
-// LatestNonce > 0 and neither source can reconstruct the fold, restore fails
-// rather than splitting the escrow.
-//
-// The fold runs on a private copy without sm.mu. The state, tracker, and
-// floor are swapped in together under the lock, so readers see the previous
-// state until the restore is complete.
 func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *heightsync.FloorIndex) error {
 	if state == nil {
 		return nil
@@ -1300,22 +1066,18 @@ func (sm *StateMachine) RestoreStateWithFloor(state *types.EscrowState, floor *h
 func cloneEscrowState(src *types.EscrowState) *types.EscrowState {
 	s := *src
 
-	// Deep copy Group.
 	s.Group = make([]types.SlotAssignment, len(src.Group))
 	copy(s.Group, src.Group)
 
-	// Deep copy HostStats.
 	s.HostStats = make(map[uint32]*types.HostStats, len(src.HostStats))
 	for k, v := range src.HostStats {
 		cp := *v
 		s.HostStats[k] = &cp
 	}
 
-	// Deep copy WarmKeys.
 	s.WarmKeys = make(map[uint32]string, len(src.WarmKeys))
 	maps.Copy(s.WarmKeys, src.WarmKeys)
 
-	// Deep copy Inferences.
 	s.Inferences = copyInferences(src.Inferences)
 
 	if len(src.SealedAcc) > 0 {
@@ -1325,17 +1087,12 @@ func cloneEscrowState(src *types.EscrowState) *types.EscrowState {
 	return &s
 }
 
-// SnapshotInferences returns a deep copy of just the inference map. Use it for
-// endpoints that render the full inference list without paying to copy the
-// rest of the escrow state.
 func (sm *StateMachine) SnapshotInferences() map[uint64]*types.InferenceRecord {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return copyInferences(sm.state.Inferences)
 }
 
-// Inference returns a deep copy of a single inference record. Use it on the
-// inference hot path instead of SnapshotState, which clones every record.
 func (sm *StateMachine) Inference(id uint64) (*types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1346,9 +1103,6 @@ func (sm *StateMachine) Inference(id uint64) (*types.InferenceRecord, bool) {
 	return copyInferenceRecord(rec), true
 }
 
-// InferenceExecutorSlot returns the executor slot of a live inference record.
-// Unlike Inference it does not deep-copy the record, so it is cheap enough for
-// per-response admission checks.
 func (sm *StateMachine) InferenceExecutorSlot(id uint64) (uint32, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1359,8 +1113,6 @@ func (sm *StateMachine) InferenceExecutorSlot(id uint64) (uint32, bool) {
 	return rec.ExecutorSlot, true
 }
 
-// InferenceStatusCounts returns the total number of inferences and a per-status
-// breakdown, computed under the read lock without deep-copying any records.
 func (sm *StateMachine) InferenceStatusCounts() (int, map[types.InferenceStatus]int) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1382,8 +1134,6 @@ func (sm *StateMachine) isDuplicateInferenceID(id uint64) bool {
 	return sealed
 }
 
-// isInferenceEvictedFromLive reports whether id is known but no longer in the
-// live RAM map (sealed into SealedAcc; may still be in sealedNonces).
 func (sm *StateMachine) isInferenceEvictedFromLive(id uint64) bool {
 	if _, live := sm.state.Inferences[id]; live {
 		return false
@@ -1395,14 +1145,12 @@ func (sm *StateMachine) isInferenceEvictedFromLive(id uint64) bool {
 	return sealed
 }
 
-// ComputeStateRoot returns the current state root without modifying state.
 func (sm *StateMachine) ComputeStateRoot() ([]byte, error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.computeStateRootLocked()
 }
 
-// WarmKeys returns the current warm key bindings (shallow copy).
 func (sm *StateMachine) WarmKeys() map[uint32]string {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1414,7 +1162,6 @@ func (sm *StateMachine) WarmKeys() map[uint32]string {
 	return cp
 }
 
-// IsWarmKeyAddress returns true if addr is a known warm key for any slot.
 func (sm *StateMachine) IsWarmKeyAddress(addr string) bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1457,6 +1204,7 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 	}
 }
 
+// See docs/state-machine.md, "Start".
 func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNonce uint64) error {
 	if sm.state.Phase != types.PhaseActive {
 		return types.ErrSessionFinalizing
@@ -1466,13 +1214,10 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return fmt.Errorf("%w: start %s session %s", types.ErrProtocolVersionMismatch, v, sm.state.StateRootAndProtocolVersion)
 	}
 
-	// A sub-floor reservation is refused by the executor's payload check, so the inference would sit
-	// pending until seal. Rejecting here keeps it out of state and off the balance.
 	if !sm.replayingPersisted && msg.MaxTokens < MinReservationTokens {
 		return fmt.Errorf("%w: max_tokens %d, floor %d", types.ErrMaxTokensBelowFloor, msg.MaxTokens, MinReservationTokens)
 	}
 
-	// Duplicate inference ID guard.
 	if sm.isDuplicateInferenceID(msg.InferenceId) {
 		return types.ErrDuplicateInferenceID
 	}
@@ -1485,7 +1230,6 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		return err
 	}
 
-	// Executor slot: group[inference_id % len(group)].SlotID
 	executorSlot := sm.state.Group[msg.InferenceId%uint64(len(sm.state.Group))].SlotID
 
 	reservedCost, err := ReservedCost(msg.InputLength, msg.MaxTokens, sm.state.Config.TokenPrice)
@@ -1510,10 +1254,6 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 		StartedAtHeight:    anchor.Height,
 		StartedAtBlockHash: append([]byte(nil), anchor.Hash...),
 	}
-	// A start is not dated before the floor it copies: the refusal deadline and
-	// the proof window count from this anchor, and an earlier date would let
-	// verifiers vote without asking the executor. The floor time is journaled,
-	// so every replica records the same value.
 	if msg.ObservedTimeMs > 0 {
 		rec.StartedAtTimeMs = max(msg.ObservedTimeMs, anchor.TimeMs)
 		sm.warnStartTimeAwayFromFloorLocked(msg, diffNonce, anchor, rec.StartedAtTimeMs)
@@ -1587,11 +1327,6 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
-// confirmAnchorLocked is the block the confirm names. A stamp on the receipt
-// is that block, so the record's confirmed height is the host tip (or the
-// floor it carried). Apply stores the height and does not read the map.
-// An unstamped confirm keeps the floor as of the diff, which is empty when
-// the start had no floor.
 func (sm *StateMachine) confirmAnchorLocked(msg *types.MsgConfirmStart, diffNonce uint64) (heightsync.FloorPoint, error) {
 	if msg.ObservedHeight > 0 && heightsync.StampPresent(msg.ObservedBlockHash) {
 		return heightsync.FloorPoint{
@@ -1602,9 +1337,7 @@ func (sm *StateMachine) confirmAnchorLocked(msg *types.MsgConfirmStart, diffNonc
 	return sm.floorPointLocked(diffNonce)
 }
 
-// checkReceiptLocked verifies msg.ExecutorSig over the receipt that rec and
-// msg describe, and asks allowed whether the recovered key may act for the
-// executor slot. Caller holds sm.mu.
+// See docs/state-machine.md, "Confirm".
 func (sm *StateMachine) checkReceiptLocked(rec *types.InferenceRecord, msg *types.MsgConfirmStart, allowed func(uint32, string) bool) error {
 	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash); err != nil {
 		return err
@@ -1703,8 +1436,6 @@ func (sm *StateMachine) checkAppliedReceipt(rec *types.InferenceRecord, msg *typ
 	if err != nil {
 		return err
 	}
-	// The record anchors to the stamp the receipt named, so a re-delivered
-	// receipt must name it again.
 	if rec.ConfirmedAtHeight != msg.ObservedHeight || (rec.ConfirmedAtHeight == 0 && heightsync.StampPresent(msg.ObservedBlockHash)) {
 		return fmt.Errorf("%w: confirm stamp %d, confirmed height %d", types.ErrStampNotFloor, msg.ObservedHeight, rec.ConfirmedAtHeight)
 	}
@@ -1736,7 +1467,6 @@ func (sm *StateMachine) applyFinishInference(msg *types.MsgFinishInference) erro
 		return err
 	}
 
-	// Release surplus.
 	surplus := rec.ReservedCost - actualCost
 	sm.state.Balance += surplus
 
@@ -1747,7 +1477,6 @@ func (sm *StateMachine) applyFinishInference(msg *types.MsgFinishInference) erro
 	rec.OutputTokens = msg.OutputTokens
 	rec.ActualCost = actualCost
 
-	// Update host stats.
 	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
 	hs.Cost += actualCost
 	hs.Finished++
@@ -1799,10 +1528,6 @@ func (sm *StateMachine) finishRecord(msg *types.MsgFinishInference) (*types.Infe
 	return &cp, nil
 }
 
-// checkFinishLocked runs applyFinishInference's checks of msg against the
-// started record rec, with allowed deciding whether the recovered proposer may
-// act for the executor slot. It returns the cost to charge, capped at the
-// reservation. Caller holds sm.mu.
 func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types.MsgFinishInference, allowed func(uint32, string) bool) (uint64, error) {
 	if msg.ExecutorSlot != rec.ExecutorSlot {
 		return 0, fmt.Errorf("%w: expected %d, got %d", types.ErrWrongExecutorSlot, rec.ExecutorSlot, msg.ExecutorSlot)
@@ -1824,7 +1549,6 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	if !allowed(msg.ExecutorSlot, recovered) {
 		return 0, fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expected, recovered)
 	}
-	// Cross-session replay protection.
 	if msg.EscrowId != sm.state.EscrowID {
 		return 0, fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.EscrowId)
 	}
@@ -1835,6 +1559,7 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	return min(actualCost, rec.ReservedCost), nil
 }
 
+// See docs/state-machine.md, "Validation and validation votes".
 func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1844,7 +1569,6 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
 	}
 
-	// Common pre-checks.
 	if _, ok := sm.slotToAddress[msg.ValidatorSlot]; !ok {
 		return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, msg.ValidatorSlot)
 	}
@@ -1852,20 +1576,16 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 		return types.ErrSelfValidation
 	}
 
-	// Idempotent: duplicate validation from same address is always a no-op.
 	if found, _ := sm.addressHasValidated(rec, msg.ValidatorSlot); found {
 		return nil
 	}
 
-	// Status gate.
 	switch rec.Status {
 	case types.StatusFinished, types.StatusChallenged, types.StatusValidated, types.StatusInvalidated:
-		// OK
 	default:
 		return fmt.Errorf("%w: expected finished or later, got %d", types.ErrInvalidTransition, rec.Status)
 	}
 
-	// Reject cross-session messages before resolving a proposer warm key.
 	if msg.EscrowId != sm.state.EscrowID {
 		return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.EscrowId)
 	}
@@ -1881,9 +1601,6 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 
 	switch rec.Status {
 	case types.StatusFinished:
-		// Phase A: only the emitting slot is set here (applyValidationVote
-		// sets every slot of the address). Consumers use "any slot of this
-		// address" so the asymmetry is benign.
 		rec.ValidatedBy.Set(msg.ValidatorSlot)
 		if msg.Valid {
 			rec.VotesValid += weight
@@ -1898,9 +1615,6 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 			} else {
 				hs.Validated -= suspended
 			}
-			// Obs row is not part of post_state_root; a storage blip must not fail
-			// the tx (ApplyLocalBestEffort would drop it but keep the mutation).
-			// Recovery rebuilds obs from the diff journal; see autoSealLocked.
 			sm.persistLiveInferenceObsBestEffortLocked(msg.InferenceId, rec)
 			logging.Debug("inference finished -> challenged", "subsystem", "state",
 				"inference_id", msg.InferenceId,
@@ -1908,10 +1622,6 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 			)
 		}
 	case types.StatusChallenged:
-		// A concurrent Phase-A MsgValidation that lands after the challenge
-		// opened must still count toward VoteThreshold. Recording ValidatedBy
-		// without weight permanently burns a Phase-B voter and can leave the
-		// inference stuck at Challenged when threshold is 1.
 		for _, slot := range sm.addressToSlots[validatorAddr] {
 			rec.ValidatedBy.Set(slot)
 		}
@@ -1922,15 +1632,12 @@ func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 		}
 		sm.resolveChallengeTalliesLocked(msg.InferenceId, rec)
 	default:
-		// Already resolved: record participation only.
 		rec.ValidatedBy.Set(msg.ValidatorSlot)
 	}
 
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
-// resolveChallengeTalliesLocked applies VoteThreshold to a Challenged record
-// after VotesValid / VotesInvalid changed. Caller holds sm.mu.
 func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *types.InferenceRecord) {
 	if rec == nil || rec.Status != types.StatusChallenged {
 		return
@@ -1964,7 +1671,6 @@ func (sm *StateMachine) resolveChallengeTalliesLocked(inferenceID uint64, rec *t
 	}
 }
 
-// addressHasValidated checks if the address owning slotID has any slot bit set in ValidatedBy.
 func (sm *StateMachine) addressHasValidated(rec *types.InferenceRecord, slotID uint32) (bool, uint32) {
 	addr := sm.slotToAddress[slotID]
 	for _, slot := range sm.addressToSlots[addr] {
@@ -1990,7 +1696,6 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 		return types.ErrSelfValidation
 	}
 
-	// Skip already-resolved challenge votes (allows safe vote batching).
 	if rec.Status == types.StatusValidated || rec.Status == types.StatusInvalidated {
 		return nil
 	}
@@ -1999,14 +1704,12 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 		return fmt.Errorf("%w: expected challenged, got %d", types.ErrInvalidTransition, rec.Status)
 	}
 
-	// Dedup: check ValidatedBy (unified bitmap for validators + voters).
 	voterAddr := sm.slotToAddress[msg.VoterSlot]
 	if found, existingSlot := sm.addressHasValidated(rec, msg.VoterSlot); found {
 		return fmt.Errorf("%w: slot %d (address %s already participated via slot %d)",
 			types.ErrDuplicateVote, msg.VoterSlot, voterAddr, existingSlot)
 	}
 
-	// Reject cross-session messages before resolving a voter warm key.
 	if msg.EscrowId != sm.state.EscrowID {
 		return fmt.Errorf("%w: expected %s, got %s", types.ErrEscrowIDMismatch, sm.state.EscrowID, msg.EscrowId)
 	}
@@ -2017,7 +1720,6 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 		return err
 	}
 
-	// Mark ALL slots owned by this address in ValidatedBy (unified bitmap).
 	weight := sm.addressToSlotCount[voterAddr]
 	for _, slot := range sm.addressToSlots[voterAddr] {
 		rec.ValidatedBy.Set(slot)
@@ -2032,6 +1734,7 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// See docs/state-machine.md, "Timeout".
 func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -2041,24 +1744,18 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 		return fmt.Errorf("%w: inference %d", types.ErrInferenceNotFound, msg.InferenceId)
 	}
 
-	// Timing is the gateway trigger and the verifier answer. Apply trusts the
-	// votes: enough accept signatures is the only due gate on this path.
 	if err := sm.checkTimeoutReasonLocked(rec, msg.Reason); err != nil {
 		return err
 	}
 
-	// Count accept votes, weighted by slots per address.
-	// One signature from a multi-slot validator counts for all its slots.
 	acceptCount := uint32(0)
 	seenAddrs := make(map[string]bool, len(msg.Votes))
 	for _, vote := range msg.Votes {
-		// Group membership check.
 		voterAddr, ok := sm.slotToAddress[vote.VoterSlot]
 		if !ok {
 			return fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, vote.VoterSlot)
 		}
 
-		// Duplicate voter address detection (one vote per address).
 		if seenAddrs[voterAddr] {
 			return fmt.Errorf("%w: slot %d", types.ErrDuplicateVote, vote.VoterSlot)
 		}
@@ -2090,7 +1787,6 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 		}
 	}
 
-	// VoteThreshold is frozen in state.Config at session creation (see VoteThreshold()).
 	threshold := sm.state.Config.VoteThreshold
 	if acceptCount <= threshold {
 		return fmt.Errorf("%w: need >%d accept votes, got %d", types.ErrInsufficientVotes, threshold, acceptCount)
@@ -2108,6 +1804,7 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// See docs/state-machine.md, "Finish and error miss".
 func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -2163,8 +1860,6 @@ func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	rec.Status = types.StatusTimedOut
 	hs := sm.hostStatsForWriteLocked(rec.ExecutorSlot)
 	hs.Missed++
-	// Finish already returned surplus and credited ActualCost. Unwind that
-	// credit so the client is refunded in full and the host is not paid.
 	sm.state.Balance += rec.ActualCost
 	if hs.Cost < rec.ActualCost {
 		hs.Cost = 0
@@ -2205,8 +1900,6 @@ func (sm *StateMachine) applyFinalizeRound() error {
 	return nil
 }
 
-// settleLiveRecordLocked applies the deterministic settlement default to a
-// still-live inference at the Finalizing->Settlement drain.
 func (sm *StateMachine) liveTimeoutDueAtDrainLocked(rec *types.InferenceRecord, sealNonce uint64) (bool, error) {
 	if rec == nil {
 		return false, nil
@@ -2224,13 +1917,12 @@ func (sm *StateMachine) liveTimeoutDueAtDrainLocked(rec *types.InferenceRecord, 
 		if errors.Is(err, types.ErrTimeoutNotArmed) {
 			return false, nil
 		}
-		// Missing floor/record time after map prefer + (live) wait fails closed.
-		// Drain returns the error so settlement does not guess.
 		return false, err
 	}
 	return remaining == 0, nil
 }
 
+// See docs/state-machine.md, "A record still pending or started at the drain".
 func (sm *StateMachine) settleLiveRecordLocked(rec *types.InferenceRecord, timeoutDue bool) {
 	switch rec.Status {
 	case types.StatusStarted, types.StatusPending:
@@ -2239,23 +1931,14 @@ func (sm *StateMachine) settleLiveRecordLocked(rec *types.InferenceRecord, timeo
 			sm.state.Balance += rec.ReservedCost
 			return
 		}
-		// Credit reserved. ConfirmStart is sequenced only by the user, and
-		// delivery (receipt + execute + stream) happens before promotion to
-		// Started, so a still-Pending record at drain cannot be treated as
-		// "no work". Genuine no-work refunds stay on
-		// MsgTimeoutInference(REFUSED), which Missed++ and releases the
-		// reservation. Do not Missed++ here.
 		rec.ActualCost = rec.ReservedCost
 		rec.Status = types.StatusFinished
 		sm.hostStatsForWriteLocked(rec.ExecutorSlot).Cost += rec.ReservedCost
 	case types.StatusChallenged:
-		// Mid-dispute: keep current tally-driven status; seal as-is.
 	default:
-		// Terminal already; seal unchanged.
 	}
 }
 
-// BuildDiffContent creates the proto DiffContent from nonce, txs, escrowID, and postStateRoot for signing.
 func BuildDiffContent(escrowID string, nonce uint64, txs []*types.DevshardTx, postStateRoot []byte) *types.DiffContent {
 	return &types.DiffContent{
 		Nonce:         nonce,
@@ -2265,11 +1948,6 @@ func BuildDiffContent(escrowID string, nonce uint64, txs []*types.DevshardTx, po
 	}
 }
 
-// VerifyFinishProposerSig checks that msg.ProposerSig was produced by the
-// executor slot named in the message, under the signer rule
-// applyFinishInference uses. It never binds a warm key: root-committed
-// bindings are installed only by applied transactions. A key the slot has not
-// bound goes to the resolver without sm.mu held.
 func (sm *StateMachine) VerifyFinishProposerSig(msg *types.MsgFinishInference) error {
 	recovered, err := sm.recoveredProposerAddress(msg)
 	if err != nil {
@@ -2292,17 +1970,7 @@ func (sm *StateMachine) VerifyFinishProposerSig(msg *types.MsgFinishInference) e
 	return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expected, recovered)
 }
 
-// RejectFinishProposerSigLocal reports a proposer-signature failure that can be
-// decided from local state alone: the executor slot's cold key plus any warm
-// binding already cached in state. It never consults the warm-key resolver, so
-// it makes no network call and never takes the write lock.
-//
-// A nil return means "accepted, or not yet decidable". A mismatch is decidable
-// when the slot already has a warm binding, or when no resolver is configured
-// at all, because in neither case could the bridge change the answer. Otherwise
-// the signature may still belong to an unresolved warm key, and that is left to
-// apply-time verification via VerifyFinishProposerSig. Callers must therefore
-// treat nil as "may enqueue", not as "authenticated".
+// See docs/state-machine.md, "Judging challenge evidence".
 func (sm *StateMachine) RejectFinishProposerSigLocal(msg *types.MsgFinishInference) error {
 	recovered, err := sm.recoveredProposerAddress(msg)
 	if err != nil {
@@ -2344,10 +2012,6 @@ func (sm *StateMachine) recoveredProposerAddress(msg *types.MsgFinishInference) 
 	return recovered, nil
 }
 
-// verifyProposerSig verifies that sig over msgWithoutSig (the proto message
-// with its proposer_sig field already zeroed) was produced by an authorized
-// actor for slotID. expectedAddress must be slotToAddress[slotID]; it is
-// carried only so the error names the slot's cold key.
 func (sm *StateMachine) verifyProposerSig(msgWithoutSig proto.Message, sig []byte, expectedAddress string, slotID uint32) error {
 	data, err := types.CanonicalSignedBytes(msgWithoutSig)
 	if err != nil {
@@ -2365,11 +2029,7 @@ func (sm *StateMachine) verifyProposerSig(msgWithoutSig proto.Message, sig []byt
 	return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expectedAddress, recovered)
 }
 
-// hostSignerCachedLocked answers from consensus state alone: the slot's cold
-// key, the slot's own warm binding, or — only while the slot is still unbound
-// — a sibling slot's binding for the same validator. authz grants are
-// per-address, so a sibling binding is the same fact, already checked. No
-// bridge call and no mutation, so every replica decides it identically.
+// See docs/state-machine.md, "Who may sign for a slot".
 func (sm *StateMachine) hostSignerCachedLocked(slotID uint32, recovered string) bool {
 	return signing.SlotActors{
 		SlotKeys: sm.slotToAddress,
@@ -2377,11 +2037,6 @@ func (sm *StateMachine) hostSignerCachedLocked(slotID uint32, recovered string) 
 	}.Allows(slotID, recovered)
 }
 
-// hostSignerAllowedLocked is the apply-path check: hostSignerCachedLocked plus
-// the live authz fallback for a still-unbound slot. Caller holds sm.mu.
-// Resolution goes through ResolveWarmKey, so a binding admitted here is written
-// into state and travels to the other hosts as WarmKeyDelta. Read-only callers
-// want HostSignerAllowed, which never binds.
 func (sm *StateMachine) hostSignerAllowedLocked(slotID uint32, recovered string) bool {
 	return signing.SlotActors{
 		SlotKeys:   sm.slotToAddress,
@@ -2390,9 +2045,6 @@ func (sm *StateMachine) hostSignerAllowedLocked(slotID uint32, recovered string)
 	}.Allows(slotID, recovered)
 }
 
-// HostSignerAllowed reports whether recovered may act for slotID. It never
-// binds WarmKeys, and it makes at most one bridge call — only when state alone
-// cannot decide — with sm.mu released.
 func (sm *StateMachine) HostSignerAllowed(slotID uint32, recovered string) bool {
 	sm.mu.RLock()
 	cached := sm.hostSignerCachedLocked(slotID, recovered)
@@ -2402,16 +2054,12 @@ func (sm *StateMachine) HostSignerAllowed(slotID uint32, recovered string) bool 
 	if cached {
 		return true
 	}
-	// A bound slot accepts only its warm key on apply; asking the chain here
-	// would admit a second granted key that apply then rejects.
 	if !inGroup || bound {
 		return false
 	}
 	return sm.CheckWarmKey(recovered, expected)
 }
 
-// HostSignerAllowedAddr is HostSignerAllowed for any slot owned by expected.
-// Used where the message names a host address rather than a slot.
 func (sm *StateMachine) HostSignerAllowedAddr(expected, recovered string) bool {
 	if expected == "" || recovered == "" {
 		return false
@@ -2439,9 +2087,6 @@ func (sm *StateMachine) HostSignerBoundAddr(expected, recovered string) bool {
 	return false
 }
 
-// ResolveWarmKey checks if recovered is an authorized warm key for the given slot.
-// Returns true if the key is accepted (either cached or newly verified via bridge).
-// On first successful resolution the binding is cached in state.
 func (sm *StateMachine) ResolveWarmKey(slotID uint32, recovered, expected string) bool {
 	if warm, ok := sm.state.WarmKeys[slotID]; ok {
 		return warm == recovered
@@ -2457,9 +2102,6 @@ func (sm *StateMachine) ResolveWarmKey(slotID uint32, recovered, expected string
 	return true
 }
 
-// InjectWarmKeys adds warm key bindings to state without calling the resolver.
-// Used during replay to restore bindings that were discovered during the original run.
-// Existing bindings are not overwritten.
 func (sm *StateMachine) InjectWarmKeys(delta map[uint32]string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -2470,17 +2112,11 @@ func (sm *StateMachine) InjectWarmKeys(delta map[uint32]string) {
 	}
 }
 
-// CheckWarmKey checks if warmAddr is authorized to act on behalf of coldAddr
-// without caching the result in state. Use for slot discovery at host startup
-// to avoid mutating state before any diffs are applied. A lookup error is a
-// denial.
 func (sm *StateMachine) CheckWarmKey(warmAddr, coldAddr string) bool {
 	ok, err := sm.CheckWarmKeyResult(warmAddr, coldAddr)
 	return err == nil && ok
 }
 
-// CheckWarmKeyResult is CheckWarmKey with a failed lookup reported as an
-// error rather than a denial.
 func (sm *StateMachine) CheckWarmKeyResult(warmAddr, coldAddr string) (bool, error) {
 	if sm.warmResolver == nil {
 		return false, nil
@@ -2492,7 +2128,6 @@ func (sm *StateMachine) TotalSlots() uint32 {
 	return sm.totalSlots
 }
 
-// QuorumThreshold returns the minimum slot-weighted signature count for 2/3+1 quorum.
 func (sm *StateMachine) QuorumThreshold() uint32 {
 	return 2*sm.totalSlots/3 + 1
 }
@@ -2505,9 +2140,6 @@ func (sm *StateMachine) AddressSlotCount(addr string) uint32 {
 	return sm.addressToSlotCount[addr]
 }
 
-// LiveAndSealedCounts reports how many inferences are in the live map and how
-// many have been folded into the sealed accumulator. Both are map lengths, so
-// the call does not walk the records.
 func (sm *StateMachine) LiveAndSealedCounts() (live, sealed int) {
 	if sm == nil {
 		return 0, 0
@@ -2518,9 +2150,6 @@ func (sm *StateMachine) LiveAndSealedCounts() (live, sealed int) {
 	return live, sealed
 }
 
-// LiveInferenceIDs returns the set of inference ids currently in live state.
-// The live set is bounded (in-flight plus in-grace), so this is cheap. The host
-// uses it to detect which inferences a diff sealed (live before, gone after).
 func (sm *StateMachine) LiveInferenceIDs() map[uint64]struct{} {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -2531,7 +2160,6 @@ func (sm *StateMachine) LiveInferenceIDs() map[uint64]struct{} {
 	return out
 }
 
-// GetInference returns a copy of the inference record for the given ID.
 func (sm *StateMachine) GetInference(id uint64) (types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -2542,7 +2170,6 @@ func (sm *StateMachine) GetInference(id uint64) (types.InferenceRecord, bool) {
 	return *rec, ok
 }
 
-// VoteThreshold returns the session's vote threshold.
 func (sm *StateMachine) VoteThreshold() uint32 {
 	return sm.state.Config.VoteThreshold
 }

@@ -8,29 +8,9 @@ import (
 	"devshard/types"
 )
 
-// maxQueuedObsOps bounds the per-escrow queue held during a repair. Overflow
-// drops the newest ops, matching the live path, which already drops obs batches
-// when too many writes are in flight. Dropped counters are recovered by the
-// next repair.
 const maxQueuedObsOps = 8192
 
-// ObsRepairGate wraps a Storage so a validation-obs rebuild can run in the
-// background against a live escrow.
-//
-// A rebuild is only correct with exclusive access: it clears both obs tables
-// and refills them from the diff journal, and a concurrent write would be
-// counted twice, because the drain deletes the live row that
-// RecordValidationsAppliedOnce dedups against. Rather than block the apply
-// path, the gate queues live obs writes for that escrow in arrival order and
-// applies them once the rebuild finishes, which yields the same result as
-// running them after it. The rebuild covers the journal up to the nonce it
-// started at, and diffs applied during the window are past that nonce, so the
-// two never overlap.
-//
-// Queueing is safe because obs writes are already best-effort everywhere:
-// recording is dropped under backpressure and deferred drains are logged and
-// skipped rather than failing a commit. Every other method, reads included,
-// passes straight through.
+// See docs/storage.md, "Rebuilding while serving".
 type ObsRepairGate struct {
 	Storage
 
@@ -38,15 +18,12 @@ type ObsRepairGate struct {
 	queues map[string]*obsQueue
 }
 
-// obsQueue has its own lock so a queued write never contends with the gate
-// map. Lock order is always gate then queue; push only ever takes the queue.
 type obsQueue struct {
 	mu      sync.Mutex
 	ops     []obsOp
 	dropped int
 }
 
-// obsOp is a queued obs write. Exactly one of the forms is set.
 type obsOp struct {
 	entries     []ValidationObsEntry
 	drainID     uint64
@@ -60,8 +37,6 @@ func NewObsRepairGate(inner Storage) *ObsRepairGate {
 	return &ObsRepairGate{Storage: inner}
 }
 
-// Ready forwards the optional readiness probe, which callers type-assert on the
-// outermost store.
 func (g *ObsRepairGate) Ready() bool {
 	if r, ok := g.Storage.(interface{ Ready() bool }); ok {
 		return r.Ready()
@@ -69,7 +44,6 @@ func (g *ObsRepairGate) Ready() bool {
 	return true
 }
 
-// FatalErrors forwards failures that require replacing the owning process.
 func (g *ObsRepairGate) FatalErrors() <-chan error {
 	if reporter, ok := g.Storage.(interface{ FatalErrors() <-chan error }); ok {
 		return reporter.FatalErrors()
@@ -77,8 +51,6 @@ func (g *ObsRepairGate) FatalErrors() <-chan error {
 	return nil
 }
 
-// StorageProof preserves access to the live PostgreSQL backend through the
-// observation-repair wrapper.
 func (g *ObsRepairGate) StorageProof(ctx context.Context, operation ProofOperation, nonce string) (StorageProof, error) {
 	provider, ok := g.Storage.(ProofProvider)
 	if !ok {
@@ -87,8 +59,6 @@ func (g *ObsRepairGate) StorageProof(ctx context.Context, operation ProofOperati
 	return provider.StorageProof(ctx, operation, nonce)
 }
 
-// CurrentEpochID forwards the managed-storage epoch clock. HostManager uses
-// it for the in-memory escrow roster (current epoch and the two before it).
 func (g *ObsRepairGate) CurrentEpochID() uint64 {
 	if h, ok := g.Storage.(interface{ CurrentEpochID() uint64 }); ok {
 		return h.CurrentEpochID()
@@ -96,8 +66,6 @@ func (g *ObsRepairGate) CurrentEpochID() uint64 {
 	return 0
 }
 
-// PruneCutoff forwards the managed-storage retention horizon so recovery can
-// skip prune-bound sessions without unwrapping the gate.
 func (g *ObsRepairGate) PruneCutoff() uint64 {
 	if h, ok := g.Storage.(interface{ PruneCutoff() uint64 }); ok {
 		return h.PruneCutoff()
@@ -109,7 +77,6 @@ func (g *ObsRepairGate) AppendDiffBatch(ctx context.Context, escrowID string, re
 	return appendDiffBatchVia(ctx, g.Storage, escrowID, recs)
 }
 
-// RepairInProgress reports whether an escrow's obs writes are being queued.
 func (g *ObsRepairGate) RepairInProgress(escrowID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -167,9 +134,7 @@ func (g *ObsRepairGate) InsertSealedInference(escrowID string, row InferenceRow)
 	return g.Storage.InsertSealedInference(escrowID, row)
 }
 
-// BulkInsertSealedInferences queues as an ordinary upsert batch during a
-// repair: the bulk path's "these rows do not exist yet" precondition cannot
-// survive being deferred past the rebuild that is writing the same rows.
+// See docs/storage.md, "Rebuilding while serving".
 func (g *ObsRepairGate) BulkInsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -195,9 +160,6 @@ func (g *ObsRepairGate) InsertSealedInferences(escrowID string, rows []Inference
 	return g.Storage.InsertSealedInferences(escrowID, rows)
 }
 
-// queueFor returns the active queue for an escrow, or nil to write through.
-// The queue is returned while the gate lock is dropped, so push takes its own
-// lock; ops appended after a drain round still get picked up by the next one.
 func (g *ObsRepairGate) queueFor(escrowID string) *obsQueue {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -214,19 +176,12 @@ func (q *obsQueue) push(op obsOp) {
 	q.ops = append(q.ops, op)
 }
 
-// RepairValidationObs runs rebuild with exclusive access to an escrow's obs
-// rows, then applies everything the live path wrote in the meantime. rebuild
-// receives the underlying store so its own writes bypass the queue.
-//
-// Concurrent repairs for one escrow are rejected rather than serialized: the
-// caller would otherwise wait out a full journal replay holding nothing useful.
+// See docs/storage.md, "Rebuilding while serving".
 func (g *ObsRepairGate) RepairValidationObs(escrowID string, rebuild func(Storage) error) error {
 	if err := g.open(escrowID); err != nil {
 		return err
 	}
 	rebuildErr := rebuild(g.Storage)
-	// Flush regardless: on failure the queued writes are still the only record
-	// of what the live path did during the window.
 	flushErr := g.drainAndClose(escrowID)
 	if rebuildErr != nil {
 		return rebuildErr
@@ -247,10 +202,6 @@ func (g *ObsRepairGate) open(escrowID string) error {
 	return nil
 }
 
-// maxObsDrainRounds bounds the flush so a continuously busy escrow cannot keep
-// the gate open indefinitely. After the last round the gate closes and any
-// remaining ops are applied with the gate already open to write-through, which
-// can only reorder writes the live path itself treats as best-effort.
 const maxObsDrainRounds = 64
 
 func (g *ObsRepairGate) drainAndClose(escrowID string) error {
@@ -267,8 +218,6 @@ func (g *ObsRepairGate) drainAndClose(escrowID string) error {
 		totalDropped += dropped
 		last := len(ops) == 0 || round >= maxObsDrainRounds
 		if last {
-			// Closing while holding the gate lock means no writer can observe
-			// an empty queue and still be queued.
 			delete(g.queues, escrowID)
 		}
 		g.mu.Unlock()

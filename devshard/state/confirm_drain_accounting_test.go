@@ -52,7 +52,6 @@ func runVersionedConfirmDrainAccounting(t *testing.T, version, mode string, conf
 	require.Equal(t, types.StatusStarted, record.Status)
 	require.Equal(t, confirmDrainStartMs, record.StartedAtTimeMs)
 	require.Equal(t, confirmMs, record.ConfirmedAtTimeMs)
-	// The oracle is 100 input tokens plus 64 reserved output tokens at price 1, without calling the production cost or timeout helpers.
 	require.Equal(t, confirmDrainReservation, record.ReservedCost)
 	require.Zero(t, record.ActualCost)
 	require.Equal(t, confirmDrainInitialBalance-confirmDrainReservation, d.sm.Balance())

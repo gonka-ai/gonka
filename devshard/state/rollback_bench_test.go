@@ -11,24 +11,8 @@ import (
 	"devshard/types"
 )
 
-// benchRollbackWrites is the write set of one benchmark diff: this many
-// record updates (each re-marshalled into committedEntries) plus one
-// host-stats slot.
 const benchRollbackWrites = 4
 
-// BenchmarkRollbackCopyVsJournal isolates the rollback mechanism. Both sides
-// run the same writes on a machine with n live Finished records and n sealed
-// ids; only the way apply can undo them differs.
-//
-//   - copy: the deep copy apply used before the journal (copyRollback).
-//   - journal: beginJournalLocked and the write helpers.
-//
-// Scenarios:
-//
-//   - failed: open, write, roll back. One copy per diff.
-//   - trial-commit: the ValidateDiff / PreviewLocalBestEffort shape, then
-//     CommitValidated. The copy side takes the pre, inner, and post copies
-//     and installs post; the journal side detaches and redoes.
 func BenchmarkRollbackCopyVsJournal(b *testing.B) {
 	for _, n := range []int{1_000, 10_000, 30 * 60 * 32 / 2} {
 		b.Run(fmt.Sprintf("failed/copy/n=%d", n), func(b *testing.B) {
@@ -92,8 +76,6 @@ func BenchmarkRollbackCopyVsJournal(b *testing.B) {
 	}
 }
 
-// benchRollbackWrite updates benchRollbackWrites records and one host-stats
-// slot. The vote count changes every iteration so the committed bytes differ.
 func benchRollbackWrite(b *testing.B, sm *StateMachine, i int, journaled bool) {
 	b.Helper()
 	for k := 0; k < benchRollbackWrites; k++ {
@@ -121,8 +103,6 @@ func benchRollbackWrite(b *testing.B, sm *StateMachine, i int, journaled bool) {
 	sm.state.Balance--
 }
 
-// benchRollbackCheck fails the benchmark if the written records do not hold
-// votes or the running point sum no longer matches the committed blobs.
 func benchRollbackCheck(b *testing.B, sm *StateMachine, votes uint32) {
 	b.Helper()
 	b.StopTimer()
@@ -137,9 +117,6 @@ func benchRollbackCheck(b *testing.B, sm *StateMachine, votes uint32) {
 	}
 }
 
-// copyRollback is a full copy of every field apply can write: each record,
-// each committed blob, sealedNonces, host stats, warm keys, and clones of the
-// turn tracker and floor.
 type copyRollback struct {
 	balance, fees, finalizeNonce, latestNonce uint64
 	phase                                     types.SessionPhase

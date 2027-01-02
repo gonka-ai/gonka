@@ -47,9 +47,9 @@ func pendingFinishFor(s *Session, inferenceID uint64) *types.DevshardTx {
 	return nil
 }
 
-// A gossiped finish closes its record on chain, so leaving it unfinished here
-// raises a rejected timeout. A finish that cannot apply does not close it:
-// the timeout must still run.
+// Test flow:
+// 1. Gossip a finish that applies and one that cannot.
+// 2. Require only the applying one to close its record and cancel the timeout.
 func TestAGossipedFinishMarksItsOwnNonceFinished(t *testing.T) {
 	session, hosts, _ := setupSession(t, 1, 1000000, 100)
 	params := InferenceParams{
@@ -99,8 +99,9 @@ func TestAGossipedFinishMarksItsOwnNonceFinished(t *testing.T) {
 	require.Equal(t, types.StatusFinished, finished.Status, "what counted as finished is what landed")
 }
 
-// With a warm-key resolver, a slot that has not bound a warm key cannot reject
-// an unknown signer from state alone. Such a finish must not count as done.
+// Test flow:
+// 1. Gossip a finish signed by an unknown key for a slot with no bound warm key.
+// 2. Require it not to mark the inference finished.
 func TestUnboundSlotFinishFromUnknownKeyDoesNotMarkFinished(t *testing.T) {
 	session, coldKeys, _ := setupWarmKeySession(t, 3)
 	_, err := session.PrepareInference(context.Background(), defaultParams)
@@ -126,9 +127,9 @@ func TestUnboundSlotFinishFromUnknownKeyDoesNotMarkFinished(t *testing.T) {
 	require.True(t, session.IsNonceFinished(nonce), "the executor's cold key decides from state alone")
 }
 
-// The gateway runs the verifier's checks with the resolver off, so a warm key
-// the slot has not bound does not close the nonce and does not query the chain.
-// The timeout vote is what asks the resolver.
+// Test flow:
+// 1. Gossip a confirm from the cold key and a finish signed by an unbound warm key.
+// 2. Require the nonce not to be marked finished.
 func TestUnboundWarmKeyFinishDoesNotMarkFinished(t *testing.T) {
 	session, coldKeys, warmKeys := setupWarmKeySession(t, 3)
 	_, err := session.PrepareInference(context.Background(), defaultParams)

@@ -44,8 +44,6 @@ func (s *recordingStore) ranges() []diffRange {
 	return out
 }
 
-// pageRanges is the GetDiffs windows ReadDiffPages issues for [from, to] when
-// no page reaches the byte budget: one read per DiffPageMaxNonces nonces.
 func pageRanges(from, to uint64) []diffRange {
 	var out []diffRange
 	for n := from; n <= to; {
@@ -62,10 +60,6 @@ func pageRanges(from, to uint64) []diffRange {
 	return out
 }
 
-// replayThenObs is a paged replay of [from, to], then the same pages for the
-// validation-obs rebuild, then the same pages for the sealed-inference fold.
-// The background job reads after RecoverSessions returns, so callers compare
-// ranges only after WaitRecoveryRepairs.
 func replayThenObs(from, to uint64) []diffRange {
 	pages := pageRanges(from, to)
 	out := make([]diffRange, 0, len(pages)*3)
@@ -75,8 +69,6 @@ func replayThenObs(from, to uint64) []diffRange {
 	return out
 }
 
-// obsCallStore counts the destructive obs rebuild entry point, and can hold it
-// open so a test can observe recovery finishing without it.
 type obsCallStore struct {
 	storage.Storage
 	mu      sync.Mutex
@@ -238,9 +230,6 @@ func saveSnapshotThrough(t *testing.T, store storage.Storage, through uint64) {
 	require.NoError(t, saveHostSnapshot(store, sm, "1", through))
 }
 
-// saveMismatchedSnapshot writes a decodable snapshot whose state is only
-// advanced to stateThrough while claiming to be at claimNonce, i.e. a blob that
-// decodes cleanly but does not reproduce the journal's root at its own nonce.
 func saveMismatchedSnapshot(t *testing.T, store storage.Storage, stateThrough, claimNonce uint64) {
 	t.Helper()
 	meta, err := store.GetSessionMeta("1")
@@ -303,9 +292,9 @@ func TestRecoverSessions_RestoresSnapshotAndReplaysOnlyTail(t *testing.T) {
 	require.Equal(t, want.Balance, got.Balance)
 	require.Equal(t, want.Phase, got.Phase)
 
-	ranges := pageRanges(1, 7)                    // the height-sync fold is one page
-	ranges = append(ranges, diffRange{7, 7})      // root check against the journal at the snapshot nonce
-	ranges = append(ranges, pageRanges(8, 10)...) // the tail is one page
+	ranges := pageRanges(1, 7)
+	ranges = append(ranges, diffRange{7, 7})
+	ranges = append(ranges, pageRanges(8, 10)...)
 	require.Equal(t, ranges, store.ranges())
 }
 
@@ -411,9 +400,6 @@ func TestRecoverSessions_EmptySnapshotBlobReplaysFromOne(t *testing.T) {
 	require.Equal(t, replayThenObs(1, 3), store.ranges())
 }
 
-// A snapshot is not self-authenticating and the store can be shared between
-// hosts, so a blob that does not reproduce the journal's root at its own nonce
-// must be discarded rather than trusted for nonces 1..N.
 func TestRecoverSessions_SnapshotRootMismatchReplaysFromOne(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 10)
@@ -424,7 +410,7 @@ func TestRecoverSessions_SnapshotRootMismatchReplaysFromOne(t *testing.T) {
 	require.NoError(t, mgr.RecoverSessions())
 	mgr.WaitRecoveryRepairs()
 
-	ranges := pageRanges(1, 5) // height-sync fold of the restored state, whose latest nonce is 5
+	ranges := pageRanges(1, 5)
 	ranges = append(ranges, diffRange{7, 7})
 	ranges = append(ranges, replayThenObs(1, 10)...)
 	require.Equal(t, ranges, store.ranges(),
@@ -438,8 +424,6 @@ func TestRecoverSessions_SnapshotRootMismatchReplaysFromOne(t *testing.T) {
 	require.Equal(t, len(want.Inferences), len(got.Inferences))
 }
 
-// The rejected snapshot's partial state must not leak into the replay: a state
-// machine that was already restored is thrown away, not replayed on top of.
 func TestRecoverSessions_RejectedSnapshotDoesNotPoisonReplay(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 8)
@@ -455,10 +439,6 @@ func TestRecoverSessions_RejectedSnapshotDoesNotPoisonReplay(t *testing.T) {
 	require.Equal(t, want.SealedAcc, got.SealedAcc)
 }
 
-// Validation obs rows are written by the live apply path and are durable, so
-// the history a snapshot covers is already recorded. Clearing and rebuilding it
-// would delete good rows, re-read the whole journal, and pay a write
-// transaction per historical seal to rewrite what was already there.
 func TestRecoverSessions_SnapshotPathLeavesValidationObsAlone(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 10)
@@ -472,10 +452,6 @@ func TestRecoverSessions_SnapshotPathLeavesValidationObsAlone(t *testing.T) {
 	require.Zero(t, store.clearCalls(), "a restored snapshot must not clear durable obs rows")
 }
 
-// Replaying the whole journal is the one case that must rebuild: ApplyLocal
-// records no obs, and the clear-then-replay is what repairs batches the live
-// path dropped under backpressure. The rebuild runs in the background, so it
-// must not have touched obs by the time recovery returns.
 func TestRecoverSessions_FullReplayRebuildsValidationObsInBackground(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 10)
@@ -490,8 +466,6 @@ func TestRecoverSessions_FullReplayRebuildsValidationObsInBackground(t *testing.
 		}
 	})
 
-	// The rebuild is pinned inside ClearValidationObs, so recovery can only
-	// return if it no longer waits for it.
 	done := make(chan error, 1)
 	go func() { done <- mgr.RecoverSessions() }()
 	select {
@@ -507,8 +481,6 @@ func TestRecoverSessions_FullReplayRebuildsValidationObsInBackground(t *testing.
 	require.Equal(t, 1, store.clearCalls(), "the background rebuild must still run")
 }
 
-// obsRepairFaultStore fails the rebuild's drain, after its clear, or reports
-// the rebuild lock as held by another replica.
 type obsRepairFaultStore struct {
 	storage.Storage
 	failDrain bool
@@ -536,9 +508,6 @@ func requireObsRebuildPending(t *testing.T, store storage.Storage, want bool) {
 	require.Equal(t, want, pending)
 }
 
-// The full replay saves its snapshot before the background rebuild runs. A
-// rebuild that dies after its clear is repeated by the next restart, which
-// restores that snapshot and would otherwise skip obs.
 func TestRecoverSessions_FailedObsRepairRepeatsAfterRestart(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 10)
@@ -565,8 +534,6 @@ func TestRecoverSessions_FailedObsRepairRepeatsAfterRestart(t *testing.T) {
 	require.Zero(t, settled.clearCalls(), "a finished rebuild is not repeated")
 }
 
-// A replica that finds the rebuild lock held leaves the rows and the mark to
-// the holder instead of rebuilding on top of it.
 func TestRecoverSessions_ObsRepairSkipsWhileAnotherReplicaHoldsTheLock(t *testing.T) {
 	inner := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, inner, 10)

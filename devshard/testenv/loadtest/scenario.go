@@ -1,4 +1,3 @@
-// Package loadtest defines the runnable testenv load-scenario contract.
 package loadtest
 
 import (
@@ -29,16 +28,12 @@ type Scenario struct {
 	Cases         []Case      `yaml:"cases"`
 }
 
-// Case names a scenario case that events and assertions refer to. A case with
-// KnownBug set is expected to fail: a failure reports XFAIL, a pass XPASS.
 type Case struct {
 	ID       string `yaml:"id"`
 	Title    string `yaml:"title"`
 	KnownBug string `yaml:"known_bug"`
 }
 
-// Protocol contains optional chain timeout overrides for short deterministic
-// lifecycle tests. Values are written to the mock-chain seed in seconds.
 type Protocol struct {
 	RefusalTimeout   string `yaml:"refusal_timeout"`
 	ExecutionTimeout string `yaml:"execution_timeout"`
@@ -59,7 +54,6 @@ type ProfileSnapshot struct {
 }
 
 type LogDiagnostics struct {
-	// Tail is a positive line count per container, or "all" for complete logs.
 	Tail string `yaml:"tail"`
 }
 
@@ -84,18 +78,15 @@ type GatewayRedundancy struct {
 	SecondaryWaitAfterWinner string `yaml:"secondary_wait_after_winner"`
 }
 
-// GatewayEscrowRotation is scenario-level shorthand. The runner expands it
-// into one Gateway rotation model per configured or replayed model.
 type GatewayEscrowRotation struct {
-	Enabled           bool   `yaml:"enabled"`
-	SettlementEnabled bool   `yaml:"settlement_enabled"`
-	PrePoCBlocks      int64  `yaml:"pre_poc_blocks"`
-	TempCount         int    `yaml:"temp_count"`
-	TargetCount       int    `yaml:"target_count"`
-	Amount            uint64 `yaml:"amount"`
-	PrivateKeyEnv     string `yaml:"private_key_env"`
-	// Models overrides settlement per model; unset keeps the global flag.
-	Models []GatewayRotationModel `yaml:"models"`
+	Enabled           bool                   `yaml:"enabled"`
+	SettlementEnabled bool                   `yaml:"settlement_enabled"`
+	PrePoCBlocks      int64                  `yaml:"pre_poc_blocks"`
+	TempCount         int                    `yaml:"temp_count"`
+	TargetCount       int                    `yaml:"target_count"`
+	Amount            uint64                 `yaml:"amount"`
+	PrivateKeyEnv     string                 `yaml:"private_key_env"`
+	Models            []GatewayRotationModel `yaml:"models"`
 }
 
 type GatewayRotationModel struct {
@@ -114,17 +105,12 @@ type Topology struct {
 	Hosts        []TopologyHost `yaml:"hosts"`
 }
 
-// TopologyHost adds environment variables to one versiond container. Keys
-// replace the compose defaults of the same name.
 type TopologyHost struct {
-	ID  string            `yaml:"id"`
-	Env map[string]string `yaml:"env"`
-	// RPCChatsPerMin sets DEVSHARD_RPC_MSGS_PER_MIN to this many Chats a
-	// minute at the current transport.RPCWeightChat, so a budget case keeps biting if the weight changes.
-	RPCChatsPerMin int `yaml:"rpc_chats_per_min"`
+	ID             string            `yaml:"id"`
+	Env            map[string]string `yaml:"env"`
+	RPCChatsPerMin int               `yaml:"rpc_chats_per_min"`
 }
 
-// ResolvedEnv is Env plus the DEVSHARD_RPC_MSGS_PER_MIN that RPCChatsPerMin implies.
 func (h TopologyHost) ResolvedEnv() map[string]string {
 	if h.RPCChatsPerMin <= 0 {
 		return h.Env
@@ -139,8 +125,6 @@ func (h TopologyHost) ResolvedEnv() map[string]string {
 
 const rpcMsgsPerMinEnv = "DEVSHARD_RPC_MSGS_PER_MIN"
 
-// ChainTopology is the deterministic test-only chain state needed to keep a
-// load scenario from terminating because of fixture defaults.
 type ChainTopology struct {
 	EscrowAmount uint64 `yaml:"escrow_amount"`
 	MaxNonce     uint32 `yaml:"max_nonce"`
@@ -154,9 +138,7 @@ type MockMLTopology struct {
 type MockMLNode struct {
 	Name    string `yaml:"name"`
 	Profile string `yaml:"profile"`
-	// Host binds the node to one versiond host in mock-dapi; empty keeps it
-	// in the shared pool.
-	Host string `yaml:"host"`
+	Host    string `yaml:"host"`
 }
 
 type Workload struct {
@@ -169,8 +151,6 @@ type Workload struct {
 	Request        Request        `yaml:"request"`
 }
 
-// TrafficProfile describes the rate of new requests over a workload's duration.
-// An omitted type preserves the original closed-loop behavior.
 type TrafficProfile struct {
 	Type          string         `yaml:"type"`
 	RPS           float64        `yaml:"rps"`
@@ -184,8 +164,7 @@ type TrafficProfile struct {
 	SpikeDuration string         `yaml:"spike_duration"`
 	Interval      string         `yaml:"interval"`
 	Stages        []TrafficStage `yaml:"stages"`
-	// PeakRPS is the rate of every stage marked peak (default 32).
-	PeakRPS float64 `yaml:"peak_rps"`
+	PeakRPS       float64        `yaml:"peak_rps"`
 }
 
 type TrafficStage struct {
@@ -203,8 +182,6 @@ type Request struct {
 	Mix       *RequestMix `yaml:"mix"`
 }
 
-// RequestMix draws per-request parameters from weighted choices. Each
-// dimension left empty falls back to the fixed request fields.
 type RequestMix struct {
 	StreamRatio   float64               `yaml:"stream_ratio"`
 	LogprobsRatio float64               `yaml:"logprobs_ratio"`
@@ -227,11 +204,10 @@ type Message struct {
 
 type Assertions struct {
 	Requests struct {
-		HTTPStatus      int     `yaml:"http_status"`
-		TerminalOutcome string  `yaml:"terminal_outcome"`
-		ErrorRate       float64 `yaml:"error_rate"`
-		// DroppedRate bounds the requests the generator never sent; unset, it is ErrorRate.
-		DroppedRate *float64 `yaml:"dropped_rate"`
+		HTTPStatus      int      `yaml:"http_status"`
+		TerminalOutcome string   `yaml:"terminal_outcome"`
+		ErrorRate       float64  `yaml:"error_rate"`
+		DroppedRate     *float64 `yaml:"dropped_rate"`
 	} `yaml:"requests"`
 	EscrowRotation struct {
 		RequireNewEscrow bool `yaml:"require_new_escrow"`
@@ -247,9 +223,6 @@ type Assertions struct {
 	Invariants InvariantAssertions  `yaml:"invariants"`
 }
 
-// InvariantAssertions enables the end-of-run invariants. Empty fields
-// keep the defaults from invariantSettings. Cases ties a run-level invariant,
-// such as "no-runtime-for-deactivated-escrow", to a scenario case so its known_bug marker applies.
 type InvariantAssertions struct {
 	Enabled       bool              `yaml:"enabled"`
 	Baseline      InvariantWindow   `yaml:"baseline"`
@@ -260,7 +233,6 @@ type InvariantAssertions struct {
 	Cases         map[string]string `yaml:"cases"`
 }
 
-// InvariantWindow is an offset range from the workload start.
 type InvariantWindow struct {
 	From string `yaml:"from"`
 	To   string `yaml:"to"`
@@ -274,20 +246,18 @@ type AccountingAssertions struct {
 }
 
 type Profile struct {
-	SchemaVersion string  `yaml:"schema_version"`
-	Profile       string  `yaml:"profile"`
-	TTFT          string  `yaml:"ttft"`
-	TokenInterval string  `yaml:"token_interval"`
-	Workers       int     `yaml:"workers"`
-	Queue         int     `yaml:"queue"`
-	Hang          bool    `yaml:"hang"`
-	FailureRate   float64 `yaml:"failure_rate"`
-	HTTPStatus    int     `yaml:"http_status"`
-	Failures      []any   `yaml:"failures"`
-	// TTFTP99 and TokenIntervalP99 make ttft and token_interval lognormal
-	// medians, seeded from the scenario seed. Empty keeps them fixed.
-	TTFTP99          string `yaml:"ttft_p99"`
-	TokenIntervalP99 string `yaml:"token_interval_p99"`
+	SchemaVersion    string  `yaml:"schema_version"`
+	Profile          string  `yaml:"profile"`
+	TTFT             string  `yaml:"ttft"`
+	TokenInterval    string  `yaml:"token_interval"`
+	Workers          int     `yaml:"workers"`
+	Queue            int     `yaml:"queue"`
+	Hang             bool    `yaml:"hang"`
+	FailureRate      float64 `yaml:"failure_rate"`
+	HTTPStatus       int     `yaml:"http_status"`
+	Failures         []any   `yaml:"failures"`
+	TTFTP99          string  `yaml:"ttft_p99"`
+	TokenIntervalP99 string  `yaml:"token_interval_p99"`
 }
 
 func LoadScenario(path string) (Scenario, error) {
@@ -667,7 +637,6 @@ func validateWeights[T any](name string, choices []Weighted[T], valid func(T) bo
 	return nil
 }
 
-// RequestModels lists the models the generator can send, in mix order.
 func (s Scenario) RequestModels() []string {
 	if mix := s.Workload.Request.Mix; mix != nil && len(mix.Models) > 0 {
 		models := make([]string, 0, len(mix.Models))
@@ -687,7 +656,6 @@ func (s Scenario) RequestTimeout() time.Duration {
 	return d
 }
 
-// invariantNamePattern accepts an invariant ("no-runtime-for-deactivated-escrow") or one of its checks ("escrow-accounting-reconciles.final_nonce_le_max").
 var invariantNamePattern = regexp.MustCompile(`^(` + strings.Join(invariantNames(), "|") + `)(\.[a-z0-9_]+)?$`)
 
 func invariantNames() []string {

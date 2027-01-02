@@ -1,6 +1,5 @@
 package user
 
-// The words TimeoutResult uses for how a timeout ended and why.
 const (
 	TimeoutOutcomeSkipped              = "skipped"
 	TimeoutOutcomeApplied              = "applied"

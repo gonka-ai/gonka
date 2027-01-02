@@ -13,10 +13,6 @@ import (
 	"devshard/types"
 )
 
-// TestOwedValidationSetMatchesScan drives random diffs through direct apply,
-// rejected apply, trial apply (preview and validate, committed and abandoned),
-// seal, and restore. After every step the journaled set must equal a fresh
-// scan with the same predicate, and the owed gauge must report that size.
 func TestOwedValidationSetMatchesScan(t *testing.T) {
 	const escrowID = "escrow-owed"
 	hosts := make([]*signing.Secp256k1Signer, 5)
@@ -43,8 +39,6 @@ func TestOwedValidationSetMatchesScan(t *testing.T) {
 		return sm
 	}
 
-	// Slot 0 is the host. Sampling uses a fixed seed so the scan and the set
-	// share one rule, including ids this host must not validate.
 	const seed int64 = 42
 	mySlots := map[uint32]bool{0: true}
 	pred := func(id uint64, rec *types.InferenceRecord, rate uint32) bool {
@@ -55,9 +49,6 @@ func TestOwedValidationSetMatchesScan(t *testing.T) {
 	sm.SetOwedValidationPredicate(pred)
 	assertOwedMatchesScan(t, sm, pred)
 
-	// Confirm then execution-timeout. The confirm gives the state clock a
-	// ConfirmedAt, which auto-seal requires before it will fold anything.
-	// The terminal record then seals once the nonce gate clears.
 	require.NoError(t, applyOwedStamped(t, sm, hosts, escrowID, 1, []*types.DevshardTx{startTx(1)}))
 	assertOwedMatchesScan(t, sm, pred)
 	require.NoError(t, applyOwedStamped(t, sm, hosts, escrowID, 2, []*types.DevshardTx{confirmTx(t, hosts, escrowID, 1)}))
@@ -125,8 +116,6 @@ func TestOwedValidationSetMatchesScan(t *testing.T) {
 	require.NotZero(t, validateCommits)
 	require.Greater(t, sm.SealedNonceCount(), 0)
 
-	// Restore onto a machine that already owes something else. The rebuilt
-	// set must follow the restored live map, not the entries it had before.
 	sm2 := newSM()
 	sm2.SetOwedValidationPredicate(pred)
 	require.NoError(t, applyOwedStamped(t, sm2, hosts, escrowID, 1, []*types.DevshardTx{startTx(1)}))
@@ -139,8 +128,6 @@ func TestOwedValidationSetMatchesScan(t *testing.T) {
 	assertOwedMatchesScan(t, sm2, pred)
 	require.Equal(t, owedIDSet(sm), owedIDSet(sm2))
 
-	// Finalize with a challenged record still owed. The settlement drain seals
-	// every live record, so the set must empty with it.
 	for nonce%uint64(len(hosts)) == 0 {
 		require.NoError(t, applyOwedStamped(t, sm, hosts, escrowID, nonce, nil))
 		nonce++

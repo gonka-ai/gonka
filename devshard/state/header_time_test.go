@@ -45,8 +45,6 @@ func (h *headerTimes) HeaderTimeMs(height uint64, _ []byte) (int64, error) {
 	return ms, nil
 }
 
-// StoredAt lets compose ResolveObservedTimeMs see the same rows HeaderTimeMs
-// returns, without fetching.
 func (h *headerTimes) StoredAt(height uint64) (headertime.Record, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -57,8 +55,6 @@ func (h *headerTimes) StoredAt(height uint64) (headertime.Record, bool) {
 	return headertime.Record{TimeMs: ms}, true
 }
 
-// catchUpTimes records EnsureFrom calls so WarmUnfinishedHeaders can be checked
-// without a live block filler.
 type catchUpTimes struct {
 	*headerTimes
 	mu      sync.Mutex
@@ -79,7 +75,6 @@ func (c *catchUpTimes) takeEnsured() []uint64 {
 	return out
 }
 
-// fillRecorder is a headertime.Filler that remembers which heights catch-up asked for.
 type fillRecorder struct {
 	mu   sync.Mutex
 	got  []int64
@@ -159,13 +154,11 @@ func TestMissingCarriedFloorTimeBlocksTimeoutDue(t *testing.T) {
 	d.raiseWithTime(100, hash, anchor.Milliseconds())
 	id := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, anchor.Milliseconds())))
-	// Tip floor raised without carried time and without a stored map row.
 	d.raiseWithTime(1_000_000, []byte{0x0f, 0x00}, 0)
 	src.set(1_000_000, 0)
 
 	require.ErrorIs(t, d.sm.TimeoutDue(id, types.TimeoutReason_TIMEOUT_REASON_REFUSED), types.ErrFloorTimeMissing,
 		"TimeoutDue uses the carried floor time and does not wait on the map")
-	// Apply does not read times: votes alone commit the timeout.
 	require.NoError(t, d.apply(d.timeout(id, types.TimeoutReason_TIMEOUT_REASON_REFUSED)))
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
@@ -318,7 +311,6 @@ func TestSealClockReadsCarriedFloorTime(t *testing.T) {
 	clock := d.sm.AutoSealStateClock()
 	require.False(t, clock.Known, "the latest floor is not the seal clock")
 
-	// The seal clock is the carried time four blocks behind the latest floor.
 	d.raiseWithTime(5000, []byte{0x50, 0x00}, (2 * time.Hour).Milliseconds())
 	clock = d.sm.AutoSealStateClock()
 	require.True(t, clock.Known)
@@ -468,7 +460,6 @@ func TestReplayDoesNotBlockAndWarmPollsFromLowestUnfinishedStart(t *testing.T) {
 	seed.set(100, 2*time.Hour)
 	d.raise(100, tipHash)
 
-	// Replay a start while the floor header is absent: must not wait on the map.
 	seed.set(100, 0)
 	replayID := d.next()
 	started := time.Now()

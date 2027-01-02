@@ -18,20 +18,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Config wires the params-side NodeManager gRPC server.
 type Config struct {
 	Source     *CachedSource
 	MaxWaitCap func() time.Duration
 	Log        *slog.Logger
-	// MLEndpoint is the single-node shorthand (MOCK_ML_ENDPOINT). Used when
-	// MLNodes is empty.
 	MLEndpoint string
-	// MLNodes is the ordered pool for AcquireMLNode (T7). When non-empty it
-	// takes precedence over MLEndpoint.
-	MLNodes []MLNode
+	MLNodes    []MLNode
 }
 
-// Server implements gen.NodeManagerServer for params long-poll + ML stubs.
 type Server struct {
 	gen.UnimplementedNodeManagerServer
 	runtimeConfig *commonruntimeconfig.Server
@@ -40,12 +34,11 @@ type Server struct {
 	rr    atomic.Uint64
 
 	mu    sync.Mutex
-	locks map[string]string // lockID → nodeID
-	inUse map[string]int    // nodeID → active lock count
+	locks map[string]string
+	inUse map[string]int
 	seq   atomic.Uint64
 }
 
-// NewServer builds a params NodeManager server backed by common/runtimeconfig.
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Source == nil {
 		return nil, errors.New("chainoracle/params: Source is required")
@@ -80,7 +73,6 @@ func (s *Server) GetRuntimeConfig(ctx context.Context, req *gen.GetRuntimeConfig
 	return s.runtimeConfig.Handle(ctx, req)
 }
 
-// Stage names re-exported so existing tests keep compiling against params.
 const (
 	StageMLNodeAcquire = nodemanager.StageMLNodeAcquire
 	StageMLNodeRelease = nodemanager.StageMLNodeRelease
@@ -110,8 +102,6 @@ func (s *Server) AcquireMLNode(ctx context.Context, req *gen.AcquireMLNodeReques
 	return resp, nil
 }
 
-// acquire picks the next eligible node. It returns nil when the pool is
-// exhausted so the caller can log and build the status outside the mutex.
 func (s *Server) acquire(model string, excludedNodes []string) *gen.AcquireMLNodeResponse {
 	excluded := make(map[string]struct{}, len(excludedNodes))
 	for _, id := range excludedNodes {
@@ -158,8 +148,6 @@ func (s *Server) ReleaseMLNode(ctx context.Context, req *gen.ReleaseMLNodeReques
 	return &gen.ReleaseMLNodeResponse{}, nil
 }
 
-// release drops lockID and reports the node it held. released is false for an
-// unknown or empty lock, which stays a no-op the caller still logs.
 func (s *Server) release(lockID string) (string, bool) {
 	if lockID == "" {
 		return "", false

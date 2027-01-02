@@ -171,9 +171,6 @@ func TestVersiondKeyName_MultiHAPairAndSolo(t *testing.T) {
 	require.Equal(t, "versiond-1", versiondKeyName(cfg, cfg.Hosts[1]))
 }
 
-// R7: three replicas of one identity plus a solo. Slots, the router pool and
-// the participant roster all follow KEY_NAME, so the third replica does not
-// become a fourth identity the way an index-derived count would.
 func TestThreeReplicasOfOneIdentity(t *testing.T) {
 	cfg := &config.File{
 		Versiond: config.VersiondCfg{Mode: config.VersiondModeMulti},
@@ -203,8 +200,6 @@ func TestThreeReplicasOfOneIdentity(t *testing.T) {
 	require.Equal(t, "http://versiond-3:8080", cfg.Participants[1].InferenceURL)
 }
 
-// The generated config states its groupings: hosts[1] carries hosts[0]'s
-// resolved KEY_NAME rather than relying on its roster position.
 func TestStampKeyNames_MakesGroupingExplicit(t *testing.T) {
 	cfg := &config.File{
 		Versiond: config.VersiondCfg{Mode: config.VersiondModeMulti},
@@ -219,7 +214,6 @@ func TestStampKeyNames_MakesGroupingExplicit(t *testing.T) {
 	require.Equal(t, "versiond-0", cfg.Hosts[1].KeyName)
 	require.Equal(t, "versiond-2", cfg.Hosts[2].KeyName)
 
-	// Stamping is idempotent: a second pass must not re-derive from position.
 	stampKeyNames(cfg)
 	require.Equal(t, "versiond-0", cfg.Hosts[1].KeyName)
 }
@@ -324,7 +318,6 @@ grantees:
 	client := chain.NewFromConn(conn)
 	ctx := context.Background()
 
-	// Two-host multi: only the HA participant is on-chain (hosts[1] is a replica).
 	resp, err := client.InferenceQueryClient().Participant(ctx, &inferencetypes.QueryGetParticipantRequest{Index: cfg.Hosts[0].Address})
 	require.NoError(t, err)
 	require.Equal(t, cfg.Hosts[0].Address, resp.Participant.Address)
@@ -334,7 +327,6 @@ grantees:
 	require.True(t, escrowResp.Found)
 	require.Equal(t, cfg.User.Address, escrowResp.Escrow.Creator)
 	require.Len(t, escrowResp.Escrow.Slots, 2)
-	// Two-host multi: every slot belongs to the HA participant.
 	require.Equal(t, cfg.Hosts[0].Address, escrowResp.Escrow.Slots[0])
 	require.Equal(t, cfg.Hosts[0].Address, escrowResp.Escrow.Slots[1])
 	require.Equal(t, config.VersiondModeMulti, cfg.Versiond.Mode)
@@ -395,7 +387,6 @@ func TestWriteCompose_MockChainService(t *testing.T) {
 	require.Contains(t, text, "DEVSHARD_STORAGE_MODE: postgres")
 	require.Contains(t, text, "devshard-postgres:")
 	require.Contains(t, text, "PGHOST:")
-	// HA pair shares KEY_NAME=versiond-0; solo versiond-2 keeps its own key.
 	require.Equal(t, 2, strings.Count(text, "KEY_NAME: versiond-0"))
 	require.NotContains(t, text, "KEY_NAME: versiond-1")
 	require.Contains(t, text, "KEY_NAME: versiond-2")
@@ -463,9 +454,6 @@ func TestWriteCompose_MLNodesPool(t *testing.T) {
 	require.NotContains(t, text, "\n  mock-openai:\n")
 }
 
-// TestWriteCompose_MockDapiObservabilityEnv pins the T5 knobs on mock-dapi:
-// without them the dapi hop never exports spans or JSON logs, and C8 cannot
-// see a third service on the trace.
 func TestWriteCompose_MockDapiObservabilityEnv(t *testing.T) {
 	dir := t.TempDir()
 	cfg := defaultConfig()

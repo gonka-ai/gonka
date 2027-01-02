@@ -116,7 +116,6 @@ func TestHost_PersistFirst_FailureLeavesMemoryUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), meta.LatestNonce)
 
-	// Same host, heal store, retry same nonce — no reload required.
 	store.failsLeft.Store(0)
 	store.calls.Store(0)
 	_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})

@@ -15,7 +15,6 @@ import (
 	"devshard/host"
 )
 
-// outageClient fails every send while down and counts the sends it sees.
 type outageClient struct {
 	inner HostClient
 	down  atomic.Bool
@@ -54,7 +53,6 @@ func totalSends(clients []*outageClient) int32 {
 	return n
 }
 
-// steppedClock is a heartbeat clock the test advances by hand.
 type steppedClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -136,8 +134,6 @@ func TestBootstrapRetry_RecoveredSessionResendsAtOnce(t *testing.T) {
 	require.NoError(t, session.sendBootstrapSpan(ctx))
 	require.Zero(t, bootstrapFloor(t, session))
 
-	// A restart keeps the log's open bootstrap turn and loses the local
-	// cadence state.
 	session.mu.Lock()
 	session.bootstrapSentAt = time.Time{}
 	session.heartbeat.SettleTurn()

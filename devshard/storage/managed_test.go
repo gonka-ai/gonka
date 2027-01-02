@@ -11,7 +11,6 @@ import (
 	"devshard/types"
 )
 
-// fixedEpoch implements EpochProvider for tests.
 type fixedEpoch struct{ n uint64 }
 
 func (f *fixedEpoch) CurrentEpochID() uint64 { return f.n }
@@ -198,8 +197,6 @@ func TestRetentionCutoff(t *testing.T) {
 	require.Equal(t, uint64(5), RetentionCutoff(5, 1))
 }
 
-// TestManaged_RetainsLastN: with retain=3 and observed epochs 1..6, only
-// epochs 4, 5, 6 must remain.
 func TestManaged_RetainsLastN(t *testing.T) {
 	m, _ := newManagedForTest(t, 3, nil)
 
@@ -209,12 +206,9 @@ func TestManaged_RetainsLastN(t *testing.T) {
 
 	m.PruneOnce(context.Background())
 
-	// Active sessions must come from epochs {4, 5, 6} only.
 	require.Equal(t, []uint64{4, 5, 6}, sessionsAt(t, m))
 }
 
-// TestManaged_NoOpUntilEnoughEpochs: with retain=3 and only epochs 1..2
-// observed, nothing should be pruned (we have not yet exceeded retention).
 func TestManaged_NoOpUntilEnoughEpochs(t *testing.T) {
 	m, _ := newManagedForTest(t, 3, nil)
 
@@ -226,8 +220,6 @@ func TestManaged_NoOpUntilEnoughEpochs(t *testing.T) {
 	require.Equal(t, []uint64{1, 2}, sessionsAt(t, m))
 }
 
-// TestManaged_AdvancesWithEpochProvider: with no CreateSession activity,
-// the EpochProvider alone advances the cutoff and stale sessions get pruned.
 func TestManaged_AdvancesWithEpochProvider(t *testing.T) {
 	ep := &fixedEpoch{n: 1}
 	m, _ := newManagedForTest(t, 3, ep)
@@ -236,16 +228,12 @@ func TestManaged_AdvancesWithEpochProvider(t *testing.T) {
 	require.NoError(t, m.CreateSession(paramsForEpoch("b", 2)))
 	require.NoError(t, m.CreateSession(paramsForEpoch("c", 3)))
 
-	// Chain says we are now at epoch 7 -- nothing observed locally above 3.
 	ep.n = 7
 	m.PruneOnce(context.Background())
 
-	// Retain 3 -> keep epochs 5, 6, 7. Local sessions in 1..3 must be gone.
 	require.Empty(t, sessionsAt(t, m))
 }
 
-// TestManaged_DoesNotPruneInsideRetention: epochs inside the retention
-// window must be untouched even after several prune passes.
 func TestManaged_DoesNotPruneInsideRetention(t *testing.T) {
 	m, _ := newManagedForTest(t, 3, nil)
 
@@ -260,21 +248,15 @@ func TestManaged_DoesNotPruneInsideRetention(t *testing.T) {
 	require.Equal(t, []uint64{5, 6, 7}, sessionsAt(t, m))
 }
 
-// TestManaged_RejectsLateCreateBelowPruneCursor: once the managed store has
-// swept an epoch, callers must not recreate sessions in that pruned range.
 func TestManaged_PrunedUpToMonotonic(t *testing.T) {
 	m, _ := newManagedForTest(t, 3, nil)
 
 	require.NoError(t, m.CreateSession(paramsForEpoch("a", 10)))
 	m.PruneOnce(context.Background())
-	// max_observed=10, cutoff = 11 - 3 = 8, prunedUpTo advances 0 -> 8.
 
-	// Bumping max_observed to 11 should sweep [8, 9) only -- not redo [0, 8).
 	require.NoError(t, m.CreateSession(paramsForEpoch("c", 11)))
 	m.PruneOnce(context.Background())
-	// cutoff is now 9, prunedUpTo advances 8 -> 9.
 
-	// A late session inserted at epoch 5 is below prunedUpTo and is rejected.
 	err := m.CreateSession(paramsForEpoch("b", 5))
 	require.ErrorIs(t, err, ErrEpochPruned)
 
@@ -329,7 +311,6 @@ func TestManaged_UsesRangePruneWhenAvailable(t *testing.T) {
 	require.Equal(t, []uint64{10}, sessionsAt(t, m))
 }
 
-// itoa is a tiny strconv-free helper to keep the test file dependency-light.
 func itoa(n uint64) string {
 	if n == 0 {
 		return "0"

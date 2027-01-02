@@ -16,7 +16,6 @@ import (
 	"devshard/signing"
 )
 
-// unreachableHost answers every send with an error, so no floor is ever raised.
 type unreachableHost struct{}
 
 func (unreachableHost) Send(context.Context, host.HostRequest, io.Writer, func(*host.HostResponse)) (*host.HostResponse, error) {

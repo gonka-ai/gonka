@@ -14,16 +14,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// postgresConnectionGuard binds one application pool to the writable database
-// selected during startup. The session advisory lock is deliberately outside
-// durable storage: WAL replication cannot copy it to a promoted fork.
+// See docs/storage.md, "Postgres backend".
 type postgresConnectionGuard struct {
 	key       int32
 	armed     atomic.Bool
 	fenceConn *pgx.Conn
 }
 
-const postgresConnectionGuardNamespace int32 = 0x474f4e4b // "GONK"
+const postgresConnectionGuardNamespace int32 = 0x474f4e4b
 
 func newPostgresConnectionGuard() (*postgresConnectionGuard, error) {
 	var raw [4]byte
@@ -91,9 +89,6 @@ func (g *postgresConnectionGuard) arm(ctx context.Context, pool *pgxpool.Pool, c
 	}
 	g.fenceConn = conn
 	g.armed.Store(true)
-	// Initialization has no concurrent application users. Reset removes every
-	// connection opened before the fence was armed, so all serving traffic goes
-	// through the connection-level check.
 	pool.Reset()
 	return nil
 }

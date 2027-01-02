@@ -11,9 +11,6 @@ import (
 	"devshard/types"
 )
 
-// applyDiffPersist applies a user-signed diff, persists the record (txs +
-// state hash + warm-key delta) the same way gossip recovery / RecoverSession
-// replays from storage — see §1.5 in devshard/docs/inferences-pruning.md.
 func applyDiffPersist(
 	t *testing.T,
 	sm *StateMachine,
@@ -49,13 +46,6 @@ func copyDiffJournal(t *testing.T, src, dst *storage.Memory, escrowID string, fr
 	}
 }
 
-// TestGossip_V2_CatchUpAcrossSealBoundary is the §1.5.2 contract test: a peer
-// that missed live updates replays only the persisted diff journal (no gossip
-// wire change). Under v2 composition the Finalizing→Settlement transition
-// bulk-seals every live inference into sealed_acc; the follower must derive the
-// same sealed_acc and state root as the leader without receiving sealed rows
-// over gossip — sealed rows are re-inserted during replay via
-// RebuildSealedInferenceIndex after ApplyLocal matches stored state hashes.
 func TestGossip_V2_CatchUpAcrossSealBoundary(t *testing.T) {
 	const escrowID = "escrow-1"
 
@@ -85,9 +75,6 @@ func TestGossip_V2_CatchUpAcrossSealBoundary(t *testing.T) {
 
 	executorSlotIdx := uint64(1) % uint64(len(hosts))
 
-	// Same shape as applyStartConfirmFinish + finalize deadline as
-	// TestV2_FinalizeDeadlineDrainsLiveIntoSealedAcc (nonces 1..3 inference,
-	// then finalize and empty ticks through settlement drain).
 	applyDiffPersist(t, leader, leaderStore, user, escrowID, []*types.DevshardTx{txStart(&types.MsgStartInference{
 		InferenceId: 1, PromptHash: []byte("prompt"), Model: "llama",
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens,
@@ -123,8 +110,6 @@ func TestGossip_V2_CatchUpAcrossSealBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, meta.LatestNonce, uint64(0))
 
-	// Follower: fresh storage with only the diff journal (no sealed rows yet),
-	// mirroring a peer that will catch up purely from GetDiffs + ApplyLocal.
 	followerStore := storage.NewMemory()
 	require.NoError(t, followerStore.CreateSession(storage.CreateSessionParams{
 		EscrowID:       escrowID,

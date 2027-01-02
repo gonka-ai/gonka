@@ -9,8 +9,6 @@ import (
 	"devshard/bridge"
 )
 
-// Run starts the shared poller with escrow kinds included. The loop lives in
-// Poller; Unimplemented keeps running and falls back to rehydrate.
 func Run(ctx context.Context, cfg Config, sink Sink) {
 	if sink == nil {
 		if cfg.Log != nil {
@@ -26,9 +24,6 @@ func Run(ctx context.Context, cfg Config, sink Sink) {
 	}).Run(ctx)
 }
 
-// warmKeyEntryOf maps a warm-key host event onto the bridge's entry type. A
-// grant event carries the granted-at height; an end event carries the
-// revoked-at height and the end name.
 func warmKeyEntryOf(ev *gen.HostEvent) (bridge.WarmKeyEntry, bool) {
 	p := ev.GetWarmKey()
 	if p == nil || p.GetGranter() == "" || p.GetGrantee() == "" || p.GetGrantId() == 0 {

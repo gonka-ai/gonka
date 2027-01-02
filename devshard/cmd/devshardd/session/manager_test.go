@@ -25,14 +25,10 @@ import (
 	"devshard/types"
 )
 
-// mockBridge implements bridge.MainnetBridge for testing recovery.
 type mockBridge struct {
 	escrow       *bridge.EscrowInfo
 	getEscrowErr error
-	// hostURLs overrides GetHostInfo for specific addresses. wireHostToHost
-	// registers a PeerConn from this URL, and a later SelectTransport for the
-	// same host and signer reuses that conn.
-	hostURLs map[string]string
+	hostURLs     map[string]string
 }
 
 func (b *mockBridge) GetEscrow(_ string) (*bridge.EscrowInfo, error) {
@@ -80,7 +76,6 @@ func (b *hostInfoErrBridge) GetHostInfo(string) (*bridge.HostInfo, error) {
 
 var _ bridge.MainnetBridge = (*hostInfoErrBridge)(nil)
 
-// blockingBridge models a chain node that accepts the query and never answers.
 type blockingBridge struct {
 	mockBridge
 	release chan struct{}
@@ -192,16 +187,12 @@ func newManagerTestStore(t *testing.T) *storage.SQLite {
 	return db
 }
 
-// waitRecoveryRepairsOnCleanup keeps a full-replay recovery from racing t.TempDir:
-// startObsRepair still holds the SQLite WAL after RecoverSessions returns.
 func waitRecoveryRepairsOnCleanup(t *testing.T, mgr *HostManager) *HostManager {
 	t.Helper()
 	t.Cleanup(mgr.WaitRecoveryRepairs)
 	return mgr
 }
 
-// populateStore creates a session and appends diffs. Returns group, user signer,
-// and the first host signer (for use as HostManager signer -- must be in group).
 func populateStore(t *testing.T, store storage.Storage, numDiffs int) ([]types.SlotAssignment, *signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 	t.Helper()
 	hosts := make([]*signing.Secp256k1Signer, 3)
@@ -243,8 +234,6 @@ func populateStore(t *testing.T, store storage.Storage, numDiffs int) ([]types.S
 	return group, user, hosts[0]
 }
 
-// A host that served sub-floor reservations before the floor landed has them in its own diff log, and
-// replaying that log is the only way back up.
 func TestRecoverSessions_ReplaysADiffWrittenBeforeTheMaxTokensFloor(t *testing.T) {
 	store := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, store, 0)
@@ -322,7 +311,6 @@ func TestRecoverSessions_HappyPath(t *testing.T) {
 	require.Equal(t, before, srv.Host().HostMempool().Len(), "inbound gossip txs must be dropped")
 }
 
-// hungHostInfoBridge blocks GetHostInfo for one address until gate is closed.
 type hungHostInfoBridge struct {
 	mockBridge
 	hungAddr string
@@ -352,10 +340,6 @@ func threeHostEscrow(t *testing.T) ([]*signing.Secp256k1Signer, *bridge.EscrowIn
 	}
 }
 
-// Tests that a chain error on neighbour URLs does not stop the session from opening.
-//  1. Bind an escrow while every GetHostInfo fails.
-//  2. Bind it again.
-//  3. Expect both binds to return the same live session with no peer clients, not a cached refusal.
 func TestHostManager_PeerHostInfoErrorStillOpensSession(t *testing.T) {
 	store := newManagerTestStore(t)
 	hosts, escrow := threeHostEscrow(t)
@@ -375,10 +359,6 @@ func TestHostManager_PeerHostInfoErrorStillOpensSession(t *testing.T) {
 	require.Same(t, srv, again)
 }
 
-// Tests that a participant whose URL is only whitespace leaves just its own slot empty.
-//  1. Publish "   " as one neighbour's InferenceUrl.
-//  2. Bind the escrow.
-//  3. Expect the session to open with clients for the other two slots.
 func TestHostManager_BlankPeerURLLeavesOnlyThatSlotEmpty(t *testing.T) {
 	store := newManagerTestStore(t)
 	hosts, escrow := threeHostEscrow(t)
@@ -394,10 +374,6 @@ func TestHostManager_BlankPeerURLLeavesOnlyThatSlotEmpty(t *testing.T) {
 	require.NotContains(t, peers, 2)
 }
 
-// Tests that a stored session still recovers when neighbour URLs cannot be read.
-//  1. Store an active session and fail every GetHostInfo.
-//  2. Run boot recovery.
-//  3. Expect the session to be recovered and counted as recovered, not failed.
 func TestRecoverSessions_PeerHostInfoErrorStillRecovers(t *testing.T) {
 	store := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, store, 3)
@@ -424,10 +400,6 @@ func TestRecoverSessions_PeerHostInfoErrorStillRecovers(t *testing.T) {
 	require.Zero(t, progress.Failed)
 }
 
-// Tests that binding does not wait on a neighbour's URL lookup.
-//  1. Hang GetHostInfo for one neighbour and bind the escrow.
-//  2. Expect the bind to return with the other slots filled in the background, then send a repair probe to the hung slot.
-//  3. Release the chain and expect the probe to join the running lookup and the slot to be filled by one query.
 func TestHostManager_BindDoesNotWaitForPeerLookups(t *testing.T) {
 	store := newManagerTestStore(t)
 	hosts, escrow := threeHostEscrow(t)
@@ -446,8 +418,6 @@ func TestHostManager_BindDoesNotWaitForPeerLookups(t *testing.T) {
 	require.NoError(t, err, "bind must not wait for the hung lookup")
 	require.Eventually(t, func() bool { return len(srv.PeerClients()) == 2 }, 5*time.Second, time.Millisecond)
 	require.NotContains(t, srv.PeerClients(), 2)
-	// The healthy slots can finish before the hung lookup goroutine starts.
-	// Wait for that lookup before checking that the repair joins it.
 	require.Eventually(t, func() bool { return br.calls.Load() == 1 }, 5*time.Second, time.Millisecond)
 
 	probed := make(chan struct{})
@@ -672,10 +642,6 @@ func TestHandleSettlementFinalized_NoLocalRow_BlocksColdBind(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrSessionNotFound)
 }
 
-// TestStoreSessionIfAbsent_RejectsSettlementRacingCreate covers the interleaving
-// where settlement lands after create() read an open escrow but before the built
-// server is installed: the tombstone must survive, no session may go live, and
-// the row create() already wrote must not stay active for RecoverSessions.
 func TestStoreSessionIfAbsent_RejectsSettlementRacingCreate(t *testing.T) {
 	store := newManagerTestStore(t)
 	hosts := make([]*signing.Secp256k1Signer, 3)
@@ -759,16 +725,12 @@ func TestInstallSession_IgnoresTransientAndExpiredFailures(t *testing.T) {
 	require.False(t, settled, "an expired settled tombstone must not block install")
 }
 
-// Settlement events arrive for every escrow this host holds a slot in, each
-// parking a live 10-minute tombstone. Sweeping only drops expired entries, so
-// the map needs a hard cap or a settlement burst grows it without limit.
 func TestRememberResolutionFailure_BoundsMapUnderLiveTombstoneBurst(t *testing.T) {
 	store := newManagerTestStore(t)
 	mgr := NewHostManager(store, mustGenerateKey(t), stub.NewInferenceEngine(), stub.NewValidationEngine(), nil, "v6", &mockBridge{}, nil, nil)
 
 	now := time.Now()
 	for i := 0; i < maxResolutionFailures*3; i++ {
-		// Every entry is permanent and unexpired, so sweeping cannot help.
 		mgr.rememberResolutionFailure(strconv.Itoa(i), bridge.ErrEscrowSettled, now)
 	}
 
@@ -777,8 +739,6 @@ func TestRememberResolutionFailure_BoundsMapUnderLiveTombstoneBurst(t *testing.T
 	mgr.sessionsMutex.RUnlock()
 	require.LessOrEqual(t, size, maxResolutionFailures)
 
-	// Eviction is by nearest expiry, so the most recent tombstones survive and
-	// still block a bind.
 	last := strconv.Itoa(maxResolutionFailures*3 - 1)
 	require.ErrorIs(t, mgr.cachedResolutionFailure(last, now), bridge.ErrEscrowSettled)
 }
@@ -797,9 +757,6 @@ func TestRecoverSessions_EmptyStore(t *testing.T) {
 	mgr.sessionsMutex.RUnlock()
 }
 
-// TestHandleSettlementFinalized_DoesNotResurrect pins the A3 stale-escrow
-// contract: after MarkSettled + drop, getOrCreate must not rebuild a live
-// host from the durable settled row (and must negative-cache the miss).
 func TestHandleSettlementFinalized_DoesNotResurrect(t *testing.T) {
 	store := newManagerTestStore(t)
 	slots, user, hostSigner := createStoredSession(t, store, "1", 7, 1)
@@ -827,16 +784,12 @@ func TestHandleSettlementFinalized_DoesNotResurrect(t *testing.T) {
 	_, err := mgr.getOrCreate("1", nil)
 	require.ErrorIs(t, err, bridge.ErrEscrowSettled)
 
-	// Permanent negative cache: a second bind must not re-read/rebuild.
 	_, err = mgr.getOrCreate("1", nil)
 	require.ErrorIs(t, err, bridge.ErrEscrowSettled)
 	_, ok = mgr.existingServer("1")
 	require.False(t, ok, "settled session must stay out of the live map")
 }
 
-// TestRecoverStoredSession_RejectsSettledStatus covers the store-only path:
-// even without HandleSettlementFinalized's negative cache, a settled meta row
-// must not be rebuilt into a live host.
 func TestRecoverStoredSession_RejectsSettledStatus(t *testing.T) {
 	store := newManagerTestStore(t)
 	_, _, hostSigner := createStoredSession(t, store, "1", 7, 1)
@@ -847,9 +800,6 @@ func TestRecoverStoredSession_RejectsSettledStatus(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrSessionNotActive)
 }
 
-// RecoverSessions asks the chain before replaying a locally-active row. A missed
-// settlement event (or one that aged out of the dapi ring) leaves status
-// "active"; without this check the host would serve work it can never settle.
 func TestRecoverSessions_DoesNotReviveChainSettledEscrow(t *testing.T) {
 	store := newManagerTestStore(t)
 	_, _, hostSigner := createStoredSession(t, store, "1", 7, 1)
@@ -870,8 +820,6 @@ func TestRecoverSessions_DoesNotReviveChainSettledEscrow(t *testing.T) {
 	require.ErrorIs(t, err, bridge.ErrEscrowSettled)
 }
 
-// GetEscrow takes no context and the gRPC bridges use context.Background(), so
-// a chain node that never answers must not hang startup.
 func TestRecoverSessions_HungChainDoesNotBlockStartup(t *testing.T) {
 	store := newManagerTestStore(t)
 	_, _, hostSigner := createStoredSession(t, store, "1", 7, 1)
@@ -895,7 +843,6 @@ func TestRecoverSessions_HungChainDoesNotBlockStartup(t *testing.T) {
 	require.True(t, live, "a timed-out settled-check must fail open and recover the row")
 }
 
-// A chain blip at boot must not skip recovery of work this host already bound.
 func TestRecoverSessions_RecoversWhenChainUnreachable(t *testing.T) {
 	store := newManagerTestStore(t)
 	_, _, hostSigner := createStoredSession(t, store, "1", 7, 1)
@@ -1011,7 +958,7 @@ func TestRecoverSessions_DoesNotRevivePrunedEpochs(t *testing.T) {
 	}
 
 	store := storage.NewManagedStorage(inner, 3, nil)
-	store.ObserveEpoch(8) // retain=3 → cutoff=6, epoch 5 is pruneable
+	store.ObserveEpoch(8)
 	store.PruneOnce(context.Background())
 
 	active, err := store.ListActiveSessions()
@@ -1061,7 +1008,7 @@ func TestRecoverSessions_SkipsSessionsBelowPruneCutoff(t *testing.T) {
 	}
 
 	store := storage.NewManagedStorage(inner, 3, nil)
-	store.ObserveEpoch(8) // cutoff=6, rows still on disk
+	store.ObserveEpoch(8)
 
 	active, err := store.ListActiveSessions()
 	require.NoError(t, err)

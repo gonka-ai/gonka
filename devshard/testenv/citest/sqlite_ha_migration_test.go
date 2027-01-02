@@ -20,14 +20,6 @@ const (
 	migrationLegacyBackend = "versiond_legacy"
 )
 
-// TestSQLiteToPostgresHAMigration walks v4 §1.7 / v5-deploy-test-plan.md Phases 0–4:
-// single-host SQLite → multi-host Devshard-Ha 503 → postgres migrate → HA serve.
-//
-// NON_HA pin uses the running VersionName (a real child). A fictional v1 makes
-// HAProxy L7-check /v1/healthz and mark the backend NOSRV. The pin is set at
-// boot (same VersionName as TestLegacyVersionPinnedToSingleHost) and cleared in
-// phase 2 together with GONKA_HA. The gateway is stopped across phases 2–3 so
-// router recreates cannot persist a participant quarantine that survives restart.
 func TestSQLiteToPostgresHAMigration(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -77,21 +69,15 @@ func TestSQLiteToPostgresHAMigration(t *testing.T) {
 	harness.Step(t, "phase 1 inventory: %d sqlite escrow(s) under %s", len(inv.EscrowIDs), storeDir)
 
 	harness.Step(t, "phase 2: unpin %q, declare HA, start %s; sqlite → Devshard-Ha must 503", haVersion, secondHost)
-	// Heartbeats during a router recreate persist a 30m participant quarantine
-	// (`participant_limit_loaded_from_db`). Restarting the gateway does not clear it.
 	stack.StopService(t, "gateway")
 	harness.PatchComposeEnvKey(t, stack.ComposePath, "VERSIOND_NON_HA_VERSIONS", `""`)
 	harness.PatchRouterHADeployment(t, stack.ComposePath, true)
-	// Bring the second host back before recreating the router so catalog
-	// admission (min-ready 2) is not waiting on a dead DNS name.
 	stack.StartService(t, secondHost)
 	stack.RecreateServices(t, "versiond-router")
 	eps.RouterHTTP = stack.RouterHTTP(t)
 	harness.WaitGETOK(t, client, eps.RouterHTTP+"/healthz", 2*time.Minute, "router after expand", stack)
 
 	haHealth := eps.RouterHTTP + "/" + haVersion + "/healthz"
-	// Catalog NOSRV is also HTTP 503 but has no routing headers. Wait until the
-	// version is admitted and the child rejects Devshard-Ha under sqlite.
 	status := harness.WaitRoutedStatus(t, client, haHealth, 2*time.Minute, "HA path under sqlite", http.StatusServiceUnavailable)
 	require.Equal(t, http.StatusServiceUnavailable, status)
 	requireHAPoolBackend(t, client, haHealth)
@@ -110,7 +96,6 @@ func TestSQLiteToPostgresHAMigration(t *testing.T) {
 		return harness.TryVersiondReady(stack, legacyHost, haVersion) == nil &&
 			harness.TryVersiondReady(stack, secondHost, haVersion) == nil
 	}), "both %s and %s must pass /readyz?version=%s before HA fan-out", legacyHost, secondHost, haVersion)
-	// Refresh router DNS after versiond recreate while the gateway is still down.
 	stack.RequireServicesRunning(t, legacyHost, secondHost, "versiond-router")
 	stack.RecreateServices(t, "versiond-router")
 	eps.RouterHTTP = stack.RouterHTTP(t)
@@ -137,7 +122,6 @@ func TestSQLiteToPostgresHAMigration(t *testing.T) {
 	require.NotEqual(t, upstreamA, upstreamB)
 	requireHAPoolBackend(t, client, haURL)
 
-	// Migrated escrow remains readable via gateway after HA is healthy.
 	after := harness.GetGatewaySessionSnapshot(t, client, eps.GatewayHTTP, adminKey, escrowID)
 	require.Equal(t, snapshot.EscrowID, after.EscrowID)
 	require.GreaterOrEqual(t, after.LatestNonce, snapshot.LatestNonce)

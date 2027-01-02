@@ -43,7 +43,6 @@ func envOr(key, def string) string {
 
 func faultsFromEnv() mockopenai.FaultConfig {
 	f := mockopenai.DefaultConfig().Faults
-	// TTFT delays the first SSE chunk only. latency_ms delays Validate JSON.
 	if v := os.Getenv("MOCK_OPENAI_TTFT"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			f.StreamFirstTokenDelay = d
@@ -83,7 +82,6 @@ func faultsFromEnv() mockopenai.FaultConfig {
 			f.StreamChunkDelay = d
 		}
 	}
-	// The *_P99 values switch TTFT and token interval to seeded lognormal draws.
 	if v := os.Getenv("MOCK_OPENAI_TTFT_P99"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			f.StreamFirstTokenP99 = d

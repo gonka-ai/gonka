@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// TestNoForbiddenImports ensures chainoracle does not depend on testenv, host,
-// or heightsync (Phase 2 exit criterion).
 func TestNoForbiddenImports(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {

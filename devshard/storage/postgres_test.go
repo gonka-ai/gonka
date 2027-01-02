@@ -20,10 +20,6 @@ import (
 	"devshard/storage/pgtest"
 )
 
-// setupPostgresContainer spins a fresh PG container per test and points the
-// pgx env vars at it. Mirrors the pattern from
-// decentralized-api/payloadstorage/postgres_storage_test.go so dapi-side
-// regressions and devshard-side regressions are caught the same way.
 func setupPostgresContainer(t *testing.T) func() {
 	t.Helper()
 	container := startPostgresContainer(t)
@@ -65,10 +61,6 @@ func newTestPostgres(t *testing.T) *Postgres {
 	return pg
 }
 
-// markPostgresIndexReadyForTest marks a manually constructed *Postgres as
-// index-ready so escrow-keyed methods (CreateSession, SaveSnapshot, …) do not
-// block on waitReadyForOp. NewPostgres already starts the async rebuild; this
-// is only for tests that wire pool/maps directly.
 func markPostgresIndexReadyForTest(pg *Postgres) {
 	if pg.readyCh == nil {
 		pg.readyCh = make(chan struct{})
@@ -141,9 +133,6 @@ func requireStorageLogEntry(t *testing.T, entries []map[string]any, msg string) 
 	return nil
 }
 
-// Conformance suite -- every test that the Memory and SQLite backends pass
-// must also pass against real Postgres. Catches schema drift between backends.
-
 func TestPostgres_CreateSession_GetSessionMeta(t *testing.T) {
 	runCreateSession_GetSessionMeta(t, newTestPostgres(t))
 }
@@ -196,8 +185,6 @@ func TestPostgres_ValidationObsRebuildPending(t *testing.T) {
 	runValidationObsRebuildPending(t, newTestPostgres(t))
 }
 
-// Two handles on one database stand in for two replicas: the rebuild lock is
-// exclusive across them, and unlocking hands it to the other.
 func TestPostgres_ValidationObsRebuildLockIsExclusiveAcrossPools(t *testing.T) {
 	first := newTestPostgres(t)
 	require.NoError(t, first.CreateSession(defaultParams()))
@@ -280,7 +267,6 @@ func TestPostgres_ValidationCreditHolds(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, renewed, "a refunded hold cannot be renewed")
 
-	// A replica that dies holding a credit stops renewing it.
 	dead, ok, err := first.ReserveValidationCredit(ctx, who, model, 500*time.Millisecond)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -325,14 +311,9 @@ func TestPostgres_PruneEpoch_WriteAfter(t *testing.T) {
 	runPruneEpoch_WriteAfter(t, newTestPostgres(t))
 }
 
-// TestPostgres_PartitionTablesPhysicallyDropped is the assertion specific to
-// the Postgres backend: PruneEpoch must DROP the per-epoch partition tables,
-// not just delete rows from them. We query pg_class directly so a regression
-// to "DELETE FROM ... WHERE epoch_id = ..." would fail this test.
 func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 	pg := newTestPostgres(t)
 
-	// Create sessions in three epochs so we have three sets of partitions.
 	require.NoError(t, pg.CreateSession(paramsForEpoch("a", 100)))
 	require.NoError(t, pg.CreateSession(paramsForEpoch("b", 101)))
 	require.NoError(t, pg.CreateSession(paramsForEpoch("c", 102)))
@@ -343,7 +324,6 @@ func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 	}
 	require.Equal(t, 1, countSessionIndexRows(t, pg.pool, 101))
 
-	// All per-epoch partition tables should exist.
 	require.Equal(t, []string{
 		"devshard_diffs_epoch_100", "devshard_diffs_epoch_101", "devshard_diffs_epoch_102",
 		"devshard_sealed_inferences_epoch_100", "devshard_sealed_inferences_epoch_101", "devshard_sealed_inferences_epoch_102",
@@ -352,11 +332,9 @@ func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 		"devshard_snapshots_epoch_100", "devshard_snapshots_epoch_101", "devshard_snapshots_epoch_102",
 	}, listDevshardPartitions(t, pg.pool))
 
-	// Drop the middle epoch.
 	require.NoError(t, pg.PruneEpoch(101))
 	require.Equal(t, 0, countSessionIndexRows(t, pg.pool, 101))
 
-	// Only epoch 101's partitions are gone; the others survive.
 	require.Equal(t, []string{
 		"devshard_diffs_epoch_100", "devshard_diffs_epoch_102",
 		"devshard_sealed_inferences_epoch_100", "devshard_sealed_inferences_epoch_102",
@@ -365,14 +343,12 @@ func TestPostgres_PartitionTablesPhysicallyDropped(t *testing.T) {
 		"devshard_snapshots_epoch_100", "devshard_snapshots_epoch_102",
 	}, listDevshardPartitions(t, pg.pool))
 
-	// And the surviving epochs still have their data accessible.
 	for _, esc := range []string{"a", "c"} {
 		meta, err := pg.GetSessionMeta(esc)
 		require.NoError(t, err, "session %s should survive prune", esc)
 		require.Equal(t, uint64(1), meta.LatestNonce)
 	}
 
-	// Pruning a non-existent epoch is a no-op.
 	require.NoError(t, pg.PruneEpoch(999))
 }
 
@@ -417,10 +393,6 @@ func countSessionIndexRows(t *testing.T, pool *pgxpool.Pool, epochID uint64) int
 	return count
 }
 
-// TestPostgres_RecoversIndexAcrossReopen verifies that a fresh Postgres
-// handle rebuilds its escrow_id -> epoch_id index by scanning
-// devshard_sessions on startup, so subsequent reads route correctly without
-// re-creating the session.
 func TestPostgres_RecoversIndexAcrossReopen(t *testing.T) {
 	cleanup := setupPostgresContainer(t)
 	defer cleanup()
@@ -436,8 +408,6 @@ func TestPostgres_RecoversIndexAcrossReopen(t *testing.T) {
 	require.NoError(t, pg1.MarkFinalized("e", 2))
 	require.NoError(t, pg1.Close())
 
-	// Reopen with a fresh handle. Without index rebuild, GetSessionMeta would
-	// return ErrSessionNotFound because lookupEpoch can't route the read.
 	pg2, err := NewPostgres(ctx)
 	require.NoError(t, err)
 	defer pg2.Close()
@@ -453,9 +423,6 @@ func TestPostgres_RecoversIndexAcrossReopen(t *testing.T) {
 	require.Len(t, diffs, 2)
 }
 
-// TestPostgres_IndexRepair_MissingAndStale verifies indexExisting batch-repairs
-// a diverged durable index: orphan index rows are deleted, missing rows are
-// inserted, and already-matching rows are left alone.
 func TestPostgres_IndexRepair_MissingAndStale(t *testing.T) {
 	cleanup := setupPostgresContainer(t)
 	defer cleanup()
@@ -472,8 +439,6 @@ func TestPostgres_IndexRepair_MissingAndStale(t *testing.T) {
 		    (epoch_id, escrow_id, version, creator_addr, config_json, group_json, initial_balance)
 		 VALUES (12, 'orphan-session', 'v-test', 'creator', '{}', '[]', 1)`)
 	require.NoError(t, err)
-	// Drop the index row that CreateSession wrote for missing-idx, leave keep intact,
-	// and plant a stale index row with no matching session.
 	_, err = pg.pool.Exec(ctx, `DELETE FROM devshard_session_index WHERE escrow_id = $1`, "missing-idx")
 	require.NoError(t, err)
 	_, err = pg.pool.Exec(ctx,
@@ -860,8 +825,6 @@ func TestPostgres_LookupEpoch_FillsFromDurableIndex(t *testing.T) {
 	require.NoError(t, pg1.CreateSession(paramsForEpoch("peer-created", 7)))
 	require.NoError(t, pg1.Close())
 
-	// Fresh handle: index rebuild loads the row. Clear the in-memory map to
-	// simulate a peer that created the session after our rebuild finished.
 	pg2, err := NewPostgres(ctx)
 	require.NoError(t, err)
 	defer pg2.Close()
@@ -884,22 +847,16 @@ func TestPostgres_LookupEpoch_FillsFromDurableIndex(t *testing.T) {
 		"miss must backfill escrowIdx from durable session_index")
 }
 
-// TestPostgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills reproduces the
-// multi-host race fixed for warm /mempool: instance A finishes async
-// indexExisting, then peer B CreateSession's a new escrow. A's in-memory
-// escrowIdx stays stale until lookupEpoch reads devshard_session_index.
 func TestPostgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills(t *testing.T) {
 	cleanup := setupPostgresContainer(t)
 	defer cleanup()
 	ctx := context.Background()
 
-	// A is mid-lifecycle after boot: connect + migrate done, index rebuild done.
 	starter, err := NewPostgres(ctx)
 	require.NoError(t, err)
 	defer starter.Close()
 	require.NoError(t, starter.WaitReady(ctx))
 
-	// B is a second process handle on the same Postgres (HA peer).
 	peer, err := NewPostgres(ctx)
 	require.NoError(t, err)
 	defer peer.Close()
@@ -910,8 +867,6 @@ func TestPostgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills(t *testing
 		epochID  = uint64(42)
 	)
 
-	// Peer accepts a new session while starter's boot-time index is already a
-	// finished snapshot — starter.escrowIdx will not include this escrow.
 	require.NoError(t, peer.CreateSession(paramsForEpoch(escrowID, epochID)))
 
 	starter.mu.RLock()
@@ -920,8 +875,6 @@ func TestPostgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills(t *testing
 	require.False(t, inMem,
 		"starter boot index must be outdated after peer CreateSession")
 
-	// SessionServerExisting / warm paths call GetSessionMeta → lookupEpoch.
-	// Without durable backfill this returned "session not found".
 	meta, err := starter.GetSessionMeta(escrowID)
 	require.NoError(t, err)
 	require.Equal(t, epochID, meta.EpochID)
@@ -934,11 +887,6 @@ func TestPostgres_HAPeerCreateAfterBootIndex_StalesMemoryAndBackfills(t *testing
 	require.Equal(t, epochID, filled)
 }
 
-// TestPostgres_HAPeerCreateWhileSiblingIndexRebuild_StillVisibleAfterReady covers
-// the overlapping-start window: peer CreateSession while the sibling is still
-// inside indexExisting (blocked in the test hook). When the rebuild runs after
-// the create, the durable row is present; a later peer create after Ready still
-// requires durable backfill on the starter.
 func TestPostgres_HAPeerCreateWhileSiblingIndexRebuild_StillVisibleAfterReady(t *testing.T) {
 	cleanup := setupPostgresContainer(t)
 	defer cleanup()
@@ -1002,14 +950,12 @@ func TestPostgres_HAPeerCreateWhileSiblingIndexRebuild_StillVisibleAfterReady(t 
 	close(release)
 	require.NoError(t, starter.WaitReady(ctx))
 
-	// Create that landed before indexExisting's scan must be in starter memory.
 	starter.mu.RLock()
 	duringMem, duringOK := starter.escrowIdx[duringEscrow]
 	starter.mu.RUnlock()
 	require.True(t, duringOK, "indexExisting after peer create must load durable row")
 	require.Equal(t, duringEpoch, duringMem)
 
-	// Post-ready peer create is the stale-index race: memory miss + durable hit.
 	require.NoError(t, peer.CreateSession(paramsForEpoch(afterEscrow, afterEpoch)))
 	starter.mu.RLock()
 	_, afterInMem := starter.escrowIdx[afterEscrow]
@@ -1022,8 +968,6 @@ func TestPostgres_HAPeerCreateWhileSiblingIndexRebuild_StillVisibleAfterReady(t 
 	require.True(t, starter.HasEscrow(afterEscrow))
 }
 
-// listDevshardPartitions returns every devshard_*_epoch_<N> partition that
-// currently exists, sorted, so the assertion is order-stable.
 func listDevshardPartitions(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `

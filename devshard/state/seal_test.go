@@ -508,10 +508,6 @@ func TestRebuildSealedInferenceIndexFromDiffs_RestoresRichAndDropsStale(t *testi
 	require.False(t, ok, "ids absent from replayed history must be dropped")
 }
 
-// TestFoldInferenceRecords_LateValidationOnChallengedMatchesLive replays a
-// second Phase-A MsgValidation that lands on Challenged. The fold must add
-// weight, mark every slot of that address, and resolve the threshold the same
-// way the live apply does, including after a sealed-index rebuild.
 func TestFoldInferenceRecords_LateValidationOnChallengedMatchesLive(t *testing.T) {
 	signers := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
@@ -519,9 +515,6 @@ func TestFoldInferenceRecords_LateValidationOnChallengedMatchesLive(t *testing.T
 		testutil.MustGenerateKey(t),
 	}
 	user := testutil.MustGenerateKey(t)
-	// Inference 1's executor is slot 1 (signer[1]). signer[2] owns slots 2 and 3
-	// (weight 2) and can still validate. Threshold for 4 slots is 2, so that
-	// late validation crosses it. Start requires inference id == diff nonce.
 	group := testutil.MakeMultiSlotGroup(signers, []int{1, 1, 2})
 	config := testutil.DefaultConfig(len(group))
 	require.Equal(t, uint32(2), config.VoteThreshold)

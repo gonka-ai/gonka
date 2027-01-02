@@ -12,9 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// signedHeader builds a header signed by the supplied signers. The first
-// signer is treated as the active proposer; all signers contribute
-// equally-weighted CommitSigs.
 func signedHeader(t *testing.T, chainID string, height int64, signers []*signing.Secp256k1Signer) *blocks.Header {
 	t.Helper()
 	h := &blocks.Header{
@@ -100,7 +97,7 @@ func TestVerifier_RejectsTamperedBlockHash(t *testing.T) {
 	v := verifier.New(vs)
 
 	h := signedHeader(t, "gonka-test", 1, []*signing.Secp256k1Signer{s})
-	h.BlockHash[0] ^= 0xFF // tamper after signing
+	h.BlockHash[0] ^= 0xFF
 	err = v.Verify(h, 0)
 	require.Error(t, err)
 }
@@ -144,7 +141,6 @@ func TestVerifier_RejectsUnknownSigner(t *testing.T) {
 }
 
 func TestVerifier_RejectsInsufficientVotingPower(t *testing.T) {
-	// Three equal validators; only one signs → 1/3 power, need > 2/3.
 	a, err := signing.GenerateKey()
 	require.NoError(t, err)
 	b, err := signing.GenerateKey()
@@ -215,12 +211,6 @@ func TestValidatorSet_RejectsMalformed(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestVerifier_RejectsTamperedSignatureInMultiSig builds a 10-validator
-// commit (all powers equal, > 3/4 quorum), flips a single byte inside
-// one signature, and asserts the verifier rejects. This exercises the
-// per-signature ecrecover path inside a multi-signer setting — the
-// header fields are untouched, only one validator's signature is
-// corrupted.
 func TestVerifier_RejectsTamperedSignatureInMultiSig(t *testing.T) {
 	signers := make([]*signing.Secp256k1Signer, 10)
 	powers := make([]int64, 10)
@@ -234,22 +224,13 @@ func TestVerifier_RejectsTamperedSignatureInMultiSig(t *testing.T) {
 	v := verifier.New(vs)
 
 	h := signedHeader(t, "gonka-test", 1, signers)
-	// Sanity: the untampered header must pass first so we know the
-	// rejection below is caused by the flip.
 	require.NoError(t, v.Verify(h, 0))
 
-	// Flip one byte in the 5th signature (arbitrary middle index).
 	h.Commit.Signatures[4].Signature[10] ^= 0xFF
 	err := v.Verify(h, 0)
 	require.Error(t, err)
 }
 
-// TestVerifier_RejectsForeignSignatureInMultiSig builds a valid 10-sig
-// commit that already meets > 2/3, then appends an 11th signature from
-// a validator that is not in the pinned set. The verifier must reject
-// even though every "real" signature is legitimate — the pinned set is
-// closed, and accepting stray sigs would let an attacker inflate
-// observed power or smuggle unauthorized signers.
 func TestVerifier_RejectsForeignSignatureInMultiSig(t *testing.T) {
 	signers := make([]*signing.Secp256k1Signer, 10)
 	powers := make([]int64, 10)
@@ -262,11 +243,9 @@ func TestVerifier_RejectsForeignSignatureInMultiSig(t *testing.T) {
 	vs := newValidatorSet(t, "gonka-test", signers, powers)
 	v := verifier.New(vs)
 
-	// Start from the full 10-sig happy path.
 	h := signedHeader(t, "gonka-test", 1, signers)
 	require.NoError(t, v.Verify(h, 0))
 
-	// Append a foreign signer outside the pinned set.
 	foreign, err := signing.GenerateKey()
 	require.NoError(t, err)
 	canonical := blocks.CanonicalHeaderBytes(h)
@@ -294,6 +273,6 @@ func TestVerifier_RejectsDuplicateSignatures(t *testing.T) {
 	h := signedHeader(t, "gonka-test", 1, []*signing.Secp256k1Signer{s, s})
 	err = v.Verify(h, 0)
 	require.Error(t, err)
-	require.True(t, errors.Is(err, err)) // keep linter happy
+	require.True(t, errors.Is(err, err))
 	require.Contains(t, err.Error(), "duplicate")
 }

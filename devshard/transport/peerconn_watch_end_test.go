@@ -16,8 +16,6 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// beatThenExpiredAuth sends two beats and then ends Watch with session
-// expired, the order a token reaching its expiry produces on a live stream.
 type beatThenExpiredAuth struct{}
 
 func (beatThenExpiredAuth) Attach(context.Context, *connect.Request[rpcpb.AttachRequest]) (*connect.Response[rpcpb.AttachResponse], error) {
@@ -50,8 +48,6 @@ func TestWatch_EndBehindQueuedBeatIsDelivered(t *testing.T) {
 	})
 	t.Cleanup(pc.Close)
 
-	// The reader holds the first beat until the receive goroutine has
-	// queued the second beat and handed off the stream end behind it.
 	recvExited := make(chan struct{})
 	testWatchRecvExit = func(c *PeerConn) {
 		if c == pc {

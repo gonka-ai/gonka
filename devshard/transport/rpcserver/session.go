@@ -20,40 +20,19 @@ import (
 	"devshard/types"
 )
 
-// SessionCore is the transport-neutral surface SessionService needs for
-// handshake roster checks and GetSignatures. Extra ServeX methods are
-// type-asserted so test stubs stay small.
 type SessionCore interface {
 	ServeGetSignatures(nonce uint64) (map[uint32][]byte, error)
 	AllowsSender(address string) bool
 }
 
-// SessionLookup resolves a per-escrow session.
-// SessionServerExisting must not CreateSession (observability GETs).
-// SessionForParticipant never CreateSession (gossip / repair on a live row).
-// SessionForOwner CreateSession only when addr is the escrow creator (Chat, seed).
-// SessionForStartProof CreateSession when diffs carry a creator-signed
-// MsgStartInference whose protocol_version matches this child
-// (ChallengeReceipt, VerifyTimeout, VerifyErrorMiss).
+// See devshard/docs/rpc-admission.md, "Binding a session".
 type SessionLookup interface {
 	SessionServerExisting(escrowID string) (SessionCore, error)
-	// SessionForParticipant returns a live session when addr is allowed.
-	// It does not bind a new version. Strangers return (nil, nil).
 	SessionForParticipant(escrowID, addr string) (SessionCore, error)
-	// SessionForOwner is BindOwnerChat: Existing + owner, or CreateSession
-	// only for the escrow creator. Slot members return (nil, nil).
 	SessionForOwner(escrowID, addr string) (SessionCore, error)
-	// SessionForStartProof is the ChallengeReceipt / verify-* bind: Existing,
-	// or CreateSession when diffs prove the gateway start and version.
-	// decode is called only when the escrow is not already bound.
-	// claimedVersion, when set, must match MsgStartInference.protocol_version.
 	SessionForStartProof(escrowID, addr string, decode func() ([]types.Diff, error), claimedVersion string) (SessionCore, error)
 }
 
-// AdaptLookup wraps a *transport.Server finder (HostManager.SessionServerExisting).
-// SessionForParticipant, SessionForOwner, and SessionForStartProof fall back
-// to Existing (tests and obs-only lookups). Slot-member Chat then 403s in
-// requireOwner without CreateSession.
 func AdaptLookup(fn func(escrowID string) (*transport.Server, error)) SessionLookup {
 	return lookupAdapter(fn)
 }
@@ -91,7 +70,6 @@ func (f lookupAdapter) SessionForStartProof(id, addr string, decode func() ([]ty
 	return f.SessionServerExisting(id)
 }
 
-// SessionHandler implements SessionService.
 type SessionHandler struct {
 	rpcpbconnect.UnimplementedSessionServiceHandler
 	sessionResolver
@@ -453,8 +431,6 @@ func (h *SessionHandler) ChallengeReceipt(ctx context.Context, req *connect.Requ
 	return connect.NewResponse(transport.ChallengeReceiptResponseToProto(resp)), nil
 }
 
-// signedPeerPayload checks the handshake peer signed this envelope for the
-// URL escrow. It does not look up a session.
 func (h *SessionHandler) signedPeerPayload(ctx context.Context, env *rpcpb.SignedEnvelope) (peer, escrow string, payload []byte, err error) {
 	peer, escrow, err = requirePeer(ctx)
 	if err != nil {
@@ -479,9 +455,6 @@ func (h *SessionHandler) signedPeerPayload(ctx context.Context, env *rpcpb.Signe
 	return peer, escrow, env.GetPayload(), nil
 }
 
-// bindStartProof opens an existing session or creates one from a creator-signed
-// MsgStartInference in diffs. The caller must already have checked the envelope.
-// Owner-or-group: ChallengeReceipt (verifier → executor).
 func (h *SessionHandler) bindStartProof(ctx context.Context, route string, decode func() ([]types.Diff, error), claimedVersion string) (SessionCore, error) {
 	peer, escrow, err := requirePeer(ctx)
 	if err != nil {
@@ -490,9 +463,6 @@ func (h *SessionHandler) bindStartProof(ctx context.Context, route string, decod
 	return h.bindStartProofAuth(ctx, route, peer, escrow, decode, claimedVersion, requireOwnerOrGroup)
 }
 
-// bindOwnerStartProof is bindStartProof restricted to the escrow owner
-// (gateway). VerifyTimeout / VerifyErrorMiss use this so a group member
-// cannot spend the host's single answer.
 func (h *SessionHandler) bindOwnerStartProof(ctx context.Context, route, peer string, decode func() ([]types.Diff, error), claimedVersion string) (SessionCore, error) {
 	_, escrow, err := requirePeer(ctx)
 	if err != nil {
@@ -559,8 +529,6 @@ func mapInferenceError(err error) error {
 					transport.DevshardErrorStorageBusy,
 				)
 			}
-			// ErrHeaderPending (AnswerWait / rare residual) is ordinary unavailable —
-			// no header_pending tag; challenge apply no longer depends on it.
 			return connect.NewError(connect.CodeUnavailable, inner)
 		default:
 			return connect.NewError(connect.CodeInternal, inner)
@@ -586,7 +554,6 @@ func mapCoreError(err error) error {
 		)
 	}
 	if errors.Is(err, types.ErrHeaderPending) {
-		// Ordinary unavailable: map lag is no longer a distinct challenge wire code.
 		return connect.NewError(connect.CodeUnavailable, errors.New(err.Error()))
 	}
 	if errors.Is(err, transport.ErrNoStorage) || errors.Is(err, transport.ErrHeightSyncSeedDisabled) {
@@ -619,7 +586,7 @@ func mapCoreError(err error) error {
 	return connect.NewError(connect.CodeInternal, err)
 }
 
-// MapSessionError is JSON sessionHTTPError on the Connect path.
+// See devshard/docs/rpc-admission.md, "Session errors".
 func MapSessionError(err error) error {
 	return mapAllowError(err)
 }
@@ -686,9 +653,6 @@ func withDevshardError(err error, code string) error {
 	return err
 }
 
-// isTransientSessionError is the JSON 503 initializing set. server.ErrInitializing
-// is the same class but lives in server (import cycle); production resolution
-// returns storage.ErrStorageIndexRebuilding from GetSessionMeta.
 func isTransientSessionError(err error) bool {
 	return errors.Is(err, storage.ErrStorageIndexRebuilding)
 }
@@ -709,8 +673,6 @@ func recordRPCSessionResolution(ctx context.Context, route, escrowID string, err
 	recordChatNoReceipt(ctx, route, escrowID, reason)
 }
 
-// recordChatNoReceipt counts a Chat that was admitted and then died before
-// ServeInference. Seed and verify use the same owner bind and must not.
 func recordChatNoReceipt(ctx context.Context, route, escrowID string, reason observability.Reason) {
 	if route != rpcChatRoute {
 		return

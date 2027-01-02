@@ -56,7 +56,6 @@ func copyUint64(values []uint64) []uint64 {
 	return append([]uint64(nil), values...)
 }
 
-// ChatFrameSigner signs the finished SSE events of one chat stream.
 type ChatFrameSigner struct {
 	signer         signing.Signer
 	escrowID       string
@@ -71,7 +70,6 @@ type ChatFrameSigner struct {
 	signedPreimage []byte
 }
 
-// NewChatFrameSigner starts the event-hash chain for one inference.
 func NewChatFrameSigner(signer signing.Signer, escrowID string, inferenceID uint64, promptHash []byte) *ChatFrameSigner {
 	return &ChatFrameSigner{
 		signer:      signer,

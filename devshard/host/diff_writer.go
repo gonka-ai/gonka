@@ -16,75 +16,39 @@ import (
 	"devshard/types"
 )
 
-// diffWriter is the host's single applier of incoming diffs. Requests queue
-// their diffs; one worker takes everything queued, validates it as one chain,
-// writes it in one storage batch, and commits it to memory. Requests that
-// queue while a batch is in flight share the next one, so N concurrent
-// catch-up chunks cost one transaction each round instead of one per diff.
+// See docs/host-diff-writer.md, "One writer per host".
 type diffWriter struct {
 	mu      sync.Mutex
 	queue   []*diffWaiter
 	running bool
-	// claims are nonce ranges a challenge request is applying. Guarded by h.mu.
-	claims []*nonceClaim
+	claims  []*nonceClaim
 }
 
-// applyChunkNonces is the most diffs one hold of h.mu validates. It matches
-// the gateway catch-up chunk.
 const applyChunkNonces = 200
 
-// testAfterApplyChunk, when set, runs between chunks of a long run while h.mu
-// is not held.
 var testAfterApplyChunk func()
 
-// testBeforeClaimWait, when set, runs as a request is about to wait on another
-// request's claim. h.mu is not held.
 var testBeforeClaimWait func()
 
-// testBeforeClaimDecode, when set, runs while a challenge claim decodes a wire
-// that is not already known. h.mu is not held.
 var testBeforeClaimDecode func()
 
-// testBeforeClaimSig, when set, runs before each user-signature check of a
-// challenge claim, after that diff is decoded and before the next one is.
-// h.mu is not held.
 var testBeforeClaimSig func()
 
-// testBeforeStackedWait, when set, runs as a stacked claim is about to wait for
-// the claim below it to reach the writer queue. h.mu is not held.
 var testBeforeStackedWait func()
 
-// testBeforeTakeQueue, when set, runs before the diff writer takes the queue.
-// It holds neither h.mu nor the writer lock.
 var testBeforeTakeQueue func()
 
-// testStackedWaitLimit, when set, replaces the half-deadline cap on how long a
-// stacked claim waits for the claim below it to reach the writer queue.
 var testStackedWaitLimit func(remaining time.Duration) time.Duration
 
 type diffWaiter struct {
 	ctx   context.Context
 	diffs []types.Diff
-	// taken is set, under diffWriter.mu, once the worker owns the waiter. A
-	// waiter canceled before that leaves the queue with nothing written.
 	taken bool
 	done  chan struct{}
 	newly []types.Diff
 	err   error
 }
 
-// applyDiffsLocked applies diffs in nonce order through the writer and
-// returns the ones this call newly applied. Stale diffs are skipped. Caller
-// holds h.mu; it is released while the diffs are queued and written, and held
-// again on return.
-//
-// If ctx ends before the worker takes the diffs, nothing is written or applied
-// and ctx.Err() is returned. Once taken, the batch completes even if ctx ends.
-//
-// The creator's signature is checked before a diff is queued, so a diff that
-// another caller relays cannot hold a nonce against the creator's own copy.
-// Diffs before the first bad signature are still applied, and its error is
-// returned once they are.
 func (h *Host) applyDiffsLocked(ctx context.Context, diffs []types.Diff) ([]types.Diff, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -130,11 +94,6 @@ func (h *Host) applyDiffsLocked(ctx context.Context, diffs []types.Diff) ([]type
 	return newly, sigErr
 }
 
-// enqueueDiffsLocked queues pending and waits for the writer. Signatures are
-// already checked. Caller holds h.mu; it is released while the batch runs and
-// held again on return. queued, when non-nil, is closed once the batch is in
-// the writer queue and before h.mu is released, so a claim stacked above this
-// one can enqueue into the same writer batch.
 func (h *Host) enqueueDiffsLocked(ctx context.Context, pending []types.Diff, queued chan struct{}) ([]types.Diff, error) {
 	w := &diffWaiter{ctx: ctx, diffs: pending, done: make(chan struct{})}
 	h.writer.mu.Lock()
@@ -167,8 +126,6 @@ func (h *Host) enqueueDiffsLocked(ctx context.Context, pending []types.Diff, que
 	return w.newly, w.err
 }
 
-// runDiffWriter drains the queue one batch at a time and exits when it is
-// empty. At most one runs per host.
 func (h *Host) runDiffWriter() {
 	for {
 		if testBeforeTakeQueue != nil {
@@ -203,9 +160,6 @@ func (h *Host) runDiffWriter() {
 	}
 }
 
-// writeDiffBatch applies the union of the waiters' diffs and fills in each
-// waiter's reply. A waiter fails when any of its diffs is still ahead of
-// memory at the end.
 func (h *Host) writeDiffBatch(ws []*diffWaiter) {
 	ctx, cancel := batchContext(ws)
 	defer cancel()
@@ -254,9 +208,6 @@ func (h *Host) writeDiffBatch(ws []*diffWaiter) {
 		i = j + 1
 	}
 
-	// A committed diff is reported once, to the first waiter that succeeded
-	// with it, as if the requests had applied one after another: heartbeat
-	// acks and receipts key off it.
 	final := h.sm.LatestNonce()
 	for _, w := range ws {
 		if w.err == nil && w.diffs[len(w.diffs)-1].Nonce > final {
@@ -277,9 +228,6 @@ func (h *Host) writeDiffBatch(ws []*diffWaiter) {
 	}
 }
 
-// applyRunLocked applies one contiguous run: heal any gap below it from the
-// store, then validate and commit at most applyChunkNonces diffs per hold of
-// h.mu. Caller holds h.mu.
 func (h *Host) applyRunLocked(ctx context.Context, run []types.Diff, applied map[uint64]bool) error {
 	for len(run) > 0 {
 		latest := h.sm.LatestNonce()
@@ -351,8 +299,6 @@ func (h *Host) applyChunkLocked(ctx context.Context, run []types.Diff, applied m
 			return observability.Classify(observability.ReasonPersistDiffErr, observability.WhereHostApplyDiff,
 				fmt.Errorf("persist diff nonce %d..%d: %w", recs[0].Nonce, recs[len(recs)-1].Nonce, persistErr))
 		}
-		// CommitValidated reports false when a store catch-up already applied
-		// that nonce while h.mu was released for the write.
 		for k, vd := range vds {
 			phaseBefore := h.sm.Phase()
 			if !h.sm.CommitValidated(vd) {
@@ -368,8 +314,7 @@ func (h *Host) applyChunkLocked(ctx context.Context, run []types.Diff, applied m
 	return nil
 }
 
-// afterCommitLocked runs the host-side bookkeeping for a diff just applied to
-// memory. Caller holds h.mu.
+// See docs/host.md, "Validation observability".
 func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase) {
 	h.mempool.RemoveIncluded(diff.Txs)
 	for _, tx := range diff.Txs {
@@ -380,9 +325,6 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 	if h.store == nil {
 		return
 	}
-	// Validation obs recording runs only after the diff is committed.
-	// Correctness depends on the trial apply rejecting late/sealed
-	// validations before this runs; do not move recording before commit.
 	h.recordValidationObsFromAppliedDiff(diff.Txs)
 	phaseAfter := h.sm.Phase()
 	settledNow := phaseBefore != types.PhaseSettlement && phaseAfter == types.PhaseSettlement
@@ -390,10 +332,7 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 	h.maybeSaveSnapshotLocked(diff.Nonce, shouldSnapshot, settledNow)
 }
 
-// batchContext bounds a batch by its waiters: it is canceled once every
-// waiter was canceled, and its deadline is the latest waiter deadline (none if
-// any waiter has none). An expired deadline is not a cancel, so a batch that
-// runs out of time reports storage busy rather than a cancel.
+// See docs/host-diff-writer.md, "Cancellation and deadlines".
 func batchContext(ws []*diffWaiter) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var latest time.Time
@@ -432,9 +371,6 @@ func batchContext(ws []*diffWaiter) (context.Context, context.CancelFunc) {
 	}
 }
 
-// sameDiff compares what the creator signed. Every queued diff has a verified
-// creator signature, so two copies that differ only in the signature bytes
-// (a second encoding of the same signature) apply the same state.
 func sameDiff(a, b types.Diff) bool {
 	if a.Nonce != b.Nonce || len(a.Txs) != len(b.Txs) ||
 		string(a.PostStateRoot) != string(b.PostStateRoot) {

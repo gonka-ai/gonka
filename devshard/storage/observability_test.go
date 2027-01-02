@@ -25,7 +25,6 @@ func obsForSlot(t *testing.T, store Storage, slotID uint32) SlotValidationObs {
 	return SlotValidationObs{SlotID: slotID}
 }
 
-// recordOnce is a single-entry convenience over the batch obs API for tests.
 func recordOnce(t *testing.T, store Storage, escrowID string, inferenceID uint64, slotID uint32) {
 	t.Helper()
 	require.NoError(t, store.RecordValidationsAppliedOnce(escrowID, []ValidationObsEntry{
@@ -108,7 +107,6 @@ func TestInferenceValidationObs_DrainMovesToSealed(t *testing.T) {
 	require.Equal(t, uint32(1), rows[0].RequiredValidations)
 	require.Equal(t, uint32(1), rows[0].CompletedValidations)
 
-	// Live counters for inference 7 are gone; totals still visible from sealed storage.
 	recordOnce(t, store, "escrow-1", 9, 2)
 	rows, err = store.GetValidationObservability("escrow-1")
 	require.NoError(t, err)

@@ -81,9 +81,6 @@ func TestHeightFeed_PollerWritesTheChainStamp(t *testing.T) {
 		Holes:          holes,
 	}).Run(ctx)
 
-	// StoredAt does not ask the filler. HeaderTimeMs on a miss does, and the
-	// zero check below counts that call, so both stamps are read only after
-	// the poller has already written them.
 	require.Eventually(t, func() bool {
 		_, ok100 := src.StoredAt(100)
 		_, ok101 := src.StoredAt(101)

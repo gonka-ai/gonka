@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,23 +17,13 @@ import (
 	"devshard/types"
 )
 
-// Non-inference 429/503 (and transient dial failures) retry with exponential
-// delay until this budget. Chat completions are not retried: a host 503 there
-// is a live capacity signal.
+// See devshard/docs/transport.md, "Retries over HTTP".
 const (
 	nonInferenceRetryBudget  = 5 * time.Second
 	nonInferenceRetryInitial = 50 * time.Millisecond
 )
 
-// SkipCatalogQuarantine is the limiter exemption for a router-generated
-// undeclared-version 503. It applies only to non-inference paths (height-sync
-// seed, heartbeat, …). /chat/completions always records the 503 as a host
-// fault, even when the router stamped X-Devshard-Router-Error: a host must
-// not buy inference-path immunity, and chat is one-shot so it is not the
-// seed retry loop that produced (0/0).
-//
-// Only X-Devshard-Router-Error counts. X-Devshard-Error and the body phrase
-// are host-spoofable and do not skip quarantine.
+// See devshard/docs/transport.md, "Grading a failure".
 func SkipCatalogQuarantine(path string, statusCode int, routerError string) bool {
 	if isInferencePath(path) {
 		return false
@@ -43,22 +34,15 @@ func SkipCatalogQuarantine(path string, statusCode int, routerError string) bool
 	return strings.EqualFold(strings.TrimSpace(routerError), DevshardErrorUndeclaredVersion)
 }
 
-// IsEscrowLookupLimited is a 429 from a host (or its versiond) whose
-// unknown-escrow lookup budget refused a first bind. The budget refills over
-// a minute, so the call is not retried inside the 5 s non-inference budget.
 func IsEscrowLookupLimited(statusCode int, devshardError string) bool {
 	return statusCode == http.StatusTooManyRequests &&
 		strings.EqualFold(strings.TrimSpace(devshardError), DevshardErrorEscrowLookupLimited)
 }
 
-// IsStorageBusy reports a host 503 storage_busy: the host could not persist
-// the request's diffs in time and applied none of them, so the same request
-// may be resent.
 func IsStorageBusy(err error) bool {
 	return isUnavailableWithCode(err, DevshardErrorStorageBusy)
 }
 
-// IsHeaderPending reports a legacy header_pending unavailable tag.
 // Deprecated: challenge/apply no longer emit or require this wire code.
 func IsHeaderPending(err error) bool {
 	return isUnavailableWithCode(err, DevshardErrorHeaderPending)
@@ -77,8 +61,6 @@ func isUnavailableWithCode(err error, code string) bool {
 	return false
 }
 
-// IsEscrowLookupLimitedError reports an escrow_lookup_limited 429 on either
-// transport. See IsEscrowLookupLimited.
 func IsEscrowLookupLimitedError(err error) bool {
 	return isEscrowLookupLimitedError(err)
 }
@@ -103,17 +85,6 @@ func isContextFinished(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// IsRetryableNonInference reports a 429/503, Connect Unavailable /
-// ResourceExhausted, or transient dial that the non-inference retry loop
-// (and the height-sync seed) should retry. Connect Unauthenticated is not
-// retryable here; rpcRetry allows one extra attempt. Context cancellation
-// and deadline expiry are not retryable. Catalog 503s are retryable
-// because they are 503s, not because of their body.
-//
-// ResourceExhausted from a message-size cap is not retryable: connect-go
-// uses that code for WithReadMaxBytes / WithSendMaxBytes, the same code
-// Phase 4 uses for real rate limits. See isConnectMessageTooLarge.
-// escrow_lookup_limited is not retryable: see IsEscrowLookupLimited.
 func IsRetryableNonInference(err error) bool {
 	if err == nil {
 		return false
@@ -135,13 +106,6 @@ func IsRetryableNonInference(err error) bool {
 	return IsTransientWriteError(err)
 }
 
-// isConnectMessageTooLarge reports a ResourceExhausted that is a configured
-// size cap, not a quota. connect-go has no distinct code for oversize
-// (always CodeResourceExhausted: "message size %d is larger than configured
-// max", "exceeds sendMaxBytes", MaxBytesReader). Remapping those to
-// InvalidArgument would lie to callers and metrics: the RPC was well-formed,
-// just too big, and gRPC maps 413 the same way. Rate-limit ResourceExhausted
-// ("too many sessions", "too many attach attempts", HTTP 429) stays retryable.
 func isConnectMessageTooLarge(err error) bool {
 	if connect.CodeOf(err) != connect.CodeResourceExhausted {
 		return false
@@ -173,9 +137,6 @@ func gossipBatchError(err error) error {
 	return err
 }
 
-// IsHeightSyncSeedPath reports POST /sessions/:id/height-sync (the cold-start
-// seed). Distinct from /heightsync/repair. Seed failures are the gateway's
-// own liveness probe and must not feed the participant limiter.
 func IsHeightSyncSeedPath(path string) bool {
 	return strings.Contains(path, "/height-sync")
 }
@@ -190,8 +151,6 @@ func shouldObserveUpstreamStatus(path string, statusCode int, _, _, routerError 
 	return statusCode > 0
 }
 
-// connectAdmissionPath is the path the participant limiter already classifies
-// for HTTP. Connect procedure names are not those paths.
 func connectAdmissionPath(escrowID, procedure string) string {
 	switch procedure {
 	case rpcpbconnect.SessionServiceChatProcedure:
@@ -225,18 +184,11 @@ func connectAdmissionPath(escrowID, procedure string) string {
 	}
 }
 
-// connectResultStatus maps a server Connect error back to the HTTP status
-// mapInferenceError started from, plus X-Devshard-Error when the server set it.
-// Dial, reset, EOF, and deadlines are not application results.
 func connectResultStatus(err error) (status int, devshardCode string, ok bool) {
 	status, devshardCode, _, ok = ConnectApplicationStatus(err)
 	return status, devshardCode, ok
 }
 
-// ConnectApplicationStatus reads a *connect.Error the way an HTTP status line
-// is read: the Connect code, X-Devshard-Error, and the message. Dial, reset,
-// EOF, and a deadline are not application results. Classifiers use this so a
-// Connect refusal is the same decision as the HTTP status it replaced.
 func ConnectApplicationStatus(err error) (status int, devshardCode, message string, ok bool) {
 	var ce *connect.Error
 	if !errors.As(err, &ce) {
@@ -274,8 +226,6 @@ func ConnectApplicationStatus(err error) (status int, devshardCode, message stri
 	}
 }
 
-// isChatTransportFault is a call that never received an application status:
-// dial, connection reset, HTTP/2 framing, or EOF.
 func isChatTransportFault(err error) bool {
 	if err == nil || isContextDone(err) {
 		return false
@@ -286,8 +236,6 @@ func isChatTransportFault(err error) bool {
 	return isRPCH2TransportMiss(err)
 }
 
-// ConnectRetryAfter is the wait advertised on a Connect error (delta-seconds
-// or HTTP-date). Zero means the meta was missing or unparsable.
 func ConnectRetryAfter(err error) time.Duration {
 	return connectRetryAfter(err)
 }
@@ -305,7 +253,7 @@ func connectRetryAfter(err error) time.Duration {
 		if n <= 0 {
 			return 0
 		}
-		return time.Duration(n) * time.Second
+		return time.Duration(min(int64(n), math.MaxInt64/int64(time.Second))) * time.Second
 	}
 	when, parseErr := http.ParseTime(raw)
 	if parseErr != nil {

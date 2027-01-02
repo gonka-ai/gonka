@@ -13,15 +13,6 @@ import (
 	"devshard/memwatch"
 )
 
-// BenchmarkMemorySnapshot10GB times one memory snapshot while 10 GB stays live.
-//
-// The pause count is only for the loop. b.ResetTimer and b.StopTimer are
-// outside that window on purpose: the testing package calls ReadMemStats
-// inside both, and that call stops the world for about 20 µs. Counting those
-// calls made an earlier run report one pause in the 0.020–0.025 ms bucket
-// for Logger.Sample, which does not stop the world itself.
-//
-//	go test -bench=BenchmarkMemorySnapshot10GB -benchtime=200ms -count=1 -v ./cmd/devshardd/
 func BenchmarkMemorySnapshot10GB(b *testing.B) {
 	const heapBytes = 10 << 30
 	hold := retainHeap(b, heapBytes)
@@ -33,8 +24,6 @@ func BenchmarkMemorySnapshot10GB(b *testing.B) {
 		runtime.KeepAlive(hold)
 	})
 
-	// Idle is the control. It does no snapshot work. A pause here would come
-	// from something other than the snapshot.
 	b.Run("Idle", func(b *testing.B) {
 		reportLoopPauses(b, func() {})
 		runtime.KeepAlive(hold)
@@ -70,9 +59,6 @@ func BenchmarkMemorySnapshot10GB(b *testing.B) {
 	})
 }
 
-// reportLoopPauses times fn and counts non-GC stop-the-world pauses that
-// start and finish inside the loop. ResetTimer and StopTimer run outside
-// the count.
 func reportLoopPauses(b *testing.B, fn func()) {
 	b.Helper()
 	b.ResetTimer()
@@ -93,8 +79,6 @@ func reportLoopPauses(b *testing.B, fn func()) {
 	b.ReportMetric(delta.maxHi*1000, "ms/pause-hi")
 }
 
-// retainHeap allocates nbytes of live heap and leaves the garbage collector
-// off so a collection does not land inside the timed snapshot.
 func retainHeap(b *testing.B, nbytes int) [][]byte {
 	b.Helper()
 	const chunk = 64 << 10
@@ -105,11 +89,8 @@ func retainHeap(b *testing.B, nbytes int) [][]byte {
 	started := time.Now()
 	hold := make([][]byte, n)
 	for i := range hold {
-		// make zeroes the chunk, so the pages are resident, not just reserved.
 		hold[i] = make([]byte, chunk)
 	}
-	// Samples sit in the next profile cycle until a collection folds them in.
-	// GC is off for the timed section, so fold this fill in now.
 	runtime.GC()
 
 	proc, err := memwatch.ReadProcess()
@@ -123,9 +104,6 @@ func retainHeap(b *testing.B, nbytes int) [][]byte {
 	if proc.HeapAlloc < uint64(nbytes) {
 		b.Fatalf("heap alloc %d, want at least %d", proc.HeapAlloc, nbytes)
 	}
-	// The profile records sampled objects, about one per 512 KiB, so the
-	// largest stack is well below the real 10 GB. It still has to be the
-	// retained heap, not a small allocation from process startup.
 	const minSampled = 64 << 20
 	if len(top) == 0 || top[0].InUseBytes < minSampled {
 		b.Fatalf("largest sampled stack is %v, want at least %d bytes", top, minSampled)
@@ -133,8 +111,6 @@ func retainHeap(b *testing.B, nbytes int) [][]byte {
 	return hold
 }
 
-// otherSTW is the runtime histogram of stop-the-world pauses that are not
-// garbage collections. Each pause increments one bucket.
 type otherSTW struct {
 	counts  []uint64
 	buckets []float64

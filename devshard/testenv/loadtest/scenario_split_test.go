@@ -327,7 +327,6 @@ var executionTimeoutScenarios = map[string]string{
 	"missrate-catch-up": "requires an applied timeout from a 30 s pause",
 }
 
-// hangScenarios hold nonces to the execution deadline, so they keep the default grace.
 var hangScenarios = map[string]string{
 	"vote-fanout":   "timeout-vote-fanout: hosts vote the nonces of a hang that outlasts the timeout",
 	"prod-like-15m": "carries timeout-vote-fanout",

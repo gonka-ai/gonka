@@ -11,9 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestVersiondStickySessionFailover verifies versiond-router fails over a sticky session to a
-// surviving versiond on the first upstream 502 / connect failure when its preferred
-// peer is stopped; sessions hashed to a live upstream keep working.
 func TestVersiondStickySessionFailover(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -42,11 +39,9 @@ func TestVersiondStickySessionFailover(t *testing.T) {
 	urlA := harness.RouterSessionURL(eps.RouterHTTP, version, sessionA, "/healthz")
 	urlB := harness.RouterSessionURL(eps.RouterHTTP, version, sessionB, "/healthz")
 
-	// First 502 / connect failure → proxy_next_upstream to survivor (not sticky 502 forever).
 	harness.Step(t, "session on stopped upstream should reroute to surviving upstream %s", upstreamB)
 	harness.WaitStickyFailoverToSurvivor(t, client, urlA, upstreamA, upstreamB, 45*time.Second)
 
-	// Surviving upstream still serves requests for sessions hashed to it.
 	harness.Step(t, "session on live upstream should still route to %s", upstreamB)
 	harness.RequireGETNotGatewayError(t, client, urlB, upstreamB)
 }

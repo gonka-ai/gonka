@@ -37,23 +37,12 @@ import (
 
 const hsAnchorE2EEscrowID = "9001"
 
-// echoHTTPEndpoints keeps these Echo servers on HTTPClient. An empty set
-// does not override RPCEndpointsFromEnv, which wraps every peer method in
-// Connect. Attach never becomes ready against these routes, SeedHeightSync
-// stays retryable, and the seed loop runs until the package timeout.
 func echoHTTPEndpoints() transport.EndpointSet {
 	return transport.EndpointSet{"echo-http": {}}
 }
 
-// hsE2EProtocolVersion is the protocol these stacks bind. v6 still accepts an
-// empty first start, which is what the height-sync scenarios apply before a
-// floor exists. The user session takes its version from the route, and that
-// explicit WithVersion overrides SetFixtureProtocolVersion. Capturing
-// TestRoutePrefix at init would freeze v7 and reject those starts.
 const hsE2EProtocolVersion = "v6"
 
-// hsE2ERoutePrefix is the HTTP mount matching hsE2EProtocolVersion. Host
-// state machines take the same tag from the fixture pin in TestMain.
 const hsE2ERoutePrefix = "/devshard/" + hsE2EProtocolVersion
 
 func registerHeightSyncServer(g *echo.Group, srv *transport.Server) {
@@ -76,15 +65,13 @@ func registerHeightSyncServer(g *echo.Group, srv *transport.Server) {
 	g.GET("/sessions/:id/signatures", srv.HandleGetSignatures)
 }
 
-// seedHTTPSession runs the session-open height-sync seed (spec §18.5). These
-// stacks skip gateway warmup, which is what waits for the seed before chat.
+// See ../../docs/testenv.md#in-process-scenarios-scenarios.
 func seedHTTPSession(t *testing.T, sess *user.Session) {
 	t.Helper()
 	require.NotNil(t, sess)
 	sess.SeedHeightSync(context.Background())
 }
 
-// scenarioBridge is a minimal MainnetBridge for wiring multi-host HTTP tests.
 type scenarioBridge struct {
 	escrow *bridge.EscrowInfo
 	hosts  map[string]*bridge.HostInfo
@@ -140,9 +127,6 @@ func (o *staticOracle) Subscribe(context.Context, int64) (<-chan *blocks.Header,
 	return ch, nil
 }
 
-// sharedStoppingOracle simulates loss of the height-sync HTTP feed when heightsyncd stops:
-// every host and the user client share one instance; SetStopped(true) makes Latest fail so
-// AnchorScheduler degrades to Omit on cadence paths (spec §9 / §13).
 type sharedStoppingOracle struct {
 	mu      sync.Mutex
 	hdr     *blocks.Header
@@ -203,7 +187,6 @@ func (o *sharedStoppingOracle) Subscribe(context.Context, int64) (<-chan *blocks
 	return ch, nil
 }
 
-// Stale reports whether the height-sync feed is unavailable (spec §17).
 func (o *sharedStoppingOracle) Stale() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -234,11 +217,7 @@ type oneHostRestartStack struct {
 	Bridge        *scenarioBridge
 	StoragePath   string
 	httpSrv       *httptest.Server
-	// Heartbeat overlays the session's cadence, so a test that needs a
-	// heartbeat after an inference (which discharges the cadence, H2) can wait
-	// out the interval instead of the compiled default. Survives newHTTPSession
-	// so a recovered session keeps the same schedule.
-	Heartbeat *heightsync.HeartbeatConfig
+	Heartbeat     *heightsync.HeartbeatConfig
 }
 
 type repairTimingStack struct {
@@ -368,9 +347,6 @@ func staticOracleWith(height int64, hash []byte) *staticOracle {
 	}}
 }
 
-// setupFourHostHTTPHeightSyncFromChainOracles builds the standard four-host httptest stack.
-// Host schedulers use hostSchedOracle[i]; server debug/log oracle uses hostLogOracle[i].
-// stackMeta is stored on fourHostStack.Oracle for tests that need a static snapshot (nil ok).
 func setupFourHostHTTPHeightSyncFromChainOracles(t *testing.T, hostSchedOracle, hostLogOracle []blocks.BlockOracle, clientOracle, clientLogOracle blocks.BlockOracle, stackMeta *staticOracle, tweak ...func(*transport.ClientConfig)) *fourHostStack {
 	t.Helper()
 	require.Len(t, hostSchedOracle, 4)
@@ -521,8 +497,6 @@ func setupFourHostHTTPHeightSyncWithOracles(t *testing.T, hostOracles []*staticO
 	return setupFourHostHTTPHeightSyncFromChainOracles(t, hsched, hlog, clientOracle, clientOracle, clientOracle, tweak...)
 }
 
-// setupFourHostHTTPHeightSyncStoppingOracle wires one sharedStoppingOracle into every
-// scheduler and log oracle, modelling heightsyncd disappearing for all consumers at once.
 func setupFourHostHTTPHeightSyncStoppingOracle(t *testing.T) (*fourHostStack, *sharedStoppingOracle) {
 	t.Helper()
 	shared := newSharedStoppingOracle(100, []byte{0xab, 0xcd, 0xef, 0x42})
@@ -769,8 +743,6 @@ func repairTimingHeartbeatDiff(t *testing.T, signer signing.Signer, nonce, turnS
 	}})
 }
 
-// repairTimingWindowClosedDiff opens an unstamped turn 2 (HReq=0, not
-// repair-due) and lands a host-signed ack at ackHeight so hNow closes turn 1.
 func repairTimingWindowClosedDiff(t *testing.T, user, hostSigner signing.Signer, nonce, ackHeight uint64) types.Diff {
 	t.Helper()
 	ack := &types.MsgHeightAck{
@@ -788,9 +760,6 @@ func repairTimingWindowClosedDiff(t *testing.T, user, hostSigner signing.Signer,
 	})
 }
 
-// syncHostsFromSession applies the user's signed diff chain to every host so
-// round-robin SendInference stays consistent with gossip-less multi-host tests
-// (see protocol/http_test.go catch-up patterns).
 func syncHostsFromSession(t *testing.T, st *fourHostStack) {
 	t.Helper()
 	diffs := st.Session.Diffs()
@@ -799,8 +768,6 @@ func syncHostsFromSession(t *testing.T, st *fourHostStack) {
 	}
 }
 
-// observeComposedDiffs records every diff the session composes from now on.
-// Diffs() is only the retained suffix, which empties once every host answers.
 func observeComposedDiffs(session *user.Session) func() []types.Diff {
 	var mu sync.Mutex
 	var diffs []types.Diff
@@ -926,7 +893,6 @@ func hostIdxForNonce(n uint64) int {
 	return int(n % 4)
 }
 
-// setupFourHostHTTPHeightSyncCourier wires courier-mode user (PeerTipOracleSource, no local follower).
 func setupFourHostHTTPHeightSyncCourier(t *testing.T, hostOracles []*staticOracle, tweak ...func(*transport.ClientConfig)) (*fourHostStack, *transport.HeightSyncPeerTips) {
 	t.Helper()
 	peerTips := transport.NewHeightSyncPeerTips()
@@ -963,14 +929,10 @@ func peerTipsFromSession(t *testing.T, sess *user.Session) *transport.HeightSync
 	return shared
 }
 
-// recordCourierPeerTip seeds the courier cache with a verified-shaped blob so
-// MaxFresh/Carry accept the entry under the production RequireVerifiedBlob default.
 func recordCourierPeerTip(peerTips *transport.HeightSyncPeerTips, sec *heightsync.HeightSyncSection) {
 	peerTips.RecordOriginWithBlob(sec, []byte("e2e-seed-blob"), []byte{1})
 }
 
-// seedCourierPeerTipsFromHostOracles seeds the courier cache from each host's oracle tip
-// (deterministic setup for e2e after the initial sync turn completes).
 func seedCourierPeerTipsFromHostOracles(t *testing.T, st *fourHostStack, hostOracles []*staticOracle, peerTips *transport.HeightSyncPeerTips) {
 	t.Helper()
 	require.Len(t, hostOracles, len(st.HostAddrs))
@@ -988,8 +950,6 @@ func seedCourierPeerTipsFromHostOracles(t *testing.T, st *fourHostStack, hostOra
 	}
 }
 
-// warmCourierPeerTipsFromResponses copies host response anchors from user audit rings
-// into the courier peer-tip cache when SSE ingest recorded them under the host base URL.
 func warmCourierPeerTipsFromResponses(t *testing.T, st *fourHostStack, peerTips *transport.HeightSyncPeerTips) {
 	t.Helper()
 	urlToHost := make(map[string]string, len(st.httpSrvs))
@@ -1008,7 +968,7 @@ func warmCourierPeerTipsFromResponses(t *testing.T, st *fourHostStack, peerTips 
 		for _, peerID := range ar.ListPeers() {
 			hostAddr, ok := urlToHost[peerID]
 			if !ok {
-				continue // user-outbound bucket uses peer_id = user address
+				continue
 			}
 			for _, a := range ar.List(peerID) {
 				if a.Direction != "response" || a.MainnetHeight <= 0 || len(a.MainnetBlockHash) == 0 {
@@ -1032,13 +992,6 @@ func ensureHeightSyncPromMetrics(t *testing.T) {
 	require.NoError(t, heightsync.RegisterAnchorMetrics(prometheus.NewRegistry()))
 }
 
-// courierSyncTurnWithHeldResponses runs sync-turn nonces [1, releaseAt] with HTTP
-// responses for 1..releaseAt-1 blocked on each host until PrepareInference(releaseAt),
-// then releases all holds so peer tips land deterministically before the release nonce send.
-// The session-open seed RPC is disabled so the cache stays cold until those responses ingest;
-// otherwise the seed tip is MarkPropagated to every slot in the sync turn and omit-window
-// lazy carry has nothing left to send. Requires go test -tags=dev (transport.Server
-// inference hold hooks).
 func courierSyncTurnWithHeldResponses(t *testing.T, ctx context.Context, st *fourHostStack, params user.InferenceParams, releaseAt uint64) {
 	t.Helper()
 	if !inferenceHoldsEnabled() {
@@ -1103,10 +1056,6 @@ func courierSyncTurnWithHeldResponses(t *testing.T, ctx context.Context, st *fou
 	syncHostsFromSession(t, st)
 }
 
-// courierPipelinedSyncTurn prepares every nonce in [from, through] first, then runs
-// SendOnly for all of them while each host holds its HTTP response until a single
-// release processes the whole wave. Callers run seedHTTPSession first so
-// Decide in the wave sees a warm cache and Anchors.
 func courierPipelinedSyncTurn(t *testing.T, ctx context.Context, st *fourHostStack, params user.InferenceParams, from, through uint64) {
 	t.Helper()
 	if !inferenceHoldsEnabled() {
@@ -1206,9 +1155,6 @@ func requestEmitModeAtNonce(entries []testLogEntry, nonce int) string {
 	return ""
 }
 
-// TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail validates stack wiring,
-// request/response anchor cadence across nonces 1..16, log consistency, and
-// audit-ring growth for K=8 / slots=4.
 func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 	ctx := context.Background()
 	logs := installCaptureLogger(t)
@@ -1216,7 +1162,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 	wantHex := hex.EncodeToString(st.Oracle.hdr.BlockHash)
 	params := defaultInferenceParams()
 
-	// Point 1: stack + wiring checks.
 	require.Len(t, st.Servers, 4)
 	require.Len(t, st.HostAddrs, 4)
 	require.Len(t, st.httpSrvs, 4)
@@ -1233,7 +1178,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 		require.NotNil(t, hc.HeightSyncAuditRing())
 	}
 
-	// Point 2 + Point 3: strict per-nonce request cadence checks.
 	prevReqAnchors := 0
 	for i := 1; i <= 16; i++ {
 		_, err := st.Session.SendInference(ctx, params)
@@ -1265,7 +1209,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 	require.Equal(t, 9, prevReqAnchors,
 		"K=8 slots=4: Anchors at nonces in {1..4} ∪ {8..11} ∪ {16} → 9 request Anchors")
 
-	// Log scraping: user outgoing modes and host inbound modes.
 	entries := logs.snapshot()
 	userReqEvents := extractHeightSyncRequestEmitEvents(entries)
 	require.GreaterOrEqual(t, len(userReqEvents), 16, "need one user request emit log per nonce")
@@ -1293,11 +1236,9 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 		require.True(t, mode == "anchor" || mode == "omit", "unexpected mode=%q", mode)
 		hostModesByID[hostID] = append(hostModesByID[hostID], mode)
 
-		// Prefix parity: user emitted anchor prefix equals host peer prefix for same nonce.
 		if wantRequestAnchorAtNonce(nonce) {
 			require.Equal(t, "anchor", mode, "host mode at anchored nonce=%d", nonce)
 			require.NotEmpty(t, ev.kv["peer_block_hash_prefix"], "anchored inbound host log has peer prefix")
-			// user and host lists are both in send order, so same nonce index matches.
 			userIdx := nonce - 1
 			require.Equal(t, "anchor", userModes[userIdx], "user mode at anchored nonce=%d", nonce)
 			require.Equal(t,
@@ -1309,7 +1250,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 			require.Equal(t, "omit", mode, "host mode at omitted nonce=%d", nonce)
 		}
 	}
-	// Per-host served subset must match round-robin expectations.
 	startHostID := hostInbound[0].kv["host_id"]
 	startHostIdx := -1
 	for i, addr := range st.HostAddrs {
@@ -1337,7 +1277,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 		require.Equal(t, want, got, "served-mode sequence mismatch for host %d", hostIdx)
 	}
 
-	// User audit-ring growth across all peers as turns progress.
 	seenPeers := make(map[string]struct{})
 	for _, cl := range st.Session.Clients() {
 		hc, ok := cl.(*transport.HTTPClient)
@@ -1361,8 +1300,6 @@ func TestHeightSyncAnchor_E2E_CadenceLogsAndAuditTrail(t *testing.T) {
 			require.Equal(t, wantHex, hex.EncodeToString(a.MainnetBlockHash))
 		}
 	}
-	// Receipt cadence follows inference nonce (same as user request): 9 Anchors for
-	// nonces {1..4} ∪ {8..11} ∪ {16} — seed RPC outbound entries are excluded.
 	require.Equal(t, 9, respAnchors, "response Anchors match global cadence over nonces 1..16")
 	for _, s := range st.Servers {
 		nIn := countInboundUserAnchorsOnHost(t, s, st.UserAddr)
@@ -1773,10 +1710,6 @@ func TestHeightSyncAnchor_E2E_HTTPRestartDurableHeightAckDedupBeforeNextHeartbea
 	ctx := context.Background()
 	st := setupOneHostHTTPHeightSyncRestartStack(t)
 
-	// One inference first: the heartbeat's observed_height is always F, and only
-	// a host stamp can seed F (§10.3.1), so a session that has never inferred
-	// has nothing to heartbeat with. That inference also discharges the cadence
-	// (H2), hence the short interval to wait out rather than a compiled default.
 	require.NoError(t, st.Session.Close())
 	st.Heartbeat = &heightsync.HeartbeatConfig{Interval: 20 * time.Millisecond}
 	st.Session = st.newHTTPSession(t)
@@ -1818,8 +1751,6 @@ func TestHeightSyncAnchor_E2E_HTTPRestartDurableHeightAckDedupBeforeNextHeartbea
 	require.NoError(t, recovered.MaybeHeartbeat(ctx))
 	var oldTurnAcks []*types.MsgHeightAck
 	var newTurnAcks []*types.MsgHeightAck
-	// ref_nonce names the turn now. The pre-restart ack answers the heartbeat at
-	// acks[0].RefNonce; anything answering a later nonce belongs to the fresh turn.
 	for _, ack := range heightAcksInScenarioDiffs(recoveredComposed()) {
 		if ack.RefNonce == acks[0].RefNonce {
 			oldTurnAcks = append(oldTurnAcks, ack)
@@ -1954,9 +1885,6 @@ func TestHeightSyncAnchor_E2E_MultiHostRepairProbeTimingAndBudget(t *testing.T) 
 	require.Equal(t, 1, st.hostObjs[3].RepairResponderBudget().ServedCount())
 }
 
-// TestHeightSyncAnchor_E2E_ForceAnchorOutsideSyncTurn covers forced sync turn (§5.5):
-// InferenceParams.ForceHeightSyncAnchor adds MsgForceHeightSyncTurn so Anchors apply on
-// nonces 7..10 (slots=4); periodic tail nonce 11 is swallowed vs overlapping cadence {8..11}.
 func TestHeightSyncAnchor_E2E_ForceAnchorOutsideSyncTurn(t *testing.T) {
 	ctx := context.Background()
 	st := setupFourHostHTTPHeightSync(t)
@@ -2009,11 +1937,6 @@ func TestHeightSyncAnchor_E2E_ForceAnchorOutsideSyncTurn(t *testing.T) {
 		"nonce 11 must Omit (cadence tail swallowed after forced [7,10] overlapping {8..11})")
 }
 
-// toggleableOracle is a staticOracle that can be flipped to return errors,
-// emulating a user-side block oracle that goes blind partway through a run
-// without dropping the rest of the inference path. Used by Scenario E to
-// model a malicious user that opens a forced sync turn (via the diff) but
-// strips height_sync from in-window requests on the wire.
 type toggleableOracle struct {
 	mu       sync.Mutex
 	hdr      *blocks.Header
@@ -2063,11 +1986,6 @@ func (o *toggleableOracle) Subscribe(context.Context, int64) (<-chan *blocks.Hea
 	return ch, nil
 }
 
-// setupFourHostHTTPHeightSyncToggleableUserOracle is a setupFourHostHTTPHeightSync
-// variant that injects a toggleable user-side oracle so a test can make
-// AnchorScheduler.Decide error mid-run on the user transport, simulating a
-// malicious user that strips height_sync from requests inside an active
-// forced sync turn.
 func setupFourHostHTTPHeightSyncToggleableUserOracle(t *testing.T) (*fourHostStack, *toggleableOracle) {
 	t.Helper()
 	base := staticOracleWith(100, []byte{0xab, 0xcd, 0xef, 0x42})
@@ -2086,10 +2004,6 @@ func setupFourHostHTTPHeightSyncToggleableUserOracle(t *testing.T) (*fourHostSta
 	return st, clientOracle
 }
 
-// setupFourHostHTTPHeightSyncWithToggleableClient duplicates the wiring of
-// setupFourHostHTTPHeightSyncWithOracles but threads a toggleableOracle
-// (rather than a staticOracle) into the user-side scheduler. Kept inline
-// here to avoid widening the public test helper API.
 func setupFourHostHTTPHeightSyncWithToggleableClient(t *testing.T, hostOracles []*staticOracle, clientOracle *toggleableOracle) *fourHostStack {
 	t.Helper()
 	require.Len(t, hostOracles, 4)
@@ -2181,12 +2095,6 @@ func setupFourHostHTTPHeightSyncWithToggleableClient(t *testing.T, hostOracles [
 	}
 }
 
-// TestHeightSyncAnchor_E2E_ForcedSyncTurn_HostResponsesAnchorEvenIfUserOmits
-// covers Scenario E in SCENARIOS.md "Manual-force forced sync turn":
-// the diff alone forces all host responses to Anchor; a malicious user that
-// opens the turn (so the diff replicates) but strips height_sync from the
-// in-window HTTP envelopes does NOT prevent host alignment, and each host
-// records dispute evidence (a TrustForceRequestAnchorMissing audit entry).
 func TestHeightSyncAnchor_E2E_ForcedSyncTurn_HostResponsesAnchorEvenIfUserOmits(t *testing.T) {
 	ctx := context.Background()
 	st, clientOracle := setupFourHostHTTPHeightSyncToggleableUserOracle(t)
@@ -2219,9 +2127,6 @@ func TestHeightSyncAnchor_E2E_ForcedSyncTurn_HostResponsesAnchorEvenIfUserOmits(
 		}
 	}
 
-	// Open the forced turn at nonce 7 (single MsgForceHeightSyncTurn in diff 7
-	// with EndNonce=10), and immediately make the user-side oracle blind so
-	// AnchorScheduler.Decide returns an error → transport sends plain JSON.
 	forceParams := params
 	forceParams.ForceHeightSyncAnchor = true
 	clientOracle.setFail(true)
@@ -2257,8 +2162,6 @@ func TestHeightSyncAnchor_E2E_ForcedSyncTurn_HostResponsesAnchorEvenIfUserOmits(
 	require.Equal(t, respBefore+4, respMid,
 		"each of the 4 hosts must Anchor on its in-window response (driven by escrow state, not the inbound HTTP)")
 
-	// Each host that served an in-window request must hold at least one
-	// TrustForceRequestAnchorMissing dispute-evidence entry against the user.
 	hostsWithMissing := 0
 	for _, s := range st.Servers {
 		ar := s.HeightSyncAuditRing()
@@ -2284,8 +2187,6 @@ func TestHeightSyncAnchor_E2E_CarriesHigherPeerTipAcrossHosts(t *testing.T) {
 	x1Hash := []byte{0xbb, 0xbb, 0xbb, 0xbb}
 	params := defaultInferenceParams()
 
-	// Discover the first round-robin host and pin the higher-tip oracle there,
-	// so the carry-forward expectation is deterministic for the same sync turn.
 	probeOracles := []*staticOracle{
 		staticOracleWith(100, xHash),
 		staticOracleWith(100, xHash),
@@ -2347,7 +2248,6 @@ func TestHeightSyncAnchor_E2E_CarriesHigherPeerTipAcrossHosts(t *testing.T) {
 			"host serving nonce=%d should receive carried X+1 tip from user", nonce)
 	}
 
-	// Hosts that receive user requests after carry-forward starts should store X+1.
 	for nonce := switchNonce; nonce <= 4; nonce++ {
 		hostID := hostInbound[nonce-1].kv["host_id"]
 		hostIdx := -1
@@ -2375,7 +2275,6 @@ func TestHeightSyncAnchor_E2E_LostFirstResponseSelfHealing(t *testing.T) {
 	st := setupFourHostHTTPHeightSync(t)
 	params := defaultInferenceParams()
 
-	// Prepare nonce=1, then kill the target host before delivery.
 	p1, err := st.Session.PrepareInference(context.Background(), params)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), p1.Nonce())
@@ -2386,13 +2285,10 @@ func TestHeightSyncAnchor_E2E_LostFirstResponseSelfHealing(t *testing.T) {
 	require.Error(t, err, "nonce=1 should fail when serving host is unavailable")
 	require.Equal(t, uint64(1), st.Session.Nonce(), "nonce is advanced by PrepareInference even if send fails")
 
-	// nonce=2 should still carry Anchor and succeed on the next round-robin host.
 	_, err = st.Session.SendInference(ctx, params)
 	require.NoError(t, err)
 	syncHostsFromSession(t, st)
 
-	// Find the host that served nonce=2: it should Anchor on the inference
-	// response (seed-RPC outbound entries are ignored).
 	foundFirstAnchorResp := false
 	for hostIdx, s := range st.Servers {
 		if hostIdx == hostForNonce1 {
@@ -2412,7 +2308,6 @@ func TestHeightSyncAnchor_E2E_LostFirstResponseSelfHealing(t *testing.T) {
 	}
 	require.True(t, foundFirstAnchorResp, "nonce=2 receiving host should emit Anchor on its first response")
 
-	// Continue bootstrap path through nonce=4 without explicit height-sync RPC.
 	for n := 3; n <= 4; n++ {
 		_, err = st.Session.SendInference(ctx, params)
 		require.NoError(t, err, "nonce=%d", n)
@@ -2426,7 +2321,6 @@ func TestHeightSyncAnchor_E2E_LostFirstResponseSelfHealing(t *testing.T) {
 	require.Equal(t, "anchor", strings.ToLower(strings.TrimSpace(userReqEvents[0].kv["mode"])), "nonce=1 request mode")
 	require.Equal(t, "anchor", strings.ToLower(strings.TrimSpace(userReqEvents[1].kv["mode"])), "nonce=2 request mode")
 
-	// By nonce=4 the user should have at least one host attestation in audit ring.
 	hostPeerAttestations := 0
 	for _, cl := range st.Session.Clients() {
 		hc, ok := cl.(*transport.HTTPClient)
@@ -2450,9 +2344,6 @@ func TestHeightSyncAnchor_E2E_LostFirstResponseSelfHealing(t *testing.T) {
 		"user audit ring should contain host attestation(s) by nonce 4")
 }
 
-// TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_SyncTurnOmitsWithoutErrors covers spec §9 / §13:
-// when the shared height-sync feed fails (heightsyncd stopped), cadence still wants Anchor inside
-// the initial sync turn but AnchorScheduler degrades to Omit; inferences must succeed.
 func TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_SyncTurnOmitsWithoutErrors(t *testing.T) {
 	ctx := context.Background()
 	logs := installCaptureLogger(t)
@@ -2488,8 +2379,6 @@ func TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_SyncTurnOmitsWithoutErrors(t
 	require.Equal(t, uint64(2), st.Session.Nonce())
 }
 
-// TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_RecoversWhenFeedReturns asserts Anchors return
-// after the shared oracle starts succeeding again (optional companion to §9.3 item 8).
 func TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_RecoversWhenFeedReturns(t *testing.T) {
 	ctx := context.Background()
 	logs := installCaptureLogger(t)
@@ -2527,10 +2416,6 @@ func TestHeightSyncAnchor_E2E_HeightSyncFeedStopped_RecoversWhenFeedReturns(t *t
 	require.Equal(t, "anchor", modes[7])
 }
 
-// TestHeightSyncAnchor_E2E_CheatingTrailStoresBogusUserHash covers spec §16 audit:
-// a dishonest user can still sign and send an Anchor at the real mainnet height but
-// with a fabricated block hash; the receiving host records that hash verbatim in the
-// audit ring so an offline verifier comparing against the canonical oracle tip can flag it.
 func TestHeightSyncAnchor_E2E_CheatingTrailStoresBogusUserHash(t *testing.T) {
 	ctx := context.Background()
 	base := staticOracleWith(100, []byte{0xab, 0xcd, 0xef, 0x42})
@@ -2578,8 +2463,6 @@ func TestHeightSyncAnchor_E2E_CheatingTrailStoresBogusUserHash(t *testing.T) {
 		"recorded hash must differ from canonical BlockID.Hash at the same height")
 }
 
-// TestHeightSyncAnchor_E2E_LazyCarryForwardOutsideSyncTurn covers spec §16:
-// omit-window nonces 5–7 lazy-carry a peer tip; per-host dedup skips repeat propagation.
 func TestHeightSyncAnchor_E2E_LazyCarryForwardOutsideSyncTurn(t *testing.T) {
 	ctx := context.Background()
 	logs := installCaptureLogger(t)
@@ -2621,9 +2504,6 @@ func TestHeightSyncAnchor_E2E_LazyCarryForwardOutsideSyncTurn(t *testing.T) {
 			"host idx=%d (nonce=%d) must record inbound tag=lazy", hostIdx, n)
 	}
 
-	// Per-recipient dedup at the same height is asserted below (nonce 5 → host 1, then omit at nonce 13).
-
-	// Advance through periodic sync turn 8–12; nonce 13 (omit) targets same host as nonce 5.
 	for n := 8; n <= 12; n++ {
 		_, err := st.Session.SendInference(ctx, params)
 		require.NoError(t, err, "advance nonce=%d", n)
@@ -2643,7 +2523,6 @@ func TestHeightSyncAnchor_E2E_LazyCarryForwardOutsideSyncTurn(t *testing.T) {
 		"receiver must not grow lazy audit ring on deduped omit-window nonce")
 }
 
-// TestHeightSyncAnchor_E2E_StaleOriginRejected covers spec §16: backdated originator → stale_origin.
 func TestHeightSyncAnchor_E2E_StaleOriginRejected(t *testing.T) {
 	ctx := context.Background()
 	logs := installCaptureLogger(t)
@@ -2671,7 +2550,7 @@ func TestHeightSyncAnchor_E2E_StaleOriginRejected(t *testing.T) {
 	params := defaultInferenceParams()
 
 	courierSyncTurnWithHeldResponses(t, ctx, st, params, 4)
-	_ = peerTipsFromSession(t, st.Session) // courier cache warmed by held sync-turn responses
+	_ = peerTipsFromSession(t, st.Session)
 
 	staleBefore := heightsync.StaleOriginRejectedTotal()
 	lazyBefore := heightsync.LazyAnchorTotal()
@@ -2705,8 +2584,6 @@ func TestHeightSyncAnchor_E2E_StaleOriginRejected(t *testing.T) {
 	require.True(t, sawDispute, "audit ring must record dispute_carrier for stale origin")
 }
 
-// TestHeightSyncAnchor_E2E_HeldOriginatorReplayRejected covers spec §16: held signed
-// originator section replayed after freshness budget F expires.
 func TestHeightSyncAnchor_E2E_HeldOriginatorReplayRejected(t *testing.T) {
 	if testing.Short() {
 		t.Skip("held-originator replay requires 130s wall-clock hold (run without -short)")
@@ -2725,9 +2602,6 @@ func TestHeightSyncAnchor_E2E_HeldOriginatorReplayRejected(t *testing.T) {
 		staticOracleWith(tipHeight, tipHash),
 	}
 	st, peerTips := setupFourHostHTTPHeightSyncCourier(t, hostOracles, func(cc *transport.ClientConfig) {
-		// Courier cache F is widened so the held originator is still emitted after
-		// the wait (the attack is replay). Host inbound F stays at
-		// DefaultOriginatorFreshness and must reject.
 		if cc.HeightSyncPeerTips != nil {
 			cc.HeightSyncPeerTips.Freshness = 24 * time.Hour
 			cc.HeightSync = heightsync.MustNewAnchorScheduler(8, 4,

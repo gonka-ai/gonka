@@ -12,8 +12,9 @@ import (
 	"devshard/transport"
 )
 
-// A lost round used to report "unknown", which only repeated what the outcome already said. These are
-// the shapes production actually returns, and each names a different thing to go fix.
+// Test flow:
+// 1. Feed the error shapes production returns to `classifyVoteError`.
+// 2. Require each to name its own class.
 func TestClassifyVoteError_NamesWhatTheVerifierAnsweredWith(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string
@@ -72,8 +73,9 @@ func TestClassifyVoteError_NamesWhatTheVerifierAnsweredWith(t *testing.T) {
 	}
 }
 
-// The same deadline error means three different things depending on how far the round got, and only
-// the wrapping can tell them apart.
+// Test flow:
+// 1. Wrap the deadline error three ways: queue expiry, vote never sent, and bare.
+// 2. Require classifyVoteError to tell the three apart.
 func TestClassifyVoteError_QueueExpired(t *testing.T) {
 	require.Equal(t, VoteErrorQueueExpired,
 		classifyVoteError(fmt.Errorf("%w: %w", errVerifierQueueExpired, context.DeadlineExceeded)))
@@ -89,7 +91,9 @@ func TestClassifyVoteError_LooksThroughWrapping(t *testing.T) {
 	require.Equal(t, VoteErrorVersionUnsupported, classifyVoteError(wrapped))
 }
 
-// One string stands for the round, so it must be the class that failed most.
+// Test flow:
+// 1. Count failures of several classes.
+// 2. Require the most frequent to stand for the round.
 func TestDominantVoteError_ReportsTheClassThatFailedMost(t *testing.T) {
 	require.Equal(t, VoteErrorVersionUnsupported, dominantVoteError(map[string]int{
 		VoteErrorVersionUnsupported: 5,
@@ -98,8 +102,9 @@ func TestDominantVoteError_ReportsTheClassThatFailedMost(t *testing.T) {
 	require.Empty(t, dominantVoteError(map[string]int{}), "a round with no errors names none")
 }
 
-// Map order is random; a reason that differed between identical rounds would split one situation
-// across two counters.
+// Test flow:
+// 1. Tie three classes at the same count.
+// 2. Require the same reason on every run despite map order, and the alphabetically first class.
 func TestDominantVoteError_BreaksTiesTheSameWayEveryTime(t *testing.T) {
 	tied := map[string]int{VoteErrorVersionUnsupported: 3, VoteErrorUnreachable: 3, VoteErrorEscrowMissing: 3}
 

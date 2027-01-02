@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Epoch phases and confirmation PoC phases as the gateway's phase gate reads them.
 const (
 	PhaseInference           = "Inference"
 	PhasePoCGenerate         = "PoCGenerate"
@@ -31,15 +30,12 @@ var (
 	}
 )
 
-// Step is one entry of a phase timeline: from At after the schedule start
-// until the next step, the stub reports Phase and ConfirmationPoCPhase.
 type Step struct {
 	At                   time.Duration
 	Phase                string
 	ConfirmationPoCPhase string
 }
 
-// ConfirmationPoCActive reports whether the step is inside a confirmation PoC.
 func (s Step) ConfirmationPoCActive() bool {
 	return s.ConfirmationPoCPhase != ""
 }
@@ -57,8 +53,6 @@ func (s Step) validate() error {
 	return nil
 }
 
-// Schedule is a phase timeline. Before the first step and with no steps it
-// reports Inference; the last step holds until the schedule is replaced.
 type Schedule struct {
 	mu    sync.Mutex
 	now   func() time.Time
@@ -66,19 +60,16 @@ type Schedule struct {
 	steps []Step
 }
 
-// NewSchedule starts steps now. Steps must already be valid (see ParseSteps).
 func NewSchedule(steps []Step) *Schedule {
 	return NewScheduleWithClock(steps, time.Now)
 }
 
-// NewScheduleWithClock is NewSchedule with an injected clock (tests).
 func NewScheduleWithClock(steps []Step, now func() time.Time) *Schedule {
 	s := &Schedule{now: now}
 	s.Set(steps)
 	return s
 }
 
-// Set replaces the timeline and restarts it at the current time.
 func (s *Schedule) Set(steps []Step) {
 	sorted := append([]Step(nil), steps...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].At < sorted[j].At })
@@ -88,7 +79,6 @@ func (s *Schedule) Set(steps []Step) {
 	s.steps = sorted
 }
 
-// Current returns the step in effect now.
 func (s *Schedule) Current() Step {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,7 +97,6 @@ func (s *Schedule) currentLocked() Step {
 	return current
 }
 
-// StepJSON is the wire form of a Step, with At as a Go duration string.
 type StepJSON struct {
 	At                   string `json:"at"`
 	Phase                string `json:"phase"`
@@ -118,14 +107,12 @@ func (s Step) wire() StepJSON {
 	return StepJSON{At: s.At.String(), Phase: s.Phase, ConfirmationPoCPhase: s.ConfirmationPoCPhase}
 }
 
-// ScheduleSnapshot is the GET/POST /testenv/phase response.
 type ScheduleSnapshot struct {
 	StartedAt time.Time  `json:"started_at"`
 	Current   StepJSON   `json:"current"`
 	Steps     []StepJSON `json:"steps"`
 }
 
-// Snapshot reports the timeline and the step in effect.
 func (s *Schedule) Snapshot() ScheduleSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -136,8 +123,6 @@ func (s *Schedule) Snapshot() ScheduleSnapshot {
 	return out
 }
 
-// ScheduleRequest is the POST /testenv/phase body. Steps start at POST time;
-// an empty list returns to Inference.
 type ScheduleRequest struct {
 	Steps stepRequests `json:"steps"`
 }
@@ -163,8 +148,6 @@ func (r stepRequests) parse() ([]Step, error) {
 	return steps, nil
 }
 
-// ParseSteps parses "at=phase[/confirmation_phase],..." such as
-// "7m30s=PoCGenerate,8m10s=PoCValidate,8m30s=Inference" (MOCK_DAPI_PHASE_SCHEDULE).
 func ParseSteps(raw string) ([]Step, error) {
 	var r stepRequests
 	for _, part := range strings.Split(raw, ",") {

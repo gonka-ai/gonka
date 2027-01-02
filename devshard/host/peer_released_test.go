@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// scriptedProgressPeer answers each challenge with stepErr, and each tip read with the next of headErrs, where nil is nonce 1 at root.
 func scriptedProgressPeer(root []byte, stepErr error, headErrs ...error) *progressPeer {
 	peer := &progressPeer{}
 	peer.steps = slices.Grow(peer.steps, 1)[:1]

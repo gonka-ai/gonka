@@ -1,6 +1,5 @@
 package storage
 
-// Flush resolving diffs before deleting journal entries.
 func (s *SQLite) RequireDurableCommits(escrowID string) error {
 	p, _, err := s.poolFor(escrowID)
 	if err != nil {

@@ -22,25 +22,11 @@ const (
 	defaultMigrateDiffChunk = 5000
 )
 
-// diffBatchAppender is implemented by backends that can insert many diffs in
-// one round-trip (Postgres COPY; Memory under one lock).
 type diffBatchAppender interface {
 	AppendDiffs(escrowID string, diffs []types.DiffRecord) error
 }
 
-// MigrateSQLiteSessions copies every escrow from an epoch-layout SQLite store
-// into dest (typically Postgres) through the public Storage API. Idempotent:
-// already-copied sessions are verified and missing diffs/signatures are
-// replayed; conflicting destination rows abort the migration.
-//
-// Escrows are migrated concurrently with a small worker pool
-// (DEVSHARD_MIGRATE_WORKERS, default 4). Diffs are read and written in chunks
-// (DEVSHARD_MIGRATE_DIFF_CHUNK, default 5000) to bound memory. Sealed inferences
-// and validation obs are copied after the journal.
-//
-// Returns the number of escrows successfully migrated (including ones that
-// were already fully present on dest). Boot must wait for this to finish
-// before serving traffic.
+// See docs/storage.md, "Migrations".
 func MigrateSQLiteSessions(src *SQLite, dest Storage) (int, error) {
 	if src == nil {
 		return 0, fmt.Errorf("migrate sqlite sessions: src is nil")
@@ -204,7 +190,6 @@ func migrateDiffsChunked(src *SQLite, dest Storage, escrowID string, latestNonce
 		chunk = defaultMigrateDiffChunk
 	}
 
-	// Verify already-copied prefix in chunks.
 	for from := uint64(1); from <= copiedThrough && from <= latestNonce; from += chunk {
 		to := from + chunk - 1
 		if to > copiedThrough {
@@ -236,7 +221,6 @@ func migrateDiffsChunked(src *SQLite, dest Storage, escrowID string, latestNonce
 		}
 	}
 
-	// Append remaining diffs in chunks.
 	start := copiedThrough + 1
 	if start < 1 {
 		start = 1
@@ -279,8 +263,6 @@ func migrateSealedAndObs(src *SQLite, dest Storage, escrowID string) error {
 		}
 	}
 
-	// Copied before the empty-rows return: a rebuild that died after its clear
-	// leaves exactly that state, and the mark is what repairs it.
 	pending, err := src.ValidationObsRebuildPending(escrowID)
 	if err != nil {
 		return fmt.Errorf("read obs rebuild pending: %w", err)

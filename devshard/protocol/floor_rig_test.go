@@ -63,8 +63,6 @@ type protocolRig struct {
 	times   map[uint64]int64
 }
 
-// protocolHeaders is the stored map the HTTP stack's timeout votes read.
-// A height is recorded the first time the rig's clock sits on it.
 type protocolHeaders struct{ rig *protocolRig }
 
 func (p protocolHeaders) StoredAt(height uint64) (headertime.Record, bool) {
@@ -170,8 +168,6 @@ func stampedReceiptResponse(receipt []byte, confirm *types.DevshardTx) *host.Hos
 func newProtocolRig(n int) *protocolRig {
 	r := &protocolRig{}
 	r.height.Store(100)
-	// The refusal window is 60s and the verifier reads the start block's wall
-	// time. A stamp from this instant is already past that window.
 	r.clock.Store(time.Now().Add(-2 * time.Minute).UnixNano())
 	r.remember(100)
 	for range n {
@@ -203,9 +199,6 @@ func (r *protocolRig) seed(t *testing.T, session *user.Session) {
 	require.NotZero(t, f, "the bootstrap inference's finish seeds the floor")
 }
 
-// refusalDueHeight puts a refused timeout of an inference started at the rig's
-// first height (100) past its deadline (+60 s) and inside the refusal proof
-// window (+300 s), so verifiers still challenge the executor.
 const refusalDueHeight = 200
 
 func (r *protocolRig) raise(t *testing.T, session *user.Session, h uint64) {
@@ -238,8 +231,6 @@ func signedReceiptResponse(t *testing.T, env *httpTestEnv, executorIdx int, nonc
 	t.Helper()
 	rec, ok := env.session.StateMachine().GetInference(nonce)
 	require.True(t, ok)
-	// One second in the past arms both clocks: legacy ages ConfirmedAt,
-	// header ages the carried stamp time. ExecutionTimeout 0 is then due.
 	past := time.Now().Add(-time.Second)
 	stamp := testutil.ReceiptStamp{StartedAt: rec.StartedAt, ConfirmedAt: past.Unix()}
 	if rec.StartedAtHeight > 0 {

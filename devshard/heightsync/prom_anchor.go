@@ -7,12 +7,10 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-// Prometheus metric names (contract with CONTAINER_E2E_PLAN.md §4.2).
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
-	MetricOutboundAnchorsTotal = "devshard_heightsync_outbound_anchors_total"
-	MetricInboundAnchorsTotal  = "devshard_heightsync_inbound_anchors_total"
-	// MetricOracleFailuresTotal counts times an Anchor was due but the block oracle
-	// returned an error or nil header (non-force paths degrade to Omit).
+	MetricOutboundAnchorsTotal  = "devshard_heightsync_outbound_anchors_total"
+	MetricInboundAnchorsTotal   = "devshard_heightsync_inbound_anchors_total"
 	MetricOracleFailuresTotal   = "devshard_heightsync_oracle_failures_total"
 	MetricLazyAnchorsTotal      = "devshard_heightsync_lazy_anchor_total"
 	MetricStaleOriginRejected   = "devshard_heightsync_stale_origin_rejected_total"
@@ -31,13 +29,6 @@ var (
 	overlayClampedCounter   prometheus.Counter
 )
 
-// RegisterAnchorMetrics registers height-sync anchor counters on reg.
-// Safe to call once per process; subsequent calls are no-ops.
-//
-// Anchor counters are emitted by both hosts and the courier gateway, so this
-// deliberately does not pull in the log-plane instruments: those belong to the
-// verifier and a gateway that registered them would publish a set of
-// permanently-zero host series. Hosts call RegisterLogPlaneMetrics themselves.
 func RegisterAnchorMetrics(reg prometheus.Registerer) error {
 	if reg == nil {
 		reg = prometheus.DefaultRegisterer
@@ -118,7 +109,6 @@ func noteOverlayClamped() {
 	c.Inc()
 }
 
-// IncOutboundAnchor increments outbound anchor counter when metrics are registered.
 func IncOutboundAnchor(direction, escrowID, hostID string) {
 	anchorPromMu.RLock()
 	c := outboundAnchorsCounter
@@ -129,7 +119,6 @@ func IncOutboundAnchor(direction, escrowID, hostID string) {
 	c.WithLabelValues(direction, escrowID, hostID).Inc()
 }
 
-// IncInboundAnchor increments inbound anchor counter when metrics are registered.
 func IncInboundAnchor(direction, trustLevel, escrowID string) {
 	anchorPromMu.RLock()
 	c := inboundAnchorsCounter
@@ -143,8 +132,6 @@ func IncInboundAnchor(direction, trustLevel, escrowID string) {
 	c.WithLabelValues(direction, trustLevel, escrowID).Inc()
 }
 
-// IncOracleFailure increments the oracle-failure counter when metrics are registered.
-// hostID should be the local validator address (user or host); use "unknown" if empty.
 func IncOracleFailure(hostID string) {
 	anchorPromMu.RLock()
 	c := oracleFailuresCounter
@@ -158,7 +145,6 @@ func IncOracleFailure(hostID string) {
 	c.WithLabelValues(hostID).Inc()
 }
 
-// IncLazyAnchor increments lazy-anchor counter when metrics are registered.
 func IncLazyAnchor() {
 	anchorPromMu.RLock()
 	c := lazyAnchorsCounter
@@ -168,7 +154,6 @@ func IncLazyAnchor() {
 	}
 }
 
-// IncStaleOriginRejected increments stale-origin rejection counter when registered.
 func IncStaleOriginRejected() {
 	anchorPromMu.RLock()
 	c := staleOriginCounter
@@ -189,7 +174,6 @@ func counterSnapshot(c prometheus.Counter) float64 {
 	return m.GetCounter().GetValue()
 }
 
-// StaleOriginRejectedTotal returns the stale-origin counter (0 if metrics not registered).
 func StaleOriginRejectedTotal() float64 {
 	anchorPromMu.RLock()
 	c := staleOriginCounter
@@ -197,7 +181,6 @@ func StaleOriginRejectedTotal() float64 {
 	return counterSnapshot(c)
 }
 
-// LazyAnchorTotal returns the lazy-anchor counter (0 if metrics not registered).
 func LazyAnchorTotal() float64 {
 	anchorPromMu.RLock()
 	c := lazyAnchorsCounter
@@ -205,7 +188,6 @@ func LazyAnchorTotal() float64 {
 	return counterSnapshot(c)
 }
 
-// IncOriginSigInvalid increments invalid/missing response origin signature counter.
 func IncOriginSigInvalid() {
 	anchorPromMu.RLock()
 	c := originSigInvalidCounter
@@ -215,7 +197,6 @@ func IncOriginSigInvalid() {
 	}
 }
 
-// OriginSigInvalidTotal returns the origin-sig-invalid counter (0 if not registered).
 func OriginSigInvalidTotal() float64 {
 	anchorPromMu.RLock()
 	c := originSigInvalidCounter

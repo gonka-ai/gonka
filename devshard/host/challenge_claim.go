@@ -14,28 +14,18 @@ import (
 	"devshard/types"
 )
 
-// challengeClaimAttempts is how many times one challenge request waits on
-// another request's claim before it returns. A wait on a claim that failed
-// and left the list does not count, so failing signatures cannot burn the cap.
 const challengeClaimAttempts = 8
 
-// nonceClaim is a contiguous nonce range one challenge request is applying.
+// See docs/host-diff-writer.md, "Challenge claims".
 type nonceClaim struct {
 	from, to uint64
 	done     chan struct{}
-	// queued is closed once this claim's batch is in the writer queue, before
-	// the writer has applied it. Closed at most once. A claim that ends without
-	// enqueuing leaves it open; waiters also select on done.
-	queued chan struct{}
-	err    error
-	// ended is set under h.mu. done is closed once and never rewritten, so a
-	// waiter blocked on it does not race with the claimant.
-	ended bool
+	queued   chan struct{}
+	err      error
+	ended    bool
 }
 
-// ChallengeReceiptWire is ChallengeReceipt for encoded diffs. Only the claimed
-// run is decoded. predecoded, when non-nil, supplies that run without a second
-// decode; a nil entry falls back to DecodeDiffWire.
+// See docs/host.md, "Executor receipt".
 func (h *Host) ChallengeReceiptWire(ctx context.Context, inferenceID uint64, payload *InferencePayload, wires []types.DiffWire, predecoded []types.Diff) ([]byte, int64, error) {
 	receipt, confirmedAt, job, err := h.challengeReceiptLocked(ctx, inferenceID, payload, wires, predecoded)
 	if err != nil || job == nil {
@@ -72,11 +62,6 @@ func (h *Host) challengeReceiptLocked(ctx context.Context, inferenceID uint64, p
 		return nil, 0, nil, nil
 	}
 
-	// Publish MsgConfirmStart the way the request path does. To the verifier the
-	// receipt is only a liveness proof and is discarded after the timeout vote,
-	// so without ConfirmStart the inference stays pending and applyFinishInference
-	// rejects the MsgFinishInference this execution produces as an invalid
-	// transition. Only reachable while the record is still pending.
 	confirm, err := h.confirmStartLocked(inferenceID, rec, hdr, hdrErr)
 	if errors.Is(err, errConfirmAwaitingHeader) {
 		return nil, 0, nil, nil
@@ -102,9 +87,7 @@ func (h *Host) challengeReceiptLocked(ctx context.Context, inferenceID uint64, p
 	return sig, confirmedAt, job, nil
 }
 
-// applyClaimedDiffsLocked applies a challenge page. Nonces at or below latest
-// are not decoded. Nonces an active claim already covers are waited on, not
-// decoded. The rest is claimed as one contiguous run. Caller holds h.mu.
+// See docs/host-diff-writer.md, "Challenge claims".
 func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWire, predecoded []types.Diff) ([]types.Diff, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -183,9 +166,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			if failed {
 				observability.IncChallengeClaimRetry("claim_failed")
 			}
-			// Count a wait that applied, and a failed claim that is still
-			// listed: the latter would otherwise spin this loop. A failed
-			// claim that has left the list did not apply a nonce.
 			if !failed || failedClaimStillListed(h.writer.claims, overlap) {
 				waits++
 			}
@@ -215,9 +195,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			queued: make(chan struct{}),
 		}
 		h.writer.claims = append(h.writer.claims, claim)
-		// Decode and check signatures off the host lock. The claim is already
-		// published, so another request waits or stacks instead of decoding
-		// the same nonces. A bad signature stops the run there.
 		h.mu.Unlock()
 		decoded, decErr, sigErr := screenClaim(ctx, h, run, known)
 		h.mu.Lock()
@@ -229,8 +206,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			flush()
 			return nil, decErr
 		}
-		// A cancel during the signature check must not queue the batch. The
-		// claim ends here, and a waiter applies the nonces from its own bytes.
 		if err := ctx.Err(); err != nil {
 			h.endClaimLocked(claim, err)
 			flush()
@@ -254,11 +229,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 		}
 		claim.from = decoded[0].Nonce
 		claim.to = decoded[len(decoded)-1].Nonce
-		// Wait until the claim below this one is in the writer queue, not until
-		// it has been applied. The writer takes the queue in order and one batch
-		// at a time, so a batch queued first is applied first, and two batches
-		// that reach the queue together still share one round. The cap keeps a
-		// slow lower claim from turning this request into a deadline.
 		if below != nil {
 			h.mu.Unlock()
 			if testBeforeStackedWait != nil {
@@ -283,8 +253,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			err = sigErr
 		}
 		h.endClaimLocked(claim, err)
-		// Retry when the claim below did not land, whatever error the writer
-		// reported. A shared batch returns that error rather than ErrReconcileGap.
 		if below != nil && gapRetries < 1 && h.sm.LatestNonce()+1 < claim.from {
 			gapRetries++
 			observability.IncChallengeClaimRetry("gap")
@@ -296,8 +264,6 @@ func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWi
 			}
 			continue
 		}
-		// A hole stops this run early. The prefix is applied; the next pass
-		// reports the gap instead of returning success for the page.
 		if err == nil && h.sm.LatestNonce() >= claim.to {
 			continue
 		}
@@ -351,8 +317,6 @@ func claimableRun(wires []types.DiffWire, latest uint64, claims []*nonceClaim) (
 	}
 	start := missing[0].Nonce
 	if start != latest+1 {
-		// Keep the claim itself. A signature failure later shrinks its to, and a
-		// search for "the claim that ends at start-1" would no longer find it.
 		below = claimBelow(start, claims)
 		if below == nil {
 			return nil, nil, start
@@ -386,9 +350,6 @@ func claimBelow(nonce uint64, claims []*nonceClaim) *nonceClaim {
 	return nil
 }
 
-// stackedWaitContext bounds a stacked claim's wait for the claim below it.
-// Half the remaining deadline leaves time to enqueue and return an answered
-// gap error instead of the request's own deadline.
 func stackedWaitContext(parent context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := parent.Deadline()
 	if !ok {
@@ -410,10 +371,6 @@ func stackedWaitContext(parent context.Context) (context.Context, context.Cancel
 	return context.WithTimeout(parent, limit)
 }
 
-// screenClaim decodes a claimed run one diff at a time. Each user signature is
-// checked before the next wire is decoded. decoded is the prefix that passed.
-// decErr means the run was not usable, and the caller applies nothing. sigErr
-// means the following wire failed its signature; the caller queues decoded.
 func screenClaim(ctx context.Context, h *Host, run []types.DiffWire, known map[uint64]types.Diff) (decoded []types.Diff, decErr, sigErr error) {
 	decoded = make([]types.Diff, 0, len(run))
 	for _, w := range run {

@@ -74,8 +74,6 @@ func TestWaitRouterCatalog_ThroughPublicProxy(t *testing.T) {
 	t.Cleanup(router.Close)
 	target, err := url.Parse(router.URL)
 	require.NoError(t, err)
-	// Match the public nginx contract: only /devshard/ reaches the router,
-	// and the prefix is removed before forwarding. Bare /v2/healthz is 404.
 	publicMux := http.NewServeMux()
 	publicMux.Handle("/devshard/", http.StripPrefix("/devshard", httputil.NewSingleHostReverseProxy(target)))
 	public := httptest.NewServer(publicMux)
@@ -105,8 +103,6 @@ func TestHeartbeatLoop_WaitsForCatalogBeforeFirstTick(t *testing.T) {
 	session := setupBlindHeartbeatSession(t, &height,
 		WithHeartbeatConfig(heightsync.HeartbeatConfig{Interval: 40 * time.Millisecond}))
 	t.Cleanup(func() { _ = session.Close() })
-	// The fixture's bootstrap inference already moved the log, so "did not tick"
-	// is measured from there rather than from nonce 0.
 	base := session.Nonce()
 
 	var ready atomic.Bool

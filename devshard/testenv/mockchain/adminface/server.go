@@ -1,6 +1,3 @@
-// Package adminface exposes POST /testenv/* routes that mutate mock-chain store
-// for citest fault injection. mock-dapi proxies these when running as a separate
-// process; tests mount the same handlers in-process.
 package adminface
 
 import (
@@ -18,7 +15,6 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// ParamsRequest patches devshard escrow params on the mock-chain store.
 type ParamsRequest struct {
 	MaxNonce               *uint32 `json:"max_nonce,omitempty"`
 	RefusalTimeout         *int64  `json:"refusal_timeout,omitempty"`
@@ -28,22 +24,18 @@ type ParamsRequest struct {
 	HeightsyncTimeoutClock *bool   `json:"heightsync_timeout_clock,omitempty"`
 }
 
-// EpochRequest sets or advances epoch metadata.
 type EpochRequest struct {
 	Index               *uint64 `json:"index,omitempty"`
 	PocStartBlockHeight *int64  `json:"poc_start_block_height,omitempty"`
 	Advance             bool    `json:"advance,omitempty"`
 }
 
-// EscrowQueryFaultRequest toggles DevshardEscrow query failures for citest; Absent answers found=false, as a node behind the escrow's create height does.
 type EscrowQueryFaultRequest struct {
 	Faulted bool `json:"faulted"`
 	Absent  bool `json:"absent"`
 }
 
-// Mount registers POST /testenv/params, POST /testenv/epoch, POST /testenv/escrow,
-// POST /testenv/grantees, POST /testenv/participant, GET /testenv/participants,
-// and GET /testenv/revision on g.
+// See devshard/docs/testenv.md#admin-routes-and-store.
 func Mount(g *echo.Group, st *store.Store, advancer EpochAdvancer, escrowPub EscrowPublisher) {
 	if g == nil || st == nil {
 		panic("adminface: nil group or store")
@@ -58,10 +50,9 @@ func Mount(g *echo.Group, st *store.Store, advancer EpochAdvancer, escrowPub Esc
 	g.GET("/testenv/revision", handleRevision(st))
 }
 
-// ParticipantRequest sets how the Participant query answers for one address.
 type ParticipantRequest struct {
 	Address string `json:"address"`
-	Mode    string `json:"mode"` // ok | unavailable | absent
+	Mode    string `json:"mode"`
 }
 
 func handleParticipant(st *store.Store) echo.HandlerFunc {
@@ -84,15 +75,12 @@ func handleParticipant(st *store.Store) echo.HandlerFunc {
 	}
 }
 
-// ParticipantInfo is one entry of GET /testenv/participants.
 type ParticipantInfo struct {
 	Address      string `json:"address"`
 	InferenceURL string `json:"inference_url"`
 	Mode         string `json:"mode"`
 }
 
-// handleListParticipants lists every seeded participant whatever its query
-// mode, like the chain's active set, which only changes at an epoch boundary.
 func handleListParticipants(st *store.Store) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		participants := st.ListParticipants()
@@ -150,7 +138,6 @@ func handleParams(st *store.Store) echo.HandlerFunc {
 	}
 }
 
-// RevisionResponse reports mock-chain block and params revision heights.
 type RevisionResponse struct {
 	BlockHeight             int64  `json:"block_height"`
 	ParamsBlockHeight       int64  `json:"params_block_height"`
@@ -227,7 +214,6 @@ func handleEscrow(st *store.Store, pub EscrowPublisher) echo.HandlerFunc {
 	}
 }
 
-// GranteesRequest replaces warm-key grantees for a validator granter.
 type GranteesRequest struct {
 	GranterAddress string   `json:"granter_address"`
 	MessageTypeURL string   `json:"message_type_url,omitempty"`
@@ -260,18 +246,15 @@ func handleGrantees(st *store.Store) echo.HandlerFunc {
 	}
 }
 
-// Client forwards fault-injection requests to a remote mock-chain admin server.
 type Client struct {
 	baseURL string
 	http    *http.Client
 }
 
-// NewClient creates a client for mock-chain adminface (e.g. http://mock-chain:9191).
 func NewClient(baseURL string) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: http.DefaultClient}
 }
 
-// BaseURL returns the configured admin base URL.
 func (c *Client) BaseURL() string {
 	if c == nil {
 		return ""
@@ -314,7 +297,6 @@ func (c *Client) PatchGrantees(ctx context.Context, req GranteesRequest) error {
 	return c.postJSON(ctx, "/testenv/grantees", req)
 }
 
-// ListParticipants reads GET /testenv/participants from mock-chain admin.
 func (c *Client) ListParticipants(ctx context.Context) ([]ParticipantInfo, error) {
 	if c == nil || c.baseURL == "" {
 		return nil, errors.New("adminface: client not configured")
@@ -339,7 +321,6 @@ func (c *Client) ListParticipants(ctx context.Context) ([]ParticipantInfo, error
 	return out, nil
 }
 
-// GetRevision reads block_height and params_block_height from mock-chain admin.
 func (c *Client) GetRevision(ctx context.Context) (RevisionResponse, error) {
 	if c == nil || c.baseURL == "" {
 		return RevisionResponse{}, errors.New("adminface: client not configured")

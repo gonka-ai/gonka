@@ -11,29 +11,24 @@ import (
 	"devshard/testenv/config"
 )
 
-// invariantRun owns the pollers that feed the end-of-run invariants.
 type invariantRun struct {
-	opts       RunnerConfig
-	cfg        *config.File
-	scenario   Scenario
-	project    string
-	compose    string
-	gatewayURL string
-	apiKey     string
-	settings   invariantSettings
-	started    time.Time
-	pending    *jsonlPoller[PendingSample]
-	hostStats  *jsonlPoller[HostStatsSample]
-	dapiHosts  *jsonlPoller[DapiHostSample]
-	accounting *jsonlPoller[AccountingSnapshot]
-	// liveInferences is the last inference list the pending poller read for each escrow; only that poller writes it.
+	opts           RunnerConfig
+	cfg            *config.File
+	scenario       Scenario
+	project        string
+	compose        string
+	gatewayURL     string
+	apiKey         string
+	settings       invariantSettings
+	started        time.Time
+	pending        *jsonlPoller[PendingSample]
+	hostStats      *jsonlPoller[HostStatsSample]
+	dapiHosts      *jsonlPoller[DapiHostSample]
+	accounting     *jsonlPoller[AccountingSnapshot]
 	liveInferences map[string]map[string]DebugInference
-	// bindingChecked is set once warnBinding has judged the warm-up sample.
 	bindingChecked bool
 }
 
-// startInvariantRun starts the pollers right before the workload; started is
-// the workload start the event timeline is planned against.
 func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File, project, compose, gatewayURL, statsURL, apiKey string, scenario Scenario, started time.Time) (*invariantRun, error) {
 	r := &invariantRun{opts: opts, cfg: cfg, scenario: scenario, project: project, compose: compose, gatewayURL: gatewayURL, apiKey: apiKey, settings: resolveInvariantSettings(scenario), started: started, liveInferences: map[string]map[string]DebugInference{}}
 	planned, _, err := planEvents(scenario, cfg)
@@ -68,7 +63,6 @@ func startInvariantRun(ctx context.Context, opts RunnerConfig, cfg *config.File,
 	return r, nil
 }
 
-// stop ends all pollers with a final sample each; it is idempotent.
 func (r *invariantRun) stop() {
 	if r == nil {
 		return
@@ -79,8 +73,6 @@ func (r *invariantRun) stop() {
 	r.dapiHosts.stop("final")
 }
 
-// warnBinding logs once, loudly, at the first sample after warm-up when the
-// ML-node binding is not in effect; faults-fired-and-ml-nodes-bound.host_binding fails the run at the end.
 func (r *invariantRun) warnBinding(samples []DapiHostSample, warmup time.Time, bound map[string]bool) {
 	if r.bindingChecked || len(bound) == 0 || len(samples) == 0 || samples[0].At.Before(warmup) {
 		return
@@ -93,8 +85,6 @@ func (r *invariantRun) warnBinding(samples []DapiHostSample, warmup time.Time, b
 	log.Printf("loadtest: stage=binding_check result=ok hosts=%d", len(bound))
 }
 
-// settlePending polls the pending view every pendingSettlePoll for pendingPostDrain after drain and
-// returns when it began; clean_end_state judges the first pendingSettle of these polls.
 func (r *invariantRun) settlePending(ctx context.Context) time.Time {
 	if r.pending == nil {
 		return time.Time{}
@@ -115,8 +105,6 @@ func (r *invariantRun) settlePending(ctx context.Context) time.Time {
 	return from
 }
 
-// collectEndState runs after drain: it stops the pollers and reads what the invariants need once,
-// from the stack and from compose-pre-drain.log at logPath.
 func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []string, logPath string) invariantEndState {
 	settleFrom := r.settlePending(ctx)
 	r.stop()
@@ -176,8 +164,6 @@ func (r *invariantRun) collectEndState(ctx context.Context, rotationModels []str
 	return end
 }
 
-// settlementDisabledModels mirrors the gateway rule: a per-model override
-// wins, otherwise the global rotation flag applies.
 func settlementDisabledModels(s Scenario, models []string) map[string]bool {
 	rotation := s.Gateway.EscrowRotation
 	if !rotation.Enabled {

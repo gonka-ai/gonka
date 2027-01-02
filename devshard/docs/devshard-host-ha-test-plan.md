@@ -1,60 +1,24 @@
 # Devshard HA lifecycle test plan
 
-Prepare the deployment using the [HA setup guide](../../docs/devshard-host-ha-setup.md).
-Record whether it uses the optional `oracle-filter` or direct API catalog access.
-Filter-specific steps below apply only to the filtered example; with direct access,
-verify the same protocol availability in the API catalog.
-Operator commands: [add a local replica](../../docs/devshard-host-ha-setup.md#add-a-local-replica),
-[add a remote replica](../../docs/devshard-host-ha-setup.md#add-a-remote-replica),
-and [operate the deployment](../../docs/devshard-host-ha-setup.md#operate-the-deployment).
+Prepare the deployment using the [HA setup guide](../../docs/devshard-host-ha-setup.md). Record whether it uses the optional `oracle-filter` or direct API catalog access. Filter-specific steps below apply only to the filtered example; with direct access, verify the same protocol availability in the API catalog. Operator commands: [add a local replica](../../docs/devshard-host-ha-setup.md#add-a-local-replica), [add a remote replica](../../docs/devshard-host-ha-setup.md#add-a-remote-replica), and [operate the deployment](../../docs/devshard-host-ha-setup.md#operate-the-deployment).
 
 ## Scope and preparation
 
-These cases check the v5 versiond pool and router fleet. The purpose is to
-verify that an operator can add, replace and remove members while preserving
-accepted inference and committed session state.
+These cases check the v5 versiond pool and router fleet. The purpose is to verify that an operator can add, replace and remove members while preserving accepted inference and committed session state.
 
-Use the release checkout with `update-devshard.sh` from
-[#1611](https://github.com/gonka-ai/gonka/pull/1611), the independent versiond-router
-fleet from [#1610](https://github.com/gonka-ai/gonka/pull/1610), and its public
-`proxy-router` and private nginx policy workers from
-[#1609](https://github.com/gonka-ai/gonka/pull/1609). Set the tested
-`VERSIOND_IMAGE`, `VERSIOND_ROUTER_IMAGE`, `PROXY_ROUTER_IMAGE` and
-`PROXY_POLICY_IMAGE` in `config.env`.
+Use the release checkout with `update-devshard.sh` from [#1611](https://github.com/gonka-ai/gonka/pull/1611), the independent versiond-router fleet from [#1610](https://github.com/gonka-ai/gonka/pull/1610), and its public `proxy-router` and private nginx policy workers from [#1609](https://github.com/gonka-ai/gonka/pull/1609). Set the tested `VERSIOND_IMAGE`, `VERSIOND_ROUTER_IMAGE`, `PROXY_ROUTER_IMAGE` and `PROXY_POLICY_IMAGE` in `config.env`.
 
-The updater's `--check` takes the deployment lock and writes transient
-storage challenges. Keep `UPDATE_SKIP_POSTGRES_PROBE` and
-`UPDATE_ACCEPT_DATABASE_CHANGE` disabled. An explicit 404 from a legacy storage
-proof endpoint is skipped; preflight success does not verify that member's database.
-The policy-worker case marked `@continuity_requirement` is a release gate: the
-current updater uses ordinary Compose replacement without the public tier's
-runtime drain sequence, so its success alone does not establish continuity.
+The updater's `--check` takes the deployment lock and writes transient storage challenges. Keep `UPDATE_SKIP_POSTGRES_PROBE` and `UPDATE_ACCEPT_DATABASE_CHANGE` disabled. An explicit 404 from a legacy storage proof endpoint is skipped; preflight success does not verify that member's database. The policy-worker case marked `@continuity_requirement` is a release gate: the current updater uses ordinary Compose replacement without the public tier's runtime drain sequence, so its success alone does not establish continuity.
 
-Run the core scenarios with multiple local replicas and with replicas spread across machines.
-Repeat addition/removal with three or four members and a mixed local/remote
-pool. All HA members use the same participant keys and writable PostgreSQL;
-each has its own local data directory. Keep PostgreSQL, ingress and chain
-services outside the machine being stopped in the application-host loss test.
+Run the core scenarios with multiple local replicas and with replicas spread across machines. Repeat addition/removal with three or four members and a mixed local/remote pool. All HA members use the same participant keys and writable PostgreSQL; each has its own local data directory. Keep PostgreSQL, ingress and chain services outside the machine being stopped in the application-host loss test.
 
-Use the actual RC protocol name, images and approved devshardd artifact. Record
-the configured announce/drain/stop deadlines. Keep enough healthy survivors
-for the configured reserve and load; Docker does not prevent stopping the last
-member. Legacy SQLite owners are not candidates for these HA removal tests.
+Use the actual RC protocol name, images and approved devshardd artifact. Record the configured announce/drain/stop deadlines. Keep enough healthy survivors for the configured reserve and load; Docker does not prevent stopping the last member. Legacy SQLite owners are not candidates for these HA removal tests.
 
-Start real inference through the public endpoint. Identify the serving member
-from correlated request/session logs; a successful `/healthz` request does not
-prove session failover. Use finite SSE requests that finish within the drain
-budget, except in the explicit timeout case. The Gherkin below is a manual
-acceptance specification, not an implemented Cucumber test suite.
+Start real inference through the public endpoint. Identify the serving member from correlated request/session logs; a successful `/healthz` request does not prove session failover. Use finite SSE requests that finish within the drain budget, except in the explicit timeout case. The Gherkin below is a manual acceptance specification, not an implemented Cucumber test suite.
 
 ## Installation and upgrade checks
 
-Run fresh-install and v4 migration cases on separate deployments. Repeat the
-fresh-install case with the external-PG override from §2.2: no local PostgreSQL
-container is created or required by the replicas. For migration,
-record the old PostgreSQL container, source volume, PostgreSQL `system_identifier` and a
-committed session before changing the deployment. Keep the source and backup
-until the upgraded public route has passed a real inference check.
+Run fresh-install and v4 migration cases on separate deployments. Repeat the fresh-install case with the external-PG override from §2.2: no local PostgreSQL container is created or required by the replicas. For migration, record the old PostgreSQL container, source volume, PostgreSQL `system_identifier` and a committed session before changing the deployment. Keep the source and backup until the upgraded public route has passed a real inference check.
 
 ```gherkin
 Feature: Install and upgrade an HA host
@@ -340,20 +304,8 @@ Feature: Versiond and router HA lifecycle
 
 ## Execution and evidence
 
-For graceful stop, use `docker compose stop <service>` on the member's own
-machine with the complete Compose file list. Keep its configured stop grace;
-`docker kill` or a short `--timeout` is the separate failure case. Replace only
-that service and verify per-version admission before moving to the next.
-Permanent removal also changes desired replica settings; stopping alone is
-temporary. Explicit endpoint changes require the fleet's maintenance procedure.
+For graceful stop, use `docker compose stop <service>` on the member's own machine with the complete Compose file list. Keep its configured stop grace; `docker kill` or a short `--timeout` is the separate failure case. Replace only that service and verify per-version admission before moving to the next. Permanent removal also changes desired replica settings; stopping alone is temporary. Explicit endpoint changes require the fleet's maintenance procedure.
 
-Attach the topology, RC image/artifact identifiers, serving-member evidence,
-fault/withdrawal/recovery timestamps, SSE completion or expected interruption,
-escrow IDs and final results/costs. Distinguish a graceful operation from a
-crash or acknowledged membership outage. A passing health check alone is not
-a passing inference-continuity test.
+Attach the topology, RC image/artifact identifiers, serving-member evidence, fault/withdrawal/recovery timestamps, SSE completion or expected interruption, escrow IDs and final results/costs. Distinguish a graceful operation from a crash or acknowledged membership outage. A passing health check alone is not a passing inference-continuity test.
 
-For failed installation or update checks, also attach the command exit status,
-storage-proof result without credentials, and container identities before and
-after failure. Verify the resulting state; an expected error message alone is
-not evidence that the serving deployment or database was preserved.
+For failed installation or update checks, also attach the command exit status, storage-proof result without credentials, and container identities before and after failure. Verify the resulting state; an expected error message alone is not evidence that the serving deployment or database was preserved.

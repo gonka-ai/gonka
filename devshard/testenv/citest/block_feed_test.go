@@ -114,8 +114,6 @@ func waitLogFields(t *testing.T, stack *harness.Stack, service string, fields ..
 	require.True(t, ok, "%s missing log fields %v", service, fields)
 }
 
-// TestBlockFeed_LiveHeights advances mock-chain and requires the gateway map
-// and both versiond hosts to name that tip from dapi, verified.
 func TestBlockFeed_LiveHeights(t *testing.T) {
 	stack, _, eps, client := bootBlockFeed(t, "citest-block-feed-live-*")
 
@@ -137,8 +135,6 @@ func TestBlockFeed_LiveHeights(t *testing.T) {
 	waitHeaderTimeApplied(t, stack, "versiond-1", tip)
 }
 
-// TestBlockFeed_CatchupAfterRestart restarts the gateway and requires one
-// non-zero after_height with no needs_reset.
 func TestBlockFeed_CatchupAfterRestart(t *testing.T) {
 	stack, cfg, eps, client := bootBlockFeed(t, "citest-block-feed-catchup-*")
 
@@ -175,8 +171,6 @@ func TestBlockFeed_CatchupAfterRestart(t *testing.T) {
 	require.Zero(t, countContaining(tail, needsResetMsg), "restarted gateway logged needs_reset\n%s", tail)
 }
 
-// TestBlockFeed_StallUsesComet fills the stalled height from Comet, then the
-// next height from dapi, and applies a warm-key grant posted during the stall.
 func TestBlockFeed_StallUsesComet(t *testing.T) {
 	stack, _, eps, client := bootBlockFeed(t, "citest-block-feed-stall-*")
 	mockDapi := harness.MockDAPIFromEndpoints(eps)
@@ -221,8 +215,6 @@ func TestBlockFeed_StallUsesComet(t *testing.T) {
 	)
 }
 
-// TestBlockFeed_ResetOnce bumps the mock generation and requires one needs_reset
-// then a follow-up poll with after_height=0 that catches the new tip.
 func TestBlockFeed_ResetOnce(t *testing.T) {
 	stack, _, eps, client := bootBlockFeed(t, "citest-block-feed-reset-*")
 	mockDapi := harness.MockDAPIFromEndpoints(eps)
@@ -252,8 +244,6 @@ func TestBlockFeed_ResetOnce(t *testing.T) {
 	), "expected a follow-up GetHostEvents with after_height=0\n%s", logs)
 }
 
-// TestBlockFeed_WarmKeyFromDapi applies a grant and a revoke from mock-dapi on
-// the gateway and both versiond hosts, without a chain warm-key read.
 func TestBlockFeed_WarmKeyFromDapi(t *testing.T) {
 	stack, _, eps, client := bootBlockFeed(t, "citest-block-feed-warm-*")
 	mockDapi := harness.MockDAPIFromEndpoints(eps)
@@ -298,8 +288,6 @@ func TestBlockFeed_WarmKeyFromDapi(t *testing.T) {
 	require.NotContains(t, logs, "warm-key log of")
 }
 
-// TestBlockFeed_GatewayDropsBadHeader leaves the gateway map off a BLOCK whose
-// header does not hash to hash, and lets devshardd store that height.
 func TestBlockFeed_GatewayDropsBadHeader(t *testing.T) {
 	stack, _, eps, client := bootBlockFeed(t, "citest-block-feed-bad-*")
 	mockDapi := harness.MockDAPIFromEndpoints(eps)

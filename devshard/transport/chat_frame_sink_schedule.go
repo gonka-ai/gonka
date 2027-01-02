@@ -41,8 +41,6 @@ func (s *ChatFrameSink) eventBoundary() bool {
 	if s.pending == 0 {
 		return false
 	}
-	// `\n\n` finishes an event. `\r\n\n` does not: the byte before the pair is
-	// `\r`, and sseframe.IndexEventEnd only accepts `\n\n` or `\r\n\r\n`.
 	if s.tail[1] != '\r' && s.tail[2] == '\n' && s.tail[3] == '\n' {
 		return true
 	}
@@ -61,12 +59,10 @@ func (s *ChatFrameSink) firstTokenReady() bool {
 	return s.oweFirstToken && !s.sentFirstToken && s.eventBoundary()
 }
 
-// Flush runs FlushErr and drops a send error.
 func (s *ChatFrameSink) Flush() {
 	_ = s.FlushErr()
 }
 
-// FlushErr runs the schedule on each finished SSE event and returns a send error.
 func (s *ChatFrameSink) FlushErr() error {
 	if s == nil {
 		return io.ErrClosedPipe
@@ -82,8 +78,6 @@ func (s *ChatFrameSink) FlushErr() error {
 	if s.signer != nil {
 		return s.flushSigned()
 	}
-	// Unsigned path. A cut of zero flushes every finished event. A positive
-	// cut holds later events until that many bytes, after the first token.
 	if s.firstTokenReady() {
 		s.sentFirstToken = true
 		s.oweFirstToken = false
@@ -207,9 +201,6 @@ func (s *ChatFrameSink) scheduleSignedEvent(event []byte, already int) error {
 		if err := s.releaseBufferedEvents(); err != nil {
 			return err
 		}
-		// After the first content chunk has left, SignEvery may flush early
-		// without waiting for Join. The first chunk still waits for the next
-		// content token (openTokens >= chunkTarget on the following event).
 		if s.chunksSent > 0 && s.shouldSignByTokens() && s.pending > 0 {
 			return s.flushChunk(true)
 		}

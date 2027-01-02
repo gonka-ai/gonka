@@ -256,7 +256,6 @@ func TestRun_UpdatesLoadMapOnUnchanged(t *testing.T) {
 	<-done
 }
 
-// flakySettleSink fails OnEscrowSettled failures times before succeeding.
 type flakySettleSink struct {
 	recordingSink
 	failMu   sync.Mutex
@@ -281,10 +280,6 @@ func (s *flakySettleSink) attemptCount() int {
 	return s.attempts
 }
 
-// settledEventsServer serves one settled event to any cursor below its seq,
-// mimicking the ring's "seq > cursor" contract so a rewound cursor redelivers.
-// The second return value reports whether the loop has ever polled from a
-// cursor at or past the event, i.e. whether it moved on.
 func settledEventsServer(escrowID, seq uint64) (*fakeHostEventsServer, func() bool) {
 	var (
 		mu       sync.Mutex
@@ -316,9 +311,6 @@ func settledEventsServer(escrowID, seq uint64) (*fakeHostEventsServer, func() bo
 	}
 }
 
-// A settlement whose sink call fails must be redelivered, not dropped: the
-// long-poll is the only settlement signal a host gets when it missed the chain
-// event, so advancing the cursor past a failed write loses it permanently.
 func TestRun_RedeliversFailedDispatch(t *testing.T) {
 	srv, _ := settledEventsServer(42, 5)
 	client := dialFake(t, srv)
@@ -347,7 +339,6 @@ func TestRun_RedeliversFailedDispatch(t *testing.T) {
 	require.Equal(t, 4, sink.attemptCount(), "three failures then one success")
 }
 
-// One permanently wedged event must not stall the stream forever.
 func TestRun_SkipsDispatchAfterMaxAttempts(t *testing.T) {
 	srv, movedOn := settledEventsServer(42, 5)
 	client := dialFake(t, srv)
@@ -370,8 +361,6 @@ func TestRun_SkipsDispatchAfterMaxAttempts(t *testing.T) {
 		return sink.attemptCount() >= 3
 	}, 3*time.Second, 10*time.Millisecond)
 
-	// Once the bound is hit the loop advances past the event, so the server
-	// starts seeing the post-event cursor instead of the rewound one.
 	require.Eventually(t, movedOn, 3*time.Second, 10*time.Millisecond)
 	cancel()
 	<-done

@@ -1,7 +1,6 @@
 # Phase 12 — production follow-up (tracked)
 
-Index for post–testenv-v2 production consolidation. Each track has its own doc and
-testenv exit criteria where applicable.
+Index for post–testenv-v2 production consolidation. Each track has its own doc and testenv exit criteria where applicable.
 
 ## Done
 
@@ -44,7 +43,7 @@ make -C devshard/testenv citest-stack           # stack behavior regression
 
 dapi consolidation is **out of scope** for [`chain-transport-consolidation.md`](./chain-transport-consolidation.md).
 
-## Tests (shipped)
+## Verification commands (shipped)
 
 Client extraction:
 

@@ -92,10 +92,6 @@ func (r sessionResolver) openSignedOwner(ctx context.Context, env *rpcpb.SignedE
 	return r.openSignedBound(ctx, env, route, bindOwner, nil)
 }
 
-// openSignedOwnerAdmit is openSignedOwner with admit run once the peer is
-// the owner and before the envelope signature is checked, so the charge
-// precedes ECDSA. An admit error is returned as is; it records its own
-// terminal.
 func (r sessionResolver) openSignedOwnerAdmit(ctx context.Context, env *rpcpb.SignedEnvelope, route string, admit func() error) (peer string, srv SessionCore, payload []byte, err error) {
 	return r.openSignedBound(ctx, env, route, bindOwner, admit)
 }

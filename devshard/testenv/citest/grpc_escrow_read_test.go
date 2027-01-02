@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGatewayEscrowReadGRPC verifies escrow reads via bridge.GRPCBridge (no LCD).
 func TestGatewayEscrowReadGRPC(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

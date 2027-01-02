@@ -37,8 +37,6 @@ func (c *capturedLogs) warningsSaying(msg string) []capturedLog {
 	return found
 }
 
-// capturingHandler reads what the package logged. The logging package writes through slog's default
-// handler, which the standard library already lets a test swap and restore.
 type capturingHandler struct {
 	captured *capturedLogs
 	attrs    []slog.Attr
@@ -79,9 +77,6 @@ func captureLogs(t *testing.T) *capturedLogs {
 	return captured
 }
 
-// A ConfirmStart that fails to apply is discarded and never retried, leaving the inference pending
-// for good and every execution-timeout vote answering "expected started, got 0". Silence here is why
-// the cause of those failures cannot be told apart in production.
 func TestBestEffort_WarnsWhenItDiscardsAConfirmStart(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
@@ -105,8 +100,6 @@ func TestBestEffort_WarnsWhenItDiscardsAConfirmStart(t *testing.T) {
 	require.NotNil(t, warnings[0].fields["error"], "the reason is the whole point of the line")
 }
 
-// The three ways applyConfirmStart can fail are indistinguishable from outside, so the reason has to
-// travel with the line.
 func TestBestEffort_CarriesTheReasonTheConfirmWasDiscarded(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
@@ -127,8 +120,6 @@ func TestBestEffort_CarriesTheReasonTheConfirmWasDiscarded(t *testing.T) {
 		"the message must name the inference that went missing")
 }
 
-// Gossiped mempool transactions arrive over and over and stale ones are ordinary, so warning on them
-// would bury the confirms this exists to surface.
 func TestBestEffort_DoesNotWarnOnOrdinaryStaleTransactions(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),

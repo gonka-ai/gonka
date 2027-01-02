@@ -223,7 +223,7 @@ func (env *autoSealEnv) advanceToNextAutoSealNonce(t *testing.T, after uint64) u
 
 func (env *autoSealEnv) advanceClockPastGrace(t *testing.T, startNonce, inferenceID uint64) uint64 {
 	t.Helper()
-	window := len(env.group) * 3 // state.stateClockWindowFactor
+	window := len(env.group) * 3
 	cfg := env.userSM.Config()
 	required := uint64(state.FinishedClockRequiredSeconds(int64(cfg.InferenceSealGraceSeconds), cfg.ExecutionTimeout))
 	target := uint64(autoSealTestBaseConfirmedAt) + inferenceID + required + 1
@@ -241,9 +241,6 @@ func (env *autoSealEnv) advanceClockPastGrace(t *testing.T, startNonce, inferenc
 	return startNonce
 }
 
-// TestProtocol_UserHostApply_AutoSealAgreement_ExplicitClock verifies that the
-// user compose path (ApplyLocalBestEffort) and host apply path (ApplyDiff) stay
-// identical through deterministic auto-seal, including sealed_acc updates.
 func TestProtocol_UserHostApply_AutoSealAgreement_ExplicitClock(t *testing.T) {
 	env := setupAutoSealEnv(t, 5, 1_000_000)
 
@@ -262,9 +259,6 @@ func TestProtocol_UserHostApply_AutoSealAgreement_ExplicitClock(t *testing.T) {
 	assertUserHostStateParity(t, env, 0, env.userSM.LatestNonce())
 }
 
-// TestProtocol_UserHost_SessionAutoSealAgreement_Sequential runs the full session
-// compose/send/process loop and asserts user and target host remain aligned on
-// every successful nonce, including post_state_root and sealed_acc.
 func TestProtocol_UserHost_SessionAutoSealAgreement_Sequential(t *testing.T) {
 	env := setupAutoSealEnv(t, autoSealAgreementNumHosts, 10_000_000)
 	ctx := context.Background()
@@ -288,10 +282,6 @@ func TestProtocol_UserHost_SessionAutoSealAgreement_Sequential(t *testing.T) {
 	}
 }
 
-// TestProtocol_UserHost_SessionAutoSealAgreement_Pipelined composes two diffs
-// locally before the first is sent (production pipelining). The first send ships
-// a catch-up snapshot frozen at prepare time; the second send brings the host
-// fully in sync with the user session.
 func TestProtocol_UserHost_SessionAutoSealAgreement_Pipelined(t *testing.T) {
 	env := setupAutoSealEnv(t, autoSealAgreementNumHosts, 10_000_000)
 	ctx := context.Background()

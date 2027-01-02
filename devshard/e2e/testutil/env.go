@@ -21,17 +21,14 @@ const UserPrivateKey = "00000000000000000000000000000000000000000000000000000000
 
 const AdminAPIKey = "devshard-e2e-admin-key"
 
-// EchoingHosts makes every host answer with the request body it received.
 func EchoingHosts(hostCount int) map[int]map[string]string {
 	return hostsCarrying(hostCount, e2econfig.StubInferenceEchoRequestEnv, "1")
 }
 
-// HostsAnswering pins the body every host returns.
 func HostsAnswering(hostCount int, answer string) map[int]map[string]string {
 	return hostsCarrying(hostCount, e2econfig.StubInferenceResponseBodyEnv, answer)
 }
 
-// HostsStalling makes every host receipt and then stall its inference for the given milliseconds.
 func HostsStalling(hostCount int, delayMillis string) map[int]map[string]string {
 	return hostsCarrying(hostCount, e2econfig.StubInferenceDelayMillisEnv, delayMillis)
 }

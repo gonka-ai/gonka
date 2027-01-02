@@ -18,12 +18,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// recoverStoredExecution rebuilds an execution result from a response an
-// earlier execution of this inference already stored. A nil result with a
-// nil error means nothing is stored at any candidate epoch.
-//
-// The result reproduces the lost finish: the hash covers the exact bytes
-// validators fetch, and the token counts come from the parser validators use.
+// See devshard/docs/devshardd-inference.md#an-earlier-stored-response-wins.
 func recoverStoredExecution(
 	ctx context.Context,
 	req devshardpkg.ExecuteRequest,
@@ -48,8 +43,6 @@ func recoverStoredExecution(
 	if err != nil {
 		return nil, err
 	}
-	// The bytes are stored and the finish is owed whether or not the caller
-	// is still reading.
 	if req.ResponseWriter != nil {
 		if err := writeStoredResponse(req.ResponseWriter, req, response); err != nil {
 			logging.Warn("The caller stopped reading the stored response, finishing the inference without it", types.Inferences,
@@ -59,9 +52,6 @@ func recoverStoredExecution(
 	return result, nil
 }
 
-// storedExecutionResult is the result of a run whose Store lost to an earlier
-// execution of the same inference. This run has already streamed its own
-// response, so nothing is written to the client.
 func storedExecutionResult(
 	ctx context.Context,
 	req devshardpkg.ExecuteRequest,
@@ -83,9 +73,6 @@ func storedExecutionResult(
 	return resultFromStoredResponse(response)
 }
 
-// resultFromStoredResponse derives the finish fields from the stored bytes the
-// way verifyFetchedPayloadHashes checks them: the response hash over the bytes,
-// the served hash over their gateway view, usage from the stored response.
 func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, error) {
 	parsed, err := completionapi.NewCompletionResponseFromLinesFromResponsePayload(response)
 	if err != nil {
@@ -110,9 +97,6 @@ func resultFromStoredResponse(response []byte) (*devshardpkg.ExecuteResult, erro
 	}, nil
 }
 
-// recoveryEpochs lists the epochs a stored payload can sit under. Execution
-// stores under the phase epoch at the time, which is usually the escrow epoch
-// or the one after it.
 func recoveryEpochs(escrowEpoch, phaseEpoch uint64) []uint64 {
 	out := make([]uint64, 0, 4)
 	add := func(epoch uint64) {
@@ -150,9 +134,6 @@ func retrieveStoredPayload(ctx context.Context, reader PayloadReader, req devsha
 	return nil, nil, 0, nil
 }
 
-// writeStoredResponse sends a stored response as SSE through the same replay
-// the live cache uses: logprobs stripped unless this request asked for them,
-// a strict events envelope, and newlines kept inside one frame.
 func writeStoredResponse(w http.ResponseWriter, req devshardpkg.ExecuteRequest, response []byte) error {
 	return transport.ReplaySSEBodyForRequest(w, response, transport.StripStoredReplayLogprobs(req.Prompt, req.LogprobsOptimizationOverride))
 }

@@ -9,13 +9,8 @@ import (
 	"devshard/observability"
 )
 
-// memoryLogger is the process snapshot. handleDebugMemory serves whatever it
-// stored last. A nil logger serves an empty snapshot, which is what a test
-// gets before startMemoryLog.
 var memoryLogger *memwatch.Logger
 
-// hostInventory is the session-map half of a devshardd snapshot. The JSON
-// names are the ones /stats/memory already serves.
 type hostInventory struct {
 	Sessions         int    `json:"sessions"`
 	LiveInferences   int    `json:"live_inferences"`
@@ -85,8 +80,6 @@ func startMemoryLog(ctx context.Context, manager *session.HostManager) {
 	memoryLogger.Start(ctx)
 }
 
-// handleDebugMemory serves the latest snapshot. It does not take a new one:
-// a scrape must not stop the world.
 func handleDebugMemory(w http.ResponseWriter, r *http.Request) {
 	logger := memoryLogger
 	if logger == nil {

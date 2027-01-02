@@ -11,10 +11,7 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// chatGate is one Chat's admission state. handshakeGate counts the Chat as
-// pending and arms the read deadline before Connect reads the envelope.
-// The stream slot and the weight are taken by admitChat, after the owner
-// check, so a slot member or an unread envelope never holds a Chat slot.
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 type chatGate struct {
 	auth *PeerAuthHandler
 	peer string
@@ -24,8 +21,6 @@ type chatGate struct {
 	deadline    time.Time
 	read        bool
 
-	// releaseSlot frees the Chat stream slot. releaseOnce makes the send
-	// path and Chat's defer safe to both call it.
 	releaseSlot func()
 	releaseOnce sync.Once
 }
@@ -41,8 +36,6 @@ func chatGateFromContext(ctx context.Context) *chatGate {
 	return g
 }
 
-// openChatGate runs in handshakeGate, before Connect reads the envelope.
-// The caller must defer finish.
 func openChatGate(ctx context.Context, auth *PeerAuthHandler, w http.ResponseWriter) (*chatGate, error) {
 	peer := PeerFromContext(ctx)
 	if err := auth.limiter.acquirePendingChat(ctx, peer); err != nil {
@@ -57,8 +50,6 @@ func openChatGate(ctx context.Context, auth *PeerAuthHandler, w http.ResponseWri
 	return g, nil
 }
 
-// finish runs when the Chat request ends. A Chat that never reached
-// SessionHandler.Chat after its read deadline is a read timeout.
 func (g *chatGate) finish() {
 	g.releasePending()
 	if !g.read && !g.deadline.IsZero() && !time.Now().Before(g.deadline) {
@@ -73,20 +64,13 @@ func (g *chatGate) releasePending() {
 	g.pendingOnce.Do(func() { g.auth.limiter.releasePendingChat(g.peer) })
 }
 
-// chatEnvelopeRead marks that Connect has read the envelope, so finish does
-// not count this Chat as a read timeout. The read deadline can stay armed:
-// it only fails reads of a body that is already at EOF.
 func chatEnvelopeRead(ctx context.Context) {
 	if g := chatGateFromContext(ctx); g != nil {
 		g.read = true
 	}
 }
 
-// admitChat takes the Chat stream slot, then the weight, for a peer that
-// passed the owner check. A stream-cap refusal does not spend weight.
-// release frees the slot. Chat calls it when the handler returns, and
-// sendChatFrame calls it when the stream stops accepting frames. Both are
-// safe: the slot is released once.
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 func admitChat(ctx context.Context) (release func(), err error) {
 	g := chatGateFromContext(ctx)
 	if g == nil || g.auth == nil {
@@ -110,8 +94,6 @@ func admitChat(ctx context.Context) (release func(), err error) {
 	return g.releaseChatSlot, nil
 }
 
-// releaseChatSlot frees this Chat's stream slot. A second call is a no-op,
-// so a failed send and the handler's defer do not drop a sibling's slot.
 func (g *chatGate) releaseChatSlot() {
 	if g == nil || g.releaseSlot == nil {
 		return
@@ -119,10 +101,6 @@ func (g *chatGate) releaseChatSlot() {
 	g.releaseOnce.Do(g.releaseSlot)
 }
 
-// sendChatFrame bounds one ChatFrame send by ChatSendTimeout. The deadline
-// is cleared after Send so time spent waiting on the model is not counted.
-// A failed Send is a stream that will not deliver another frame. The Chat
-// slot is released then. ServeInference may keep running the generation.
 func sendChatFrame(ctx context.Context, send func() error) error {
 	g := chatGateFromContext(ctx)
 	if g == nil || g.auth == nil || g.auth.cfg.ChatSendTimeout <= 0 {

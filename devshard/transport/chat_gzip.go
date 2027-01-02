@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// ChatGzipCoalesceBytes is the default uncompressed cut after the first token.
 const (
 	chatFrameChunkMaxHold       = 15 * time.Second
 	ChatGzipCoalesceBytes       = 1024
@@ -36,7 +35,6 @@ var (
 	sseBlankCRLF = []byte{'\r', '\n'}
 )
 
-// SetChatGzipCoalesce sets the uncompressed cut for frames after the first token.
 func SetChatGzipCoalesce(n int) {
 	if n < 0 {
 		n = 0
@@ -51,7 +49,6 @@ func chatGzipCut() int {
 	return int(chatGzipCoalesceMin.Load())
 }
 
-// ChatGzipEmitter writes one gzip stream and emits each flushed chunk.
 type ChatGzipEmitter struct {
 	buf          bytes.Buffer
 	writer       *gzip.Writer
@@ -60,7 +57,6 @@ type ChatGzipEmitter struct {
 	writerFailed bool
 }
 
-// NewChatGzipEmitter starts a gzip stream that sends each flushed chunk to send.
 func NewChatGzipEmitter(send func([]byte) error) *ChatGzipEmitter {
 	emitter := &ChatGzipEmitter{send: send}
 	writer := chatGzipWriterPool.Get().(*gzip.Writer)
@@ -69,7 +65,6 @@ func NewChatGzipEmitter(send func([]byte) error) *ChatGzipEmitter {
 	return emitter
 }
 
-// Write compresses p into the open gzip member.
 func (e *ChatGzipEmitter) Write(p []byte) (int, error) {
 	if e == nil || e.writer == nil {
 		return 0, io.ErrClosedPipe
@@ -84,7 +79,6 @@ func (e *ChatGzipEmitter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// Flush emits the bytes compressed since the last flush.
 func (e *ChatGzipEmitter) Flush() error {
 	if e == nil || e.writer == nil {
 		return io.ErrClosedPipe
@@ -96,7 +90,6 @@ func (e *ChatGzipEmitter) Flush() error {
 	return e.emit()
 }
 
-// Close finishes the gzip member and emits the remaining bytes.
 func (e *ChatGzipEmitter) Close() error {
 	if e == nil || e.writer == nil {
 		return nil

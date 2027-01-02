@@ -23,21 +23,17 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-// MetricsSample keeps absent metrics absent, rather than reporting them as zero.
-// Start time and PID distinguish process lifetimes, including restarts.
 type MetricsSample struct {
-	At        time.Time           `json:"at"`
-	Phase     string              `json:"phase"`
-	Target    string              `json:"target"`
-	Values    map[string]float64  `json:"values,omitempty"`
-	Errors    []string            `json:"errors,omitempty"`
-	EscrowID  string              `json:"escrow_id,omitempty"`
-	Nonce     *uint64             `json:"nonce,omitempty"`
-	BuildInfo []map[string]string `json:"build_info,omitempty"`
-	// Domain keeps the domainMetricPrefixes series, keyed name{label="v",...}.
-	Domain map[string]float64 `json:"domain,omitempty"`
-	// ChainPhase is the escrow's /v1/status chain_phase as the gateway sees it.
-	ChainPhase string `json:"chain_phase,omitempty"`
+	At         time.Time           `json:"at"`
+	Phase      string              `json:"phase"`
+	Target     string              `json:"target"`
+	Values     map[string]float64  `json:"values,omitempty"`
+	Errors     []string            `json:"errors,omitempty"`
+	EscrowID   string              `json:"escrow_id,omitempty"`
+	Nonce      *uint64             `json:"nonce,omitempty"`
+	BuildInfo  []map[string]string `json:"build_info,omitempty"`
+	Domain     map[string]float64  `json:"domain,omitempty"`
+	ChainPhase string              `json:"chain_phase,omitempty"`
 }
 
 type ProcessMetricsSummary struct {
@@ -143,13 +139,9 @@ func parseRuntimeMetrics(body string) (map[string]float64, []map[string]string, 
 	return values, builds, nil
 }
 
-// domainMetricPrefixes are the series the invariants read; other series stay
-// out of metrics.jsonl. The gateway /metrics registry does not serve the
-// peer_rpc_budget series, so those come from devshardd (host-to-host GetDiffs).
 var domainMetricPrefixes = []string{"devshard_gateway_", "devshard_diff_fork_detected_total", "devshard_request_terminal_total", "devshard_peer_rpc_budget_"}
 
-// parseDomainMetrics flattens counters, gauges and the _count/_sum of
-// histograms and summaries. A body that does not parse yields nil.
+// See devshard/docs/testenv.md#collecting-samples.
 func parseDomainMetrics(body string) map[string]float64 {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	families, err := parser.TextToMetricFamilies(strings.NewReader(body))
@@ -199,7 +191,6 @@ func parseDomainMetrics(body string) map[string]float64 {
 	return values
 }
 
-// Read only the executable name and memory counters. Do not expose cmdline/env.
 const processProbe = `found=0
 for p in /proc/[0-9]*; do
   read -r name 2>/dev/null < "$p/comm" || continue
@@ -222,7 +213,6 @@ func dockerProbe(ctx context.Context, dir, project, compose, service, executable
 	return probeCommandOutput(cmd, service)
 }
 
-// Docker/shell diagnostics must never be parsed as Prometheus samples.
 func probeCommandOutput(cmd *exec.Cmd, service string) (string, error) {
 	body, err := cmd.Output()
 	if err != nil {
@@ -340,7 +330,6 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 		})
 		return samples
 	}
-	// Baseline is synchronous, before the first load request.
 	c.sample()
 	go func() {
 		defer close(c.done)
@@ -358,7 +347,6 @@ func startMetricsCollector(ctx context.Context, opts RunnerConfig, cfg *config.F
 	return c, nil
 }
 
-// parseStatus reads the chain phase and the nonce of the single escrow the gateway lists under devshards.
 func parseStatus(body string) (*uint64, string, error) {
 	var status struct {
 		ChainPhase string `json:"chain_phase"`
@@ -489,8 +477,6 @@ func metricsRunMetadata(dir string, cfg *config.File) map[string]string {
 }
 
 func processChanged(a, b map[string]float64) bool {
-	// Linux boot wall time can shift after VM clock synchronization. /proc
-	// start ticks remain stable, and also distinguish a reused PID.
 	_, oldTicks := a["loadtest_process_start_ticks"]
 	_, newTicks := b["loadtest_process_start_ticks"]
 	names := []string{"process_start_time_seconds", "loadtest_process_pid"}
@@ -511,7 +497,6 @@ func (c *metricsCollector) stop() MetricsSummary {
 	c.stopOnce.Do(func() {
 		c.cancel()
 		<-c.done
-		// The stack remains up; collect a final snapshot after drain, even on failure.
 		c.ctx = context.Background()
 		c.phase.Store("final")
 		c.sample()

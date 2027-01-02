@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ContainerID resolves a compose service to its container ID.
 func (s *Stack) ContainerID(t *testing.T, service string) string {
 	t.Helper()
 	id, err := s.containerID(service)

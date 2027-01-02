@@ -46,7 +46,6 @@ func SendStreamingCompletion(t *testing.T, client *http.Client, clientURL, conte
 	return SendStreamingBody(t, client, clientURL, ChatCompletionBody(content, true))
 }
 
-// SendStreamingCompletionWithLogprobs asks for the host's own positions, which a plain request never does.
 func SendStreamingCompletionWithLogprobs(t *testing.T, client *http.Client, clientURL, content string, topLogprobs int) StreamResponse {
 	t.Helper()
 	body := ChatCompletionBody(content, true)
@@ -55,7 +54,6 @@ func SendStreamingCompletionWithLogprobs(t *testing.T, client *http.Client, clie
 	return SendStreamingBody(t, client, clientURL, body)
 }
 
-// SendStreamingBody streams whatever body the caller composed, for requests ChatCompletionBody cannot express.
 func SendStreamingBody(t *testing.T, client *http.Client, clientURL string, body map[string]any) StreamResponse {
 	t.Helper()
 	DebugLogf(t, "sending streaming completion request body=%v", body)
@@ -105,7 +103,6 @@ func ChatCompletionBody(content string, stream bool) map[string]any {
 
 const ToolChoiceUnsupportedMessage = "tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"
 
-// The gateway classifies a state divergence off this wording, so a stub host has to reproduce it verbatim.
 const StateRootDivergenceMessage = "apply diff nonce 1: post_state_root does not match computed state root: diff 00, computed 11"
 
 func ToolCompletionBody(content string, stream bool) map[string]any {
@@ -143,12 +140,10 @@ func readSSEEvents(t *testing.T, body io.Reader) (string, []string) {
 	return raw.String(), events
 }
 
-// EscrowRoute is where the gateway serves one escrow's own routes.
 func EscrowRoute(clientURL, escrowID string) string {
 	return clientURL + "/devshard/" + escrowID
 }
 
-// DriveUntilValidationObserved sends completions until one slot of the escrow has validated two inferences.
 func DriveUntilValidationObserved(t *testing.T, client *http.Client, clientURL, escrowURL string) {
 	t.Helper()
 	const maxExtraCompletions = 20
@@ -167,7 +162,6 @@ func DriveUntilValidationObserved(t *testing.T, client *http.Client, clientURL, 
 		validationTarget, maxExtraCompletions, validations)
 }
 
-// ValidationsBySlot counts, per slot, the escrow's inferences that slot validated.
 func ValidationsBySlot(t *testing.T, client *http.Client, escrowURL string) map[uint32]int {
 	t.Helper()
 	resp := GetRaw(t, client, escrowURL+DebugInferencesRoute, AdminAPIKey)
@@ -189,13 +183,11 @@ func ValidationsBySlot(t *testing.T, client *http.Client, escrowURL string) map[
 	return validations
 }
 
-// GetSignatureStatus reads which slots signed each nonce of the escrow.
 func GetSignatureStatus(t *testing.T, client *http.Client, escrowURL string) map[string]any {
 	t.Helper()
 	return GetJSON(t, client, escrowURL+"/v1/debug/signatures")
 }
 
-// CollectSignatures asks the escrow's hosts for their signatures on one nonce.
 func CollectSignatures(t *testing.T, client *http.Client, escrowURL string, nonce uint64) map[string]any {
 	t.Helper()
 	return PostJSON(t, client, fmt.Sprintf("%s/v1/debug/signatures/collect?nonce=%d", escrowURL, nonce), map[string]any{})
@@ -216,9 +208,6 @@ type TimeoutInferenceTransaction struct {
 	VoterSlots  []uint32
 }
 
-// FindTimeoutInferenceTransaction scans host diffs for a MsgTimeoutInference.
-// When inferenceID is non-zero, only a timeout for that inference matches — the
-// first timeout in storage can belong to a different hung/failover nonce.
 func FindTimeoutInferenceTransaction(t *testing.T, client *http.Client, hostURL, routePrefix, escrowID string, toNonce, inferenceID uint64) (TimeoutInferenceTransaction, bool) {
 	t.Helper()
 	for from := uint64(1); from <= toNonce; {
@@ -275,7 +264,6 @@ func timeoutInferenceInDiffs(t *testing.T, diffs []any, inferenceID uint64) (Tim
 	return TimeoutInferenceTransaction{}, false
 }
 
-// InferenceStatus reads one inference of the escrow by its nonce, sealed or live.
 func InferenceStatus(t *testing.T, client *http.Client, escrowURL string, nonce uint64) (map[string]any, bool) {
 	t.Helper()
 	for _, entry := range DebugInferenceEntries(t, client, escrowURL) {
@@ -286,7 +274,6 @@ func InferenceStatus(t *testing.T, client *http.Client, escrowURL string, nonce 
 	return nil, false
 }
 
-// CostOutsideMisses sums the actual cost of every escrow inference that did not time out or miss.
 func CostOutsideMisses(t *testing.T, client *http.Client, escrowURL string) uint64 {
 	t.Helper()
 	var cost uint64
@@ -301,7 +288,6 @@ func CostOutsideMisses(t *testing.T, client *http.Client, escrowURL string) uint
 	return cost
 }
 
-// TimedOutInferences lists the escrow's timed-out inferences, sealed or live.
 func TimedOutInferences(t *testing.T, client *http.Client, escrowURL string) []map[string]any {
 	t.Helper()
 	var timedOut []map[string]any
@@ -313,7 +299,6 @@ func TimedOutInferences(t *testing.T, client *http.Client, escrowURL string) []m
 	return timedOut
 }
 
-// DebugInferenceEntries reads every entry of the escrow's debug inference list, sealed or live.
 func DebugInferenceEntries(t *testing.T, client *http.Client, escrowURL string) []map[string]any {
 	t.Helper()
 	listing := GetJSON(t, client, escrowURL+DebugInferencesRoute)
@@ -342,8 +327,6 @@ func GetGossipNonceStatus(t *testing.T, client *http.Client, hostURL, routePrefi
 	}
 }
 
-// InferenceStatusTimedOut is how the gateway's debug routes name a timed-out inference. DebugStateRoute and
-// DebugInferencesRoute are the escrow-scoped debug reads, appended to an escrow URL.
 const (
 	DebugStateRoute         = "/v1/debug/state"
 	DebugInferencesRoute    = "/v1/debug/inferences"
@@ -353,7 +336,6 @@ const (
 	escrowPhaseActive       = "active"
 )
 
-// FinalizeSession finalizes the escrow, retrying while the gateway answers 409 because work is still in flight.
 func FinalizeSession(t *testing.T, client *http.Client, escrowURL string) map[string]any {
 	t.Helper()
 	DebugLogf(t, "finalizing devshard session")
@@ -370,9 +352,6 @@ func FinalizeSession(t *testing.T, client *http.Client, escrowURL string) map[st
 	}
 }
 
-// finalizeRetryable is a drain the next call can still finish. 409 is work
-// still in flight. 503 is a journaled nonce whose timeout attempt ended with
-// the 30s budget while the protocol deadline was still ahead.
 func finalizeRetryable(resp RawResponse) bool {
 	if resp.StatusCode == http.StatusConflict {
 		return true
@@ -380,7 +359,6 @@ func finalizeRetryable(resp RawResponse) bool {
 	return resp.StatusCode == http.StatusServiceUnavailable && strings.Contains(resp.Body, "inference completion pending")
 }
 
-// RequireFinalized asserts the escrow left the active phase at a finalize nonce its slots reached quorum on.
 func RequireFinalized(t *testing.T, client *http.Client, escrowURL string) {
 	t.Helper()
 	finalized := GetJSON(t, client, escrowURL+"/v1/finalize")
@@ -392,10 +370,8 @@ func RequireFinalized(t *testing.T, client *http.Client, escrowURL string) {
 		"the finalize nonce never reached signature quorum: %v", signatures)
 }
 
-// LeakyHostAnswer carries every field the response side hides, at the depths vLLM writes them.
 const LeakyHostAnswer = `{"choices":[{"message":{"content":"stub"},"logprobs":{"content":[{"logprob":-0.5,"top_logprobs":[]}]},"token_ids":[1,2,3]}],"prompt_token_ids":[4,5],"prompt_logprobs":[null],"usage":{"prompt_tokens":80,"completion_tokens":40}}`
 
-// EchoedRequest reads the request body back out of an echoing host's answer.
 func EchoedRequest(t *testing.T, resp RawResponse) map[string]any {
 	t.Helper()
 	require.Equal(t, http.StatusOK, resp.StatusCode, "completion should be served: %s", resp.Body)
@@ -414,7 +390,6 @@ func EchoedRequest(t *testing.T, resp RawResponse) map[string]any {
 	return received
 }
 
-// EscrowBalance reads what the live escrow session has left; the stored record carries no balance.
 func EscrowBalance(t *testing.T, client *http.Client, clientURL, escrowID, bearerToken string) uint64 {
 	t.Helper()
 	resp := GetRaw(t, client, clientURL+"/v1/admin/state", bearerToken)
@@ -437,7 +412,6 @@ func EscrowBalance(t *testing.T, client *http.Client, clientURL, escrowID, beare
 	return 0
 }
 
-// DevshardRow is one escrow as the gateway's admin listing stores it.
 type DevshardRow struct {
 	EscrowID          string `json:"id"`
 	Active            bool   `json:"active"`
@@ -445,7 +419,6 @@ type DevshardRow struct {
 	GoneFromChain     bool   `json:"gone_from_chain"`
 }
 
-// ListedDevshard reads one escrow's row from GET /v1/admin/devshards.
 func ListedDevshard(t *testing.T, client *http.Client, clientURL, escrowID, bearerToken string) DevshardRow {
 	t.Helper()
 	resp := GetRaw(t, client, clientURL+"/v1/admin/devshards", bearerToken)

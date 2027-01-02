@@ -115,9 +115,9 @@ func TestPeerConn_H2ConnectionRefusedDoesNotPinOrRetryH1(t *testing.T) {
 	require.False(t, transport.RPCH2MissCachedForTest(inf.URL))
 }
 
-// A listen that accepts and never answers the preface is not a miss: it is
-// indistinguishable from a slow host, so the Attach deadline governs and
-// the next attempt probes h2 again. The probe timeout covers dial and TLS.
+// Test flow:
+// 1. Listen and accept without ever answering the preface.
+// 2. Require no Ready state or HTTP/1.1 request for one second despite the 200 ms probe timeout, and no h2 miss to be cached.
 func TestPeerConn_H2AcceptHoldIsNotAMiss(t *testing.T) {
 	hostAddr := devtest.MustGenerateKey(t).Address()
 	peer := devtest.MustGenerateKey(t)
@@ -164,14 +164,9 @@ func TestPeerConn_H2CloseDoesNotFINSharedMux(t *testing.T) {
 	require.Zero(t, infHits.Load())
 }
 
-// A listen that accepts the preface and then closes without a word (a TLS
-// terminator dropping an unknown ALPN, a TCP-mode reject on the preface)
-// is a miss, not a slow host.
-// An H1-only server that accepts the preface, answers SETTINGS, and then
-// closes the mux makes x/net return "http2: client conn is closed" once a
-// request body is waiting on flow control. That used to skip the HTTP/1.1
-// retry. Every peer must still Attach on InferenceUrl, and the close is
-// cached so the next peer does not probe again.
+// Test flow:
+// 1. Accept the preface, answer with a short frame, then close silently.
+// 2. Require every peer to attach over HTTP/1.1 and the miss to be cached for the next peer.
 func TestPeerConn_H2ClientConnClosedFallsBackToHTTP11(t *testing.T) {
 	hostAddr := devtest.MustGenerateKey(t).Address()
 	var infHits atomic.Int32
@@ -207,8 +202,6 @@ func TestPeerConn_H2ClientConnClosedFallsBackToHTTP11(t *testing.T) {
 	require.True(t, transport.RPCH2MissCachedForTest(inf.URL), "the close is cached; later peers skip the probe")
 }
 
-// startPrefaceThenClose speaks just enough HTTP/2 for the client to send a
-// request body, then drops the connection.
 func startPrefaceThenClose(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -224,7 +217,6 @@ func startPrefaceThenClose(t *testing.T) string {
 				defer c.Close()
 				buf := make([]byte, len(http2.ClientPreface))
 				_, _ = io.ReadFull(c, buf)
-				// Empty SETTINGS, so the client treats the mux as up.
 				_, _ = c.Write([]byte{0, 0, 0, 0x4, 0, 0, 0, 0, 0})
 				time.Sleep(50 * time.Millisecond)
 			}(c)
@@ -233,9 +225,9 @@ func startPrefaceThenClose(t *testing.T) string {
 	return "http://" + ln.Addr().String()
 }
 
-// A second Attach must not spend its whole deadline waiting for another
-// peer's probe. Half the budget waits on the lease; the rest is the
-// HTTP/1.1 attempt. The wait itself is not cached as a miss.
+// Test flow:
+// 1. Hold the probe lease with another peer.
+// 2. Require a second Attach to finish within the Attach timeout, attach over HTTP/1.1, and cache no miss.
 func TestPeerConn_ProbeLeaseWaitLeavesTimeForHTTP11(t *testing.T) {
 	hostAddr := devtest.MustGenerateKey(t).Address()
 	var infHits atomic.Int32
@@ -386,8 +378,6 @@ func TestPeerConn_H2MissPinsHTTP11UntilTheMissTTL(t *testing.T) {
 	var infHits atomic.Int32
 	inf := startPeerRPCServerCounted(t, hostAddr, rpcserver.PeerAuthConfig{Heartbeat: 50 * time.Millisecond}, &infHits)
 
-	// An HTTP/1.1-only origin: every h2 probe is one accepted connection
-	// whose preface is refused (an older wrapping's nginx).
 	var accepts atomic.Int32
 	plain := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no h2c", http.StatusNotImplemented)
@@ -413,8 +403,6 @@ func TestPeerConn_H2MissPinsHTTP11UntilTheMissTTL(t *testing.T) {
 	require.True(t, transport.RPCH2MissCachedForTest(inf.URL))
 	transport.ResetRPCH2ClientPoolForTest()
 
-	// Another PeerConn to the same InferenceUrl host inside the TTL goes
-	// straight to HTTP/1.1: it must not pay the probe timeout again.
 	pc2 := newTestPeerConn(t, inf, hostAddr, devtest.MustGenerateKey(t), transport.PeerConnConfig{
 		DialSet:        transport.PeerRPCDialSet{H2URL: h2URL},
 		H2ProbeTimeout: 200 * time.Millisecond,
@@ -426,7 +414,6 @@ func TestPeerConn_H2MissPinsHTTP11UntilTheMissTTL(t *testing.T) {
 	require.Equal(t, int32(1), accepts.Load(), "a cached miss must not probe h2 again")
 	pc2.Close()
 
-	// After the TTL the next Attach probes h2 again.
 	nowMu.Lock()
 	now = now.Add(2 * time.Minute)
 	nowMu.Unlock()
@@ -476,8 +463,6 @@ func TestPeerConn_HTTP11FallbackReturnsToH2OnRefreshAfterTTL(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r.WithContext(rpcserver.WithEscrowID(r.Context(), "escrow-1")))
 	})
-	// One origin that first refuses the HTTP/2 preface (an older wrapping)
-	// and later speaks h2c (the wrapping was updated under the same session).
 	var h2cOn atomic.Bool
 	h2cHandler := h2c.NewHandler(handler, &http2.Server{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -486,8 +471,6 @@ func TestPeerConn_HTTP11FallbackReturnsToH2OnRefreshAfterTTL(t *testing.T) {
 			return
 		}
 		if r.Method == "PRI" {
-			// httptest's server sees the preface as an HTTP/1.1 PRI
-			// request when h2c is off; refuse it like a plain server.
 			http.Error(w, "no h2c", http.StatusNotImplemented)
 			return
 		}
@@ -509,14 +492,10 @@ func TestPeerConn_HTTP11FallbackReturnsToH2OnRefreshAfterTTL(t *testing.T) {
 	require.Zero(t, h2Attach.Load())
 	require.GreaterOrEqual(t, h1Attach.Load(), int32(1))
 
-	// The session is refreshed on HTTP/1.1 while the miss is cached.
 	require.Eventually(t, func() bool { return h1Attach.Load() >= 2 }, 8*time.Second, 20*time.Millisecond)
 	require.Zero(t, h2Attach.Load(), "a cached miss must not probe h2 on refresh")
 	require.False(t, pc.UsingH2())
 
-	// The wrapping now speaks h2c and the miss TTL has passed: the next
-	// refresh probes h2, succeeds with the live token, and this PeerConn
-	// moves onto the mux without a restart or a new session.
 	h2cOn.Store(true)
 	nowMu.Lock()
 	now = now.Add(2 * time.Minute)
@@ -768,8 +747,6 @@ func TestPeerConn_H2HalfOpenFallsBackWithoutWatchStale(t *testing.T) {
 	require.Eventually(t, func() bool { return !pc.Ready() }, 5*time.Second, 20*time.Millisecond,
 		"half-open mux must PING-fail, not wait WatchStale")
 	require.Less(t, time.Since(start), 5*time.Second)
-	// The held hop still eats the h2 probe; the peer falls back to
-	// HTTP/1.1 on InferenceUrl and is ready again.
 	require.Eventually(t, func() bool { return pc.Ready() && !pc.UsingH2() }, 8*time.Second, 20*time.Millisecond)
 	require.Greater(t, infHits.Load(), int32(0))
 	require.True(t, transport.RPCH2MissCachedForTest(inf.URL))
@@ -923,7 +900,6 @@ func TestPeerConn_CloseBackoffExpiresOnLiveRefresh(t *testing.T) {
 	require.GreaterOrEqual(t, h1Attach.Load(), int32(1))
 	require.True(t, transport.RPCH2MissCachedForTest(origin.URL))
 	t.Log("real first H2 preface closed => successful HTTP/1.1 Attach; short discovery backoff")
-	// A real live refresh occurs while fake cache time is held inside backoff.
 	require.Eventually(t, func() bool { return h1Attach.Load() >= 2 }, 8*time.Second, 20*time.Millisecond)
 	require.Equal(t, int32(1), rejected.Load())
 	require.Zero(t, h2Attach.Load())

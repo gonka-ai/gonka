@@ -8,8 +8,6 @@ import (
 	"devshard/testenv/citest/harness"
 )
 
-// TestStackSmoke brings up mock-chain, mock-dapi, versiond-router, two versiond
-// hosts, and the gateway; asserts each boundary is healthy.
 func TestStackSmoke(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

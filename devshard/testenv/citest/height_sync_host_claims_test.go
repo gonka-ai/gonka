@@ -81,9 +81,6 @@ func dumpHeightSyncLogs(t *testing.T, stack *harness.Stack, services ...string) 
 	t.Logf("citest: heightsync log lines (%d):\n%s", len(matched), strings.Join(matched, "\n"))
 }
 
-// TestContainerE2E_HeightSync_HostLowerHeightAutoAligns is scenario A: the solo
-// identity's Latest() is patched 20 blocks behind. Chat must keep returning 200;
-// operators see a negative delta and a height spread on the gateway's height-sync view.
 func TestContainerE2E_HeightSync_HostLowerHeightAutoAligns(t *testing.T) {
 	stack, cfg, eps, solo := bootHeightSyncHostClaimStack(t, "citest-hs-claim-a-*", -20, false)
 	waitHostClaimOverlayArmed(t, stack, solo)
@@ -103,10 +100,6 @@ func TestContainerE2E_HeightSync_HostLowerHeightAutoAligns(t *testing.T) {
 	require.True(t, harness.LogsContainFields(logs, harness.LogStringField("trust_level", "peer_aligned")))
 }
 
-// TestContainerE2E_HeightSync_HostFutureHeightBeyondD is scenario B: the solo
-// identity claims ~10 blocks ahead with a fabricated hash (|Δ| > D=2). Chat
-// still 200; trust_level=untrusted_peer; L5a marks the admission once a
-// heartbeat/ack with that height is bound to an envelope.
 func TestContainerE2E_HeightSync_HostFutureHeightBeyondD(t *testing.T) {
 	stack, cfg, eps, solo := bootHeightSyncHostClaimStack(t, "citest-hs-claim-b-*", 10, true)
 	waitHostClaimOverlayArmed(t, stack, solo)
@@ -131,9 +124,6 @@ func TestContainerE2E_HeightSync_HostFutureHeightBeyondD(t *testing.T) {
 	require.True(t, ok, "L5a MARK(l5a_admission) must fire on an honest host that admitted |Δ|>D")
 }
 
-// TestContainerE2E_HeightSync_HostFabricatedHashInsideD is scenario C: the solo
-// identity claims H+1 (inside D) with a fabricated hash. Chat keeps working.
-// When an honest follower's oracle later reaches that held height, it warns.
 func TestContainerE2E_HeightSync_HostFabricatedHashInsideD(t *testing.T) {
 	stack, cfg, eps, solo := bootHeightSyncHostClaimStack(t, "citest-hs-claim-c-*", 1, true)
 	waitHostClaimOverlayArmed(t, stack, solo)
@@ -148,9 +138,6 @@ func TestContainerE2E_HeightSync_HostFabricatedHashInsideD(t *testing.T) {
 	})
 	require.True(t, ok, "H+1 fabricated claim must log untrusted_peer before reconcile")
 
-	// Courier delay plus 1s blocks usually deliver the fabricated pair after
-	// honest Latest() has already reached or passed H. The host compares the
-	// claim to Latest() or Oracle.At(H); keep chatting so an HA replica sees it.
 	n := 0
 	ok = harness.AssertEventually(t, 45*time.Second, time.Second, func() bool {
 		if composeLogsContains(stack, hostClaimsReconcileWarn, "versiond-0", "versiond-1") {

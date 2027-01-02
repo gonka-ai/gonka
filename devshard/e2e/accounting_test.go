@@ -23,7 +23,6 @@ const (
 	emptyStreamCompletions      = 6
 )
 
-// receiptDelayedStandOptions runs the stand on short protocol deadlines with one host delaying its receipt.
 func receiptDelayedStandOptions() e2eEnvOptions {
 	return e2eEnvOptions{
 		gatewayEnvOverrides: shortDeadlineGateway(),
@@ -264,7 +263,6 @@ func runAccountingLiveSendTimeout(t *testing.T, header bool) {
 	testutil.AssertNonceAccountingBalanced(t, accounting)
 }
 
-// crossChecksSettled reports whether the recorder's sweep has caught up with the applied timeouts: the ledger counts one as soon as its diff lands, and reads the chain's missed count only at its next sweep.
 func crossChecksSettled(resp testutil.AccountingParticipantsResponse) bool {
 	return testutil.AccountingCrossCheckTimeoutAppliedTotal(resp) == testutil.AccountingCrossCheckHostMissedTotal(resp)
 }

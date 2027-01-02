@@ -274,6 +274,21 @@ func isTransportDown(err error) bool {
 		errors.Is(err, syscall.ECONNREFUSED)
 }
 
+const cometRPCTimeoutSeconds = 60
+
+func newBoundedCometRPCNode(rpcURL string, timeoutSeconds uint) (*rpchttp.HTTP, *http.Client, error) {
+	httpClient, err := jsonrpcclient.DefaultHTTPClient(rpcURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	httpClient.Timeout = time.Duration(timeoutSeconds) * time.Second
+	node, err := rpchttp.NewWithClient(rpcURL, "/websocket", httpClient)
+	if err != nil {
+		return nil, nil, err
+	}
+	return node, httpClient, nil
+}
+
 // newRPCQueryConn builds a Cosmos SDK client.Context that serves generated query
 // clients over CometBFT RPC. With no GRPCClient set, Context.Invoke wraps each
 // query as an ABCI query against the node's gRPC query router. It is wrapped in
@@ -296,11 +311,7 @@ func newRPCQueryConn(rpcURL string) (grpc.ClientConnInterface, *http.Client, err
 	if strings.TrimSpace(rpcURL) == "" {
 		return nil, nil, fmt.Errorf("chain: comet rpc url is required for query fallback")
 	}
-	httpClient, err := jsonrpcclient.DefaultHTTPClient(rpcURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("chain: comet rpc client %s: %w", rpcURL, err)
-	}
-	node, err := rpchttp.NewWithClient(rpcURL, "/websocket", httpClient)
+	node, httpClient, err := newBoundedCometRPCNode(rpcURL, cometRPCTimeoutSeconds)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chain: comet rpc client %s: %w", rpcURL, err)
 	}

@@ -4,7 +4,6 @@ package session
 
 import "os"
 
-// payloadFaultBuildEnabled reports whether this binary can inject payload faults.
 const payloadFaultBuildEnabled = true
 
 func payloadFaultFromEnv() (status int, validatorAddr string) {

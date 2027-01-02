@@ -18,7 +18,6 @@ import (
 	"devshard/types"
 )
 
-// lockedOutExecutor is an executor that has refused this verifier's only door as not found, so the connection has no session and no usable door.
 func lockedOutExecutor(t *testing.T) (h *routedPeerRPC, rpc *transport.RPCClient, stateHits, challengeHits *atomic.Int32) {
 	t.Helper()
 	hostAddr := devtest.MustGenerateKey(t).Address()

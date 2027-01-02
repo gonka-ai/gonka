@@ -57,9 +57,6 @@ func TestChallengeClaimsDecodeEachNonceOnce(t *testing.T) {
 			errs <- err
 		}()
 	}
-	// The first claim is already in the list once the store gate is entered, so
-	// that length does not mean the others have seen it. Releasing the gate
-	// before they wait lets them observe the nonces as already applied.
 	require.Eventually(t, func() bool {
 		return waiting.Load() == waiters
 	}, 2*time.Second, time.Millisecond)
@@ -444,8 +441,6 @@ func TestChallengeNonceLimitEndsTheClaim(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrNonceLimitExceeded)
 }
 
-// countingVerifier counts RecoverAddress. When entered is set, the first call
-// waits until release is closed, so a test can pile waiters onto the claim.
 type countingVerifier struct {
 	inner   signing.Verifier
 	calls   atomic.Int32
@@ -824,7 +819,6 @@ func TestChallengeStackedWaitCapReturnsGap(t *testing.T) {
 	}
 }
 
-// waitDiffWriterIdle waits until the host's diff writer has seen an empty queue and returned, so a test hook it reads can be reset without a race.
 func waitDiffWriterIdle(t *testing.T, h *Host) {
 	t.Helper()
 	require.Eventually(t, func() bool {

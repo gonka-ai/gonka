@@ -10,10 +10,9 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// RateLimitConfig controls per-sender request rate limiting.
 type RateLimitConfig struct {
-	RequestsPerSecond float64 // per sender, default 100
-	BurstSize         int     // token bucket burst, default 200
+	RequestsPerSecond float64
+	BurstSize         int
 }
 
 func DefaultRateLimitConfig() RateLimitConfig {
@@ -23,7 +22,6 @@ func DefaultRateLimitConfig() RateLimitConfig {
 	}
 }
 
-// rateLimiter tracks per-sender rate limiters.
 type rateLimiter struct {
 	mu       sync.Mutex
 	limiters map[string]*rate.Limiter
@@ -53,10 +51,6 @@ func (rl *rateLimiter) allow(sender string) bool {
 	return lim.Allow()
 }
 
-// Must run after auth middleware so contextKeySender is set.
-// recordChatTerminal=true emits a no_receipt_interrupted terminal event when
-// throttling a /chat/completions request, so the inference dashboard reflects
-// rate-limit drops as terminal outcomes rather than silent failures.
 func rateLimitMiddleware(rl *rateLimiter, recordChatTerminal bool) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {

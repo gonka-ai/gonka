@@ -22,7 +22,6 @@ const (
 	composeAssignedIP              = ""
 )
 
-// gatewayInferenceEntry is one record of the gateway's nonce-ordered debug inference list; its record carries a numeric status.
 type gatewayInferenceEntry struct {
 	Nonce  uint64 `json:"nonce"`
 	Status string `json:"status"`
@@ -35,7 +34,6 @@ type gatewayInferenceEntry struct {
 	} `json:"record"`
 }
 
-// decodeInferenceRecords reads the gateway's nonce-carrying inference list.
 func decodeInferenceRecords(raw json.RawMessage) (map[string]DebugInference, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -59,7 +57,6 @@ func decodeInferenceRecords(raw json.RawMessage) (map[string]DebugInference, err
 	return inferences, nil
 }
 
-// startedAtSeconds reads a record's block-time anchor; a record the gateway could not anchor stays at noTimeAnchor.
 func startedAtSeconds(startedAtMs int64) int64 {
 	if startedAtMs <= noTimeAnchor {
 		return noTimeAnchor
@@ -75,7 +72,6 @@ func fetchEscrowNonce(ctx context.Context, escrowURL, apiKey string) (uint64, er
 	return state.Nonce, err
 }
 
-// gatewayEscrowGone returns the escrow of a gateway gatewayEscrowGoneMessage line.
 func gatewayEscrowGone(line string) (string, bool) {
 	if !strings.Contains(line, gatewayEscrowGoneMessage) {
 		return "", false
@@ -87,7 +83,6 @@ func gatewayEscrowGone(line string) (string, bool) {
 	return fields["escrow"], true
 }
 
-// applyGatewayScenarioSettings maps the scenario onto the gateway's admin overrides; a setting it cannot carry is logged, never fatal.
 func applyGatewayScenarioSettings(ctx context.Context, gatewayURL, apiKey string, scenario Scenario, rotationModels []string) error {
 	overrides := map[string]any{}
 	if value := scenario.Gateway.Redundancy.SecondaryWaitAfterWinner; value != "" {

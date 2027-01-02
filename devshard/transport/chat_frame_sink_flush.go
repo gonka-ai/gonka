@@ -70,7 +70,6 @@ func (s *ChatFrameSink) onChunkHoldExpired() {
 	}
 }
 
-// FlushNow sends the held bytes with a signature.
 func (s *ChatFrameSink) FlushNow() error {
 	if s == nil {
 		return io.ErrClosedPipe
@@ -94,8 +93,6 @@ func (s *ChatFrameSink) FlushNow() error {
 			s.spilled = len(s.event)
 		}
 	}
-	// A content chunk released here is the tail of what is held. The receipt
-	// has no content token, so it is signed without taking a chunk number.
 	if s.signer != nil && s.openTokens > 0 {
 		return s.flushChunk(true)
 	}
@@ -103,8 +100,6 @@ func (s *ChatFrameSink) FlushNow() error {
 	if err := s.flushGzip(true); err != nil {
 		return err
 	}
-	// The receipt has left. The next finished event on an unsigned sink is
-	// the first model token, and it leaves even under the coalesce cut.
 	if s.signer == nil && !s.sentFirstToken {
 		s.oweFirstToken = true
 	}
@@ -132,8 +127,6 @@ func (s *ChatFrameSink) emit(chunk []byte) error {
 	if s.signer == nil {
 		return s.send(chunk, nil, 0, 0, timestamp, nil)
 	}
-	// Frames are transport. Signatures cover finished SSE events already
-	// recorded via endEvent; unsigned mid-event spills send no signature.
 	if !sign || !s.signer.hasUnsignedEvents() {
 		return s.send(chunk, nil, s.signer.streamBytes, 0, timestamp, nil)
 	}
@@ -144,7 +137,6 @@ func (s *ChatFrameSink) emit(chunk []byte) error {
 	return s.send(chunk, signature, streamBytes, s.signTokens, timestamp, counts)
 }
 
-// Close finishes the gzip stream after the last signed flush.
 func (s *ChatFrameSink) Close() error {
 	if s == nil {
 		return io.ErrClosedPipe
@@ -179,7 +171,6 @@ func (s *ChatFrameSink) Close() error {
 			}
 			return err
 		}
-		// An unfinished line has no blank line, so its class is not a token.
 		s.folded = sseFold{}
 		if s.spilled < len(s.event) {
 			if err := s.commit(s.event[s.spilled:]); err != nil {

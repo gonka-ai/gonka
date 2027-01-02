@@ -25,45 +25,28 @@ import (
 	"devshard/types"
 )
 
-// HTTPSessionConfig holds the parameters needed to create an HTTP-backed user session.
 type HTTPSessionConfig struct {
-	PrivateKeyHex    string
-	EscrowID         string
-	Bridge           bridge.MainnetBridge
-	StoragePath      string                          // SQLite path for session persistence; default ~/.cache/gonka/devshard-<escrowID>
-	StreamCallback   func(nonce uint64, line string) // optional: receives raw SSE data lines during inference
-	RoutePrefix      string                          // HTTP path prefix used to reach hosts; default devshard.DefaultRoutePrefix()
-	RequestAdmission transport.RequestAdmissionController
-	// RequireHeightSeed joins the old seed-RPC loop on recover. The floor chat
-	// gate does not read it.
-	RequireHeightSeed bool
-	// DisableHeightSyncHeartbeat skips the quiet-session cadence. The gateway
-	// leaves this false. Tests set it when one session must not tick.
+	PrivateKeyHex              string
+	EscrowID                   string
+	Bridge                     bridge.MainnetBridge
+	StoragePath                string
+	StreamCallback             func(nonce uint64, line string)
+	RoutePrefix                string
+	RequestAdmission           transport.RequestAdmissionController
+	RequireHeightSeed          bool
 	DisableHeightSyncHeartbeat bool
-	// OpenAbsentHostsAsDeadSlots opens the session when a group member is absent from the chain, its slot failing every
-	// call with ErrHostAbsentFromChain, instead of a lazy slot that looks the host up again on every use.
 	OpenAbsentHostsAsDeadSlots bool
 	StepTimer                  StepTimer
-	// QuietSettleDelay overrides DefaultQuietSettleDelay for leftover
-	// receipt/Finish compose. Zero keeps the session default (5m). The
-	// gateway sets this from DEVSHARD_QUIET_SETTLE_DELAY (testenv: 5s).
-	QuietSettleDelay time.Duration
-	// ExtraClientConfig: its HeightSync fields reach each host client; the whole config reaches SelectTransport.
-	ExtraClientConfig *transport.ClientConfig
-	// Heartbeat overlays compiled height-sync scheduling knobs. Nil keeps defaults.
-	Heartbeat *heightsync.HeartbeatConfig
+	QuietSettleDelay           time.Duration
+	ExtraClientConfig          *transport.ClientConfig
+	Heartbeat                  *heightsync.HeartbeatConfig
 
-	HeaderTimes state.HeaderTimeSource
-	// Escrow is an optional pre-fetched chain escrow. When set, NewHTTPSession
-	// skips Bridge.GetEscrow and builds the group from this value.
-	Escrow *bridge.EscrowInfo
-	// Optional bind-time timeout overrides. These are mainly for integration
-	// harnesses that need protocol timeouts shorter than production defaults.
+	HeaderTimes             state.HeaderTimeSource
+	Escrow                  *bridge.EscrowInfo
 	RefusalTimeoutSeconds   *int64
 	ExecutionTimeoutSeconds *int64
 }
 
-// hostClientConfig is the transport config one host client runs with.
 func hostClientConfig(
 	cfg HTTPSessionConfig,
 	routePrefix, validatorAddress string,
@@ -94,10 +77,8 @@ func hostClientConfig(
 	return clientConfig
 }
 
-// ErrHostAbsentFromChain is every call to a group member the chain no longer lists.
 var ErrHostAbsentFromChain = errors.New("host is absent from the chain")
 
-// absentHostClient stands in for a group member the chain no longer lists, so the escrow keeps serving on the rest of its group.
 type absentHostClient struct {
 	address string
 }
@@ -138,8 +119,6 @@ func resolveHTTPSessionStoragePath(escrowID, configured string) string {
 	return filepath.Join(home, ".cache", "gonka", fmt.Sprintf("devshard-%s", escrowID))
 }
 
-// LocalSessionConfig holds the parameters needed to rehydrate a user Session
-// entirely from local storage, with no chain access and no host clients.
 type LocalSessionConfig struct {
 	PrivateKeyHex string
 	EscrowID      string
@@ -147,16 +126,6 @@ type LocalSessionConfig struct {
 	HeaderTimes   state.HeaderTimeSource
 }
 
-// NewLocalSession rehydrates a Session from local SQLite storage without
-// contacting the chain and without wiring any host clients. The returned
-// session can answer read-only queries (state, status, debug, settlement
-// build) but cannot dispatch new inferences. Callers own the returned
-// Session and must Close it when done, which also closes the underlying
-// storage handle.
-//
-// Warm-key verification is intentionally omitted (nil resolver): stored
-// diffs carry their warm-key deltas, which RecoverSession injects before
-// replay, so no chain-backed resolver is needed to rebuild state.
 func NewLocalSession(cfg LocalSessionConfig) (*Session, *state.StateMachine, error) {
 	if strings.TrimSpace(cfg.StoragePath) == "" {
 		return nil, nil, fmt.Errorf("local session requires a storage path")
@@ -176,8 +145,6 @@ func NewLocalSession(cfg LocalSessionConfig) (*Session, *state.StateMachine, err
 		store.Close()
 		return nil, nil, fmt.Errorf("get session meta: %w", err)
 	}
-	// No host clients: read-only sessions never dispatch inferences. The
-	// slice length must match the group so NewSession's invariant holds.
 	clients := make([]HostClient, len(meta.Group))
 	var smOpts []state.SMOption
 	if cfg.HeaderTimes != nil {
@@ -192,9 +159,6 @@ func NewLocalSession(cfg LocalSessionConfig) (*Session, *state.StateMachine, err
 	return session, sm, nil
 }
 
-// NewHTTPSession creates a user Session wired with HTTP clients to real dapi hosts.
-// It queries the bridge for escrow and group info, then creates transport clients
-// for each slot.
 func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error) {
 	cfg.RoutePrefix = strings.TrimSpace(cfg.RoutePrefix)
 	if cfg.RoutePrefix == "" {
@@ -296,7 +260,6 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 		clients[i] = clientCache[slot.ValidatorAddress]
 	}
 
-	// Check if there is an existing session to recover from.
 	_, metaErr := sqlStore.GetSessionMeta(cfg.EscrowID)
 	if metaErr == nil {
 		warmKeyResolver, enableWarmKeyResolver := deferredWarmKeyResolver(bridge.ApplyWarmKeyCheck(cfg.Bridge))
@@ -368,18 +331,9 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 	return session, sm, nil
 }
 
-// hostLookupOpenWait bounds how long opening a session waits for its hosts'
-// URL lookups, which all run at once. A host still unresolved after it opens
-// lazily and keeps its lookup running.
 var hostLookupOpenWait = transport.DefaultLazyWait
 
-// openHostClients builds one client per distinct participant in group. A
-// participant whose lookup fails transiently, publishes no URL, or outlasts
-// hostLookupOpenWait does not fail the session: it gets a lazyHostClient that
-// resolves on use, which the gateway's chat picker skips until then. A
-// participant absent from the chain (bridge.ErrParticipantNotFound) opens the
-// same way, so the escrow serves on the rest of its group and takes the host
-// back once the chain lists it again.
+// See devshard/docs/user-session.md, "Opening a session".
 func openHostClients(escrowID string, group []types.SlotAssignment, build func(addr string) (HostClient, error)) (map[string]HostClient, error) {
 	lazies := make(map[string]*transport.Lazy[HostClient], len(group))
 	for _, slot := range group {

@@ -10,8 +10,6 @@ import (
 	"devshard/types"
 )
 
-// pgDiffBatchBeforeCommit, when set by a test, runs inside the batch
-// transaction just before COMMIT.
 var pgDiffBatchBeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type preparedDiffBatch struct {
@@ -72,8 +70,6 @@ func prepareDiffBatch(recs []types.DiffRecord) (*preparedDiffBatch, error) {
 	return b, nil
 }
 
-// AppendDiffBatch implements DiffBatchWriter: one connection, one transaction,
-// a fixed number of statements however many diffs the batch carries.
 func (s *Postgres) AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error {
 	if len(recs) == 0 {
 		return nil
@@ -173,8 +169,6 @@ func writeDiffBatchTx(ctx context.Context, tx pgx.Tx, epochID uint64, escrowID s
 	return nil
 }
 
-// checkDiffBatchConflicts compares every nonce the insert skipped against the
-// durable row, so an identical replay passes and a fork fails the batch.
 func checkDiffBatchConflicts(ctx context.Context, tx pgx.Tx, epochID uint64, escrowID string, b *preparedDiffBatch, inserted map[int64]struct{}) error {
 	idx := make(map[int64]int, len(b.nonces)-len(inserted))
 	conflicts := make([]int64, 0, len(b.nonces)-len(inserted))

@@ -38,7 +38,6 @@ func (s *Session) SetInferenceCompletionStore(store InferenceCompletionStore) {
 	}
 }
 
-// Caller holds s.mu.
 func (s *Session) registerCompletionLocked(nonce uint64, params InferenceParams) error {
 	if s.completionStore == nil {
 		return nil
@@ -61,7 +60,6 @@ func (s *Session) registerCompletionLocked(nonce uint64, params InferenceParams)
 	return err
 }
 
-// Caller holds s.mu.
 func (s *Session) uncommittedCompletionLocked(nonce uint64) bool {
 	if nonce <= s.nonce {
 		return false
@@ -76,7 +74,6 @@ func (s *Session) uncommittedCompletionLocked(nonce uint64) bool {
 	return true
 }
 
-// Caller holds s.mu.
 func (s *Session) discardNextCompletionOrphanLocked(nonce uint64) error {
 	if s.completionStore == nil {
 		return nil
@@ -112,7 +109,6 @@ func (s *Session) discardNextCompletionOrphanLocked(nonce uint64) error {
 	return nil
 }
 
-// Caller holds s.mu.
 func (s *Session) completionOrphanLocked(nonce uint64) bool {
 	if s.uncommittedCompletionLocked(nonce) {
 		return true
@@ -149,7 +145,6 @@ func (s *Session) completionOrphanLocked(nonce uint64) bool {
 	return true
 }
 
-// Caller holds s.mu.
 func (s *Session) removeUncommittedCompletionLocked(nonce uint64) {
 	if s.completionStore == nil {
 		return
@@ -160,7 +155,6 @@ func (s *Session) removeUncommittedCompletionLocked(nonce uint64) {
 	_ = s.completionStore.DeleteInferenceCompletion(s.escrowID, nonce)
 }
 
-// Caller holds s.mu.
 func (s *Session) resolveAppliedCompletionsLocked(txs []*types.DevshardTx) {
 	if s.completionStore == nil {
 		return
@@ -178,6 +172,7 @@ func (s *Session) resolveAppliedCompletionsLocked(txs []*types.DevshardTx) {
 	}
 }
 
+// See devshard/docs/user-session.md, "Signatures and finalize".
 func (s *Session) guardCompletion(ctx context.Context) error {
 	s.mu.Lock()
 	store, active, durabilityErr := s.completionStore, s.activeInferenceSends, s.completionDurabilityErr
@@ -226,9 +221,6 @@ func (s *Session) guardCompletion(ctx context.Context) error {
 		if err := host.VerifyPayloadForSession(&entry.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, s.sm.ProtocolVersion()); err != nil {
 			return fmt.Errorf("%w: nonce %d retry payload: %v", ErrInferenceCompletionPending, entry.Nonce, err)
 		}
-		// Zero sendTime: restart path. Legacy uses the record wall anchor
-		// (StartedAt or ConfirmedAt) plus TimeoutBuffer. Header mode uses
-		// the carried stamp or the header map.
 		result, retryErr := s.HandleTimeout(retryCtx, entry.Nonce, time.Time{}, &entry.Payload)
 		if !s.completionResolved(entry.Nonce) {
 			return fmt.Errorf("%w: nonce %d timeout %s/%s: %v", ErrInferenceCompletionPending, entry.Nonce, result.Outcome, result.DetailReason, retryErr)
@@ -244,6 +236,5 @@ func (s *Session) completionResolved(nonce uint64) bool {
 	if rec, ok := s.sm.Inference(nonce); ok {
 		return finishAppliedStatus(rec.Status) || rec.Status == types.StatusTimedOut
 	}
-	// Settlement-generated seals do not prove execution completed.
 	return s.sm.Phase() == types.PhaseActive && s.sm.InferenceSealed(nonce)
 }

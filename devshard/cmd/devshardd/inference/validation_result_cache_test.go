@@ -77,7 +77,6 @@ func TestValidationResultCache_RotationKeepsPreviousWindow(t *testing.T) {
 	require.True(t, unreadInPrev, "unread key moves with its generation")
 	require.True(t, newInCur)
 
-	// The next window drops the generation that was never read again.
 	ageValidationCacheWindow(&c, validationResultCacheTTL)
 	c.put("escrow-1", 4, &devshardpkg.ValidateResult{Valid: true, Reason: "newer"})
 

@@ -9,8 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fixComposePaths rewrites gencompose-relative build/volume paths so docker compose
-// works when the compose file lives outside testenv/ (citest temp workdirs).
+// See devshard/docs/testenv.md#stack-lifecycle.
 func fixComposePaths(t *testing.T, composePath, testenvDir string) {
 	t.Helper()
 	repoRoot, err := filepath.Abs(filepath.Join(testenvDir, "..", ".."))

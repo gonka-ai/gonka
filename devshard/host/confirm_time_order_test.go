@@ -33,7 +33,6 @@ func TestConfirmTimeOrder_HostProducesReceiptForLaterDatedStart(t *testing.T) {
 					require.NoError(t, err)
 				}
 				nonce := h.sm.LatestNonce() + 1
-				// Only the start is supplied by the fixture; HandleRequest creates and signs the receipt.
 				start := &types.MsgStartInference{
 					InferenceId: nonce, PromptHash: testutil.TestPromptHash[:], Model: "llama",
 					InputLength: 100, MaxTokens: 64, ProtocolVersion: version,

@@ -2,7 +2,6 @@ package storage
 
 import "slices"
 
-// mergeValidationObsBySlot sums validation observability rows by slot_id.
 func mergeValidationObsBySlot(lists ...[]SlotValidationObs) []SlotValidationObs {
 	if len(lists) == 0 {
 		return nil

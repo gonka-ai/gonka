@@ -10,14 +10,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// TestDashboardsLint asserts that every Prometheus metric name referenced by
-// a Grafana dashboard JSON in deploy/join/observability/grafana/dashboards/
-// is actually registered in the devshard Prometheus registry. This catches
-// typos like "..._gb" and metrics that get renamed without updating
-// dashboards.
-//
-// The test inspects dashboards whose filename contains "devshard" since
-// other dashboards target chain/node-health metrics outside this registry.
 func TestDashboardsLint(t *testing.T) {
 	repoRoot := findRepoRoot(t)
 	dashDir := filepath.Join(repoRoot, "deploy", "join", "observability", "grafana", "dashboards")
@@ -27,13 +19,11 @@ func TestDashboardsLint(t *testing.T) {
 		t.Fatalf("read dashboards dir: %v", err)
 	}
 
-	// Force lazy-registered prom instruments to register.
 	initPromMetrics()
 	ensureMetrics()
 
 	registered := registeredMetricNames(t, Registry())
 
-	// Histogram-derived suffixes that prometheus exports automatically.
 	suffixes := []string{"_bucket", "_sum", "_count"}
 
 	expr := regexp.MustCompile(`devshard[a-zA-Z0-9_]*`)
@@ -41,7 +31,6 @@ func TestDashboardsLint(t *testing.T) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		// Limit to dashboards that target devshard metrics.
 		if !strings.Contains(e.Name(), "devshard") {
 			continue
 		}
@@ -52,13 +41,11 @@ func TestDashboardsLint(t *testing.T) {
 			t.Fatalf("read %s: %v", path, err)
 		}
 
-		// Extract every devshard* identifier referenced in the dashboard
-		// JSON (Grafana embeds full PromQL in panel target exprs).
 		matches := expr.FindAllString(string(data), -1)
 		seen := make(map[string]struct{})
 		for _, m := range matches {
 			if m == "devshard" || m == "devshardd" {
-				continue // bare prefixes appear in label selectors, not metric names
+				continue
 			}
 			seen[m] = struct{}{}
 		}
@@ -67,7 +54,6 @@ func TestDashboardsLint(t *testing.T) {
 			if _, ok := registered[metric]; ok {
 				continue
 			}
-			// Strip histogram suffix and recheck.
 			matched := false
 			for _, suf := range suffixes {
 				if strings.HasSuffix(metric, suf) {
@@ -84,8 +70,6 @@ func TestDashboardsLint(t *testing.T) {
 	}
 }
 
-// findRepoRoot walks up from cwd until it finds a directory containing
-// the deploy/ folder we need.
 func findRepoRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -106,8 +90,6 @@ func findRepoRoot(t *testing.T) string {
 	return ""
 }
 
-// registeredMetricNames gathers all metric names currently registered with
-// the registry. Histograms are returned by their base name (no _bucket suffix).
 func registeredMetricNames(t *testing.T, reg prometheus.Gatherer) map[string]struct{} {
 	t.Helper()
 	mfs, err := reg.Gather()
@@ -115,15 +97,10 @@ func registeredMetricNames(t *testing.T, reg prometheus.Gatherer) map[string]str
 		t.Fatalf("gather: %v", err)
 	}
 	names := make(map[string]struct{}, len(mfs))
-	// Some metrics have no observations yet so Gather() omits them. To be
-	// safe we also accept descriptors via reflection on the registry's
-	// Describe channel.
 	for _, mf := range mfs {
 		names[mf.GetName()] = struct{}{}
 	}
 
-	// Pull descriptors directly so unobserved metrics are still considered
-	// registered.
 	if pr, ok := reg.(*prometheus.Registry); ok {
 		descCh := make(chan *prometheus.Desc, 256)
 		go func() {

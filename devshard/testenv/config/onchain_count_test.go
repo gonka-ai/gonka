@@ -42,8 +42,6 @@ func TestOnChainHostCount_DistinctKeyNames(t *testing.T) {
 	}
 }
 
-// R7: identity count follows KEY_NAME groupings, so a second replica of the
-// same identity does not inflate the count (positional n-1 would say 3).
 func TestOnChainHostCount_ThreeReplicasOfOneIdentity(t *testing.T) {
 	cfg := &File{
 		Versiond: VersiondCfg{Mode: VersiondModeMulti},
@@ -82,8 +80,6 @@ func TestOnChainHostCount_ThreeReplicasOfOneIdentity(t *testing.T) {
 	}
 }
 
-// A replica declared out of roster order still resolves to its identity: the
-// grouping is key material, not position.
 func TestVersiondKeyName_ExplicitKeyNameBeatsPosition(t *testing.T) {
 	cfg := &File{
 		Versiond: VersiondCfg{Mode: VersiondModeMulti},
@@ -105,7 +101,6 @@ func TestVersiondKeyName_ExplicitKeyNameBeatsPosition(t *testing.T) {
 	}
 }
 
-// An unkeyed hosts[1] inherits hosts[0]'s declared key, not its container id.
 func TestVersiondKeyName_DefaultPairInheritsDeclaredKey(t *testing.T) {
 	cfg := &File{
 		Versiond: VersiondCfg{Mode: VersiondModeMulti},

@@ -15,8 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A host whose on-chain URL resolves to a private address must not be probed
-// by WaitRouterCatalog, by IP or by host name.
+// Test flow:
+// 1. Point a host's on-chain URL at a private address, by IP and by host name.
+// 2. Require `WaitRouterCatalog` never to probe it.
 func TestWaitRouterCatalog_DoesNotDialPrivateHost(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

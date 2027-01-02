@@ -2,7 +2,7 @@
 
 **Motivation.** Decentralized API (dapi) already subscribes to chain events and keeps governance params in memory (`ConfigManager`). Devshard processes should not run their own periodic `QueryParams` / epoch polls. Instead, **dapi** is the single source of truth: its event listener refreshes params when blocks arrive, and **devshardd** pulls a snapshot over gRPC with **long-polling** so updates arrive as soon as dapi sees a param or epoch change—not on a fixed 30s (or 60s) timer.
 
-See also: [session-config-flow-plan.md](./session-config-flow-plan.md) (implementation phases), [upgrade.md](./upgrade.md) (version naming and versiond flow), [params-provider-adaptive-plan.md](./params-provider-adaptive-plan.md) (adaptive gRPC ↔ chain supervisor — implemented).
+See also: [upgrade.md](./upgrade.md) (version naming and versiond flow).
 
 ---
 
@@ -63,8 +63,7 @@ If `GetEscrow` falls back to `escrow_cache`, bind copies that row’s `model_id`
 
 `SessionConfig` carries the lane A `RefusalTimeout` / `ExecutionTimeout` (compiled defaults only when the escrow row has zeros) for host timeout verification and `/status` display; live proxy inference uses the lane C provider when configured.
 
-**Protocol version** (`StateRootAndProtocolVersion`) equals the session bind tag:
-`approved_versions.name` for versiond routes, or `v1` for `/v1/devshard`. See [upgrade.md](./upgrade.md).
+**Protocol version** (`StateRootAndProtocolVersion`) equals the session bind tag: `approved_versions.name` for versiond routes, or `v1` for `/v1/devshard`. See [upgrade.md](./upgrade.md).
 
 ### Still per-escrow / per-address chain queries (not on long-poll)
 
@@ -80,11 +79,7 @@ If `GetEscrow` falls back to `escrow_cache`, bind copies that row’s `model_id`
 
 ### Chain settlement only (not on `RuntimeConfig`)
 
-`DevshardEscrowParams.apply_sampled_pass_count` is consumed at
-`MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
-`false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
-Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams`
-(full params replace — keep every existing escrow field):
+`DevshardEscrowParams.apply_sampled_pass_count` is consumed at `MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write `false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it. Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams` (full params replace — keep every existing escrow field):
 
 ```json
 "devshard_escrow_params": {
@@ -223,8 +218,6 @@ There is **no** separate metrics endpoint for active source in v1; use logs or `
 | Force chain-only debugging | `DEVSHARDD_PARAMS_SOURCE=chain` |
 | Mis-set `DEVSHARDD_PARAMS_SOURCE=grpc` | Same as default; deprecation warning only |
 
-Implementation details: [params-provider-adaptive-plan.md](./params-provider-adaptive-plan.md).
-
 ---
 
 ## 3. What else can move to this flow
@@ -250,13 +243,13 @@ Implementation details: [params-provider-adaptive-plan.md](./params-provider-ada
 
 ---
 
-## 4. E2E test scenarios (Testermint)
+## 4. End-to-end scenarios (Testermint)
 
-Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,exclude` after `local-test-net/./stop-rebuild.sh`.
+Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,exclude` after `local-test-net/./stop-rebuild.sh`. Each section below is one class in `testermint/src/test/kotlin`; both have `RuntimeConfig` in the name, so `--tests "*RuntimeConfig*"` selects them.
 
-### `RuntimeConfigTests` — dapi gRPC long-poll, ~5–10 min
+### dapi gRPC long-poll, ~5–10 min
 
-| # | Proves |
+| # | Behaviour |
 |---|--------|
 | 1 | Initial snapshot matches chain after sync (incl. phase-4 fields) |
 | 2 | `max_wait=0` → immediate `unchanged` (legacy client) |
@@ -269,14 +262,14 @@ Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,
 | 9 | Governance `validation_rate` propagates to runtime snapshot within ~30s (observability; bind uses escrow row) |
 | 10 | Governance `vote_threshold_factor` propagates to runtime snapshot within ~30s (observability; bind uses escrow row) |
 
-### `DevsharddRuntimeConfigTests` — versiond + devshardd host path, ~6–12 min
+### versiond + devshardd host path, ~6–12 min
 
-| # | Proves |
+| # | Behaviour |
 |---|--------|
-| 1 | Governance flip → host 503 then 200 via proxy — **`@Disabled`**: chain and versiond react correctly; proxy/curl path does not surface 503 fast enough (accepted) |
+| 1 | Governance flip → host 503 then 200 via proxy — **disabled**: chain and versiond react correctly; proxy/curl path does not surface 503 fast enough (accepted) |
 | 2 | After `waitForNextEpoch`, devshardd long-poll epoch matches chain within ~30s |
 | 3 | Restart `genesis-api`; chat completion recovers within ~90s |
 
-**Coverage split:** `RuntimeConfigTests` owns the **long-poll RPC contract** (idle, epoch, governance wake). `DevsharddRuntimeConfigTests` adds **host inference + dapi restart** only — avoid duplicating the long-poll matrix in the devshardd class.
+**Coverage split:** the gRPC section owns the long-poll RPC contract (idle, epoch change, governance wake). The host-path section adds only host inference and a dapi restart, so do not repeat the long-poll matrix there.
 
 **Infra:** versiond genesis boot, `build/devshardd`, compose overlay — [`testermint-infrastructure.md`](./testermint-infrastructure.md).

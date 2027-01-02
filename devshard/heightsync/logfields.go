@@ -1,7 +1,6 @@
 package heightsync
 
-// Structured log keys for height-sync debug lines (Loki contract).
-// Keep in sync with CONTAINER_E2E_PLAN.md §6 and Alloy parsers.
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
 	LogFieldSubsystem           = "subsystem"
 	LogFieldDirection           = "direction"

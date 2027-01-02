@@ -13,7 +13,6 @@ func TestScenario_LogTail(t *testing.T) {
 	for _, value := range []string{"", "5000", "100", "all", "0", "-1", "full", "1.5"} {
 		t.Run(value, func(t *testing.T) {
 			scenario := testScenario()
-			// Numeric YAML scalars should work without quotes as well.
 			if value != "" {
 				require.NoError(t, yaml.Unmarshal([]byte("logs:\n  tail: "+value+"\n"), &scenario.Diagnostics))
 			}

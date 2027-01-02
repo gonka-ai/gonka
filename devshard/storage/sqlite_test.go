@@ -23,8 +23,6 @@ func newTestSQLite(t *testing.T) *SQLite {
 	return db
 }
 
-// Conformance tests (shared with Memory).
-
 func TestSQLite_CreateSession_GetSessionMeta(t *testing.T) {
 	runCreateSession_GetSessionMeta(t, newTestSQLite(t))
 }
@@ -185,12 +183,9 @@ func TestSQLite_PruneEpoch_WriteAfter(t *testing.T) {
 	runPruneEpoch_WriteAfter(t, newTestSQLite(t))
 }
 
-// SQLite-specific durability tests.
-
 func TestSQLite_PersistAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 
-	// Phase 1: write data.
 	db1, err := NewSQLite(dir)
 	require.NoError(t, err)
 
@@ -215,7 +210,6 @@ func TestSQLite_PersistAcrossReopen(t *testing.T) {
 	require.NoError(t, db1.MarkFinalized("escrow-1", 7))
 	require.NoError(t, db1.Close())
 
-	// Phase 2: reopen and verify.
 	db2, err := NewSQLite(dir)
 	require.NoError(t, err)
 	defer db2.Close()
@@ -242,7 +236,6 @@ func TestSQLite_PersistAcrossReopen(t *testing.T) {
 		expectedKey := uint32(nonce % 3)
 		require.Equal(t, fmt.Sprintf("warm-%d", nonce), d.WarmKeyDelta[expectedKey])
 
-		// Should have 2 sigs: slot 0 from AppendDiff, slot 1 from AddSignature.
 		require.Len(t, d.Signatures, 2, "nonce %d", nonce)
 	}
 
@@ -297,7 +290,6 @@ func TestSQLite_ConcurrentSessions(t *testing.T) {
 
 	wg.Wait()
 
-	// Verify each session.
 	for s := 0; s < numSessions; s++ {
 		escrowID := fmt.Sprintf("escrow-%d", s)
 		diffs, err := db.GetDiffs(escrowID, 1, diffsPerSession)
@@ -313,7 +305,6 @@ func TestSQLite_ConcurrentReadWrite(t *testing.T) {
 	const totalDiffs = 200
 	const numReaders = 5
 
-	// Writer goroutine.
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
@@ -326,7 +317,6 @@ func TestSQLite_ConcurrentReadWrite(t *testing.T) {
 		}
 	}()
 
-	// Reader goroutines.
 	var wg sync.WaitGroup
 	wg.Add(numReaders)
 	for r := 0; r < numReaders; r++ {
@@ -344,7 +334,6 @@ func TestSQLite_ConcurrentReadWrite(t *testing.T) {
 					}
 					_, err = db.GetSignatures("escrow-1", 1)
 					if err != nil {
-						// Nonce 1 might not exist yet. That's fine.
 					}
 				}
 			}
@@ -353,14 +342,12 @@ func TestSQLite_ConcurrentReadWrite(t *testing.T) {
 
 	wg.Wait()
 
-	// Final verification.
 	diffs, err := db.GetDiffs("escrow-1", 1, totalDiffs)
 	require.NoError(t, err)
 	require.Len(t, diffs, totalDiffs)
 }
 
 func TestSQLite_DuplicateNonce_IdenticalReplayOK(t *testing.T) {
-	// Identical same-nonce replay is idempotent (HA); conflicting bytes still fail.
 	runAppendDiff_IdempotentReplay(t, newTestSQLite(t))
 }
 
@@ -374,7 +361,6 @@ func TestSQLite_LargeSession(t *testing.T) {
 
 	const numDiffs = 1000
 
-	// Build diffs with all 8 tx types.
 	for i := uint64(1); i <= numDiffs; i++ {
 		var txs []*types.DevshardTx
 		switch i % 8 {
@@ -423,12 +409,10 @@ func TestSQLite_LargeSession(t *testing.T) {
 		require.NoError(t, db.AppendDiff("escrow-1", rec))
 	}
 
-	// We can't easily get the path back, so just verify from same handle.
 	diffs, err := db.GetDiffs("escrow-1", 1, numDiffs)
 	require.NoError(t, err)
 	require.Len(t, diffs, numDiffs)
 
-	// Verify proto round-trip: each diff should have exactly 1 tx with correct type.
 	for _, d := range diffs {
 		require.Len(t, d.Txs, 1, "nonce %d", d.Nonce)
 		tx := d.Txs[0]
@@ -436,15 +420,10 @@ func TestSQLite_LargeSession(t *testing.T) {
 	}
 }
 
-// TestSQLite_ReadsDuringWrite verifies that readers are not blocked by an active
-// write transaction. A writer inserts many rows inside a single transaction while
-// concurrent readers query the database. With separate read/write pools and WAL
-// mode, readers should complete without SQLITE_BUSY errors.
 func TestSQLite_ReadsDuringWrite(t *testing.T) {
 	db := newTestSQLite(t)
 	require.NoError(t, db.CreateSession(defaultParams()))
 
-	// Seed one diff so readers always have something to query.
 	require.NoError(t, db.AppendDiff("escrow-1", makeDiffRecord(1)))
 
 	const (
@@ -452,14 +431,12 @@ func TestSQLite_ReadsDuringWrite(t *testing.T) {
 		numReaders = 10
 	)
 
-	// Resolve the per-epoch pool that holds escrow-1 and reach into it.
 	pool, _, err := db.poolFor("escrow-1")
 	require.NoError(t, err)
 
 	writerReady := make(chan struct{})
 	writerDone := make(chan struct{})
 
-	// Writer: hold a long transaction inserting many rows.
 	go func() {
 		defer close(writerDone)
 		tx, err := pool.writeDB.Begin()
@@ -469,7 +446,6 @@ func TestSQLite_ReadsDuringWrite(t *testing.T) {
 		}
 		defer tx.Rollback()
 
-		// Signal readers to start once the transaction is open.
 		close(writerReady)
 
 		for i := uint64(2); i <= batchSize; i++ {
@@ -488,7 +464,6 @@ func TestSQLite_ReadsDuringWrite(t *testing.T) {
 		}
 	}()
 
-	// Wait for writer to open its transaction.
 	<-writerReady
 
 	var readErrors atomic.Int64
@@ -498,7 +473,6 @@ func TestSQLite_ReadsDuringWrite(t *testing.T) {
 	for r := 0; r < numReaders; r++ {
 		go func() {
 			defer wg.Done()
-			// Each reader performs multiple queries while the writer holds its tx.
 			for i := 0; i < 20; i++ {
 				_, err := db.GetDiffs("escrow-1", 1, 1)
 				if err != nil {
@@ -533,8 +507,6 @@ func TestSQLite_StressMultiSessionRecovery(t *testing.T) {
 
 	dir := t.TempDir()
 
-	// Phase 1: populate. Spread sessions across two epochs to also exercise
-	// the per-epoch routing.
 	db1, err := NewSQLite(dir)
 	require.NoError(t, err)
 
@@ -571,7 +543,6 @@ func TestSQLite_StressMultiSessionRecovery(t *testing.T) {
 
 	require.NoError(t, db1.Close())
 
-	// Phase 2: reopen and verify all data.
 	db2, err := NewSQLite(dir)
 	require.NoError(t, err)
 	defer db2.Close()
@@ -604,12 +575,6 @@ func TestSQLite_StressMultiSessionRecovery(t *testing.T) {
 	}
 }
 
-// TestSQLite_MetaIndex_PersistsAcrossReboot proves the explicit
-// _meta.db sidecar is the authoritative escrow_id -> epoch_id index:
-// after closing and reopening the store, all routing decisions still
-// work without having to scan per-epoch sessions tables. We additionally
-// verify _meta.db was actually created on disk and that the meta survives
-// even if a per-epoch file is read fresh by a new process.
 func TestSQLite_MetaIndex_PersistsAcrossReboot(t *testing.T) {
 	dir := t.TempDir()
 
@@ -622,12 +587,9 @@ func TestSQLite_MetaIndex_PersistsAcrossReboot(t *testing.T) {
 	require.NoError(t, db1.AppendDiff("e7-a", makeDiffRecord(1)))
 	require.NoError(t, db1.Close())
 
-	// Meta sidecar exists.
 	_, err = os.Stat(filepath.Join(dir, "_meta.db"))
 	require.NoError(t, err, "_meta.db must be present after CreateSession")
 
-	// Reopen. Routing for every escrow must work immediately (no
-	// per-epoch sessions scan required because meta carries the index).
 	db2, err := NewSQLite(dir)
 	require.NoError(t, err)
 	defer db2.Close()
@@ -643,21 +605,15 @@ func TestSQLite_MetaIndex_PersistsAcrossReboot(t *testing.T) {
 		}
 	}
 
-	// Pruning epoch 7 must clear those rows from the meta index.
 	require.NoError(t, db2.PruneEpoch(7))
 	for _, esc := range []string{"e7-a", "e7-b"} {
 		_, err := db2.GetSessionMeta(esc)
 		require.Error(t, err, "session %s should be unrouteable after prune", esc)
 	}
-	// e9 still resolvable.
 	_, err = db2.GetSessionMeta("e9")
 	require.NoError(t, err)
 }
 
-// TestSQLite_MetaIndex_RebuildsFromEpochFiles is the disaster-recovery
-// path: if _meta.db is missing or empty (e.g. operator restored only the
-// epoch_*.db files from a backup, or _meta.db was corrupted), the next
-// boot must rebuild the index by scanning the per-epoch sessions tables.
 func TestSQLite_MetaIndex_RebuildsFromEpochFiles(t *testing.T) {
 	dir := t.TempDir()
 
@@ -670,7 +626,6 @@ func TestSQLite_MetaIndex_RebuildsFromEpochFiles(t *testing.T) {
 	require.NoError(t, db1.AppendDiff("e8", makeDiffRecord(1)))
 	require.NoError(t, db1.Close())
 
-	// Simulate _meta.db loss.
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		_ = os.Remove(filepath.Join(dir, "_meta.db"+suffix))
 	}
@@ -679,14 +634,12 @@ func TestSQLite_MetaIndex_RebuildsFromEpochFiles(t *testing.T) {
 	require.NoError(t, err)
 	defer db2.Close()
 
-	// reconcile must have rebuilt the index from epoch_*.db sessions tables.
 	for _, esc := range []string{"e7", "e8"} {
 		meta, err := db2.GetSessionMeta(esc)
 		require.NoError(t, err, "session %s recovered after meta loss", esc)
 		require.Equal(t, uint64(1), meta.LatestNonce)
 	}
 
-	// And the rebuilt _meta.db is back on disk for next boot.
 	_, err = os.Stat(filepath.Join(dir, "_meta.db"))
 	require.NoError(t, err)
 }
@@ -739,9 +692,6 @@ func TestSQLite_MetaIndex_DuplicateEscrowAcrossEpochFiles(t *testing.T) {
 	}
 }
 
-// TestSQLite_PerEpochFile_Layout verifies the on-disk layout: each epoch
-// gets its own .db file under the base dir, and prune physically removes
-// only that epoch's files.
 func TestSQLite_PerEpochFile_Layout(t *testing.T) {
 	dir := t.TempDir()
 	db, err := NewSQLite(dir)
@@ -751,7 +701,6 @@ func TestSQLite_PerEpochFile_Layout(t *testing.T) {
 	require.NoError(t, db.CreateSession(paramsForEpoch("e7", 7)))
 	require.NoError(t, db.CreateSession(paramsForEpoch("e8", 8)))
 
-	// Force at least one write to each pool so WAL/shm sidecars exist.
 	require.NoError(t, db.AppendDiff("e7", makeDiffRecord(1)))
 	require.NoError(t, db.AppendDiff("e8", makeDiffRecord(1)))
 
@@ -778,7 +727,6 @@ func TestSQLite_PerEpochFile_Layout(t *testing.T) {
 	mustNotExist(e7 + "-shm")
 	mustExist(e8)
 
-	// Epoch 8 still readable.
 	diffs, err := db.GetDiffs("e8", 1, 1)
 	require.NoError(t, err)
 	require.Len(t, diffs, 1)

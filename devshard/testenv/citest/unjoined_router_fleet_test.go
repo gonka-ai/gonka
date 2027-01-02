@@ -13,8 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestUnjoinedRouterFleet covers #1733 independently of the shared-network
-// stack: real routers/versionds, file membership only, cross-router affinity.
 func TestUnjoinedRouterFleet(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -22,7 +20,6 @@ func TestUnjoinedRouterFleet(t *testing.T) {
 	client := &http.Client{Timeout: 3 * time.Second}
 	sessionA, upstreamA, sessionB, upstreamB := harness.FindDistinctStickySessions(t, client, fleet.RouterHTTP[0], fleet.Version)
 	require.ElementsMatch(t, []string{fleet.Endpoints[0].Address(), fleet.Endpoints[1].Address()}, []string{upstreamA, upstreamB})
-	// Always stop versiond-0, regardless of which session the search found first.
 	if upstreamA != fleet.Endpoints[0].Address() {
 		sessionA, sessionB = sessionB, sessionA
 		upstreamA, upstreamB = upstreamB, upstreamA
@@ -37,10 +34,6 @@ func TestUnjoinedRouterFleet(t *testing.T) {
 				_, readErr := io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 				require.NoError(t, readErr)
-				// devshardd exposes /healthz, but not /sessions/:id/healthz.
-				// These synthetic paths exercise the router's session hash;
-				// an upstream 404 is expected with today's application routes.
-				// Boot separately requires HTTP 200 from each child's /healthz.
 				require.Contains(t, []int{http.StatusOK, http.StatusNotFound}, resp.StatusCode,
 					"router=%s session=%s retry=%d", router, session, retry)
 				require.Equal(t, want, resp.Header.Get(harness.StickyUpstreamHeader), "router=%s session=%s retry=%d", router, session, retry)
@@ -60,8 +53,6 @@ func TestUnjoinedRouterFleet(t *testing.T) {
 		url := harness.RouterSessionURL(router, fleet.Version, sessionA, "/healthz")
 		harness.WaitStickyFailoverToSurvivor(t, client, url, upstreamA, upstreamB, remaining)
 	}
-	// Require final exact peer equality: a retry history alone must not satisfy
-	// the older, deliberately permissive failover helper.
 	assertSticky(sessionA, upstreamB)
 	assertSticky(sessionB, upstreamB)
 	harness.Step(t, "both routers converged on survivor %s; its existing session retained its mapping", upstreamB)

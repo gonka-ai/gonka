@@ -211,10 +211,9 @@ func TestAdmitSession_LookupUsesRawToken(t *testing.T) {
 	require.Equal(t, attached.SessionToken, TokenFromContext(ctx))
 }
 
-// handshakeGate admits before Connect reads the body; the interceptor must not
-// repeat that work. A successful GetSignatures reads Now three times:
-// inspectToken, the channel limiter, and traffic accounting.
-// Nothing else on GetSignatures should.
+// Test flow:
+// 1. Send one successful `GetSignatures` through the gate with a counting clock.
+// 2. Require three reads of `Now` (token lookup, channel limiter, traffic accounting), so the interceptor does not admit a second time.
 func TestSessionInterceptor_AdmitsOncePerRPC(t *testing.T) {
 	var nowCalls atomic.Int64
 	auth := newTestAuth(PeerAuthConfig{Now: func() time.Time {
@@ -234,7 +233,9 @@ func TestSessionInterceptor_AdmitsOncePerRPC(t *testing.T) {
 	require.EqualValues(t, 3, nowCalls.Load(), "handshakeGate admits once: inspectToken, limiter, and traffic; the interceptor must not look the token up again")
 }
 
-// The interceptor stays a complete gate on a mux built without handshakeGate.
+// Test flow:
+// 1. Call sessionInterceptor.admit directly, without handshakeGate.
+// 2. Require the interceptor alone to admit a token and refuse a missing one.
 func TestSessionInterceptor_AdmitsWithoutGate(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
 	auth := newTestAuth(PeerAuthConfig{})

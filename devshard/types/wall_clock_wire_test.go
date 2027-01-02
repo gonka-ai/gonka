@@ -44,9 +44,6 @@ func TestMsgStartConfirm_WallClockRoundTrip(t *testing.T) {
 }
 
 func TestWallClock_OriginalFieldNumbersRestored(t *testing.T) {
-	// Same type (int64) and meaning (Unix seconds) as before the stamp-only
-	// tombstone — restore the original numbers so historical wire still
-	// decodes, instead of inventing parallel tags.
 	cases := []struct {
 		name string
 		md   protoreflect.MessageDescriptor
@@ -114,7 +111,6 @@ func TestExecutorReceiptContent_WallClocksInDeterministicMarshal(t *testing.T) {
 	require.Equal(t, content.GetStartedAt(), decoded.GetStartedAt())
 	require.Equal(t, content.GetConfirmedAt(), decoded.GetConfirmedAt())
 
-	// Omitting wall clocks must change the signed preimage bytes.
 	withoutWall := proto.Clone(content).(*ExecutorReceiptContent)
 	withoutWall.StartedAt = 0
 	withoutWall.ConfirmedAt = 0

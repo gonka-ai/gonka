@@ -9,9 +9,6 @@ import (
 	"devshard/signing"
 )
 
-// MarkKind names an attributable height-sync outcome (spec §14 result
-// classes). None of these INVALID-ate the diff except via a separate
-// log-plane check.
 type MarkKind string
 
 const (
@@ -20,41 +17,23 @@ const (
 	MarkVectorContradiction MarkKind = "vector_contradiction"
 	MarkDeferredFail        MarkKind = "deferred_fail"
 	MarkAdmissionDelta      MarkKind = "l5a_admission"
-	// MarkHeightUnbacked names a user-signed stamp (MsgHeartbeat /
-	// MsgStartInference) above F(m). The user holds no protocol oracle, so its
-	// only truthful stamp is the floor a host seeded; anything higher is a number
-	// it invented, and rule 3 keeps it out of F. L0 records it here and logs it at
-	// error level rather than rejecting the diff (§14 L0, §10.3.1). Turning this
-	// into a dispute signal is §18 work, not a verdict this plane can reach.
-	MarkHeightUnbacked MarkKind = "height_unbacked"
+	MarkHeightUnbacked      MarkKind = "height_unbacked"
 )
 
-// AttributableMark is an append-only evidence record: kind, slot, turn_seq,
-// nonce, and the verbatim blob + signature that later verifiers cannot recompute.
-//
-// Request-leg L4 keeps the signed HTTP (body, sig, ts, escrow_id).
-// Response-leg L4 keeps the origin canonical blob + field 8.
-// Origin names the party that first put a carried (height, hash) into the log,
-// when the marked leg repeats the floor rather than claiming a height of its
-// own. It is empty when the marked signer authored the pair itself.
 type AttributableMark struct {
-	Kind      MarkKind
-	Slot      uint32
-	TurnStart uint64 // turn identity: span-start nonce
-	Nonce     uint64
-	Blob      []byte
-	Sig       []byte
-	EscrowID  string
-	Timestamp int64
-	Detail    string
-	// Origin and OriginNonce attribute a carried pair to whoever originated it.
-	// The producer rule obliges a lagging party to carry F(m), so a bad pair
-	// reaching L6 through a carrier is not the carrier's misbehaviour.
+	Kind        MarkKind
+	Slot        uint32
+	TurnStart   uint64
+	Nonce       uint64
+	Blob        []byte
+	Sig         []byte
+	EscrowID    string
+	Timestamp   int64
+	Detail      string
 	Origin      string
 	OriginNonce uint64
 }
 
-// RequestLegEvidence is the user-signed HTTP request covering a request-leg section.
 type RequestLegEvidence struct {
 	Body      []byte
 	Sig       []byte
@@ -62,9 +41,6 @@ type RequestLegEvidence struct {
 	EscrowID  string
 }
 
-// CanonicalRequestLegBytes is sha256(escrow_id || body || timestamp_be8),
-// matching transport.signatureMessage so a retained mark verifies offline
-// past the ±30s admission window (spec §15 request leg).
 func CanonicalRequestLegBytes(escrowID string, body []byte, ts int64) []byte {
 	var tsBuf [8]byte
 	binary.BigEndian.PutUint64(tsBuf[:], uint64(ts))
@@ -75,8 +51,6 @@ func CanonicalRequestLegBytes(escrowID string, body []byte, ts int64) []byte {
 	return h.Sum(nil)
 }
 
-// VerifyRequestLegOffline recovers the signer of a request-leg mark with no
-// clock-drift check.
 func VerifyRequestLegOffline(verifier signing.Verifier, ev RequestLegEvidence) (string, error) {
 	if verifier == nil {
 		return "", fmt.Errorf("heightsync: nil verifier")
@@ -93,17 +67,10 @@ func VerifyRequestLegOffline(verifier signing.Verifier, ev RequestLegEvidence) (
 }
 
 const (
-	// DefaultMarkLogCapacity is the ring size for both the SM and transport
-	// mark logs (same order as AuditRing). Older marks are dropped.
 	DefaultMarkLogCapacity = 1024
-	// MaxMarkBlobBytes caps AttributableMark.Blob. Request-leg L4 stores the
-	// 32-byte CanonicalRequestLegBytes digest; anything larger is hashed on
-	// Append so an attacker-chosen HTTP body cannot grow the log.
-	MaxMarkBlobBytes = 256
+	MaxMarkBlobBytes       = 256
 )
 
-// VerifyRequestLegMark recovers the signer of a retained request-leg mark.
-// Production L4 stores CanonicalRequestLegBytes in Blob (not the HTTP body).
 func VerifyRequestLegMark(verifier signing.Verifier, m AttributableMark) (string, error) {
 	if verifier == nil {
 		return "", fmt.Errorf("heightsync: nil verifier")
@@ -121,7 +88,7 @@ func VerifyRequestLegMark(verifier signing.Verifier, m AttributableMark) (string
 	return addr, nil
 }
 
-// MarkLog is a bounded ring of L4/L5a/L6/L7 marks.
+// See devshard/docs/height-sync-errors-and-disputes.md#marks-are-bounded-and-counted-once.
 type MarkLog struct {
 	mu    sync.Mutex
 	cap   int
@@ -130,12 +97,10 @@ type MarkLog struct {
 	buf   []AttributableMark
 }
 
-// NewMarkLog constructs a log with DefaultMarkLogCapacity.
 func NewMarkLog() *MarkLog {
 	return NewMarkLogCapacity(DefaultMarkLogCapacity)
 }
 
-// NewMarkLogCapacity constructs a log that retains at most n marks.
 func NewMarkLogCapacity(n int) *MarkLog {
 	if n <= 0 {
 		n = DefaultMarkLogCapacity
@@ -153,6 +118,7 @@ func capMarkBlob(b []byte) []byte {
 	if len(b) == 0 {
 		return nil
 	}
+	// A longer blob is hashed, so a body chosen by the sender cannot grow the log.
 	if len(b) <= MaxMarkBlobBytes {
 		return append([]byte(nil), b...)
 	}
@@ -160,12 +126,6 @@ func capMarkBlob(b []byte) []byte {
 	return sum[:]
 }
 
-// Append stores a copy of m, dropping the oldest entry when the ring is full.
-//
-// This is also where marks are counted. Retention is the single point where a
-// mark becomes a fact about the escrow: CheckDiffLogPlane may produce the same
-// mark on every trial-loop prefix and on every replay, and a rolled-back apply
-// discards its marks without ever reaching here.
 func (l *MarkLog) Append(m AttributableMark) {
 	if l == nil {
 		return
@@ -196,14 +156,12 @@ func (l *MarkLog) appendLocked(m AttributableMark) {
 	l.start = (l.start + 1) % len(l.buf)
 }
 
-// AppendAll stores copies of ms.
 func (l *MarkLog) AppendAll(ms []AttributableMark) {
 	for _, m := range ms {
 		l.Append(m)
 	}
 }
 
-// Len is the number of marks currently retained.
 func (l *MarkLog) Len() int {
 	if l == nil {
 		return 0
@@ -213,7 +171,6 @@ func (l *MarkLog) Len() int {
 	return l.size
 }
 
-// All returns a copy of stored marks in insertion order (oldest → newest).
 func (l *MarkLog) All() []AttributableMark {
 	if l == nil {
 		return nil
@@ -231,7 +188,6 @@ func (l *MarkLog) All() []AttributableMark {
 	return out
 }
 
-// HasKind reports whether any mark of kind is present.
 func (l *MarkLog) HasKind(kind MarkKind) bool {
 	if l == nil {
 		return false

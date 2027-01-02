@@ -6,7 +6,6 @@ import (
 	"devshard/testenv/config"
 )
 
-// BootMockChainStack renders citest compose and starts only mock-chain (gRPC transport tests).
 func BootMockChainStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)

@@ -12,8 +12,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// setChainPhase moves the phase the public API reports, and optionally publishes the participant group
-// with only the named addresses preserved.
 func setChainPhase(ctx context.Context, t *testing.T, env *e2eEnv, request map[string]any) {
 	t.Helper()
 	host, err := env.mockChain.Host(ctx)

@@ -2,10 +2,8 @@ package sseclass
 
 import "common/ssedata"
 
-// Kind is the schedule class of one finished SSE event.
 type Kind int
 
-// Ignore, Content, Terminal, Protocol, and Finish are the classes Classify assigns to a finished event.
 const (
 	Ignore Kind = iota
 	Content
@@ -14,7 +12,6 @@ const (
 	Finish
 )
 
-// DataPrefix is the "data: " form this stack writes; DataField, EventField, IDField, RetryField, CommentPrefix, and DoneToken are the SSE field names and the exact terminator payload. Classify accepts a data line with or without one space after the colon.
 var (
 	DataPrefix    = []byte(ssedata.DataPrefix)
 	DataField     = []byte(ssedata.DataField)

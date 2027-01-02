@@ -21,9 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// faultyChunkClient fails the first len(errs) sends with the scripted errors
-// and records the diff range of every send. A nil error, or a send past the
-// script, goes to the host. block makes a send wait for its context or gate.
 type faultyChunkClient struct {
 	*InProcessClient
 	mu    sync.Mutex
@@ -138,7 +135,6 @@ func TestCatchUp_LargeFirstDiffMustFitTheTransport(t *testing.T) {
 				require.NoError(t, err)
 				return body
 			}
-			// Scale the base64 field in multiples of three to place the body near the cap.
 			first.UserSig = make([]byte, 3)
 			encodedSize := transport.MaxHostRequestBytes + tc.delta
 			first.UserSig = make([]byte, 3+(encodedSize-len(encode(first)))/4*3)
@@ -275,8 +271,7 @@ func TestCatchUpForSend_OutlivesTheAttempt(t *testing.T) {
 // Test flow:
 //  1. A catch-up to host 1 is in flight, held at the host.
 //  2. Ten more sends ask for catch-ups with rising targets.
-//  3. They all join one queued run aimed at the highest target, so the host
-//     sees two catch-ups, not eleven.
+//  3. They all join one queued run aimed at the highest target, so the host sees two catch-ups, not eleven.
 func TestStartHostCatchUp_SendsWhileOneIsInFlightShareTheNextRun(t *testing.T) {
 	session := setupStoredSession(t, storage.NewMemory())
 	composeEmptyDiffs(t, session, 40)
@@ -315,19 +310,15 @@ func TestProcessResponse_CursorRules(t *testing.T) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
-	// A verified hash proves the host holds resp.Nonce, even past the request.
 	require.NoError(t, session.processResponse(0, &host.HostResponse{Nonce: 12, StateHash: roots[12]}, 8))
 	require.Equal(t, uint64(12), session.hostSyncNonce[0])
 
-	// A receipt from a stream that broke later proves only its own hash.
 	require.NoError(t, session.processResponse(1, &host.HostResponse{Nonce: 15, StateHash: roots[15], Receipt: []byte("r")}, 15))
 	require.Equal(t, uint64(15), session.hostSyncNonce[1], "the cursor stops at the receipt's proven nonce")
 
-	// Without a hash the cursor stops at what the request carried.
 	require.NoError(t, session.processResponse(2, &host.HostResponse{Nonce: n}, 5))
 	require.Equal(t, uint64(5), session.hostSyncNonce[2])
 
-	// A wrong hash moves nothing.
 	require.Error(t, session.processResponse(2, &host.HostResponse{Nonce: 18, StateHash: []byte("not-the-root")}, 18))
 	require.Equal(t, uint64(5), session.hostSyncNonce[2])
 }
@@ -356,7 +347,6 @@ func TestCatchUp_ASecondRunWaitsOutTheFirstRunsBackoff(t *testing.T) {
 	})
 }
 
-// doorCountingClient stands for a host client whose admission-stripped copies each hold a door on the shared peer connection until closed.
 type doorCountingClient struct {
 	*InProcessClient
 	doors *atomic.Int32

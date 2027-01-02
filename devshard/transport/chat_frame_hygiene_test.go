@@ -48,8 +48,8 @@ func TestParseChatStream_PreSSEFailureKeepsTheFrameCheck(t *testing.T) {
 }
 
 // Test flow:
-//  1. Read the same non-gzip signed frame through PeerConn.Send.
-//  2. Assert the send fails and the chat-frame check is kept on the result.
+// 1. Send one non-gzip chat frame with a wrong-size signature through RPCClient.Send.
+// 2. Assert the send fails and the chat-frame check is kept on the result.
 func TestParseChatStream_PreSSEFailureThroughSend(t *testing.T) {
 	peer := testutil.MustGenerateKey(t)
 	hostAddr := testutil.MustGenerateKey(t).Address()
@@ -161,7 +161,6 @@ func TestChatFrameSink_OversizeRoleLineKeepsTheContentBeforeIt(t *testing.T) {
 	sink := newRecordingSink(&frames)
 	sink.SignFrames(&host.ChatFrameSchedule{Join: 64, SignEvery: 61}, NewChatFrameSigner(key, "escrow-1", 1, testPromptHash))
 
-	// One event: a content line, then a role-only line, with no blank line between them.
 	_, err := sink.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n"))
 	require.NoError(t, err)
 
@@ -187,8 +186,8 @@ func TestChatFrameSink_OversizeRoleLineKeepsTheContentBeforeIt(t *testing.T) {
 }
 
 // Test flow:
-//  1. Write a content line with no blank line, FlushNow, then finish the event and [DONE].
-//  2. Assert the unfinished event is kept and the stream verifies.
+// 1. Write a content line with no blank line, call FlushNow, then finish the event and send [DONE].
+// 2. Assert the stream verifies with no invalid frames and no token count mismatch.
 func TestChatFrameSink_FlushNowKeepsAnUnfinishedEvent(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	var frames []sentFrame

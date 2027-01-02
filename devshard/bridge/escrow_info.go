@@ -8,9 +8,6 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// EscrowInfoFromQuery maps an on-chain DevshardEscrow query row onto the
-// bind-time EscrowInfo. Gateway and host GetEscrow must use this so session
-// config fields (including timeouts) cannot diverge.
 func EscrowInfoFromQuery(id uint64, e *inferencetypes.DevshardEscrow) (*EscrowInfo, error) {
 	if e == nil {
 		return nil, fmt.Errorf("nil escrow")

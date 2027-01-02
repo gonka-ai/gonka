@@ -7,7 +7,7 @@ import (
 	"devshard/gatewayprotocol/settlement"
 )
 
-// Marshal encodes message as the MsgSettleDevshardEscrow that settler signs.
+// See devshard/docs/gateway-protocol-library.md, "Settle message on the wire".
 func Marshal(settler string, message settlement.Message) ([]byte, error) {
 	hostStats := make([]*inferencetypes.DevshardSettlementHostStats, 0, len(message.HostStats))
 	for _, hostStat := range message.HostStats {

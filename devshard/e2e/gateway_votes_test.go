@@ -11,7 +11,6 @@ import (
 	"devshard/internal/e2econfig"
 )
 
-// gatewayTimeoutActions counts the timeout rounds the ledger holds, by what became of each one.
 func gatewayTimeoutActions(t *testing.T, client *http.Client, statsURL string) map[string]uint64 {
 	t.Helper()
 	body := testutil.GetJSON(t, client, statsURL+"/api/v1/epochs/current/participants")
@@ -129,7 +128,6 @@ func TestE2E_GatewayServesAfterAHostForgetsTheSession(t *testing.T) {
 	}
 }
 
-// awaitTimeoutOutcome polls the ledger until one timeout outcome appears, naming what it saw instead.
 func awaitTimeoutOutcome(t *testing.T, client *http.Client, statsURL, outcome string, within time.Duration) testutil.AccountingParticipantsResponse {
 	t.Helper()
 	deadline := time.Now().Add(within)

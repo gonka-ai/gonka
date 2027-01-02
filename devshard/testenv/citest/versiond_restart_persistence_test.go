@@ -10,8 +10,6 @@ import (
 	"devshard/testenv/config"
 )
 
-// TestVersiondRestartSessionPersistence verifies gateway chat and session nonce/state survive
-// versiond → devshardd restarts without regression (postgres-backed host recovery).
 func TestVersiondRestartSessionPersistence(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -69,8 +67,6 @@ func TestVersiondRestartSessionPersistence(t *testing.T) {
 	snapshotAfterAll := harness.WaitGatewaySessionSettled(t, client, eps.GatewayHTTP, adminKey, escrowID)
 	harness.RequireGatewaySessionStable(t, snapshotBeforeFullRestart, snapshotAfterAll)
 	harness.ClearGatewayParticipantQuarantines(t, client, eps.GatewayHTTP, adminKey, snapshotBeforeFullRestart.EscrowID)
-	// Unquarantine can let stranded timeout votes finish; re-settle so the
-	// Advanced baseline is not sitting on a still-held reservation.
 	snapshotAfterAll = harness.WaitGatewaySessionSettled(t, client, eps.GatewayHTTP, adminKey, escrowID)
 
 	harness.Step(t, "gateway chat after all versiond restarts")

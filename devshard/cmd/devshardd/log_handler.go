@@ -13,8 +13,6 @@ type prefixedTextHandler struct {
 	inner  slog.Handler
 }
 
-// prefixTextHandler stamps [version] on text log lines so binaries running
-// under versiond can be told apart. An empty prefix leaves the handler as-is.
 func prefixTextHandler(prefix string, inner slog.Handler) slog.Handler {
 	if prefix == "" || inner == nil {
 		return inner
@@ -50,9 +48,6 @@ func hostLoggerOptions(format, binaryVersion, levelRaw string) commonobs.LoggerO
 	}
 }
 
-// installHostLogger installs the process logger: text lines keep the
-// [binary-version] prefix, JSON lines carry binary_version, and
-// DEVSHARD_LOG_LEVEL selects the minimum level.
 func installHostLogger(format, binaryVersion string) {
 	commonobs.InstallLoggerWithOptions(hostLoggerOptions(format, binaryVersion, os.Getenv("DEVSHARD_LOG_LEVEL")))
 }

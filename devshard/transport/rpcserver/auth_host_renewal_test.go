@@ -16,8 +16,6 @@ import (
 	"devshard/transport/rpcpb"
 )
 
-// hostRenewalAuth mirrors production: the door escrow admits the signer and
-// `_` is not an escrow, so the roster check on it fails as "not open".
 func hostRenewalAuth(clock *testClock, ttl time.Duration, floor int, doorCalls *atomic.Int32) *PeerAuthHandler {
 	return newTestAuth(PeerAuthConfig{
 		SessionTTL:        ttl,

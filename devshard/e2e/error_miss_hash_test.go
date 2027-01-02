@@ -13,7 +13,6 @@ import (
 
 const missLandsWindow = 60 * time.Second
 
-// startErrorMissEnv brings up a stand on short protocol deadlines, since a miss is claimed at its vote deadline, whose hosts refuse every inference after a role chunk.
 func startErrorMissEnv(t *testing.T, logprobsOptimization string) (*e2eEnv, *http.Client) {
 	t.Helper()
 	hostEnv := shortDeadlines(map[string]string{e2econfig.StubInferenceErrorMissMessageEnv: "engine core refused after the role chunk"})
@@ -27,7 +26,6 @@ func startErrorMissEnv(t *testing.T, logprobsOptimization string) (*e2eEnv, *htt
 	})
 }
 
-// sendStreamingRefusal asks for a stream every host refuses, and returns whatever the client was shown.
 func sendStreamingRefusal(t *testing.T, client *http.Client, clientURL, content string) testutil.RawResponse {
 	t.Helper()
 	refusal := testutil.PostJSONRaw(t, client, clientURL+"/v1/chat/completions", testutil.ChatCompletionBody(content, true), testutil.AdminAPIKey)

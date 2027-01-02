@@ -16,7 +16,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// VersiondEndpoint is a member of the routers' explicit endpoint file.
 type VersiondEndpoint struct {
 	ID   string `json:"id"`
 	Host string `json:"host"`
@@ -27,8 +26,6 @@ func (e VersiondEndpoint) Address() string {
 	return net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
 }
 
-// UnjoinedRouterFleet separates real PostgreSQL-backed versionds from routers
-// into two Compose projects. Neither project includes a gateway/public proxy.
 type UnjoinedRouterFleet struct {
 	Versionds  *Stack
 	Routers    *Stack
@@ -37,9 +34,6 @@ type UnjoinedRouterFleet struct {
 	Endpoints  []VersiondEndpoint
 }
 
-// BootUnjoinedRouterFleet reaches versionds only through Docker-host published
-// ports. A single literal host address keeps the addr-keyed rings comparable;
-// comparing container IPs or matching only the port would hide a wrong route.
 func BootUnjoinedRouterFleet(t *testing.T) *UnjoinedRouterFleet {
 	t.Helper()
 	versionds := NewStack(t, "citest-unjoined-versionds-*")
@@ -57,9 +51,6 @@ func BootUnjoinedRouterFleet(t *testing.T) *UnjoinedRouterFleet {
 		}
 	})
 
-	// On the Linux CI daemon the default bridge gateway is the Docker host,
-	// not either project's network. Ports must bind beyond loopback so routers
-	// can dial this address. The test itself still probes them on localhost.
 	host := strings.TrimSpace(unjoinedDockerOutput(t, "network", "inspect", "bridge",
 		"--format", "{{(index .IPAM.Config 0).Gateway}}"))
 	ip := net.ParseIP(host)
@@ -122,7 +113,7 @@ func prepareUnjoinedVersionds(t *testing.T, path string) {
 	}
 	for _, name := range []string{"versiond-0", "versiond-1"} {
 		service := services[name].(map[string]any)
-		service["ports"] = []string{"8080"} // Random host port on all interfaces.
+		service["ports"] = []string{"8080"}
 		service["environment"].(map[string]any)["GONKA_HA"] = "true"
 	}
 	body, err = yaml.Marshal(model)
@@ -140,7 +131,6 @@ func (f *UnjoinedRouterFleet) requireUnjoinedRouter(t *testing.T, service string
 			require.NotContains(t, routerNetworks, network, "%s shares a network with %s", service, endpoint.ID)
 		}
 	}
-	// Check that name lookup actually works before asserting pool DNS fails.
 	_, err := f.Routers.ComposeExecOutput(service, "getent", "hosts", "localhost")
 	require.NoError(t, err)
 	out, err := f.Routers.ComposeExecOutput(service, "getent", "hosts", "versiond-pool")
@@ -188,9 +178,6 @@ func (f *UnjoinedRouterFleet) waitFullPool(t *testing.T, service string) {
 		if err != nil {
 			return false
 		}
-		// pool-status reports an IP without its port, so both published
-		// endpoints have the same Address here. Count ready server slots;
-		// the test checks full canonical addresses in X-Upstream-Addr.
 		ready := 0
 		for _, slot := range parseRouterPool(out) {
 			if slot.Backend == backend && slot.State == RouterSlotUp {

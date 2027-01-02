@@ -69,8 +69,6 @@ func TestHeightSyncMissingAcksReportsDegradedTurnThroughSMAPI(t *testing.T) {
 	require.Empty(t, sm.HeightSyncMissingAcks(1), "missing slots are gated until the ack window closes")
 
 	afterDeadline := uint64(500) + heightsync.DefaultHeartbeatConfig().AckDeadlineBlocks + 1
-	// User stamps do not close ack windows. A host-signed finish is the
-	// production clock (stampHeight / LogResidentHeight) that advances hNow.
 	nonce := uint64(len(hosts)) + 1
 	slot := uint32(nonce % uint64(len(hosts)))
 	exec := hosts[slot]
@@ -106,7 +104,6 @@ func TestHeightSyncMissingAcksReportsDegradedTurnThroughSMAPI(t *testing.T) {
 }
 
 func TestApplyLocalBestEffort_LogPlaneInvalidFailsBeforeNonce(t *testing.T) {
-	// L0 / L1 / L2 invalid height-sync txs do not consume the nonce.
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
 		testutil.MustGenerateKey(t),
@@ -124,8 +121,6 @@ func TestApplyLocalBestEffort_LogPlaneInvalidFailsBeforeNonce(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint64(1), sm.LatestNonce())
 
-		// Sequencer stamps do not raise F. Seed the floor with a host ack, then
-		// a heartbeat below that floor is L0-invalid.
 		ack := &types.MsgHeightAck{
 			RefNonce: 1, SlotId: 0, ObservedHeight: 80, ObservedBlockHash: hash,
 			SyncState: types.SyncState_SYNCED, PeerSeen: []byte{0xff},
@@ -147,9 +142,6 @@ func TestApplyLocalBestEffort_LogPlaneInvalidFailsBeforeNonce(t *testing.T) {
 	})
 
 	t.Run("L1", func(t *testing.T) {
-		// slots_num must match the group. turn_seq 0 used to be the framing
-		// violation checked here; a turn is named by its span-start nonce now, so
-		// there is no turn id on the wire to malform.
 		sm, _ := newTestSM(t, hosts, 100000)
 		_, applied, err := sm.ApplyLocalBestEffort(1, []*types.DevshardTx{{
 			Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
@@ -282,9 +274,6 @@ func TestApplyLocalBestEffort_SiblingWarmAckApplies(t *testing.T) {
 }
 
 func TestValidateDiff_WarmAckWithoutCachedBinding(t *testing.T) {
-	// Testermint streaming hang: host applyCore L2-checked the signed set
-	// against pre-nonce WarmKeys, so a warm ack that compose admitted via
-	// ResolveWarmKey (or would admit via AcceptWarm) was INVALID on every host.
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
 		testutil.MustGenerateKey(t),
@@ -347,7 +336,6 @@ func TestValidateDiff_SameNonceConfirmThenWarmAck(t *testing.T) {
 	_, err = hostSM.ApplyDiff(d1)
 	require.NoError(t, err)
 
-	// inference 2 % 3 = 2, matching hosts[2]. Confirm before ack, as compose sorts.
 	execSig := testutil.SignExecutorReceipt(t, warm, "escrow-1", 2, []byte("prompt"), "llama", 100, testutil.TestMaxTokens)
 	ack := &types.MsgHeightAck{
 		RefNonce: 1, SlotId: 2, ObservedHeight: 50, ObservedBlockHash: hash,
@@ -561,8 +549,6 @@ func TestApplyLocalBestEffort_LogPlaneInvalidAckDroppedKeepsHeartbeat(t *testing
 }
 
 func TestApplyLocalBestEffort_LateAckAfterTurnPruneComposesAndApplies(t *testing.T) {
-	// A late ack whose heartbeat is still in heartbeatAt composes on the
-	// sequencer path and ApplyDiff-s on a host that replayed the same log.
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
 		testutil.MustGenerateKey(t),
@@ -580,8 +566,6 @@ func TestApplyLocalBestEffort_LateAckAfterTurnPruneComposesAndApplies(t *testing
 		return sm
 	}
 	composer, hostSM := newSM(), newSM()
-	// A turn spans slots_num = 3 nonces, so clearing the retain window takes
-	// three times as many diffs as it takes turns.
 	const n = (heightsync.DefaultTurnRetain + 5) * 3
 	for i := uint64(1); i <= n; i++ {
 		d := testutil.SignDiff(t, user, "escrow-1", i, []*types.DevshardTx{{
@@ -629,7 +613,6 @@ func l7HeartbeatTx(slots uint64) *types.DevshardTx {
 }
 
 func TestValidateDiff_FailedApplyTxDoesNotLeakMarks(t *testing.T) {
-	// L7 marks from a log-plane-OK diff must not land if applyTx then fails.
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
 		testutil.MustGenerateKey(t),

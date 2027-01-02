@@ -9,8 +9,6 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 )
 
-// NewSignerFromKeyring extracts the secp256k1 private key from a cosmos keyring
-// and returns a devshard signer that produces gonka bech32 addresses.
 func NewSignerFromKeyring(kr keyring.Keyring, uid string) (*Secp256k1Signer, error) {
 	privKey, err := exportCosmosPrivKey(kr, uid)
 	if err != nil {

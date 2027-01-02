@@ -15,8 +15,6 @@ import (
 	"devshard/types"
 )
 
-// pageRecordingStore records every GetDiffs window and fails one wider than
-// a page.
 type pageRecordingStore struct {
 	storage.Storage
 	mu    sync.Mutex
@@ -65,7 +63,6 @@ func newRecoverFixture(t *testing.T) *recoverFixture {
 	}
 }
 
-// append applies nonce on the seed machine and stores the signed diff.
 func (f *recoverFixture) append(t *testing.T, nonce uint64) {
 	t.Helper()
 	var txs []*types.DevshardTx
@@ -132,8 +129,8 @@ func TestRecoverHostState_SnapshotReplaysOnlyTheTail(t *testing.T) {
 
 	pageEnd := uint64(storage.DiffPageMaxNonces)
 	require.Equal(t, [][2]uint64{
-		{1, pageEnd}, {pageEnd + 1, snapNonce}, // height-sync fold of the restored snapshot
-		{snapNonce + 1, latest}, // the tail after the snapshot is one page
+		{1, pageEnd}, {pageEnd + 1, snapNonce},
+		{snapNonce + 1, latest},
 	}, f.store.ranges())
 }
 

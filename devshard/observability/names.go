@@ -11,17 +11,12 @@ type tracerNames struct {
 }
 
 type spanNames struct {
-	// HTTP server-side span around an inbound devshardd request.
-	Request spanID
-	// Inference handler span (HandleInference).
-	Inference spanID
-	// ML node call (vLLM /v1/chat/completions).
-	MLNode spanID
-	// NodeManager AcquireMLNode / ReleaseMLNode gRPC calls to dapi.
+	Request       spanID
+	Inference     spanID
+	MLNode        spanID
 	MLNodeAcquire spanID
 	MLNodeRelease spanID
-	// Validation re-execution span on the validator side.
-	Validation spanID
+	Validation    spanID
 }
 
 var tracerName = tracerNames{

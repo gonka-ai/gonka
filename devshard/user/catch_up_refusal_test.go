@@ -16,7 +16,6 @@ import (
 
 var errPeerBudgetSpent = errors.New("resource_exhausted: rate limit exceeded")
 
-// peerBudgetRefusingClient counts the requests it is sent and refuses every one, as a host past its peer budget does.
 type peerBudgetRefusingClient struct {
 	*InProcessClient
 	mu    sync.Mutex
@@ -36,7 +35,6 @@ func (c *peerBudgetRefusingClient) sent() int {
 	return c.sends
 }
 
-// singleChunkAttempt stops a catch-up from resending a refused chunk in place, so a test counts the runs that reach the host.
 func singleChunkAttempt(t *testing.T) {
 	t.Helper()
 	attempts := catchUpChunkAttempts

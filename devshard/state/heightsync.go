@@ -10,10 +10,6 @@ import (
 	"devshard/types"
 )
 
-// logPlaneCtx is the context the apply path hands to CheckDiffLogPlane. Only
-// L6 uses it, and only to reach the block oracle; neither call site supplies
-// one, so nothing here can block or be cancelled. It stays a TODO because
-// applyCore has no context of its own to plumb through yet.
 func logPlaneCtx() context.Context { return context.TODO() }
 
 func countForceHeightSyncTurn(txs []*types.DevshardTx) int {
@@ -44,14 +40,12 @@ func clearExpiredHeightSyncFlagsOf(st *types.EscrowState) {
 	}
 }
 
-// HeightSyncEscrowHints returns height-sync scheduler hints from current escrow state.
 func (sm *StateMachine) HeightSyncEscrowHints(defaultK, defaultSlots uint64) *heightsync.EscrowHeightSyncHints {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return heightsync.EscrowHintsFromState(sm.state, defaultK, defaultSlots)
 }
 
-// HeightSyncForcedTurnActive reports whether nextNonce would fall inside an active forced turn.
 func (sm *StateMachine) HeightSyncForcedTurnActive(nextNonce uint64) bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -86,7 +80,6 @@ func applyForceHeightSyncTurnTo(st *types.EscrowState, msg *types.MsgForceHeight
 	if msg.EndNonce != expectedEnd {
 		return fmt.Errorf("MsgForceHeightSyncTurn end_nonce must be trigger_nonce+slots_num-1")
 	}
-	// Ignore duplicate open while a forced turn still covers this diff nonce.
 	if st.HeightSyncForcedEnd != 0 && diffNonce <= st.HeightSyncForcedEnd {
 		return nil
 	}
@@ -107,8 +100,7 @@ func applyForceHeightSyncTurnTo(st *types.EscrowState, msg *types.MsgForceHeight
 	return nil
 }
 
-// applyHeartbeat accepts MsgHeartbeat into Diff while Active. L0–L7 run in
-// applyCore via CheckDiffLogPlane. Compose skips these once Finalizing.
+// See docs/height-floor.md, "Log plane and forced turns".
 func (sm *StateMachine) applyHeartbeat(msg *types.MsgHeartbeat) error {
 	if msg == nil {
 		return types.ErrEmptyTx
@@ -119,11 +111,7 @@ func (sm *StateMachine) applyHeartbeat(msg *types.MsgHeartbeat) error {
 	return sm.checkObservedStampTimeLocked("heartbeat", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs)
 }
 
-// applyHeightAck accepts MsgHeightAck into Diff while Active. Log-plane L0–L7
-// still run in applyCore / compose; this is the same apply-path identity check
-// confirm, finish, and votes use (hostSignerAllowedLocked). L2 admits with
-// CheckWarmKey and must not bind: compose trials it on prefixes that can still
-// be dropped. The binding is written here, on a tx that is actually applied.
+// See docs/height-floor.md, "Log plane and forced turns".
 func (sm *StateMachine) applyHeightAck(msg *types.MsgHeightAck) error {
 	if msg == nil {
 		return types.ErrEmptyTx
@@ -169,13 +157,6 @@ func (sm *StateMachine) checkLogPlaneLocked(nonce uint64, txs []*types.DevshardT
 	return nil
 }
 
-// logPlaneErrLocked is L0–L3 without appending marks. Compose uses this to
-// drop invalid height-sync txs before persist; marks stay on the applyCore
-// path so a trial Preview cannot leak them into retained state.
-//
-// The reason travels back to the caller rather than being counted here: the
-// caller re-checks a growing prefix once per tx, so only it knows which
-// evaluation ended in an actual drop.
 func (sm *StateMachine) logPlaneErrLocked(nonce uint64, txs []*types.DevshardTx) (string, error) {
 	res := heightsync.CheckDiffLogPlane(logPlaneCtx(), heightsync.LogPlaneInput{
 		Nonce: nonce,
@@ -200,9 +181,6 @@ func (sm *StateMachine) logPlaneStateLocked() heightsync.LogPlaneState {
 		SlotsNum: uint64(len(sm.state.Group)),
 		SlotKeys: sm.slotToAddress,
 		WarmKeys: sm.state.WarmKeys,
-		// Non-binding: L2 runs on compose trial prefixes that may still be
-		// dropped. Apply writes the binding via hostSignerAllowedLocked, the
-		// same AcceptWarm as confirm/finish/vote.
 		AcceptWarm: func(_ uint32, recovered, expected string) bool {
 			return sm.CheckWarmKey(recovered, expected)
 		},
@@ -214,10 +192,6 @@ func (sm *StateMachine) logPlaneStateLocked() heightsync.LogPlaneState {
 	}
 }
 
-// HeightSyncFloorAsOf is F(m): the highest reference height stamped below nonce
-// m, with its block hash. Producers use it to satisfy L0 — stamp
-// max(own_tip, F(m)) or omit the stamp — so this is the read side of the rule
-// the verifier enforces.
 func (sm *StateMachine) HeightSyncFloorAsOf(nonce uint64) (uint64, []byte, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -225,7 +199,6 @@ func (sm *StateMachine) HeightSyncFloorAsOf(nonce uint64) (uint64, []byte, bool)
 	return h, append([]byte(nil), hash...), known
 }
 
-// HeightSyncFloorPointAsOf is F(m) with hash, author, and carried TimeMs.
 func (sm *StateMachine) HeightSyncFloorPointAsOf(nonce uint64) (heightsync.FloorPoint, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -242,9 +215,6 @@ func (sm *StateMachine) HeightSyncFloorPointAsOf(nonce uint64) (heightsync.Floor
 	return p, true
 }
 
-// FloorPointAtHeight is the floor entry whose height is exactly height, with
-// its block hash. The index stores running maxima only. A confirm between two
-// maxima is absent here; the execution deadline reads the header map by height.
 func (sm *StateMachine) FloorPointAtHeight(height uint64) (heightsync.FloorPoint, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -254,21 +224,13 @@ func (sm *StateMachine) FloorPointAtHeight(height uint64) (heightsync.FloorPoint
 	return sm.heightSyncFloor.PointAtHeight(height)
 }
 
-// HeightSyncFloorReady reports whether the floor is a consistent fold of
-// 1..LatestNonce. Producers omit stamps when this is false rather than
-// writing a raw oracle tip against a missing F.
 func (sm *StateMachine) HeightSyncFloorReady() bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.floorReady
 }
 
-// ExportHeightSyncFloor copies the derived floor for the snapshot envelope.
-//
-// A floor that never folded 1..LatestNonce is omitted rather than written out
-// empty. Restore installs a present blob as authoritative, so persisting one
-// from a not-ready machine would launder "we could not rebuild the fold" into
-// "the fold is empty" — the split this blob exists to prevent.
+// See docs/height-floor.md, "Restore".
 func (sm *StateMachine) ExportHeightSyncFloor() *types.FloorIndexProto {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -288,18 +250,6 @@ func (sm *StateMachine) observeHeightSyncLocked(nonce uint64, txs []*types.Devsh
 
 func observeHeightSync(st *types.EscrowState, tracker *heightsync.TurnTracker, floor *heightsync.FloorIndex, nonce uint64, txs []*types.DevshardTx, claims []heightsync.FloorClaim) {
 	tracker.Observe(nonce, txs, heightsync.LogResidentHeight(txs, tracker.LastCompletedHeight()))
-	// Every Diff-resident height is a reference height and feeds L0, heartbeats
-	// and acks included. Only host-signed first-party stamps raise F (spec §14
-	// rule 3). Producers lift to F(m) or omit, so a party that is behind is
-	// never put in an impossible position by another party's higher stamp; what
-	// it may not do is write a height below the floor.
-	//
-	// The fold happens here, on apply, and nowhere else. That is deliberate: an
-	// L5a refusal at the transport edge is a local admission decision about one
-	// exchange, and the same diff arriving by catch-up or gossip carries no
-	// envelope to refuse. Letting admission feed the floor would give two honest
-	// verifiers different floors and therefore different L0 verdicts for every
-	// later diff — an escrow split. Floor updates therefore run only on apply.
 	before := floorPoints(floor)
 	floor.Observe(nonce, claims)
 	logFloorTimeRaises(st.EscrowID, before, floorPoints(floor))
@@ -323,9 +273,6 @@ func floorPoints(floor *heightsync.FloorIndex) []heightsync.FloorPoint {
 	return floor.Points()
 }
 
-// logFloorTimeRaises logs each floor entry whose time this diff set or
-// filled to more than StampTimeRaiseDelta above the entry below it. The
-// stored time stays the claim's value.
 func logFloorTimeRaises(escrowID string, before, after []heightsync.FloorPoint) {
 	prevTime := make(map[uint64]int64, len(before))
 	for _, p := range before {
@@ -351,7 +298,6 @@ func logFloorTimeRaises(escrowID string, before, after []heightsync.FloorPoint) 
 	}
 }
 
-// heightSyncRestore is the tracker and floor a restore installs.
 type heightSyncRestore struct {
 	tracker *heightsync.TurnTracker
 	floor   *heightsync.FloorIndex
@@ -366,15 +312,7 @@ func (r heightSyncRestore) installLocked(sm *StateMachine) error {
 	return r.err
 }
 
-// foldHeightSync reconstructs the turn tracker and floor for a restored state.
-// st must be private to the caller: the fold writes its height-sync fields and
-// runs without sm.mu, so a long journal does not block the state machine.
-//
-// The journal is the canonical fold (tracker + floor). A snapshot floor is
-// installed only when that replay cannot run, so L0 still agrees after a
-// GetDiffs failure. If LatestNonce > 0 and neither source works, restore
-// fails: an empty floor would skip L0 and split the escrow from any replica
-// that rebuilt.
+// See docs/height-floor.md, "Restore".
 func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heightsync.HeartbeatConfig, snapFloor *heightsync.FloorIndex) heightSyncRestore {
 	savedLast := st.HeightSyncLastCompletedHeight
 	savedStart := st.HeightSyncLatestTurnStart
@@ -394,9 +332,6 @@ func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heigh
 	}
 
 	if store != nil {
-		// The snapshot already restored these flags. A page that fails after
-		// an earlier page applied a force turn must not leave that prefix in
-		// place: the snapshot floor path below puts the restored flags back.
 		savedForcedStart := st.HeightSyncForcedStart
 		savedForcedEnd := st.HeightSyncForcedEnd
 		savedCadence := st.HeightSyncCadenceSwallowUntil
@@ -414,8 +349,6 @@ func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heigh
 						_ = applyForceHeightSyncTurnTo(st, msg, rec.Nonce)
 					}
 				}
-				// The refold has no header source under it; claims replay exactly
-				// the carried times the original apply observed.
 				observeHeightSync(st, foldTracker, foldFloor, rec.Nonce, rec.Txs, floorClaims(st, rec.Txs))
 			}
 			return nil
@@ -449,15 +382,7 @@ func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heigh
 	return restore(cloned, true, nil)
 }
 
-// floorClaims attributes each Diff-resident height to the identity that
-// signed it, which is what the floor's raise rule counts.
-//
-// Every carrier is named in the log itself: `slot_id` on an ack (L2 verifies the
-// signature over it), `executor_slot` on a finish, the executor of record for a
-// confirm — the assignment the state machine made at PrepareInference, so no
-// wire field is added — and the sequencer for the legs it composes. A leg the
-// log cannot attribute is still judged by L0; it simply does not vote on where
-// the floor goes.
+// See docs/height-floor.md, "The floor".
 func floorClaims(st *types.EscrowState, txs []*types.DevshardTx) []heightsync.FloorClaim {
 	claims := make([]heightsync.FloorClaim, 0, len(txs))
 	for _, tx := range txs {
@@ -508,17 +433,12 @@ func stampObservedTimeMs(tx *types.DevshardTx) int64 {
 	}
 }
 
-// HeightSyncLatestTurnStart is the span-start nonce of the newest turn folded from
-// Diff. RecoverSession
-// restores the producer counter from this; it is derived and not hashed.
 func (sm *StateMachine) HeightSyncLatestTurnStart() uint64 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.state.HeightSyncLatestTurnStart
 }
 
-// HeightSyncCloneTurnTracker returns a copy of the log-folded tracker so a
-// recovered producer can keep composing without sharing the SM mutex.
 func (sm *StateMachine) HeightSyncCloneTurnTracker() *heightsync.TurnTracker {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -528,9 +448,6 @@ func (sm *StateMachine) HeightSyncCloneTurnTracker() *heightsync.TurnTracker {
 	return sm.turnTracker.Clone()
 }
 
-// HeightSyncRepairDue returns every retained turn whose ack window has closed
-// with missing slots. Spec §11.3 probes turn s, not only Latest(). The probe
-// still carries the local tip on the wire; this does not AdvanceHeight with it.
 func (sm *StateMachine) HeightSyncRepairDue() []heightsync.RepairDue {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -540,7 +457,6 @@ func (sm *StateMachine) HeightSyncRepairDue() []heightsync.RepairDue {
 	return sm.turnTracker.RepairDueAll()
 }
 
-// HeightSyncArmingContext is last complete turn_seq plus degraded turn ids.
 func (sm *StateMachine) HeightSyncArmingContext() (lastComplete uint64, degraded []uint64) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -550,8 +466,6 @@ func (sm *StateMachine) HeightSyncArmingContext() (lastComplete uint64, degraded
 	return sm.turnTracker.ArmingContext()
 }
 
-// HeightSyncMissingAcks is MissingAcksDue under the SM lock (stagger re-check),
-// keyed on h_last rather than a live oracle height.
 func (sm *StateMachine) HeightSyncMissingAcks(turnStart uint64) []uint32 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -561,8 +475,6 @@ func (sm *StateMachine) HeightSyncMissingAcks(turnStart uint64) []uint32 {
 	return sm.turnTracker.MissingAcksDue(turnStart, sm.turnTracker.LastCompletedHeight())
 }
 
-// HeightSyncSlotsWithBlockAck counts distinct slots whose applied ack carries
-// a block. It does not call out and does not read an oracle tip.
 func (sm *StateMachine) HeightSyncSlotsWithBlockAck() int {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -572,7 +484,6 @@ func (sm *StateMachine) HeightSyncSlotsWithBlockAck() int {
 	return sm.turnTracker.SlotsWithBlockAck()
 }
 
-// HeightSyncBlockAckSlots lists the slots counted by HeightSyncSlotsWithBlockAck.
 func (sm *StateMachine) HeightSyncBlockAckSlots() []uint32 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -582,7 +493,6 @@ func (sm *StateMachine) HeightSyncBlockAckSlots() []uint32 {
 	return sm.turnTracker.BlockAckSlots()
 }
 
-// HeightSyncTurnRecord is a copy of the verifier-computed turn, or nil.
 func (sm *StateMachine) HeightSyncTurnRecord(turnStart uint64) *heightsync.SyncTurnRecord {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -592,7 +502,6 @@ func (sm *StateMachine) HeightSyncTurnRecord(turnStart uint64) *heightsync.SyncT
 	return sm.turnTracker.Record(turnStart)
 }
 
-// HeightSyncMarks returns a copy of marks recorded on successful applyCore.
 func (sm *StateMachine) HeightSyncMarks() []heightsync.AttributableMark {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

@@ -23,7 +23,6 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// ownerChatCore is a blocking Chat core that is the owner only for owner.
 type ownerChatCore struct {
 	blockingChatCore
 	owner string
@@ -45,8 +44,6 @@ func waitChatCounts(t *testing.T, l *channelLimiter, pending, chats int) {
 	}, 3*time.Second, 5*time.Millisecond, "want pending=%d chats=%d", pending, chats)
 }
 
-// stalledChat opens a Chat whose envelope never arrives. closeBody ends the
-// request body.
 func stalledChat(t *testing.T, e limitEnv, token []byte) (done <-chan struct{}, closeBody func()) {
 	t.Helper()
 	pr, pw := io.Pipe()
@@ -76,7 +73,6 @@ func signedChat(t *testing.T, signer *signing.Secp256k1Signer) *rpcpb.SignedEnve
 	return env
 }
 
-// eachChatProto runs fn over HTTP/1.1 and over h2c (the child's listen).
 func eachChatProto(t *testing.T, fn func(t *testing.T, h2c bool)) {
 	for _, h2c := range []bool{false, true} {
 		name := "http1"
@@ -207,8 +203,6 @@ func TestChat_OwnerAtPeerCapDoesNotBlockAnotherOwner(t *testing.T) {
 	_ = otherChat.Close()
 }
 
-// holdAfterDropCore writes until a send fails, then stays inside
-// ServeInference until hold is closed. The slot must already be free.
 type holdAfterDropCore struct {
 	stubCore
 	entered chan struct{}
@@ -279,8 +273,6 @@ func testChatSendDeadlineFreesSlot(t *testing.T, h2c bool) {
 	waitChatCounts(t, e.auth.limiter, 0, 0)
 	require.GreaterOrEqual(t, promtest.ToFloat64(counter)-before, 1.0)
 
-	// MaxStreams 2 leaves one Chat. The dropped handler still holds its
-	// stream, and the same peer can take the freed slot.
 	second, err := e.session.Chat(ctx, withSession(connect.NewRequest(signedChat(t, e.signer)), e.token))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Close() })
@@ -315,7 +307,6 @@ func testChatReadDeadlineDoesNotEndLiveStream(t *testing.T, h2c bool) {
 	_ = stream.Close()
 }
 
-// slowChatCore sends one event, waits past ChatReadTimeout, then a second.
 type slowChatCore struct {
 	stubCore
 	gap time.Duration

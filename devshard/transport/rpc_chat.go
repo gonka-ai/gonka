@@ -21,14 +21,8 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// chatReadyTimeout caps WaitReady for Chat, GetPayload and a timeout vote. A dead origin
-// must not hold the attempt until InferenceTimeout or the caller's deadline.
-// The validator's HTTP payload client keeps payloadFetchHeaderTimeout for
-// dial, TLS, and response headers. Tests shorten this.
 var chatReadyTimeout = 10 * time.Second
 
-// Send implements user.HostClient. Opted-in Chat uses Connect frames that
-// concatenate into one gzip stream, then the existing SSE parser.
 func (c *RPCClient) Send(ctx context.Context, req host.HostRequest, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	if !c.Uses(EndpointChat) || c.sessionChatClient() == nil {
 		return c.HTTPClient.Send(ctx, req, stream, receiptHandler)
@@ -40,11 +34,6 @@ func (c *RPCClient) Send(ctx context.Context, req host.HostRequest, stream io.Wr
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Attach is async with SelectTransport / Start. A token-race Unauthenticated
-	// retries once after WaitReady, before that attempt takes budget.
-	// Admission is once per Send, matching HTTP: the retry must not spend a
-	// second limiter token. A mid-stream Unauthenticated already wrote to the
-	// client, so it is not retried and its peer budget stays spent.
 	path := "/sessions/" + c.escrowID + "/chat/completions"
 	if err := c.allowRequest(path); err != nil {
 		return nil, err
@@ -68,8 +57,7 @@ func (c *RPCClient) Send(ctx context.Context, req host.HostRequest, stream io.Wr
 	return nil, last
 }
 
-// chatAttemptEffects records what one Chat attempt already delivered. A
-// retry is safe only when all three are still zero.
+// See devshard/docs/transport.md, "Retries over Connect".
 type chatAttemptEffects struct {
 	frames  int
 	wrote   int64
@@ -80,7 +68,6 @@ func (e chatAttemptEffects) clean() bool {
 	return e.frames == 0 && e.wrote == 0 && e.receipt == 0
 }
 
-// countingWriter counts bytes that actually reach the client stream.
 type countingWriter struct {
 	io.Writer
 	n *int64
@@ -100,8 +87,6 @@ func (w countingWriter) Flush() {
 	}
 }
 
-// waitChatReady bounds Attach. When this budget elapses and the caller is
-// still waiting, the miss is a host transport failure. A caller cancel is not.
 func (c *RPCClient) waitChatReady(ctx context.Context, path string) error {
 	readyCtx, cancel := context.WithTimeout(ctx, chatReadyTimeout)
 	defer cancel()
@@ -185,10 +170,6 @@ func (c *RPCClient) sendChatOnce(ctx context.Context, req host.HostRequest, stre
 	return result, effects, err
 }
 
-// chatFrameVerifier checks the executor's frame signatures when the request
-// names who may sign them. A Finalize or catch-up send has no answer to check.
-// A payload that names a signer and omits the prompt hash is an error: the
-// verifier would otherwise skip every frame.
 func (c *RPCClient) chatFrameVerifier(req host.HostRequest) (*ChatFrameVerifier, error) {
 	signerSet := req.FrameSignerAllowed != nil || req.FrameSignerAllowedAny != nil
 	if req.Payload != nil && signerSet && len(req.PromptHash) == 0 {
@@ -204,9 +185,6 @@ func (c *RPCClient) chatFrameVerifier(req host.HostRequest) (*ChatFrameVerifier,
 	return v, nil
 }
 
-// finishChatError refunds a server quota rejection (those arrive on the first
-// stream Receive, not from Chat) and grades an application status separately
-// from a dial, reset, or EOF.
 func (c *RPCClient) finishChatError(path string, err error) {
 	if isQuotaResourceExhausted(err) && c.conn != nil {
 		c.conn.refundPeerBudget(rpcpbconnect.SessionServiceChatProcedure)
@@ -214,9 +192,6 @@ func (c *RPCClient) finishChatError(path string, err error) {
 	c.observeConnect(path, err)
 }
 
-// observeConnect grades a Connect error the way HTTP grades a status line.
-// A *connect.Error becomes that HTTP status. Dial, reset, and EOF stay a
-// transport fault. A deadline is not a host fault.
 func (c *RPCClient) observeConnect(path string, err error) {
 	if err == nil || c == nil || c.HTTPClient == nil {
 		return
@@ -242,21 +217,13 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	}
 }
 
+// See devshard/docs/transport-streams.md, "Chat over Connect".
 const (
-	// maxZeroProgressChatFrames caps consecutive Chat frames that yield zero
-	// decompressed bytes (for example, 5-byte empty DEFLATE stored blocks).
-	maxZeroProgressChatFrames = 64
-	// maxEmptyChatFrames caps Chat frames with an empty chunk across the
-	// whole stream. A later decompressed byte does not reset it.
-	maxEmptyChatFrames = 64
-	// chatCompressedSlackBytes allows gzip header and framing overhead above
-	// the decoded stream size limit.
-	chatCompressedSlackBytes int64 = 1 << 20
+	maxZeroProgressChatFrames       = 64
+	maxEmptyChatFrames              = 64
+	chatCompressedSlackBytes  int64 = 1 << 20
 )
 
-// chatFrameWireMeta is the signature and per-event counts carried beside the
-// gzip chunk. Those bytes are not in Chunk, so the compressed budget counts
-// them on their own.
 func chatFrameWireMeta(sig []byte, counts int) int64 {
 	meta := int64(len(sig))
 	if counts <= 0 {
@@ -280,9 +247,6 @@ func saturatingAdd(used, extra int64) int64 {
 
 var chatGzipReaderPool sync.Pool
 
-// emptyGzipHeader is a minimal valid RFC 1952 header used to detach the
-// underlying bufio.Reader from both gzip.Reader and its flate decompressor
-// before returning the reader to chatGzipReaderPool.
 var emptyGzipHeader = [10]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff}
 
 func acquireChatGzipReader(br *bufio.Reader) (*gzip.Reader, error) {
@@ -306,8 +270,6 @@ func releaseChatGzipReader(gz *gzip.Reader) {
 	}
 }
 
-// preSSEFrameFailure keeps Frame diagnostics when the stream dies before
-// gzip inflate. A stream that never delivered a frame still returns a bare error.
 func preSSEFrameFailure(ctx context.Context, frames *ChatFrameVerifier, err error) (*host.HostResponse, error) {
 	if frames != nil && frames.Check().Frames > 0 {
 		frames.CloseAborted(ctx)
@@ -434,8 +396,6 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 		if len(chunk) == 0 {
 			continue
 		}
-		// Receive() is only called while len(r.buf) == 0, and r.buf is cleared
-		// as soon as drained, so aliasing msg.GetChunk() is safe without copy.
 		r.buf = chunk
 	}
 	n := copy(p, r.buf)
@@ -446,7 +406,6 @@ func (r *chatFrameReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// ChatBudgetWait reports how long a chat to this host would wait for the peer budget the host advertised; zero when it would go at once, chat does not use this connection, or the host advertised less than the network default.
 func (c *RPCClient) ChatBudgetWait() time.Duration {
 	if c == nil || c.conn == nil || !c.Uses(EndpointChat) {
 		return 0

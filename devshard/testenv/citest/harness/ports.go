@@ -13,8 +13,6 @@ var pickedPorts = struct {
 	ports map[int]struct{}
 }{ports: make(map[int]struct{})}
 
-// pickFreePort returns an ephemeral TCP port for generated service listen ports.
-// Host publishing is randomized later by Docker Compose.
 func pickFreePort(t *testing.T) int {
 	t.Helper()
 	for attempts := 0; attempts < 100; attempts++ {

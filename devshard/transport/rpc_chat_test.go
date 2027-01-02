@@ -106,9 +106,6 @@ func TestServeInference_ChatGzipParityWithSSE(t *testing.T) {
 	require.Contains(t, decoded, "[DONE]")
 	require.Contains(t, decoded, "devshard_meta")
 
-	// The Chat frames are one gzip window, so they stay close to the SSE
-	// response gzipped whole. A slide into per-frame members is a
-	// material regression (PR #1739). Allow a small slack for flush points.
 	slack := len(sseCompressed)/10 + 64
 	require.LessOrEqual(t, len(chatCompressed), len(sseCompressed)+slack,
 		"Chat gzip %d vs SSE gzip %d", len(chatCompressed), len(sseCompressed))
@@ -220,8 +217,9 @@ func mempoolHasFinish(txs []*types.DevshardTx) bool {
 	return false
 }
 
-// The receipt's ConfirmStart is already in the mempool when the write fails,
-// so the host is bound to the inference and executes it without the client.
+// Test flow:
+// 1. Fail the receipt write after `ConfirmStart` is in the mempool.
+// 2. Require the host to execute without the client.
 func TestServeInference_ReceiptFlushFailureStillExecutesDetached(t *testing.T) {
 	engine := &countingInferenceEngine{inner: stub.NewInferenceEngine()}
 	env := setupServerEnvEngine(t, engine, nil)

@@ -32,8 +32,6 @@ func countValidationWorkerGoroutines() int {
 	return bytes.Count(buf.Bytes(), []byte("devshard/host.(*Host).startValidationWorkers.func1"))
 }
 
-// recordingPeer implements gossip.PeerClient and records GossipTxs calls.
-// Used by tests that exercise the host's recovery-gossip trigger.
 type recordingPeer struct {
 	mu       sync.Mutex
 	txsCalls [][]*types.DevshardTx
@@ -60,7 +58,6 @@ func (p *recordingPeer) Calls() [][]*types.DevshardTx {
 	return out
 }
 
-// awaitTxsCall polls until the recordingPeer has at least one GossipTxs call.
 func awaitTxsCall(t *testing.T, p *recordingPeer, deadline time.Duration) [][]*types.DevshardTx {
 	t.Helper()
 	timeout := time.NewTimer(deadline)
@@ -80,9 +77,6 @@ func awaitTxsCall(t *testing.T, p *recordingPeer, deadline time.Duration) [][]*t
 	}
 }
 
-// assertNoTxsCallFor polls for the full quietWindow and fails immediately if
-// recordingPeer observes any GossipTxs call. This is more deterministic than a
-// one-shot sleep because it continuously checks for asynchronous activity.
 func assertNoTxsCallFor(t *testing.T, p *recordingPeer, quietWindow time.Duration) {
 	t.Helper()
 	timeout := time.NewTimer(quietWindow)
@@ -101,9 +95,6 @@ func assertNoTxsCallFor(t *testing.T, p *recordingPeer, quietWindow time.Duratio
 	}
 }
 
-// --- Package-specific test helpers ---
-
-// defaultPayload returns the InferencePayload matching testutil.StartTx defaults.
 func defaultPayload() *InferencePayload {
 	return &InferencePayload{
 		Prompt:      testutil.TestPrompt,
@@ -143,8 +134,6 @@ func newTestHostWithChecker(t *testing.T, hostIdx int, hosts []*signing.Secp256k
 	return h
 }
 
-// handleAndExecute calls HandleRequest and then RunExecution if there's a deferred job.
-// Returns the response with updated mempool.
 func handleAndExecute(t *testing.T, h *Host, ctx context.Context, req HostRequest) (*HostResponse, error) {
 	t.Helper()
 	resp, err := h.HandleRequest(ctx, req)
@@ -154,7 +143,6 @@ func handleAndExecute(t *testing.T, h *Host, ctx context.Context, req HostReques
 	if resp.ExecutionJob != nil {
 		_, execErr := h.RunExecution(ctx, resp.ExecutionJob)
 		if execErr != nil {
-			// Log but don't fail -- matches old executeAsync behavior.
 			t.Logf("RunExecution error: %v", execErr)
 		}
 		resp.Mempool = h.MempoolTxs()
@@ -162,7 +150,6 @@ func handleAndExecute(t *testing.T, h *Host, ctx context.Context, req HostReques
 	return resp, nil
 }
 
-// findMempoolTx returns the first mempool tx matching the given type.
 func findMempoolFinish(txs []*types.DevshardTx) *types.DevshardTx {
 	for _, tx := range txs {
 		if tx.GetFinishInference() != nil {
@@ -171,8 +158,6 @@ func findMempoolFinish(txs []*types.DevshardTx) *types.DevshardTx {
 	}
 	return nil
 }
-
-// --- Tests ---
 
 func TestHost_AppliesDiffs(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -185,7 +170,6 @@ func TestHost_AppliesDiffs(t *testing.T) {
 	require.Equal(t, uint64(1), resp.Nonce)
 }
 
-// countingAppendStore wraps Storage and counts AppendDiff calls.
 type countingAppendStore struct {
 	storage.Storage
 	appends atomic.Int32
@@ -197,8 +181,6 @@ func (s *countingAppendStore) AppendDiff(escrowID string, rec types.DiffRecord) 
 }
 
 func TestHost_HandleRequest_AppliesDiffOnce(t *testing.T) {
-	// Regression: HandleRequest used to call applyAndPersist twice per diff.
-	// With a store, each new nonce must AppendDiff exactly once.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -237,7 +219,6 @@ func TestHost_SignsState(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateSig)
 
-	// Verify the signature recovers to host[0]'s address against StateSignatureContent.
 	verifier := signing.NewSecp256k1Verifier()
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
@@ -262,10 +243,9 @@ func TestHost_SignsState(t *testing.T) {
 }
 
 func TestHost_ExecutorReceipt(t *testing.T) {
-	// 3 hosts. Inference 1: executor = group[1%3] = slot 1.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	h := newTestHost(t, 1, hosts, user, 10000, 10) // host at slot 1
+	h := newTestHost(t, 1, hosts, user, 10000, 10)
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
@@ -274,7 +254,6 @@ func TestHost_ExecutorReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.Receipt, "executor should return receipt")
 
-	// Verify receipt is a valid executor signature.
 	require.NotZero(t, resp.ConfirmedAt, "executor should set confirmed_at")
 	verifier := signing.NewSecp256k1Verifier()
 	require.Equal(t, uint64(100), resp.ObservedHeight)
@@ -298,7 +277,6 @@ func TestHost_ExecutorReceipt(t *testing.T) {
 }
 
 func TestHost_StaleDiffDoesNotAuthorizeExecution(t *testing.T) {
-	// A skipped/stale diff must not authorize receipt or ML execution.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	h := newTestHost(t, 1, hosts, user, 1_000_000, 10)
@@ -306,7 +284,6 @@ func TestHost_StaleDiffDoesNotAuthorizeExecution(t *testing.T) {
 
 	balanceBefore := h.SnapshotState().Balance
 
-	// Advance to nonce 1 without creating inference 1.
 	advance := testutil.SignDiff(t, user, "escrow-1", 1, nil)
 	_, err := h.HandleRequest(ctx, HostRequest{Diffs: []types.Diff{advance}})
 	require.NoError(t, err)
@@ -314,7 +291,6 @@ func TestHost_StaleDiffDoesNotAuthorizeExecution(t *testing.T) {
 	_, exists := h.SnapshotState().Inferences[1]
 	require.False(t, exists)
 
-	// Resend nonce 1 with an unapplied Start and nil UserSig.
 	stale := types.Diff{
 		Nonce: 1,
 		Txs: []*types.DevshardTx{
@@ -398,10 +374,9 @@ func TestHost_DisabledAvailabilityRejectsCompletionButAllowsFinalize(t *testing.
 }
 
 func TestHost_NonExecutorNoReceipt(t *testing.T) {
-	// 3 hosts. Inference 1: executor = slot 1. Host 0 is NOT executor.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	h := newTestHost(t, 0, hosts, user, 10000, 10) // host at slot 0
+	h := newTestHost(t, 0, hosts, user, 10000, 10)
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
@@ -414,7 +389,7 @@ func TestHost_NonExecutorNoReceipt(t *testing.T) {
 func TestHost_ProducesMsgFinish(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	h := newTestHost(t, 1, hosts, user, 10000, 10) // executor for inference 1
+	h := newTestHost(t, 1, hosts, user, 10000, 10)
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := handleAndExecute(t, h, context.Background(), HostRequest{
@@ -435,9 +410,8 @@ func TestHost_ProducesMsgFinish(t *testing.T) {
 func TestHost_WithholdsOnStaleTx(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	h := newTestHost(t, 1, hosts, user, 100000, 2) // grace=2
+	h := newTestHost(t, 1, hosts, user, 100000, 2)
 
-	// Nonce 1: start inference 1, executor=slot 1 -> produces mempool entry at nonce 1.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := handleAndExecute(t, h, context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
@@ -445,15 +419,12 @@ func TestHost_WithholdsOnStaleTx(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateSig, "should sign at nonce 1 (not stale yet)")
 
-	// Nonces 2,3: empty diffs, mempool entry proposed at 1, grace=2.
-	// At nonce 3: 1+2=3, not < 3 -> still OK.
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, nil)
 	diff3 := testutil.SignDiff(t, user, "escrow-1", 3, nil)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2, diff3}})
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateSig, "should sign at nonce 3 (1+2=3, not < 3)")
 
-	// Nonce 4: 1+2=3 < 4 -> stale -> withhold.
 	diff4 := testutil.SignDiff(t, user, "escrow-1", 4, nil)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff4}})
 	require.NoError(t, err)
@@ -465,20 +436,17 @@ func TestHost_WithholdsOnStaleTx(t *testing.T) {
 func TestHost_SignsAfterIncluded(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
-	h := newTestHost(t, 1, hosts, user, 100000, 2) // grace=2
+	h := newTestHost(t, 1, hosts, user, 100000, 2)
 
-	// Nonce 1: start inference 1 -> executor, mempool entry.
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := handleAndExecute(t, h, context.Background(), HostRequest{
 		Diffs: []types.Diff{diff1}, Nonce: 1, Payload: defaultPayload(),
 	})
 	require.NoError(t, err)
 
-	// Get the finish and confirm txs from mempool to include in later diffs.
 	finishTx := findMempoolFinish(resp.Mempool)
 	require.NotNil(t, finishTx, "mempool should contain MsgFinishInference")
 
-	// Find confirm_start from mempool (put there by signReceipt).
 	var confirmTx *types.DevshardTx
 	for _, tx := range resp.Mempool {
 		if tx.GetConfirmStart() != nil {
@@ -488,19 +456,15 @@ func TestHost_SignsAfterIncluded(t *testing.T) {
 	}
 	require.NotNil(t, confirmTx, "mempool should contain MsgConfirmStart")
 
-	// Nonce 2: confirm start (needed for state machine to accept finish).
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{confirmTx})
 
-	// Nonce 3: empty (to push past grace).
 	diff3 := testutil.SignDiff(t, user, "escrow-1", 3, nil)
-	// Nonce 4: empty (stale at this point).
 	diff4 := testutil.SignDiff(t, user, "escrow-1", 4, nil)
 
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2, diff3, diff4}})
 	require.NoError(t, err)
 	require.Nil(t, resp.StateSig, "should withhold (stale)")
 
-	// Nonce 5: include the finish tx -> mempool cleared -> should sign.
 	diff5 := testutil.SignDiff(t, user, "escrow-1", 5, []*types.DevshardTx{finishTx})
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff5}})
 	require.NoError(t, err)
@@ -522,11 +486,8 @@ func TestHost_NotInGroup(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrHostNotInGroup)
 }
 
-// makeMultiSlotGroup builds a group where signers[dupIdx] occupies two slots.
-// The extra slot is appended at the end.
 func makeMultiSlotGroup(signers []*signing.Secp256k1Signer, dupIdx int) []types.SlotAssignment {
 	group := testutil.MakeGroup(signers)
-	// Add a second slot for signers[dupIdx].
 	extra := types.SlotAssignment{
 		SlotID:           uint32(len(signers)),
 		ValidatorAddress: signers[dupIdx].Address(),
@@ -547,22 +508,17 @@ func newMultiSlotHost(t *testing.T, hostIdx int, hosts []*signing.Secp256k1Signe
 }
 
 func TestHost_MultiSlotExecutor(t *testing.T) {
-	// 3 signers, signer[0] holds slots 0 and 3 (4 slots total).
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := makeMultiSlotGroup(hosts, 0)
-	// group has 4 slots: 0(hosts[0]), 1(hosts[1]), 2(hosts[2]), 3(hosts[0]).
 
 	h := newMultiSlotHost(t, 0, hosts, user, group, 100000, 10)
 
-	// Verify host holds both slots.
 	require.True(t, h.slotIDs[0])
 	require.True(t, h.slotIDs[3])
 	require.Len(t, h.slotIDs, 2)
 
-	// inference_id must equal nonce. Pick nonces that map to the right executor slots.
-	// nonce 4: executor = group[4%4]=group[0] -> slot 0 -> hosts[0] executes.
-	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, nil) // empty diff to advance nonce
+	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, nil)
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, nil)
 	diff3 := testutil.SignDiff(t, user, "escrow-1", 3, nil)
 	diff4 := testutil.SignDiff(t, user, "escrow-1", 4, []*types.DevshardTx{testutil.StartTx(4)})
@@ -577,7 +533,6 @@ func TestHost_MultiSlotExecutor(t *testing.T) {
 	require.NotNil(t, fin4)
 	require.Equal(t, uint32(0), fin4.ExecutorSlot)
 
-	// nonce 6: executor = group[6%4]=group[2] -> slot 2 -> hosts[2], NOT hosts[0].
 	diff5 := testutil.SignDiff(t, user, "escrow-1", 5, nil)
 	diff6 := testutil.SignDiff(t, user, "escrow-1", 6, []*types.DevshardTx{testutil.StartTx(6)})
 	resp, err = h.HandleRequest(context.Background(), HostRequest{
@@ -586,7 +541,6 @@ func TestHost_MultiSlotExecutor(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, resp.Receipt, "host should NOT execute for slot 2")
 
-	// nonce 7: executor = group[7%4]=group[3] -> slot 3 -> hosts[0] again.
 	diff7 := testutil.SignDiff(t, user, "escrow-1", 7, []*types.DevshardTx{testutil.StartTx(7)})
 	resp, err = handleAndExecute(t, h, context.Background(), HostRequest{
 		Diffs: []types.Diff{diff7}, Nonce: 7, Payload: defaultPayload(),
@@ -605,7 +559,6 @@ func TestHost_MultiSlotExecutor(t *testing.T) {
 	require.Equal(t, uint32(3), fin7.ExecutorSlot)
 }
 
-// mockAcceptanceChecker blocks when blockFn returns true.
 type mockAcceptanceChecker struct {
 	blockFn func(types.EscrowState) bool
 }
@@ -621,7 +574,6 @@ func TestHost_WithholdsOnAcceptanceBlock(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 
-	// Block whenever there's any inference in the state.
 	checker := &mockAcceptanceChecker{
 		blockFn: func(st types.EscrowState) bool {
 			return len(st.Inferences) > 0
@@ -629,13 +581,11 @@ func TestHost_WithholdsOnAcceptanceBlock(t *testing.T) {
 	}
 	h := newTestHostWithChecker(t, 0, hosts, user, 10000, 100, checker)
 
-	// Empty diff: no inferences -> should sign.
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, nil)
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff1}})
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateSig, "should sign with no inferences")
 
-	// Diff with start inference: checker blocks.
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{testutil.StartTx(2)})
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2}})
 	require.NoError(t, err)
@@ -647,7 +597,6 @@ func TestHost_AcceptanceBlockPersistsAcrossRounds(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 
 	callCount := 0
-	// Block for first 2 calls, then allow.
 	checker := &mockAcceptanceChecker{
 		blockFn: func(_ types.EscrowState) bool {
 			callCount++
@@ -656,19 +605,16 @@ func TestHost_AcceptanceBlockPersistsAcrossRounds(t *testing.T) {
 	}
 	h := newTestHostWithChecker(t, 0, hosts, user, 100000, 100, checker)
 
-	// Round 1: blocked.
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff1}})
 	require.NoError(t, err)
 	require.Nil(t, resp.StateSig, "round 1: blocked")
 
-	// Round 2: still blocked.
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, nil)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2}})
 	require.NoError(t, err)
 	require.Nil(t, resp.StateSig, "round 2: still blocked")
 
-	// Round 3: checker allows.
 	diff3 := testutil.SignDiff(t, user, "escrow-1", 3, nil)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff3}})
 	require.NoError(t, err)
@@ -708,7 +654,6 @@ func TestHost_PayloadMismatch_InputLengthWorkload(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	h := newTestHost(t, 1, hosts, user, 10000, 10)
 
-	// Large prompt signed/reported with underreported input_length.
 	largePrompt := []byte(fmt.Sprintf(`{"model":"llama","messages":[{"role":"user","content":"A very large prompt / context goes here..."}],"max_tokens":%d}`, testutil.TestMaxTokens))
 	promptHash, err := devshard.CanonicalPromptHash(largePrompt)
 	require.NoError(t, err)
@@ -742,7 +687,6 @@ func TestHost_PayloadMismatch_MaxTokensWorkload(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	h := newTestHost(t, 1, hosts, user, 10000, 10)
 
-	// Body asks for 1000 tokens while signed reserve only covers the floor.
 	prompt := []byte(`{"model":"llama","messages":[{"role":"user","content":"hi"}],"max_tokens":1000}`)
 	promptHash, err := devshard.CanonicalPromptHash(prompt)
 	require.NoError(t, err)
@@ -831,7 +775,6 @@ func TestHost_StoresOwnSignature(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateSig)
 
-	// Own sig should be stored in storage.
 	sigs, err := store.GetSignatures("escrow-1", 1)
 	require.NoError(t, err)
 	require.Equal(t, resp.StateSig, sigs[0])
@@ -853,13 +796,11 @@ func TestHost_AccumulateGossipSig(t *testing.T) {
 		WithGrace(10), WithStorage(store), WithVerifier(verifier))
 	require.NoError(t, err)
 
-	// Apply a diff to create a backed nonce.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateHash)
 
-	// Sign from host[1] for the same state.
 	sigContent := &types.StateSignatureContent{
 		StateRoot: resp.StateHash,
 		EscrowId:  "escrow-1",
@@ -873,7 +814,6 @@ func TestHost_AccumulateGossipSig(t *testing.T) {
 	err = h.AccumulateGossipSig(1, resp.StateHash, peerSig, 1)
 	require.NoError(t, err)
 
-	// Verify stored.
 	sigs, err := store.GetSignatures("escrow-1", 1)
 	require.NoError(t, err)
 	require.Equal(t, peerSig, sigs[1])
@@ -899,7 +839,6 @@ func TestHost_AccumulateGossipSig_WrongSigner(t *testing.T) {
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
 	require.NoError(t, err)
 
-	// Sign with hosts[2] but claim slot 1 -> address mismatch.
 	sigContent := &types.StateSignatureContent{
 		StateRoot: resp.StateHash,
 		EscrowId:  "escrow-1",
@@ -966,18 +905,15 @@ func TestHost_FinalizationThreshold(t *testing.T) {
 		WithGrace(10), WithStorage(store), WithVerifier(verifier))
 	require.NoError(t, err)
 
-	// Apply a diff so nonce 1 exists.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateHash)
 
-	// After HandleRequest, host[0] stores its own sig. 1 sig < threshold (2*3/3+1=3).
 	last, err := h.LastFinalized()
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), last, "1 sig should not finalize")
 
-	// Accumulate sig from host[1].
 	sigContent := &types.StateSignatureContent{
 		StateRoot: resp.StateHash,
 		EscrowId:  "escrow-1",
@@ -990,12 +926,10 @@ func TestHost_FinalizationThreshold(t *testing.T) {
 	err = h.AccumulateGossipSig(1, resp.StateHash, sig1, 1)
 	require.NoError(t, err)
 
-	// 2 sigs < 3 threshold.
 	last, err = h.LastFinalized()
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), last, "2 sigs should not finalize")
 
-	// Accumulate sig from host[2] -> 3 sigs >= threshold.
 	sig2, err := hosts[2].Sign(sigData)
 	require.NoError(t, err)
 	err = h.AccumulateGossipSig(1, resp.StateHash, sig2, 2)
@@ -1024,7 +958,6 @@ func TestHost_ExecuteFailure_ReturnsReceiptNoMempool(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 
-	// Create host with a failing engine at slot 1 (executor for inference 1).
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
 	verifier := signing.NewSecp256k1Verifier()
@@ -1042,10 +975,8 @@ func TestHost_ExecuteFailure_ReturnsReceiptNoMempool(t *testing.T) {
 	require.NotNil(t, resp.Receipt, "receipt should still be present")
 	require.NotNil(t, resp.ExecutionJob, "should have deferred execution job")
 
-	// RunExecution should fail but not crash.
 	_, execErr := h.RunExecution(context.Background(), resp.ExecutionJob)
 	require.Error(t, execErr, "engine failure should propagate")
-	// Mempool has MsgConfirmStart (from signReceipt) but no MsgFinishInference.
 	mptxs := h.MempoolTxs()
 	require.Len(t, mptxs, 1, "mempool should have only MsgConfirmStart")
 	require.NotNil(t, mptxs[0].GetConfirmStart())
@@ -1061,8 +992,6 @@ func countMempoolConfirms(txs []*types.DevshardTx, inferenceID uint64) int {
 	return n
 }
 
-// signTestReceipt signs an unstamped executor receipt for rec. confirmedAt is
-// bound into the receipt preimage with rec.StartedAt so apply/verify match.
 func signTestReceipt(t *testing.T, signer *signing.Secp256k1Signer, inferenceID uint64, rec types.InferenceRecord, confirmedAt int64) []byte {
 	t.Helper()
 	data, err := receiptMarshal.Marshal(&types.ExecutorReceiptContent{
@@ -1092,8 +1021,6 @@ func TestHost_RetryWhilePendingReturnsTheQueuedReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, first.Receipt)
 
-	// Stand in for a retry a few seconds later: the queued receipt is one
-	// signed at an earlier confirmed_at than the retry would sign now.
 	rec, ok := h.sm.GetInference(1)
 	require.True(t, ok)
 	earlier := first.ConfirmedAt - 30
@@ -1116,8 +1043,6 @@ func TestHost_RetryWhilePendingReturnsTheQueuedReceipt(t *testing.T) {
 	require.Equal(t, retry.Receipt, challenge, "the challenge path hands out the same receipt")
 	require.Equal(t, 1, countMempoolConfirms(h.MempoolTxs(), 1))
 
-	// The gateway composes the receipt it got back. Its bytes match the queued
-	// entry, so applying it clears the mempool.
 	landed := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId:       1,
 		ExecutorSig:       retry.Receipt,
@@ -1233,7 +1158,6 @@ func TestHost_RunExecutionQueuesFinishForPartialResult(t *testing.T) {
 	require.Equal(t, uint64(1), finish.OutputTokens)
 }
 
-// countingEngine wraps stub engine and counts Execute calls.
 type countingEngine struct {
 	inner *stub.InferenceEngine
 	calls int
@@ -1285,12 +1209,10 @@ func TestHost_SignReceipt_NoDuplicateExecution(t *testing.T) {
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 
-	// Simulate in-flight execution by pre-marking inference 1 as executing.
 	h.mu.Lock()
 	h.executing[1] = struct{}{}
 	h.mu.Unlock()
 
-	// Request returns receipt (proves executor alive) but skips execution.
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
 	})
@@ -1319,11 +1241,9 @@ func TestHost_ExecutingCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.ExecutionJob)
 
-	// Execute via RunExecution.
 	_, err = h.RunExecution(context.Background(), resp.ExecutionJob)
 	require.NoError(t, err)
 
-	// After execute completes, executing map should be clean.
 	h.mu.Lock()
 	_, inMap := h.executing[1]
 	h.mu.Unlock()
@@ -1343,7 +1263,6 @@ func TestHost_ChallengeReceipt_AlreadyExecuting(t *testing.T) {
 	require.NoError(t, err)
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
-	// First: normal request + execution.
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
 	})
@@ -1352,17 +1271,13 @@ func TestHost_ChallengeReceipt_AlreadyExecuting(t *testing.T) {
 		_, _ = h.RunExecution(context.Background(), resp.ExecutionJob)
 	}
 
-	// Simulate: manually mark inference as executing (it already completed above,
-	// so we re-add it to test the guard).
 	h.mu.Lock()
 	h.executing[1] = struct{}{}
 	h.mu.Unlock()
 
-	// ChallengeReceipt returns receipt (proves executor is alive) but skips execution.
 	receipt, _, err := h.ChallengeReceipt(context.Background(), 1, defaultPayload(), []types.Diff{diff})
 	require.NoError(t, err)
 	require.NotNil(t, receipt, "should return receipt to prove executor is alive")
-	// Engine was called once from RunExecution, not again from ChallengeReceipt.
 	require.Equal(t, 1, engine.calls, "engine should not be called again")
 }
 
@@ -1460,7 +1375,6 @@ func TestHost_ChallengeReceipt_AlreadyFinished(t *testing.T) {
 
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 
-	// Normal request: produces receipt + deferred execution job.
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
 	})
@@ -1468,20 +1382,16 @@ func TestHost_ChallengeReceipt_AlreadyFinished(t *testing.T) {
 	require.NotNil(t, resp.Receipt)
 	require.NotNil(t, resp.ExecutionJob)
 
-	// Run execution to populate mempool with MsgFinishInference.
 	_, err = h.RunExecution(context.Background(), resp.ExecutionJob)
 	require.NoError(t, err)
 	require.Len(t, h.MempoolTxs(), 2, "should have MsgConfirmStart + MsgFinishInference in mempool")
 
-	// ChallengeReceipt returns receipt (proves executor is alive) but skips execution.
 	receipt, _, err := h.ChallengeReceipt(context.Background(), 1, defaultPayload(), []types.Diff{diff})
 	require.NoError(t, err)
 	require.NotNil(t, receipt, "should return receipt even when finish is in mempool")
 	require.Equal(t, 1, engine.calls, "engine should not be called again")
 }
 
-// blockingInferenceEngine holds Execute open until released, so tests can observe
-// whether the caller waits for the inference to finish.
 type blockingInferenceEngine struct {
 	inner   *stub.InferenceEngine
 	started chan struct{}
@@ -1506,9 +1416,6 @@ func (e *blockingInferenceEngine) Execute(ctx context.Context, req devshard.Exec
 	}
 }
 
-// ctxCapturingInferenceEngine blocks like blockingInferenceEngine, but also
-// records the ctx Execute received, so a test can inspect it (e.g. after the
-// request context is cancelled) instead of inferring detachment indirectly.
 type ctxCapturingInferenceEngine struct {
 	inner   *stub.InferenceEngine
 	started chan struct{}
@@ -1527,8 +1434,6 @@ func newCtxCapturingInferenceEngine() *ctxCapturingInferenceEngine {
 }
 
 func (e *ctxCapturingInferenceEngine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
-	// Publish ctx before signaling started, so the test can safely read it
-	// as soon as it observes started.
 	e.mu.Lock()
 	e.ctx = ctx
 	e.mu.Unlock()
@@ -1544,9 +1449,6 @@ func (e *ctxCapturingInferenceEngine) executionCtx() context.Context {
 }
 
 func TestHost_ChallengeReceipt_DoesNotBlockOnExecution(t *testing.T) {
-	// Regression: ChallengeReceipt used to run the inference synchronously, so a
-	// slow execution held the receipt past the verifier's timeout and a live
-	// executor was voted refused-timeout.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -1577,8 +1479,6 @@ func TestHost_ChallengeReceipt_DoesNotBlockOnExecution(t *testing.T) {
 		t.Fatal("execution never started")
 	}
 
-	// Execution is still in flight here, so the receipt can only arrive if
-	// ChallengeReceipt does not wait for it.
 	select {
 	case res := <-resultCh:
 		require.NoError(t, res.err)
@@ -1588,7 +1488,6 @@ func TestHost_ChallengeReceipt_DoesNotBlockOnExecution(t *testing.T) {
 		t.Fatal("ChallengeReceipt blocked on execution instead of returning the receipt")
 	}
 
-	// The execution started by the challenge must still complete in the background.
 	close(engine.release)
 	require.Eventually(t, func() bool {
 		return findMempoolFinish(h.MempoolTxs()) != nil
@@ -1596,9 +1495,6 @@ func TestHost_ChallengeReceipt_DoesNotBlockOnExecution(t *testing.T) {
 }
 
 func TestHost_ChallengeReceipt_ExecutionSurvivesRequestCancel(t *testing.T) {
-	// Regression: ChallengeReceipt must detach execution from the request context
-	// (context.WithoutCancel), so a challenger that cancels/hangs up after
-	// receiving the receipt cannot abort the executor's in-flight inference.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -1626,31 +1522,20 @@ func TestHost_ChallengeReceipt_ExecutionSurvivesRequestCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("execution never started")
 	}
-	// executeAsync returns immediately after spawning execution, so
-	// ChallengeReceipt has already returned by the time Execute is running.
 	require.NoError(t, <-errCh)
 
 	execCtx := engine.executionCtx()
-	cancel() // synchronous: any derived context has Err() set once this returns
+	cancel()
 	require.NoError(t, execCtx.Err(), "execution context must not observe the request cancellation")
 
-	// WithoutCancel rather than Background: the request's observability values
-	// must survive so the detached execution's logs stay correlated with the
-	// challenge that started it. Assert on a value only the request context
-	// carries -- a bare Background() would satisfy the cancellation check above.
 	gotID, ok := logging.RequestID(execCtx)
 	require.True(t, ok, "execution context must retain the request id")
 	require.Equal(t, reqID, gotID, "detached execution must inherit the request id, not a fresh context")
 
-	// Detached but still bounded. See executeAsync: ReleaseExecution only runs
-	// when RunExecution returns, so an unbounded context would let a wedged
-	// engine hold h.executing[1] for the process lifetime.
 	deadline, hasDeadline := execCtx.Deadline()
 	require.True(t, hasDeadline, "detached execution must carry an execution budget")
 	require.WithinDuration(t, time.Now().Add(h.executionBudget()), deadline, time.Minute)
 
-	// Execution is still alive; let it finish and confirm it actually
-	// completes, not just that it avoided the cancellation.
 	close(engine.release)
 	require.Eventually(t, func() bool {
 		return findMempoolFinish(h.MempoolTxs()) != nil
@@ -1658,21 +1543,15 @@ func TestHost_ChallengeReceipt_ExecutionSurvivesRequestCancel(t *testing.T) {
 }
 
 func TestHost_ChallengeReceipt_ExecutionBudgetReleasesWedgedInference(t *testing.T) {
-	// Detaching execution from the request context removed the only bound on its
-	// runtime. ReleaseExecution runs only when RunExecution returns, so an engine
-	// that never completes must be cut off by the execution budget -- otherwise
-	// h.executing[1] is held for the process lifetime and this host can never
-	// retry or re-serve the inference.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
-	config.ExecutionTimeout = 1 // 1s budget instead of the 20m default
+	config.ExecutionTimeout = 1
 	verifier := signing.NewSecp256k1Verifier()
 	sm, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000))
 	require.NoError(t, err)
 
-	// An ML node that only returns when its context is done.
 	engine := stub.NewInferenceEngine()
 	engine.BlockUntilContextDone = true
 	h, err := NewHost(sm, hosts[1], engine, "escrow-1", group, nil, WithGrace(10), WithChainOracle(tipOracle()))
@@ -1685,7 +1564,7 @@ func TestHost_ChallengeReceipt_ExecutionBudgetReleasesWedgedInference(t *testing
 	receipt, _, err := h.ChallengeReceipt(ctx, 1, defaultPayload(), []types.Diff{diff})
 	require.NoError(t, err)
 	require.NotNil(t, receipt)
-	cancel() // challenger hangs up; execution must survive this but not run forever
+	cancel()
 
 	require.Eventually(t, func() bool {
 		h.mu.Lock()
@@ -1696,11 +1575,6 @@ func TestHost_ChallengeReceipt_ExecutionBudgetReleasesWedgedInference(t *testing
 }
 
 func TestHost_ChallengeReceipt_PublishesConfirmStartSoFinishCanApply(t *testing.T) {
-	// The verifier treats the receipt as a liveness proof and discards it after
-	// voting, so the challenge path must queue MsgConfirmStart itself. Without it
-	// the inference stays pending and applyFinishInference rejects the
-	// MsgFinishInference this execution produces as an invalid transition,
-	// leaving the work unsettleable.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
@@ -1726,8 +1600,6 @@ func TestHost_ChallengeReceipt_PublishesConfirmStartSoFinishCanApply(t *testing.
 	require.Equal(t, uint64(1), cs.InferenceId)
 	require.Equal(t, receipt, cs.ExecutorSig, "queued ConfirmStart must carry the receipt that was returned")
 
-	// A repeat challenge must not stack a second ConfirmStart differing only by
-	// confirmed_at, which the state machine would reject anyway.
 	_, _, err = h.ChallengeReceipt(context.Background(), 1, defaultPayload(), nil)
 	require.NoError(t, err)
 	var confirmCount int
@@ -1738,8 +1610,6 @@ func TestHost_ChallengeReceipt_PublishesConfirmStartSoFinishCanApply(t *testing.
 	}
 	require.Equal(t, 1, confirmCount, "ConfirmStart must be queued once per inference")
 
-	// The decisive check: the pair the challenge path produced must actually
-	// settle the inference on a peer's state machine.
 	peerSM, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000))
 	require.NoError(t, err)
 	_, err = peerSM.ApplyDiff(startDiff)
@@ -1756,7 +1626,7 @@ func TestWarmKey_HostFindsSlotByWarmKey(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	warmSigner := testutil.MustGenerateKey(t)
 	user := testutil.MustGenerateKey(t)
-	executorIdx := 1 // inference 1 % 3 = 1
+	executorIdx := 1
 
 	resolver := func(warmAddr, coldAddr string) (bool, error) {
 		return warmAddr == warmSigner.Address() && coldAddr == hosts[executorIdx].Address(), nil
@@ -1768,7 +1638,6 @@ func TestWarmKey_HostFindsSlotByWarmKey(t *testing.T) {
 	sm, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000), state.WithWarmKeyResolver(resolver))
 	require.NoError(t, err)
 
-	// Apply start + confirm with warm key to populate WarmKeys in state.
 	nonce := uint64(1)
 	diff := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err = sm.ApplyDiff(diff)
@@ -1783,21 +1652,17 @@ func TestWarmKey_HostFindsSlotByWarmKey(t *testing.T) {
 	_, err = sm.ApplyDiff(diff)
 	require.NoError(t, err)
 
-	// Verify warm key binding exists.
 	warmKeys := sm.WarmKeys()
 	require.Equal(t, warmSigner.Address(), warmKeys[uint32(executorIdx)])
 
-	// Create Host with warmSigner (not in group as cold key).
 	engine := stub.NewInferenceEngine()
 	h, err := NewHost(sm, warmSigner, engine, "escrow-1", group, nil, WithGrace(10), WithChainOracle(tipOracle()))
 	require.NoError(t, err)
 
-	// Host should have found its slot via WarmKeys check.
 	require.True(t, h.SlotIDs()[uint32(executorIdx)], "host should own executor slot via warm key")
 	require.Len(t, h.SlotIDs(), 1)
 }
 
-// trackingValidationEngine records Validate calls for test assertions.
 type trackingValidationEngine struct {
 	mu    sync.Mutex
 	calls []devshard.ValidateRequest
@@ -1901,12 +1766,9 @@ func TestHost_StartCloseStopsValidationWorkers(t *testing.T) {
 }
 
 func TestHost_ValidationTriggersOnFinishedInference(t *testing.T) {
-	// 2 hosts. Host 0 is the validator, host 1 is executor for inference 1.
-	// With 2 hosts and 100% ValidationRate, probability = 1/(2-1) = 1.0 (guaranteed).
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
-	// Use 100% validation rate so ShouldValidate always returns true.
 	config := types.SessionConfig{
 		RefusalTimeout:   60,
 		ExecutionTimeout: 1200,
@@ -1926,22 +1788,18 @@ func TestHost_ValidationTriggersOnFinishedInference(t *testing.T) {
 	h.Start()
 	t.Cleanup(h.Close)
 
-	// Nonce 1: StartInference (executor = slot 1, not host 0).
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff1}})
 	require.NoError(t, err)
 
-	// No validation yet -- inference is only Pending/Started, not Finished.
 	require.Empty(t, valEngine.getCalls(), "should not validate pending inference")
 
-	// Nonce 2: ConfirmStart (to transition from Pending to Started).
 	execSig := testutil.SignExecutorReceipt(t, hosts[1], "escrow-1", 1, testutil.TestPromptHash[:], "llama", 100, testutil.TestMaxTokens)
 	confirmTx := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 1, ExecutorSig: execSig,
 	}}}
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{confirmTx})
 
-	// Nonce 3: FinishInference from executor.
 	finishMsg := &types.MsgFinishInference{
 		InferenceId:  1,
 		ResponseHash: engine.ResponseHash, ServedHash: testutil.TestServedHash,
@@ -1961,8 +1819,6 @@ func TestHost_ValidationTriggersOnFinishedInference(t *testing.T) {
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2, diff3}})
 	require.NoError(t, err)
 
-	// Give async validation goroutine time to complete.
-	// In real code this is fast since the stub returns immediately.
 	require.Eventually(t, func() bool {
 		return len(valEngine.getCalls()) > 0
 	}, 2*time.Second, 10*time.Millisecond, "validation should have been triggered")
@@ -1970,7 +1826,6 @@ func TestHost_ValidationTriggersOnFinishedInference(t *testing.T) {
 	require.Equal(t, uint64(1), valEngine.getCalls()[0].InferenceID)
 	require.Equal(t, uint64(42), valEngine.getCalls()[0].EpochID)
 
-	// MsgValidation should appear in mempool.
 	require.Eventually(t, func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -1982,7 +1837,6 @@ func TestHost_ValidationTriggersOnFinishedInference(t *testing.T) {
 		return false
 	}, 2*time.Second, 10*time.Millisecond, "MsgValidation should be in mempool")
 
-	// Next HandleRequest should return mempool with validation.
 	diff4 := testutil.SignDiff(t, user, "escrow-1", 4, nil)
 	resp, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff4}})
 	require.NoError(t, err)
@@ -2031,7 +1885,7 @@ func TestHost_ValidationQueueLimitsConcurrentWorkers(t *testing.T) {
 	var diffs []types.Diff
 	nonce := uint64(1)
 	for i := 0; i < totalJobs; i++ {
-		inferenceID := nonce // 1, 4, 7... all execute on slot 1 for a 3-host group.
+		inferenceID := nonce
 		diffs = append(diffs, testutil.SignDiff(t, user, "escrow-queue", nonce, []*types.DevshardTx{
 			testutil.StartTx(inferenceID),
 		}))
@@ -2102,7 +1956,6 @@ func TestHost_ReconnectReplaysStoredResponse(t *testing.T) {
 		return stored[inferenceID], nil
 	}
 
-	// Execute inference 1 via HandleRequest + RunExecution.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
@@ -2116,7 +1969,6 @@ func TestHost_ReconnectReplaysStoredResponse(t *testing.T) {
 	require.NotEmpty(t, result.ResponseBody)
 	stored[1] = result.ResponseBody
 
-	// Reconnect reads payload storage, not an in-memory copy.
 	resp2, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff}, Nonce: 1, Payload: defaultPayload(),
 	})
@@ -2261,8 +2113,6 @@ func TestReplayableStatus(t *testing.T) {
 	}
 }
 
-// recoveringEngine stands in for an engine backed by payload storage: under a
-// recovery mode it returns stored when set, and it counts model runs.
 type recoveringEngine struct {
 	mu     sync.Mutex
 	stored *devshard.ExecuteResult
@@ -2323,7 +2173,6 @@ func TestHost_StartedInferenceWithoutFinishPublishesStoredFinish(t *testing.T) {
 	require.NotNil(t, resp.ExecutionJob)
 	confirmTx := findMempoolConfirm(h.MempoolTxs())
 	require.NotNil(t, confirmTx)
-	// A restart loses the in-flight execution and the mempool.
 	h.ReleaseExecution(1)
 	h.mempool.RemoveIncluded(h.MempoolTxs())
 
@@ -2442,8 +2291,6 @@ func TestAccumulateGossipSig_WarmKey(t *testing.T) {
 	sm, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000), state.WithWarmKeyResolver(resolver))
 	require.NoError(t, err)
 
-	// Create warm key binding via confirm start.
-	// inference 1 % 3 = 1, executor = slot 1.
 	nonce := uint64(1)
 	diff := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err = sm.ApplyDiff(diff)
@@ -2460,7 +2307,6 @@ func TestAccumulateGossipSig_WarmKey(t *testing.T) {
 
 	engine := stub.NewInferenceEngine()
 
-	// Create a fresh SM+host for storage population.
 	sm2, err := state.NewStateMachine("escrow-1", config, group, 10000, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", user.Address(), config, group, 10000), state.WithWarmKeyResolver(resolver))
 	require.NoError(t, err)
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
@@ -2474,7 +2320,6 @@ func TestAccumulateGossipSig_WarmKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.StateHash)
 
-	// Sign state with warm key (on behalf of slot 1).
 	sigContent := &types.StateSignatureContent{
 		StateRoot: resp.StateHash,
 		EscrowId:  "escrow-1",
@@ -2488,7 +2333,6 @@ func TestAccumulateGossipSig_WarmKey(t *testing.T) {
 	err = h2.AccumulateGossipSig(2, resp.StateHash, warmSig, 1)
 	require.NoError(t, err, "warm key signature should be accepted")
 
-	// Verify stored for slot 1.
 	sigs, err := store.GetSignatures("escrow-1", 2)
 	require.NoError(t, err)
 	require.Equal(t, warmSig, sigs[1])
@@ -2531,12 +2375,6 @@ func TestHost_SavesSnapshotOnSettlement(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 }
 
-// --- finish-gossip recovery tests ---
-
-// newExecutorHostWithGossip wires host index 1 (executor for inference 1, since
-// 1 % 3 = 1) with a real *gossip.Gossip instance backed by recordingPeer so we
-// can observe the host's recovery-gossip dispatch. Matches production HostManager:
-// no WithGrace (gossip recovery is not paired with signature withholding).
 func newExecutorHostWithGossip(t *testing.T) (*Host, []*signing.Secp256k1Signer, *signing.Secp256k1Signer, *recordingPeer) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{
@@ -2555,26 +2393,18 @@ func newExecutorHostWithGossip(t *testing.T) (*Host, []*signing.Secp256k1Signer,
 	h, err := NewHost(sm, hosts[1], engine, "escrow-1", group, nil, WithChainOracle(tipOracle()))
 	require.NoError(t, err)
 
-	// Build gossip with the host's own mempool as MempoolSink; attach it
-	// to the host afterward to avoid the chicken-and-egg of WithGossip
-	// inside NewHost needing the live mempool.
 	peer := &recordingPeer{}
-	g := gossip.NewGossip("escrow-1", 1 /* slotID */, []gossip.PeerClient{peer}, h.HostMempool())
+	g := gossip.NewGossip("escrow-1", 1, []gossip.PeerClient{peer}, h.HostMempool())
 	WithGossip(g)(h)
 
 	return h, hosts, user, peer
 }
 
-// TestHost_FinishGossipRecovery_TriggersOnMissedDiff is the core recovery test:
-// after the executor produces a Finish, if the user's subsequent diffs do not
-// include it for more than `finishGossipGraceRotations * len(group)` nonces,
-// the host must broadcast the Finish via tx gossip.
 func TestHost_FinishGossipRecovery_TriggersOnMissedDiff(t *testing.T) {
 	h, _, user, peer := newExecutorHostWithGossip(t)
 	groupSize := uint64(len(h.Group()))
 	grace := finishGossipGraceRotations * groupSize
 
-	// Diff 1: StartTx for inference 1; host 1 executes (1 % 3 = 1).
 	diff1 := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{diff1}, Nonce: 1, Payload: defaultPayload(),
@@ -2582,15 +2412,11 @@ func TestHost_FinishGossipRecovery_TriggersOnMissedDiff(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.ExecutionJob, "host 1 should be the executor")
 
-	// Run execution; this adds MsgFinishInference to mempool with ProposedAt=1.
 	_, err = h.RunExecution(context.Background(), resp.ExecutionJob)
 	require.NoError(t, err)
 	require.NotNil(t, findMempoolFinish(h.MempoolTxs()),
 		"Finish should be in mempool after RunExecution")
 
-	// Apply empty diffs up to (but not past) the grace threshold. The Finish
-	// has ProposedAt=1, so it becomes stale once currentNonce > 1 + grace.
-	// At currentNonce == 1 + grace the trigger must NOT fire yet.
 	for nonce := uint64(2); nonce <= 1+grace; nonce++ {
 		diff := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
 		_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
@@ -2598,16 +2424,13 @@ func TestHost_FinishGossipRecovery_TriggersOnMissedDiff(t *testing.T) {
 	}
 	assertNoTxsCallFor(t, peer, 50*time.Millisecond)
 
-	// One more empty diff crosses the threshold: 1 + grace < currentNonce.
 	crossing := testutil.SignDiff(t, user, "escrow-1", 2+grace, nil)
 	_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{crossing}})
 	require.NoError(t, err)
 
-	// Recovery gossip is dispatched in a goroutine; await the call.
 	calls := awaitTxsCall(t, peer, 2*time.Second)
 	require.GreaterOrEqual(t, len(calls), 1)
 
-	// The broadcasted batch must contain the Finish for inference 1.
 	var found bool
 	for _, batch := range calls {
 		for _, tx := range batch {
@@ -2619,8 +2442,6 @@ func TestHost_FinishGossipRecovery_TriggersOnMissedDiff(t *testing.T) {
 	require.True(t, found, "broadcast must include MsgFinishInference for inference 1")
 }
 
-// TestHost_FinishGossipRecovery_NoTriggerWhenIncluded verifies that if the
-// next user diff actually includes the Finish, no recovery gossip is sent.
 func TestHost_FinishGossipRecovery_NoTriggerWhenIncluded(t *testing.T) {
 	h, _, user, peer := newExecutorHostWithGossip(t)
 
@@ -2638,35 +2459,24 @@ func TestHost_FinishGossipRecovery_NoTriggerWhenIncluded(t *testing.T) {
 	require.NotNil(t, confirmTx)
 	require.NotNil(t, finishTxFromMempool)
 
-	// Diff 2 includes confirm, diff 3 includes Finish. The Finish never has
-	// a "missed" applied-diff in this sequence: applyAndPersist removes it
-	// from mempool the moment diff 3 lands.
 	diff2 := testutil.SignDiff(t, user, "escrow-1", 2, []*types.DevshardTx{confirmTx})
 	diff3 := testutil.SignDiff(t, user, "escrow-1", 3, []*types.DevshardTx{finishTxFromMempool})
 	_, err = h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff2, diff3}})
 	require.NoError(t, err)
 
-	// Keep a short quiet window and fail immediately if any spurious broadcast lands.
 	assertNoTxsCallFor(t, peer, 50*time.Millisecond)
 }
 
-// TestHost_FinishGossipRecovery_PeerImportedFinishNotAmplified guards the
-// ProposedAt > 0 filter: a Finish that arrived from a peer (added via
-// gossip.OnTxsReceived → mempool.AddTx, ProposedAt=0) must not be re-broadcast
-// even after the staleness threshold would otherwise mark it stale.
 func TestHost_FinishGossipRecovery_PeerImportedFinishNotAmplified(t *testing.T) {
 	h, _, user, peer := newExecutorHostWithGossip(t)
 	groupSize := uint64(len(h.Group()))
 	grace := finishGossipGraceRotations * groupSize
 
-	// Inject a peer-imported Finish for an inference this host did not execute.
 	imported := &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{
 		FinishInference: &types.MsgFinishInference{ServedHash: testutil.TestServedHash, InferenceId: 999},
 	}}
-	h.HostMempool().AddTx(imported) // ProposedAt=0 sentinel.
+	h.HostMempool().AddTx(imported)
 
-	// Advance well past 0 + grace so the only thing keeping this tx out of
-	// the broadcast set is the ProposedAt > 0 filter.
 	for nonce := uint64(1); nonce <= grace+2; nonce++ {
 		diff := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{diff}})
@@ -2676,10 +2486,6 @@ func TestHost_FinishGossipRecovery_PeerImportedFinishNotAmplified(t *testing.T) 
 	assertNoTxsCallFor(t, peer, 50*time.Millisecond)
 }
 
-// TestHost_FinishGossipRecovery_StillSignsWithoutWithGrace guards Step 4 of the
-// settlement auto-finish plan: stale-finish recovery gossip must not be paired
-// with WithGrace. The host still signs state even when its own Finish sits
-// stale in the mempool past the gossip grace window.
 func TestHost_FinishGossipRecovery_StillSignsWithoutWithGrace(t *testing.T) {
 	h, _, user, peer := newExecutorHostWithGossip(t)
 	require.Nil(t, h.checker, "production-like host must not install StalenessChecker")
@@ -2706,8 +2512,6 @@ func TestHost_FinishGossipRecovery_StillSignsWithoutWithGrace(t *testing.T) {
 	require.NotEmpty(t, calls, "recovery gossip should still fire without WithGrace")
 }
 
-// TestHost_ProductionConfig_OmitsWithGrace mirrors HostManager.hostOpts: production
-// hosts omit WithGrace; settlement protection is in the state-machine drain.
 func TestHost_ProductionConfig_OmitsWithGrace(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),

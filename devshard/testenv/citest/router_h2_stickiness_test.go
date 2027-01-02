@@ -17,9 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestH2EscrowStickiness checks the peer path. Attach and GetDiffs for one
-// escrow stay on one versiond, and Watch plus renewal Attach on "_" stay
-// together. Both hops must return X-Upstream-Addr.
 func TestH2EscrowStickiness(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireOverlayRPC(t)
@@ -85,8 +82,6 @@ func assertH2EscrowStickiness(t *testing.T, client *http.Client, base, version, 
 }
 
 func h2SessionRPC(base, version, escrow, procedure string) string {
-	// procedure is the Connect path (/pkg.Service/Method). The proxy
-	// admits only /sessions/{escrow}/rpc/ before that suffix.
 	return base + "/" + version + "/sessions/" + escrow + "/rpc" + procedure
 }
 

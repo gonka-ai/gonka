@@ -26,7 +26,6 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// leaseOps is satisfied by storage.LeaseStore; extracted as interface for testing.
 type leaseOps interface {
 	Acquire(ctx context.Context, escrowId string, inferenceId uint64, epochId uint64, owner storage.LeaseOwner) (bool, error)
 	DescribeLease(ctx context.Context, escrowId string, inferenceId, epochId uint64) (storage.LeaseInfo, bool, error)
@@ -40,9 +39,6 @@ type acquireKey struct {
 	inferenceID uint64
 }
 
-// Validator implements devshard.ValidationEngine for the standalone devshardd binary.
-// It performs ML-based inference validation without lease deduplication.
-// Use LeaseValidator to add Postgres-based lease deduplication on top.
 type Validator struct {
 	bridge                  bridge.MainnetBridge
 	recorder                PayloadAuthClient
@@ -64,8 +60,6 @@ type Validator struct {
 	closeUncachedRPC        func(*transport.RPCClient)
 }
 
-// payloadRPCEntry is a cached executor client and its escrow's epoch. The
-// client keeps an Attach door for that escrow on the shared PeerConn.
 type payloadRPCEntry struct {
 	rpc   *transport.RPCClient
 	epoch uint64
@@ -75,12 +69,6 @@ type payloadFetchFunc func(ctx context.Context, req devshardpkg.ValidateRequest,
 
 type mlExecuteFunc func(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error)
 
-// NewValidator creates a Validator. boundVersion is the runtime version string used
-// to construct the payload request path. thresholds resolves the per-model
-// similarity pass threshold (long-poll snapshot first, chain fallback).
-// vocabularySizes bounds enforced token ids by the model's vocab before the replay reaches the ML node.
-// voteFalseOnFetchFailure converts executor-attributable payload failures into
-// Valid:false instead of abandoning the attempt.
 func NewValidator(
 	br bridge.MainnetBridge,
 	recorder PayloadAuthClient,
@@ -111,8 +99,6 @@ func (v *Validator) CanValidate(model string) bool {
 }
 
 func (v *Validator) Validate(ctx context.Context, req devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
-	// Reject exhausted models before payload fetching. Acquisition later reserves
-	// atomically, since another escrow may spend the credit during the fetch.
 	if !v.CanValidate(req.Model) {
 		return nil, devshardpkg.ErrValidationDeferred
 	}
@@ -208,8 +194,6 @@ func (v *Validator) fetchPayloadsFor(ctx context.Context, req devshardpkg.Valida
 	)
 }
 
-// SetPayloadRPC enables Connect GetPayload. signer is the host identity
-// used for Attach. Payload is always a Connect method; there is no HTTP GET.
 func (v *Validator) SetPayloadRPC(signer signing.Signer, endpoints transport.EndpointSet) {
 	if v == nil {
 		return
@@ -218,7 +202,6 @@ func (v *Validator) SetPayloadRPC(signer signing.Signer, endpoints transport.End
 	v.rpcEndpoints = endpoints
 }
 
-// ClosePayloadClients releases cached executor PeerConns. Safe if unused.
 func (v *Validator) ClosePayloadClients() {
 	if v == nil {
 		return
@@ -231,9 +214,7 @@ func (v *Validator) ClosePayloadClients() {
 	}
 }
 
-// sweepPayloadRPCsLocked closes clients of escrows two epochs behind: the
-// chain prunes them, and a kept door makes a re-Attach hit escrow_not_found,
-// which versiond counts against this host's IP.
+// See devshard/docs/devshardd-inference.md#leases.
 func (v *Validator) sweepPayloadRPCsLocked(epochID uint64) {
 	current := epochID
 	if v.phase != nil {
@@ -251,10 +232,6 @@ func (v *Validator) sweepPayloadRPCsLocked(epochID uint64) {
 	}
 }
 
-// payloadRPC returns the executor client for escrowID and whether it is
-// cached. An escrow the sweep counts as pruned gets a client that is not
-// cached, so the caller closes it after the fetch: the executor may still
-// hold the session, but a cached door would stay until the next sweep.
 func (v *Validator) payloadRPC(executorURL, executorAddr, escrowID string, epochID uint64) (*transport.RPCClient, bool) {
 	if v == nil || v.payloadSigner == nil || !v.rpcEndpoints.Has(transport.EndpointPayload) {
 		return nil, false
@@ -293,10 +270,7 @@ func (v *Validator) payloadRPC(executorURL, executorAddr, escrowID string, epoch
 
 const executorPayloadUnavailableReason = "executor_payload_unavailable"
 
-// resolveValidationEpoch is the single source of the epoch used for both the
-// payload fetch and the validation lease. Prefer the request (the inference's
-// escrow epoch); fall back to the current phase only when the caller left it
-// unset.
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func resolveValidationEpoch(phase *chain.Phase, reqEpoch uint64) uint64 {
 	if reqEpoch != 0 {
 		return reqEpoch
@@ -304,23 +278,13 @@ func resolveValidationEpoch(phase *chain.Phase, reqEpoch uint64) uint64 {
 	return phase.EpochID()
 }
 
-// maxVerdictCauseBytes caps the cause string carried in ValidateResult.Details.
-// The underlying error already carries a bounded executor body, but the details
-// are logged on every publish, so keep them short.
 const maxVerdictCauseBytes = 512
 
-// executorFaultVerdict converts an executor-attributable failure into a
-// Valid:false verdict. epochID is the epoch the payload was actually requested
-// for (resolved by the caller), not req.EpochID, which may be unset.
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func executorFaultVerdict(ctx context.Context, phase *chain.Phase, req devshardpkg.ValidateRequest, epochID uint64, err error, enabled bool) *devshardpkg.ValidateResult {
 	if !enabled || err == nil || ctx.Err() != nil {
 		return nil
 	}
-	// phase follows LatestEpoch (moves at poc_start), the escrow epoch follows
-	// EffectiveEpoch (moves at set_new_validators), so escrows of epoch E keep
-	// serving at phase E+1 through the PoC window. The executor stores under
-	// its phase and the payload handler also looks up epochID+1, so at phase
-	// E+1 a 404 is never an honest prune.
 	inWindow := true
 	if phase != nil {
 		inWindow = phase.EpochID() <= epochID+1
@@ -342,12 +306,8 @@ func executorFaultVerdict(ctx context.Context, phase *chain.Phase, req devshardp
 		return nil
 	}
 
-	// The cause can quote an executor-supplied body, so both the log line and
-	// the published details get the same bounded leading span.
 	cause := truncateCause(err.Error())
 
-	// No StageValidationFinished counter here: the caller publishes this verdict
-	// and counts the stage as OK, so an error there would double-count.
 	observability.IncValidationExecutorFault(reason)
 	observability.Log(ctx, observability.LevelWarn, "validation voting false: executor payload unavailable",
 		observability.StageValidationFinished, observability.WhereRuntimeValidate, req.EscrowID, reason, nil,
@@ -373,9 +333,6 @@ func truncateCause(s string) string {
 	return s[:maxVerdictCauseBytes] + "...(truncated)"
 }
 
-// evaluateValidationResult decides pass/fail from a validation outcome. Similarity
-// results use the per-model threshold from chain/runtime config; length, token, and
-// invalid outcomes fail directly without a threshold lookup.
 func evaluateValidationResult(
 	ctx context.Context,
 	result commonvalidation.ValidationResult,
@@ -406,7 +363,6 @@ func (v *Validator) executeMLRequest(ctx context.Context, model, escrowID string
 	resp, err := v.engine.doWithLockedNode(ctx, observability.PathValidate, model, escrowID, func(endpoint string) (*http.Response, error) {
 		url := endpoint + "/v1/chat/completions"
 		httpReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-		// NewRequest also accepts URLs that the HTTP transport cannot dispatch.
 		if reqErr == nil && (httpReq.URL.Host == "" || (httpReq.URL.Scheme != "http" && httpReq.URL.Scheme != "https")) {
 			reqErr = fmt.Errorf("invalid ML node HTTP endpoint %q", endpoint)
 		}
@@ -442,16 +398,14 @@ func (v *Validator) executeMLRequest(ctx context.Context, model, escrowID string
 
 var _ devshardpkg.ValidationEngine = (*Validator)(nil)
 
-// LeaseValidator wraps a ValidationEngine with Postgres-based lease deduplication so
-// that only one devshardd instance validates each (escrow_id, inference_id) pair.
-// The retry loop uses the inner Validator directly because it already holds the lease.
+// See devshard/docs/devshardd-inference.md#leases.
 type LeaseValidator struct {
 	validator devshardpkg.ValidationEngine
 	phase     *chain.Phase
 	leases    leaseOps
 	owner     storage.LeaseOwner
 	leaseTTL  time.Duration
-	acquires  sync.Map // acquireKey -> acquireRec
+	acquires  sync.Map
 	results   validationResultCache
 }
 
@@ -460,7 +414,6 @@ type acquireRec struct {
 	at      time.Time
 }
 
-// NewLeaseValidator wraps v with Postgres lease deduplication.
 func NewLeaseValidator(v devshardpkg.ValidationEngine, phase *chain.Phase, leases leaseOps, owner storage.LeaseOwner, leaseTTL time.Duration) *LeaseValidator {
 	if leaseTTL <= 0 {
 		leaseTTL = 32 * time.Minute
@@ -523,10 +476,7 @@ func (c *LeaseValidator) Validate(ctx context.Context, req devshardpkg.ValidateR
 	return result, nil
 }
 
-// describeConflict turns a refused acquire into an error that says what was in
-// the way. The extra read costs one query on a path that has already given up
-// on validating. The caller logs it, and stamps the validation cooldown unless
-// ReleasedBeforeRead says the row is already gone.
+// See devshard/docs/devshardd-inference.md#leases.
 func (c *LeaseValidator) describeConflict(ctx context.Context, escrowID string, inferenceID, epochID uint64) error {
 	conflict := &devshardpkg.LeaseConflict{}
 	info, found, err := c.leases.DescribeLease(ctx, escrowID, inferenceID, epochID)
@@ -534,8 +484,6 @@ func (c *LeaseValidator) describeConflict(ctx context.Context, escrowID string, 
 	case err != nil:
 		conflict.Detail = fmt.Sprintf("lease read failed: %v", err)
 	case !found:
-		// Released or pruned between the acquire and this read, so the
-		// inference is already re-pickable.
 		conflict.Detail = devshardpkg.LeaseRowAbsentDetail
 	default:
 		conflict.Status = string(info.Status)
@@ -549,10 +497,7 @@ func (c *LeaseValidator) describeConflict(ctx context.Context, escrowID string, 
 	return conflict
 }
 
-// AllowValidationSubmit gates MsgValidation publish: TTL since acquire and
-// current pending ownership must both still hold. On failure the caller must
-// ReleaseValidationLease; this method leaves the local acquire recorded so
-// release can see the epoch.
+// See devshard/docs/devshardd-inference.md#leases.
 func (c *LeaseValidator) AllowValidationSubmit(ctx context.Context, escrowID string, inferenceID uint64) error {
 	_, err := c.ensureLeaseStillValid(ctx, escrowID, inferenceID)
 	return err
@@ -594,9 +539,6 @@ func (c *LeaseValidator) releaseAndForget(ctx context.Context, escrowID string, 
 	c.forgetAcquire(escrowID, inferenceID)
 }
 
-// leaseReleaseTimeout bounds a best-effort DELETE after Validate aborts.
-// Shutdown cancels the request ctx; Release must not inherit that cancel or
-// the row stays pending until TTL and blocks the sibling.
 const leaseReleaseTimeout = 5 * time.Second
 
 func leaseReleaseContext(parent context.Context) (context.Context, context.CancelFunc) {

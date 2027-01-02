@@ -17,9 +17,6 @@ import (
 
 const hostClaimsReconcileWarn = "heightsync: untrusted peer tip disagrees with oracle at reconciled height"
 
-// advancingOracle is a history-backed tip that tests can AdvanceTo. Latest()
-// is the current header; At() still returns earlier heights so L6 / reconcile
-// can see the canonical hash once the follower reaches a claimed height.
 type advancingOracle struct {
 	mu     sync.Mutex
 	latest int64
@@ -192,11 +189,6 @@ func inboundTrustSeen(st *fourHostStack, trust heightsync.AttestationTrust, heig
 	return false
 }
 
-// TestHeightSync_E2E_HostLowerHeightAutoAlignsAndLogs is scenario A: one host's
-// oracle sits far below the roster. F is the higher host-signed tip; the
-// lagging host lifts in the log (CATCHING_UP) and chat does not stall. The
-// low tip stays visible on the response-leg Anchor. Do not mutate height after
-// origin sign — that invalidates the signature; honest lag is a low Latest().
 func TestHeightSync_E2E_HostLowerHeightAutoAlignsAndLogs(t *testing.T) {
 	logs := installCaptureLogger(t)
 	const high, low int64 = 1000, 5
@@ -233,14 +225,9 @@ func TestHeightSync_E2E_HostLowerHeightAutoAlignsAndLogs(t *testing.T) {
 	require.Equal(t, types.PhaseActive, sm.SnapshotState().Phase)
 }
 
-// TestHeightSync_E2E_HostFutureHeightBeyondDDetected is scenario B: one host
-// claims H+Δ with Δ > D (default 2) and a hash the honest oracles do not
-// know. Envelope trust is untrusted_peer; chat still serves. Strong slash is
-// not required in this release. L5a MARK(l5a_admission) is the heartbeat/ack
-// admission check (unit + citest); this inference path pins the envelope.
 func TestHeightSync_E2E_HostFutureHeightBeyondDDetected(t *testing.T) {
 	logs := installCaptureLogger(t)
-	const local, future int64 = 100, 110 // |Δ| = 10 > D = 2
+	const local, future int64 = 100, 110
 	canon := []byte{0xab, 0xcd, 0xef, 0x42}
 	fake := append([]byte(nil), canon...)
 	fake[0] ^= 0xff
@@ -263,11 +250,6 @@ func TestHeightSync_E2E_HostFutureHeightBeyondDDetected(t *testing.T) {
 	require.Equal(t, types.PhaseActive, st.Session.StateMachine().SnapshotState().Phase)
 }
 
-// TestHeightSync_E2E_HostFabricatedHashInsideDReconciles is scenario C: one
-// host claims H+1 (inside D) with a fabricated hash. Honest followers hold
-// that tip as untrusted_peer. When their oracle later reaches H+1 and sees
-// the canonical hash, they warn. Chat never blocks. Mutating height after
-// origin sign is not used — the liar's Latest() is the fabricated pair.
 func TestHeightSync_E2E_HostFabricatedHashInsideDReconciles(t *testing.T) {
 	logs := installCaptureLogger(t)
 	const local, claimed int64 = 100, 101
@@ -289,13 +271,11 @@ func TestHeightSync_E2E_HostFabricatedHashInsideDReconciles(t *testing.T) {
 	})
 	seedHTTPSession(t, st.Session)
 
-	// Nonce 5 (host 1) lazy-carries the liar's 101 tip while honest is still 100.
 	sendHostClaimInferences(t, st, 5)
 	require.False(t, logHasMsg(logs.snapshot(), hostClaimsReconcileWarn),
 		"must not warn before the honest oracle reaches the claimed height")
 
 	honest.AdvanceTo(claimed, canonNext)
-	// Nonce 9 → host 1, the slot that held the pending untrusted tip.
 	sendHostClaimInferences(t, st, 4)
 	require.Equal(t, 1, hostIdxForNonce(9))
 	require.True(t, logHasMsg(logs.snapshot(), hostClaimsReconcileWarn),

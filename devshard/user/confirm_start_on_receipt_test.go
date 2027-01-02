@@ -20,9 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// holdingClient answers the receipt and then blocks, the way a host that keeps an empty stream open
-// does. The gateway's other nonces pass while it holds, which is exactly when the receipt must already
-// be queued: it rides the next diff, and after the last one there is none left to ride.
 type holdingClient struct {
 	receiptSent chan struct{}
 	release     chan struct{}
@@ -215,8 +212,6 @@ func TestLegacyReceiptWithoutConfirmedAtIsRejected(t *testing.T) {
 	require.False(t, session.confirmStartOnReceipt(prepared.Nonce(), resp))
 	require.Empty(t, pendingConfirmStarts(session))
 
-	// No header map: v7's floor-clock refinement cannot answer, so the
-	// deadline stays the legacy wall arm counted from the send time.
 	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	reason, deadline := session.TimeoutDeadline(prepared.Nonce(), time.Unix(1_700_000_000, 0))
 	require.Equal(t, "refused", reason)
@@ -267,8 +262,6 @@ func (c *voteCounter) VerifyErrorMiss(context.Context, uint64, []types.Diff, hos
 	return false, nil, 0, nil, "", nil
 }
 
-// useBubbleConfirmWait replaces the session's wake channel inside a synctest bubble. A channel
-// created outside the bubble does not count as a durable block, so Wait would never return.
 func useBubbleConfirmWait(session *Session) {
 	session.mu.Lock()
 	session.confirmWait = make(chan struct{})
@@ -517,7 +510,6 @@ func (c *admissionRefusingClient) Send(context.Context, host.HostRequest, io.Wri
 
 func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
-	// A diff composed at nonce 0 binds to slot 1, so that is the client the budget would refuse.
 	refusing := &admissionRefusingClient{InProcessClient: *session.clients[1].(*InProcessClient)}
 	session.clients[1] = refusing
 	session.mu.Lock()
@@ -533,10 +525,12 @@ func TestTheTimeoutDiffBypassesTheParticipantBudget(t *testing.T) {
 	require.Zero(t, refusing.refusals, "the admission-gated client must not be the one that carries it")
 }
 
-// A host locked out by the budget cannot sign or vote until it holds the diffs.
+// Test flow:
+// 1. Put a host behind, and make its client refuse every admission-gated request.
+// 2. Send a catch-up to that host.
+// 3. Require the catch-up to succeed and the admission-gated client to carry none of it.
 func TestTheCatchUpBypassesTheParticipantBudget(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
-	// An empty catch-up returns before any client, so the refusal needs a diff to be reachable.
 	err := session.sendDiffRound(context.Background(), nil, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, session.Diffs(), "the catch-up needs a diff to carry")
@@ -585,7 +579,6 @@ func TestAnOrdinaryVoteFailureLeavesTheCursorAlone(t *testing.T) {
 		Path: "/sessions/1/verify-timeout", StatusCode: http.StatusInternalServerError,
 		Body: `{"message":"inference 8: expected started, got 0"}`,
 	})
-	// A 404 the network really produces, and it says the host runs another protocol, not that it lost state.
 	session.forgetHostState(2, &transport.UpstreamStatusError{
 		Path: "/sessions/1/verify-timeout", StatusCode: http.StatusNotFound,
 		Body: `version "v3" not found`,
@@ -631,7 +624,6 @@ func TestAVerifierThatLostTheEscrowRewindsItsCursorDuringCollection(t *testing.T
 func TestTheRewindStopsAtTheOldestDiffTheSessionStillHolds(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 10)
 	session.mu.Lock()
-	// A restarted session backfills only from the group's lowest cursor, so its history starts mid-chain.
 	session.diffs = []types.Diff{{Nonce: 700}, {Nonce: 701}}
 	session.hostSyncNonce[2] = 740
 	session.mu.Unlock()

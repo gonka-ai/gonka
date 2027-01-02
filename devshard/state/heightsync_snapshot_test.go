@@ -171,9 +171,6 @@ func TestHeightSync_RestoreGetDiffsErrorFailsClosed(t *testing.T) {
 	_, err = restored.ApplyDiff(bad)
 	require.ErrorIs(t, err, types.ErrFloorNotRestored)
 
-	// The empty floor this machine is holding must never reach a snapshot: a
-	// present blob is authoritative on restore, so writing one here would turn
-	// "could not rebuild" into "the fold is empty" for the next reader.
 	require.Nil(t, restored.ExportHeightSyncFloor())
 	require.NotNil(t, live.ExportHeightSyncFloor())
 }
@@ -223,7 +220,6 @@ func TestHeightSync_RestoreFloorBlobSkipsJournal(t *testing.T) {
 		require.Equal(t, wantHash, gotHash, "AsOf(%d)", m)
 	}
 
-	// Replica A (journal) and replica B (blob, no journal) both reject a below-floor stamp.
 	bad := testutil.SignDiff(t, user, "escrow-1", 4, []*types.DevshardTx{snapHeartbeat(2, 10, 3, hash)})
 	_, err = live.ApplyDiff(bad)
 	require.ErrorIs(t, err, heightsync.ErrHeightRegression)
@@ -231,9 +227,6 @@ func TestHeightSync_RestoreFloorBlobSkipsJournal(t *testing.T) {
 	require.ErrorIs(t, err, heightsync.ErrHeightRegression)
 }
 
-// recordingDiffStore records every GetDiffs window. A window wider than one
-// page fails the call: the height-sync fold must not load 1..snapshot at once.
-// onGetDiffs, when set, runs before the read.
 type recordingDiffStore struct {
 	*storage.Memory
 	calls      [][2]uint64
@@ -355,9 +348,6 @@ func TestHeightSync_FailedPagedReadInstallsSnapshotFloor(t *testing.T) {
 	}
 }
 
-// TestHeightSync_RestoreFoldsWithoutTheLock reads the machine from inside the
-// fold's store read. A restore that held sm.mu across the read would block
-// that reader. The reader still sees the state from before the restore.
 func TestHeightSync_RestoreFoldsWithoutTheLock(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),

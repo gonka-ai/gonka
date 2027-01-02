@@ -16,9 +16,6 @@ import (
 	"devshard/types"
 )
 
-// A cold bind peeks at the start proof before any session exists, for any
-// group peer. The peek holds the request to PageLimits; a malformed body keeps
-// the existing decode error.
 func TestBindGroupPeerFromBody_BoundsTheStartProof(t *testing.T) {
 	mgr := NewHostManager(storage.NewMemory(), mustGenerateKey(t), nil, nil, nil, "v5", nil, nil, nil)
 	t.Cleanup(func() { _ = mgr.Close() })

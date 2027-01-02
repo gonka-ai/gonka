@@ -17,9 +17,6 @@ import (
 	"devshard/types"
 )
 
-// httpEvidenceWirings runs a timeout test against both host wirings. Timeout
-// evidence must verify the same way whether or not the host carries its own
-// signature verifier; devshardd never sets one.
 var httpEvidenceWirings = []struct {
 	name         string
 	hostVerifier bool
@@ -28,9 +25,6 @@ var httpEvidenceWirings = []struct {
 	{name: "host verifier", hostVerifier: true},
 }
 
-// forHTTPEvidenceClock runs body on both host wirings and both timeout clocks.
-// The two clocks of one wiring overlap. The parent test stays sequential, so
-// this does not overlap a sibling test that mutates TimeoutBuffer.
 func forHTTPEvidenceClock(t *testing.T, body func(t *testing.T, hostVerifier, header bool)) {
 	t.Helper()
 	for _, wiring := range httpEvidenceWirings {
@@ -51,9 +45,6 @@ func timeoutClockName(header bool) string {
 	return "legacy"
 }
 
-// forgingExecutor answers every ChallengeReceipt with a ConfirmStart that
-// carries no executor signature, plus a Finish. By default the Finish is
-// signed by another group member. signAsExecutor signs it with the executor.
 type forgingExecutor struct {
 	challenges     atomic.Int32
 	signAsExecutor bool
@@ -97,7 +88,6 @@ func (f *forgingExecutor) serve(t *testing.T, env *httpTestEnv, executorIdx int)
 	return httpTestClient(srv.URL, "escrow-1", env.userSigner)
 }
 
-// routeExecutorTo points every host's timeout challenge for executorIdx at c.
 func routeExecutorTo(env *httpTestEnv, executorIdx int, c *transport.HTTPClient) {
 	for _, srv := range env.servers {
 		peers := make(map[int]*transport.HTTPClient, len(env.clients))
@@ -119,9 +109,6 @@ func requireNoEvidenceCopied(t *testing.T, env *httpTestEnv, executorIdx int, in
 	}
 }
 
-// requireFinishInVerifierMempools checks that every non-executor host copied
-// the same MsgFinishInference into its mempool and left ConfirmStart out.
-// An execution challenge copies only the finish the reject reply then returns.
 func requireFinishInVerifierMempools(t *testing.T, env *httpTestEnv, executorIdx int, inferenceID uint64) *types.DevshardTx {
 	t.Helper()
 	var want *types.DevshardTx
@@ -313,8 +300,6 @@ func TestHTTP_ExecutionTimeout_ExecutorFinishIsSequenced(t *testing.T) {
 	})
 }
 
-// Past the refusal proof window verifiers vote without calling the executor,
-// so an executor that holds every call open no longer blocks the timeout.
 func TestHTTP_RefusedTimeout_PastProofWindowSkipsHeldExecutor(t *testing.T) {
 	forHTTPEvidenceClock(t, func(t *testing.T, hostVerifier, header bool) {
 		config := testutil.DefaultConfig(5)

@@ -8,10 +8,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// Pre-change TimeoutVoteContent encodings, captured before bytes response_hash = 5
-// was added. proto3 omits empty bytes, so REFUSED / EXECUTION contents must stay
-// byte-identical. A mismatch here means either the field was populated for an
-// existing reason, or it was encoded as a zero-length bytes rather than omitted.
 var timeoutVoteContentPreChange = map[string]string{
 	"refused_accept":   "0a08657363726f772d31100118012001",
 	"execution_accept": "0a08657363726f772d31100118022001",

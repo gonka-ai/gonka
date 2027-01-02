@@ -14,10 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPeerRPCHASessionSpread is the HA session reproduction: two escrows
-// that the router hashes to different children must both complete a height
-// seed and a chat. Each child admits the other's token from the host key;
-// Watch for `_` does not land on the child that attached the door.
 func TestPeerRPCHASessionSpread(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -65,8 +61,6 @@ func TestPeerRPCHASessionSpread(t *testing.T) {
 
 func sessionUpstream(t *testing.T, client *http.Client, router, version, escrowID string) string {
 	t.Helper()
-	// A missing HTTP session is 404. The router still stamps the upstream
-	// that the escrow hash selected, which is all this probe needs.
 	url := harness.RouterSessionURL(router, version, escrowID, "/healthz")
 	return harness.RequireResponseHeader(t, client, url, harness.StickyUpstreamHeader)
 }

@@ -1,4 +1,3 @@
-// Package replay loads captured chat requests and their expected ML responses.
 package replay
 
 import (
@@ -23,8 +22,6 @@ type Response struct {
 	Content string `json:"content"`
 }
 
-// Sample is one captured client request and the response that a replay ML
-// node should produce for it.
 type Sample struct {
 	Model       string    `json:"model"`
 	Stream      bool      `json:"stream"`
@@ -95,9 +92,6 @@ func (d *Dataset) Len() int {
 	return len(d.samples)
 }
 
-// Models returns the unique model IDs present in the dataset in stable order.
-// The load-test bootstrap uses this list to register every replay runtime
-// before the Gateway starts accepting requests.
 func (d *Dataset) Models() []string {
 	if d == nil {
 		return nil
@@ -136,8 +130,6 @@ func (d *Dataset) Lookup(model string, messages []Message) (Sample, int, bool) {
 	return cloneSample(d.samples[index]), index, true
 }
 
-// Selector makes a deterministic pseudo-random selection with replacement.
-// The request index makes selection independent of goroutine scheduling.
 type Selector struct {
 	dataset *Dataset
 	seed    int64

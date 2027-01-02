@@ -73,8 +73,6 @@ func setupBindTestGroupSignedBy(t *testing.T, escrowID string, localSlot int) (*
 	return mgr, store, user, hosts
 }
 
-// bindTipOracle is the block a test host stamps onto a confirm. A host with
-// no header does not sign a receipt.
 type bindTipOracle struct{}
 
 func (bindTipOracle) Latest(context.Context) (*blocks.Header, error) {
@@ -106,8 +104,6 @@ func signedPOST(t *testing.T, e *echo.Echo, signer *signing.Secp256k1Signer, pat
 	return rec
 }
 
-// bindRPC is the Connect mount HostManager.Register serves when the RPC
-// server is on: /sessions/{id}/rpc/. Peer bind tests go through it.
 type bindRPC struct {
 	t    *testing.T
 	mgr  *HostManager
@@ -337,7 +333,6 @@ func TestGossipUnbound_StrangerDoesNotBindSession(t *testing.T) {
 
 func TestChallengeReceiptUnbound_BindsAndAppliesStart(t *testing.T) {
 	const escrowID = "9713"
-	// This process is slot 1 so inference 1 (nonce 1) assigns it as executor.
 	mgr, store, user, hosts := setupBindTestGroupSignedBy(t, escrowID, 1)
 	rpc := newBindRPC(t, mgr)
 
@@ -561,7 +556,6 @@ func TestOwnerChat_BindsSession(t *testing.T) {
 
 	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
 	chatErr := rpc.chat(escrowID, user, body)
-	// Inference may fail downstream; bind must have happened regardless.
 	meta, err := store.GetSessionMeta(escrowID)
 	require.NoError(t, err, "owner chat must CreateSession; rpc=%v", chatErr)
 	require.Equal(t, "v6", meta.Version)
@@ -622,8 +616,6 @@ func TestOwnerChat_RejectsOversizedEnvelopeBeforeBinding(t *testing.T) {
 	mgr, store, user, _ := setupBindTestManager(t, escrowID)
 	rpc := newBindRPC(t, mgr)
 
-	// Chat's Connect read cap is DefaultMaxBodySize. A gzipped envelope that
-	// inflates past it is refused before SessionForOwner.
 	body := bytes.Repeat([]byte("n"), int(transport.DefaultMaxBodySize)+1)
 	err := rpc.chat(escrowID, user, body, connect.WithSendGzip())
 	require.Equal(t, connect.CodeResourceExhausted, connect.CodeOf(err), "rpc=%v", err)
@@ -809,7 +801,6 @@ func TestGetOrCreate_RecoversBeforeCreate(t *testing.T) {
 	_, user, hostSigner := populateStore(t, store, 2)
 
 	addresses := []string{hostSigner.Address()}
-	// populateStore uses 3 hosts; rebuild addresses from meta.
 	meta, err := store.GetSessionMeta("1")
 	require.NoError(t, err)
 	addresses = make([]string, len(meta.Group))

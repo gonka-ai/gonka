@@ -10,7 +10,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// e2e host images are built with DEVSHARD_E2E_VERSION=v7.
 const e2eHostRoutePrefix = "/devshard/v7"
 
 // Test flow:

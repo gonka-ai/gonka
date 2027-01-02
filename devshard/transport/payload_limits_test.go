@@ -11,7 +11,7 @@ import (
 
 func TestChatRefusesOverCountDiffs(t *testing.T) {
 	env := setupServerEnv(t)
-	half := bytes.Repeat([]byte{0x12, 0x00}, CatchUpLimits.Txs/2+1) // each diff is under the per-diff cap
+	half := bytes.Repeat([]byte{0x12, 0x00}, CatchUpLimits.Txs/2+1)
 	for name, diffs := range map[string][]DiffJSON{
 		"diffs": make([]DiffJSON, CatchUpMaxDiffs+1),
 		"txs":   {{Nonce: 1, Txs: half}, {Nonce: 2, Txs: half}},

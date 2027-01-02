@@ -13,14 +13,6 @@ import (
 	"devshard/types"
 )
 
-// TestTurnTracker_OrphanAckIgnored covers the ack whose ref_nonce names no
-// heartbeat the tracker has folded.
-//
-// An ack used to name its own turn, so one arriving alone minted a record at
-// whatever turn it claimed. The turn now comes from ref_nonce, and an
-// unresolvable ref_nonce is dropped instead: L3 rejects such an ack at the log
-// plane, so the only way to reach the tracker with one is a turn record that has
-// already been pruned, which is not worth resurrecting.
 func TestTurnTracker_OrphanAckIgnored(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	require.NoError(t, heightsync.RegisterLogPlaneMetrics(reg))
@@ -38,7 +30,6 @@ func TestTurnTracker_OrphanAckIgnored(t *testing.T) {
 	require.Zero(t, tr.TurnCount(), "an ack alone must not mint a turn")
 	require.Zero(t, tr.LatestTurnStart())
 
-	// With the heartbeat folded, the same ack resolves to the turn it opened.
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
 	tr.Observe(14, orphan, 500)
 	rec := tr.Record(10)

@@ -12,8 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGatewayChat verifies gateway /v1/chat/completions reaches mock-openai
-// through versiond-router and devshardd for both non-stream and SSE stream responses.
 func TestGatewayChat(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

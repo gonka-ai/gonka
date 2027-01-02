@@ -19,7 +19,9 @@ import (
 	"golang.org/x/net/http2/h2c"
 )
 
-// Exercise the clients constructed by NewPeerConn, not just their wrappers.
+// Test flow:
+// 1. Build a `PeerConn` with `NewPeerConn`.
+// 2. Require the clients it constructed, not only their wrappers, to share instrumentation.
 func TestPeerConnPinnedH2ClientsShareInstrumentation(t *testing.T) {
 	httpguard.SetAllowPrivate(true)
 	for _, mode := range []string{"grpc", "renewal-probe"} {
@@ -50,7 +52,6 @@ func TestPeerConnPinnedH2ClientsShareInstrumentation(t *testing.T) {
 				client = pc.authHostProbe
 			}
 			require.NotNil(t, client)
-			// An ordinary live request occupies one shared slot already.
 			pc.origin.inflight.Store(1)
 			before := testutil.ToFloat64(observability.PeerPoolExhaustedCounter(cfg.childID()))
 			result := make(chan error, 1)

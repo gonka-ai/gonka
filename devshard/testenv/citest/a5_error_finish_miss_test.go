@@ -20,10 +20,6 @@ const (
 	gatewayLogTailLines = 400
 )
 
-// TestA5_ErrorFinishMiss verifies a streamed OpenAI error envelope (HTTP 200 SSE)
-// is accounted as MsgErrorMiss: the client still sees today's
-// hostApplicationError, the executor takes a Missed, Cost is unchanged, the
-// client is refunded, and no validation job runs. Settlement copies HostStats.
 func TestA5_ErrorFinishMiss(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -88,10 +84,6 @@ func TestA5_ErrorFinishMiss(t *testing.T) {
 	})
 	require.True(t, ok, "ERROR miss did not land (missed %d→? timed_out missing)", beforeMissed)
 
-	// Sequencer FeePerNonce is charged on every applied nonce (receipt, Finish+
-	// ErrorMiss, height-sync heartbeats). Error-miss refunds ActualCost, so the
-	// balance drop in this window must equal fees for the new diffs — not a
-	// leftover reservation.
 	require.Greater(t, after.LatestNonce, before.LatestNonce)
 	charged := feePerNonce * (after.LatestNonce - before.LatestNonce)
 	require.GreaterOrEqual(t, before.Balance, charged,

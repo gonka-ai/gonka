@@ -11,8 +11,6 @@ import (
 	"devshard/types"
 )
 
-// forgedErrorMissClient accepts every error miss with a vote that does not
-// verify: a junk signature, or its own signature on another member's slot.
 type forgedErrorMissClient struct {
 	*applyingErrorMissClient
 	junkSig   bool
@@ -38,7 +36,6 @@ func TestHandleErrorMiss_ForgedVoteDoesNotDiscardHonestQuorum(t *testing.T) {
 		{"junk signature, finish already applied", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// 5 slots: threshold 2, four verifiers besides the executor.
 			session, hosts, _ := setupSession(t, 5, 100000, 10)
 			params := InferenceParams{
 				Model: "llama", Prompt: testutil.TestPrompt,

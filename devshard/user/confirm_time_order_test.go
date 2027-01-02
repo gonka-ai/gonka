@@ -31,7 +31,6 @@ func TestConfirmTimeOrder_GatewayRejectsEarlyReceiptWithoutBlockingValidReceipt(
 				require.NoError(t, src.Seed(rec.StartedAtHeight, rec.StartedAtBlockHash, rec.StartedAtTimeMs))
 			}
 			session.sm.SetHeaderTimes(src)
-			// This isolates gateway validation with a signed fixture receipt; host production is covered separately.
 			confirmedAt := time.Now().Unix()
 			sig := testutil.SignExecutorReceipt(t, hosts[rec.ExecutorSlot], "escrow-1", prepared.Nonce(), rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens,
 				testutil.ReceiptStamp{Height: rec.StartedAtHeight, Hash: rec.StartedAtBlockHash, TimeMs: confirmMs, StartedAt: rec.StartedAt, ConfirmedAt: confirmedAt})

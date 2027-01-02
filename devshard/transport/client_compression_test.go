@@ -17,7 +17,6 @@ import (
 
 const compressionTestEscrowID = "escrow-compression"
 
-// capturedRequest is what one signed POST put on the wire.
 type capturedRequest struct {
 	contentEncoding string
 	wire            []byte
@@ -30,7 +29,6 @@ func captureOnePost(t *testing.T) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Not require: FailNow off the test goroutine hangs the client.
 		body, err := io.ReadAll(r.Body)
 		captured.readErr = err
 		captured.contentEncoding = r.Header.Get("Content-Encoding")
@@ -43,7 +41,9 @@ func captureOnePost(t *testing.T) (*httptest.Server, *capturedRequest) {
 	return server, captured
 }
 
-// Go asks for gzip and unwraps it, so the parser never sees an encoded byte.
+// Test flow:
+// 1. Serve a compressed SSE stream.
+// 2. Require the parser to see decoded bytes, because Go requests and unwraps gzip itself.
 func TestParseSSE_ReadsACompressedStreamFromTheHost(t *testing.T) {
 	router := echo.New()
 	router.HideBanner = true

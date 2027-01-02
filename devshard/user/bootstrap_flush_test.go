@@ -22,7 +22,6 @@ func TestBootstrapFlushRestoresPendingAtOriginalIndex(t *testing.T) {
 	session.reindexPendingLocked()
 	split := session.detachNonAckPendingLocked()
 	acks := append([]*types.DevshardTx(nil), session.pendingTxs...)
-	// The flush applied the first ack. The others keep the index they had.
 	session.pendingTxs = session.pendingTxs[1:]
 	session.reindexPendingLocked()
 	session.restoreParkedPendingLocked(split)
@@ -48,7 +47,6 @@ func TestBootstrapFlushClearsParkFlagWhenComposeFails(t *testing.T) {
 		Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{SlotsNum: 1, Reason: "quiet_session"}},
 	}}, 0)
 	session.mu.Unlock()
-	// The next nonce is past the active cap, so compose fails before it publishes.
 	session.SetChainMaxNonce(1)
 
 	err := session.flushHeartbeatAckRounds(context.Background())

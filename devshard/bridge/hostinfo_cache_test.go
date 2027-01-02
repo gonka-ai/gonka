@@ -15,7 +15,7 @@ type countingHostInfoBridge struct {
 	calls atomic.Int32
 	info  *HostInfo
 	err   error
-	gate  chan struct{} // when non-nil, each call blocks until it is closed
+	gate  chan struct{}
 }
 
 func (b *countingHostInfoBridge) GetHostInfo(string) (*HostInfo, error) {
@@ -88,10 +88,6 @@ func TestCachingHostInfo_DoesNotCacheTransient(t *testing.T) {
 	require.Equal(t, int32(2), inner.calls.Load())
 }
 
-// Tests that concurrent misses for one address share a single chain query.
-//  1. Block the chain query and look the address up from eight goroutines.
-//  2. Release the query.
-//  3. Expect one query and every caller to get its own copy of the URL.
 func TestCachingHostInfo_ConcurrentMissesShareOneQuery(t *testing.T) {
 	inner := &countingHostInfoBridge{info: &HostInfo{Address: "gonka1a", URL: "http://a"}, gate: make(chan struct{})}
 	c := NewCachingHostInfo(inner)

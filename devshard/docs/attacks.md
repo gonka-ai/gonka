@@ -62,8 +62,7 @@ Tests: TestAttack_UserCannotGossip, TestAttack_GossipUnverifiedNonce.
 
 ## Seed grinding via signature malleability
 
-Validator tries to produce multiple valid signatures for Sign(escrowID) to pick a favorable seed.
-Enforce to use previously used warm key.
+Validator tries to produce multiple valid signatures for Sign(escrowID) to pick a favorable seed. Enforce to use previously used warm key.
 
 ## Mempool gossip DoS
 

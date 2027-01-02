@@ -60,8 +60,6 @@ func (p *coldPeer) ChallengeReceipt(_ context.Context, _ uint64, _ *InferencePay
 	return nil, nil, nil
 }
 
-// nonceJournal serves one nonce per page and records every nonce it loads.
-// arm makes the next load of one nonce wait for release or the walk deadline.
 type nonceJournal struct {
 	mu      sync.Mutex
 	diffs   []types.Diff
@@ -170,8 +168,6 @@ func runColdCheck(t *testing.T, ctx context.Context, st types.EscrowState, peer 
 	)
 }
 
-// coldChecker runs checks against one gate and one executor key. Each check
-// gets its own context and evidence group.
 type coldChecker struct {
 	t       *testing.T
 	gate    *ColdWalks

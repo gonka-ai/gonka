@@ -29,12 +29,12 @@ const (
 
 type fakeVersiond struct {
 	mu       sync.Mutex
-	now      time.Time // zero: the synctest clock
+	now      time.Time
 	live     int
-	catchUp  time.Time // the live escrow is not found before this
+	catchUp  time.Time
 	settled  int
-	refused  map[int]error // Attach answers that are not a dead door
-	attempts map[int]int   // Attach requests per escrow
+	refused  map[int]error
+	attempts map[int]int
 	misses   []time.Time
 	total    int
 }
@@ -131,7 +131,6 @@ func (c *fakeChild) Attach(context.Context, *connect.Request[rpcpb.AttachRequest
 	}), nil
 }
 
-// handlerTransport serves requests from an in-process handler, so a synctest bubble holds no socket. Watch gets a stream that stays silent until the client closes it.
 type handlerTransport struct{ handler http.Handler }
 
 func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -148,7 +147,6 @@ func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-// bubblePeerReleaseChannel swaps in a release channel made inside the synctest bubble: an attached session selects on it, and the package's own never blocks the bubble durably.
 func bubblePeerReleaseChannel(t *testing.T) {
 	swap := func(ch chan struct{}) chan struct{} {
 		peerReleaseMu.Lock()
@@ -161,7 +159,6 @@ func bubblePeerReleaseChannel(t *testing.T) {
 	t.Cleanup(func() { swap(prev) })
 }
 
-// startThroughVersiond runs the real attach loop against versiond, with one client per escrow in the order given.
 func startThroughVersiond(t *testing.T, versiond *fakeVersiond, escrows ...int) (*PeerConn, map[int]*RPCClient) {
 	const baseURL = "http://versiond.test"
 	signer := devtest.MustGenerateKey(t)
@@ -178,7 +175,7 @@ func startThroughVersiond(t *testing.T, versiond *fakeVersiond, escrows ...int) 
 		clients[id] = NewRPCClient(NewHTTPClient(baseURL, strconv.Itoa(id), signer), pc, EndpointSet{})
 		t.Cleanup(clients[id].Close)
 	}
-	pc.refs.Add(int32(len(escrows)) + 1) // as the registry would, so closing one client keeps the connection
+	pc.refs.Add(int32(len(escrows)) + 1)
 	pc.Start()
 	return pc, clients
 }
@@ -312,7 +309,38 @@ func TestPeerConn_HostWideRefusalEndsTheAttachPass(t *testing.T) {
 	}
 }
 
-// newDoorPairConn holds doors 1 and 2 on versiond, without the attach loop.
+// Test flow:
+// 1. The host answers the newest door "escrow lookups limited", and the older one with an error of that door alone that is no rate limit.
+// 2. One attach pass tries both doors and fails, killing the older door or only skipping it.
+// 3. The connection still reports Attach as rate limited, so the loop waits the limit out.
+func TestPeerConn_LookupLimitedNewestDoorKeepsThePassRateLimited(t *testing.T) {
+	for _, testCase := range []struct {
+		name         string
+		olderRefusal error
+		isKilled     bool
+	}{
+		{"older door killed", attachRefusal(connect.CodeFailedPrecondition, "escrow is not open on this host", DevshardErrorEscrowNotFound), true},
+		{"older door skipped", attachRefusal(connect.CodePermissionDenied, "peer is not a known participant", ""), false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				versiond := &fakeVersiond{refused: map[int]error{
+					2: attachRefusal(connect.CodeResourceExhausted, "too many escrow lookups", DevshardErrorEscrowLookupLimited),
+					1: testCase.olderRefusal,
+				}}
+				pc, clients := startThroughVersiond(t, versiond, 2, 1)
+				synctest.Wait()
+
+				require.Equal(t, 1, versiond.attemptsOn(2))
+				require.Equal(t, 1, versiond.attemptsOn(1))
+				require.Equal(t, testCase.isKilled, pc.doorKilled("1"))
+				_, isLimited := clients[2].AttachRateLimited()
+				require.True(t, isLimited, "the older door's refusal hid the rate limit")
+			})
+		})
+	}
+}
+
 func newDoorPairConn(t *testing.T, versiond *fakeVersiond, h2URL string) *PeerConn {
 	pc := NewPeerConn(PeerConnConfig{
 		BaseURL: "http://h2-refused.test", DialSet: PeerRPCDialSet{H2URL: h2URL}, DoorEscrowID: "1",

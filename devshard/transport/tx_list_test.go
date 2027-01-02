@@ -167,7 +167,6 @@ func TestHTTPClient_SSEMempoolFinish(t *testing.T) {
 			txs[len(txs)-1] = finishTx
 
 			envelope := httptest.NewRecorder()
-			// A replay can report a state nonce ahead of the requested inference.
 			require.NoError(t, writeSSEEvent(envelope, map[string]DevshardReceiptEvent{
 				"devshard_receipt": {Receipt: []byte("receipt"), Nonce: 8, MempoolChunks: tc.chunks},
 			}))
@@ -182,7 +181,6 @@ func TestHTTPClient_SSEMempoolFinish(t *testing.T) {
 			if tc.cutStream {
 				firstEventEnd := strings.Index(tail.Body.String(), "\n\n")
 				require.GreaterOrEqual(t, firstEventEnd, 0)
-				// Stop after the first chunk, whose complete event fits the budget.
 				cfg.MaxSSEStreamBytes = int64(envelope.Body.Len() + firstEventEnd + 1)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

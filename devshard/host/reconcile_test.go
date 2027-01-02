@@ -28,7 +28,6 @@ func (s *countingGetDiffsStore) GetDiffs(escrowID string, fromNonce, toNonce uin
 	return s.Storage.GetDiffs(escrowID, fromNonce, toNonce)
 }
 
-// pagingGetDiffsStore records every range and rejects a call wider than one page.
 type pagingGetDiffsStore struct {
 	storage.Storage
 	mu    sync.Mutex
@@ -58,8 +57,6 @@ func (s *pagingGetDiffsStore) ranges() [][2]uint64 {
 	return out
 }
 
-// seedEscrowDiffs writes signed diffs 1..through into store using a throwaway SM.
-// Returns the signed Diff values for later catch-up requests.
 func seedEscrowDiffs(t *testing.T, store storage.Storage, user *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer, through uint64) []types.Diff {
 	t.Helper()
 	group := testutil.MakeGroup(hosts)
@@ -85,8 +82,6 @@ func seedEscrowDiffs(t *testing.T, store storage.Storage, user *signing.Secp256k
 	return out
 }
 
-// newHostAtNonce builds a Host whose in-memory SM is at memNonce while store
-// already holds durable diffs through durableThrough (must be >= memNonce).
 func newHostAtNonce(
 	t *testing.T,
 	store storage.Storage,
@@ -141,7 +136,6 @@ func TestHost_CatchUpFromStore_FastForwardsMemory(t *testing.T) {
 }
 
 func TestHost_ReconcileFastForwardOnGap(t *testing.T) {
-	// Standby RAM at K=2, durable PG at N=5, catch-up starts at M+1=4 (K<M<N).
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	inner := storage.NewMemory()
@@ -150,11 +144,10 @@ func TestHost_ReconcileFastForwardOnGap(t *testing.T) {
 	const memNonce, durableN uint64 = 2, 5
 	h := newHostAtNonce(t, store, user, hosts, memNonce, durableN)
 
-	// Re-read durable diffs for the catch-up request (nonces 4 and 5).
 	recs, err := inner.GetDiffs("escrow-1", 4, 5)
 	require.NoError(t, err)
 	require.Len(t, recs, 2)
-	store.gets.Store(0) // reset after setup reads
+	store.gets.Store(0)
 
 	resp, err := h.HandleRequest(context.Background(), HostRequest{
 		Diffs: []types.Diff{recs[0].Diff, recs[1].Diff},
@@ -164,7 +157,6 @@ func TestHost_ReconcileFastForwardOnGap(t *testing.T) {
 	require.Equal(t, durableN, h.LatestNonce())
 	require.GreaterOrEqual(t, store.gets.Load(), int32(1), "gap must trigger GetDiffs")
 
-	// Durable row count unchanged (fast-forward must not re-insert).
 	all, err := inner.GetDiffs("escrow-1", 1, durableN)
 	require.NoError(t, err)
 	require.Len(t, all, int(durableN))
@@ -179,7 +171,6 @@ func TestHost_ReconcileHappyPath_NoGetDiffs(t *testing.T) {
 	h := newHostAtNonce(t, store, user, hosts, 2, 2)
 	store.gets.Store(0)
 
-	// Contiguous next nonce — no gap, no store read.
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(len(hosts))
 	verifier := signing.NewSecp256k1Verifier()
@@ -305,9 +296,6 @@ func TestHost_ReconcileGapIncomplete_StopsAtHole(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	store := storage.NewMemory()
 
-	// Durable only through 2; memory at 1; request jumps to 5. Nonce 2 is a
-	// contiguous page and is applied. Nonce 3 is a hole, so the fast-forward
-	// stops there instead of jumping to 5.
 	h := newHostAtNonce(t, store, user, hosts, 1, 2)
 
 	group := testutil.MakeGroup(hosts)

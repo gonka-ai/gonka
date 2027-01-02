@@ -63,7 +63,7 @@ func TestMetricsCountersDoNotCrossRestart(t *testing.T) {
 	sample(10, 100, 8, 1000)
 	sample(10, 100, 10, 2000)
 	sample(10, 200, 1, 500)
-	sample(10, 200, 4, 750) // PID reuse.
+	sample(10, 200, 4, 750)
 	c.observe(MetricsSample{Target: "host", Errors: []string{"offline"}})
 	s := c.processes["host"]
 	require.Equal(t, 1, s.ProcessChanges)

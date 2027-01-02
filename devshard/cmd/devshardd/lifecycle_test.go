@@ -299,8 +299,6 @@ func TestReadyReflectsStorageReadiness(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "\"storage_ready\":true")
 }
 
-// Status 200 means the process can serve. recovery_complete in the body is the
-// warm signal a version cutover waits on; draining and unready storage still 503.
 func TestReadyReflectsSessionRecoveryProgress(t *testing.T) {
 	lifecycle := newLifecycleState()
 	lifecycle.SetReady(true)

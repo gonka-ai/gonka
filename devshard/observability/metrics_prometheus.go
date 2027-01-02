@@ -10,9 +10,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// promInstruments mirrors decentralized-api's Prometheus surface using
-// devshardd-specific metric names so dashboards can target one source per
-// service.
 type promInstruments struct {
 	activeOperations  *prometheus.GaugeVec
 	operationDuration *prometheus.HistogramVec
@@ -25,8 +22,6 @@ var (
 	promLabelKeys  = []string{"operation", "model"}
 )
 
-// MetricsHandler returns the /metrics handler. Registers instruments lazily so
-// it is safe to call before Init.
 func MetricsHandler() http.Handler {
 	initPromMetrics()
 	return promhttp.HandlerFor(Registry(), promhttp.HandlerOpts{Registry: Registry()})

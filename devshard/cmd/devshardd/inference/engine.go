@@ -20,31 +20,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// acquireTimeout bounds each Acquire RPC so a dead dapi fails fast and we
-// can enter local-cache fallback without waiting on gRPC dial/backoff.
 const acquireTimeout = 2 * time.Second
 
-// maxAcquireAttempts is used on the gRPC path when dapi is up but has no free
-// nodes (ResourceExhausted). More attempts than the in-process broker path
-// because dapi's broker may need a few seconds to update node IntendedStatus
-// after an epoch phase transition.
 const maxAcquireAttempts = 10
 
-// fallbackSlotWait is how long fallback waits when every known node is at its
-// local capacity bound before retrying PickNode.
 const fallbackSlotWait = 100 * time.Millisecond
 
-// Engine implements devshard.InferenceEngine for the standalone devshardd binary.
-// It acquires a locked ML node via NodeManager gRPC, POSTs directly, and releases
-// with an outcome reflecting the result.
-//
-// When dapi is unreachable it falls back to mgr's passively learned cache and
-// round-robins direct HTTP without lock/release. When capacity has been
-// observed via ListNodeCapacity, fallback is bounded by capacity.Cache.
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 type Engine struct {
-	validationBudget *validationBudget
-	// sharedCredits, when set, is the participant's credit table. Replicas of
-	// the same key spend from it instead of the process-local budget.
+	validationBudget            *validationBudget
 	sharedCredits               storage.ValidationCreditStore
 	participant                 string
 	creditHold                  time.Duration
@@ -62,10 +46,6 @@ type Engine struct {
 	vocabularySizes             VocabularyResolver
 }
 
-// NewEngine creates an Engine backed by a NodeManager gRPC client and optional
-// passive ML-node cache for dapi-unreachable fallback. capacity may be nil,
-// in which case fallback is unbounded (matches old-dapi/never-observed behavior).
-// vocabularySizes bounds stop_token_ids; nil refuses any.
 func NewEngine(
 	mlClient *mlnodeclient.Client,
 	mgr *mlnodeclient.Manager,
@@ -92,16 +72,7 @@ func NewEngine(
 	}
 }
 
-// Execute runs an inference on an ML node acquired via NodeManager gRPC.
-//
-// Flow: ModifyRequestBody -> POST to /v1/chat/completions -> processor ->
-// canonicalize + store payloads.
-// Node acquisition prefers gRPC (dapi authoritative); on dapi-unreachable it
-// falls back to the passive ML-node cache.
-//
-// With req.Recovery set, a response already stored for this inference is
-// returned instead of running the model. A read failure fails the execution:
-// running the model then could commit a hash the stored payload contradicts.
+// See devshard/docs/devshardd-inference.md#an-earlier-stored-response-wins.
 func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
 	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
 		result, err := executeInference(ctx, req, e.payloadStore, e.phase.EpochID(), func(ctx context.Context, model string, body []byte) (*http.Response, error) {
@@ -169,14 +140,7 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, b
 	return resp, nil
 }
 
-// doWithLockedNode tries NodeManager gRPC first. On success it records the
-// node in the passive cache (Observe), POSTs, and Releases. If dapi is
-// unreachable it falls back to mgr.PickNode round-robin without lock/release.
-// ResourceExhausted (dapi up, no free nodes) stays on the gRPC retry path.
-// escrowID is forwarded on Acquire so dapi can attribute per-escrow load.
-// A validation reserves one credit for the whole call, across node rotation.
-// The credit is spent once an ML node answers with 2xx or 4xx and refunded
-// otherwise.
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func (e *Engine) doWithLockedNode(
 	ctx context.Context,
 	path observability.Path,
@@ -211,8 +175,6 @@ func (e *Engine) doWithLockedNode(
 				return e.doWithFallbackNodes(ctx, path, model, excludedSet, fn, err, credit)
 			}
 
-			// dapi up but no nodes (ResourceExhausted) or other transient
-			// acquire errors: sleep and retry; do not fall back.
 			lastReason = observability.ReasonAcquireErr
 			observability.IncMLNodeAttempt(path, lastReason, "")
 			lastErr = fmt.Errorf("acquire: %w", err)
@@ -251,7 +213,6 @@ func (e *Engine) doWithLockedNode(
 			}
 			resp = nil
 		case observability.ReasonHTTP4xx:
-			// 4xx surfaced to caller without rotation.
 		}
 
 		if releaseErr := e.releaseNode(ctx, acq, outcome); releaseErr != nil {
@@ -282,8 +243,6 @@ func (e *Engine) doWithLockedNode(
 	return nil, observability.Classify(lastReason, observability.WhereEngineMLNodeCall, lastErr)
 }
 
-// acquireNode wraps the NodeManager Acquire call in a span so the dapi hop
-// (and its server span) hangs off the request trace.
 func (e *Engine) acquireNode(
 	ctx context.Context,
 	model string,
@@ -303,7 +262,6 @@ func (e *Engine) acquireNode(
 	return acq, nil
 }
 
-// releaseNode wraps the NodeManager Release call in a span.
 func (e *Engine) releaseNode(
 	ctx context.Context,
 	acq *mlnodegen.AcquireMLNodeResponse,
@@ -314,10 +272,7 @@ func (e *Engine) releaseNode(
 	return e.mlClient.Release(spanCtx, acq.LockId, outcome)
 }
 
-// doWithFallbackNodes serves inference from the passive cache when dapi is
-// unreachable. No lock/release — degraded mode. Rotates on transport/5xx.
-// When capacity has been observed, each attempt takes a local in-flight slot
-// for (nodeID, model); old DAPI / never-observed capacity is unbounded.
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func (e *Engine) doWithFallbackNodes(
 	ctx context.Context,
 	path observability.Path,
@@ -355,7 +310,6 @@ func (e *Engine) doWithFallbackNodes(
 		endpoint, nodeID, ok := e.mgr.PickNode(model, pickExcluded)
 		if !ok {
 			if limit && len(capacityExcluded) > 0 {
-				// Every known node is at its local bound — wait and retry.
 				clear(capacityExcluded)
 				select {
 				case <-ctx.Done():
@@ -383,8 +337,6 @@ func (e *Engine) doWithFallbackNodes(
 				}
 				acquired = true
 			} else if !e.capacity.TryAcquireUnknown(nodeID, model) {
-				// PickNode returned a node dapi never reported. Bound it with a
-				// synthetic budget instead of an unbounded bypass; retry another.
 				capacityExcluded[nodeID] = struct{}{}
 				continue
 			} else {
@@ -428,15 +380,12 @@ func (e *Engine) doWithFallbackNodes(
 			}
 			continue
 		default:
-			// Success and 4xx are returned as-is (no rotation on 4xx).
 			credit.spend()
 			return resp, nil
 		}
 	}
 }
 
-// creditReserveError keeps a missing credit distinct from a request that was
-// canceled or a credit store that failed.
 func creditReserveError(ctx context.Context, err error) error {
 	if errors.Is(err, devshard.ErrValidationDeferred) {
 		return err
@@ -458,15 +407,11 @@ func mergeExcluded(a, b map[string]struct{}) map[string]struct{} {
 	return out
 }
 
-// shouldFallback reports whether an Acquire error means dapi is unreachable
-// and the passive cache should be used. ResourceExhausted is not a fallback
-// trigger — dapi is up and remains authoritative for load balancing.
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func shouldFallback(err error) bool {
 	if mlnodeclient.IsUnavailable(err) {
 		return true
 	}
-	// Short acquire timeout while the request is still live: treat as
-	// unreachable so we fail over instead of sleeping on a dead dapi.
 	return status.Code(err) == codes.DeadlineExceeded
 }
 

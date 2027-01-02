@@ -17,21 +17,11 @@ import (
 )
 
 const (
-	// baselineVersiondImage is the Phase 6 B1 pin (testenv/baselines/0.2.15-v5.txt).
-	baselineVersiondImage = "devshard-versiond:0.2.15-v5"
-	// baselineVersiondRouterImage is the matching router pin.
+	baselineVersiondImage       = "devshard-versiond:0.2.15-v5"
 	baselineVersiondRouterImage = "devshard-versiond-router:0.2.15-v5"
-	// baselineBinaryLogVersion is the ldflags value make build-devshardd stamps
-	// into the mounted child (README pass line for versiond-0).
-	baselineBinaryLogVersion = "0.2.13-v2-r2"
+	baselineBinaryLogVersion    = "0.2.13-v2-r2"
 )
 
-// TestBaselineSmoke is the pinned 0.2.15-v5 versiond and router with this
-// child and no proxy overlay. Peer chat is Connect (phase 7). Echo session
-// HTTP is retired; ops GETs and catalog /healthz stay.
-//
-// Unpinned citest-stack skips. make citest-baseline-smoke sets the pin.
-// A pinned citest-stack runs this test too (BaselineSmoke is in STACK_CITEST_PATTERN).
 func TestBaselineSmoke(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireBaselinePin(t)
@@ -67,9 +57,6 @@ func TestBaselineSmoke(t *testing.T) {
 	status, snippet := getRPCStats(t, statsURL)
 	t.Logf("P6.8.1 GET %s -> %d %s", statsURL, status, classifyRPCStats(status, snippet))
 
-	// The gauge appears only after the poller has a participant InferenceUrl.
-	// A baseline scrape can be rpc_stats_up=0, or the series can still be
-	// absent; either way the gateway must keep serving chat.
 	metricsURL := eps.GatewayHTTP + "/metrics"
 	body := waitRPCStatsUp(t, client, metricsURL, 20*time.Second)
 	up := rpcStatsUpLines(body)

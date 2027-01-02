@@ -246,7 +246,6 @@ func TestApplyHeartbeat_MapHitDisagreeWarns(t *testing.T) {
 }
 
 func TestApplyTimeout_StillIgnoresMap(t *testing.T) {
-	// Votes-only timeout apply: map empty / missing rows must not block.
 	d := newFloorDriver(t)
 	d.sm.SetHeaderTimes(headertime.New())
 	hash := []byte{0x02, 0x00}
@@ -261,8 +260,6 @@ func TestApplyTimeout_StillIgnoresMap(t *testing.T) {
 	require.Equal(t, types.StatusTimedOut, rec.Status)
 }
 
-// storedHash differs from the executor stamp so the same-hash map check
-// leaves the carried time alone. The newest-block check is what rejects it.
 func executorClockDriver(t *testing.T, stamp []byte, mapMs int64) *floorDriver {
 	t.Helper()
 	src := headertime.New()

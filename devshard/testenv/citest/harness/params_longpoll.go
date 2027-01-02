@@ -16,13 +16,11 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// MockDAPIEndpoints adds gRPC address for NodeManager clients.
 type MockDAPIEndpoints struct {
 	HTTP string
 	GRPC string
 }
 
-// MockDAPIFromEndpoints returns published mock-dapi URLs discovered from compose.
 func MockDAPIFromEndpoints(eps Endpoints) MockDAPIEndpoints {
 	return MockDAPIEndpoints{
 		HTTP: eps.MockDapiHTTP,
@@ -30,7 +28,6 @@ func MockDAPIFromEndpoints(eps Endpoints) MockDAPIEndpoints {
 	}
 }
 
-// DialMockDAPI opens an insecure gRPC client to mock-dapi NodeManager.
 func DialMockDAPI(t *testing.T, addr string) *grpc.ClientConn {
 	t.Helper()
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -39,7 +36,6 @@ func DialMockDAPI(t *testing.T, addr string) *grpc.ClientConn {
 	return conn
 }
 
-// PatchTestenvParams posts a fault-injection params patch via mock-dapi (/testenv/params).
 func PatchTestenvParams(t *testing.T, client *http.Client, mockDapiHTTP string, req adminface.ParamsRequest) {
 	t.Helper()
 	data, err := json.Marshal(req)
@@ -53,7 +49,6 @@ func PatchTestenvParams(t *testing.T, client *http.Client, mockDapiHTTP string, 
 	require.Equal(t, http.StatusOK, resp.StatusCode, "POST /testenv/params")
 }
 
-// GetRuntimeConfigOnce calls NodeManager.GetRuntimeConfig without server-side wait.
 func GetRuntimeConfigOnce(ctx context.Context, client gen.NodeManagerClient, clientHeight int64) (*gen.GetRuntimeConfigResponse, error) {
 	return client.GetRuntimeConfig(ctx, &gen.GetRuntimeConfigRequest{
 		ClientParamsBlockHeight: clientHeight,
@@ -61,7 +56,6 @@ func GetRuntimeConfigOnce(ctx context.Context, client gen.NodeManagerClient, cli
 	})
 }
 
-// WaitRuntimeConfigLongPoll blocks until mock-dapi returns a newer params snapshot or ctx ends.
 func WaitRuntimeConfigLongPoll(ctx context.Context, client gen.NodeManagerClient, clientHeight int64, maxWait time.Duration) (*gen.GetRuntimeConfigResponse, error) {
 	sec := int32(maxWait / time.Second)
 	if sec < 1 {

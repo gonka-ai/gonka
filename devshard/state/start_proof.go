@@ -8,9 +8,6 @@ import (
 	"devshard/types"
 )
 
-// VerifyDiffUserSig recovers the Diff user signature and requires it to be
-// the escrow creator. Used by apply and by gateway start-proof checks before
-// CreateSession.
 func VerifyDiffUserSig(verifier signing.Verifier, creatorAddr, escrowID string, diff types.Diff) error {
 	if verifier == nil {
 		return fmt.Errorf("%w: verifier is nil", types.ErrInvalidUserSig)
@@ -30,10 +27,6 @@ func VerifyDiffUserSig(verifier signing.Verifier, creatorAddr, escrowID string, 
 	return nil
 }
 
-// GatewayStartVersion returns the protocol_version from a creator-signed
-// MsgStartInference in diffs. Every diff must verify as the creator. At least
-// one StartInference must carry a non-empty protocol_version; conflicting
-// versions fail.
 func GatewayStartVersion(verifier signing.Verifier, creatorAddr, escrowID string, diffs []types.Diff) (string, error) {
 	if len(diffs) == 0 {
 		return "", types.ErrStartProofMissing

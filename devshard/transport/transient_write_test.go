@@ -9,7 +9,9 @@ import (
 	"testing"
 )
 
-// Anything the peer answered is its verdict, so only an unanswered request may be retried.
+// Test flow:
+// 1. Feed answered and unanswered failures to `IsTransientWriteError`.
+// 2. Require only an unanswered request to be retryable.
 func TestOnlyAnUnansweredRequestIsTransient(t *testing.T) {
 	for _, testCase := range []struct {
 		name string

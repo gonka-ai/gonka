@@ -74,7 +74,6 @@ devshard_inflight{stage="execute"} 3
 	require.NotContains(t, values, `devshard_inflight{stage="execute"}`)
 }
 
-// descriptiveName is a lowercase-hyphen name whose first word is letters only.
 var descriptiveName = regexp.MustCompile(`^[a-z]{2,}(-[a-z0-9]+)+$`)
 
 // Test flow:

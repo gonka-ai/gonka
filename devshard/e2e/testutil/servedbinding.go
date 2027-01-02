@@ -18,10 +18,8 @@ const (
 	servedBindingsPollInterval = 250 * time.Millisecond
 )
 
-// ServedBindings counts the gateway's checks of a stream against the executor's signed Finish, by verdict.
 type ServedBindings map[string]float64
 
-// WaitServedBindings polls the gateway metrics until they satisfy ready or timeout expires, and reports what it last read.
 func WaitServedBindings(t *testing.T, client *http.Client, clientURL string, timeout time.Duration, ready func(ServedBindings) bool) ServedBindings {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -36,7 +34,6 @@ func WaitServedBindings(t *testing.T, client *http.Client, clientURL string, tim
 	return last
 }
 
-// WaitServedBindingsWhileServing sends one streaming completion per poll, since a host's Finish rides its next answer, until the bindings satisfy ready or timeout expires.
 func WaitServedBindingsWhileServing(t *testing.T, client *http.Client, clientURL string, timeout time.Duration, ready func(ServedBindings) bool) ServedBindings {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

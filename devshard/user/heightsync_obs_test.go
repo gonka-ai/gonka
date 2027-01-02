@@ -124,9 +124,6 @@ func TestPublishHeightSyncView_TrailingEdgeFlushesLastUpdate(t *testing.T) {
 	session.TestingOnlySetHeightSyncMinPublish(20 * time.Millisecond)
 	session.SetHeightSyncPeerTips(transport.NewHeightSyncPeerTips())
 
-	// A burst coalesces, so the last mutation is not in the cache yet. Nothing
-	// else will mutate this session: without a trailing publish the cached view
-	// would stay behind until the next heartbeat.
 	for i := 0; i < 10; i++ {
 		session.NoteExchangeOverlap(true, true, true)
 	}
@@ -160,8 +157,6 @@ func TestSnapshotHeightSync_UndatedClaimIsNotFresh(t *testing.T) {
 	tips := transport.NewHeightSyncPeerTips()
 	session.SetHeightSyncPeerTips(tips)
 
-	// A host that omits its observation time would otherwise show age 0 and
-	// count as the freshest claim in the roster, forever.
 	tips.RecordOriginWithBlob(&heightsync.HeightSyncSection{
 		ProofType:           heightsync.AnchorProofType,
 		MainnetHeight:       500,
@@ -179,7 +174,7 @@ func TestSnapshotHeightSync_UndatedClaimIsNotFresh(t *testing.T) {
 
 func TestPublishHeightSyncView_MonotonicUnderConcurrency(t *testing.T) {
 	session, _, _ := setupSessionWithOptions(t, 2, 100000, 100, WithHeightSyncCadence(10, 2))
-	session.TestingOnlySetHeightSyncMinPublish(-1) // disable throttle so every mutation tries
+	session.TestingOnlySetHeightSyncMinPublish(-1)
 	session.SetHeightSyncPeerTips(transport.NewHeightSyncPeerTips())
 
 	const n = 50
@@ -225,7 +220,7 @@ func TestSnapshotHeightSync_DoesNotSealAnchors(t *testing.T) {
 // Test flow:
 //  1. Wire height sync on a session and hold its lock, as a nonce commit does.
 //  2. Publish the view from a hot path while the lock is held.
-//  3. Assert the publish returns without waiting for the lock, and the view reaches the cache once the lock is released: the escrow's dispatcher hands out its next nonce instead of queueing for the lock a second time.
+//  3. Assert the publish returns without waiting for the lock, and the view reaches the cache once the lock is released.
 func TestPublishHeightSyncViewOffPath_DoesNotWaitForTheSessionLock(t *testing.T) {
 	session, _, _ := setupSessionWithOptions(t, 2, 100000, 100, WithHeightSyncCadence(10, 2))
 	session.TestingOnlySetHeightSyncMinPublish(20 * time.Millisecond)

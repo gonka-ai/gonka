@@ -19,8 +19,6 @@ func TestBuildServerEnablesH2C(t *testing.T) {
 	require.True(t, e.Server.Protocols.HTTP1())
 	require.True(t, e.Server.Protocols.UnencryptedHTTP2())
 
-	// Listen here. StartH2C assigns e.Listener from its own goroutine, and
-	// Echo does not synchronize that field.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := ln.Addr().String()

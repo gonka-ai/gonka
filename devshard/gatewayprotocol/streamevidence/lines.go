@@ -9,7 +9,7 @@ import (
 	"common/completionapi"
 )
 
-// DataLines returns the evidence lines of a read of SSE events: its data lines with a trailing carriage return trimmed, without the devshard receipt and meta envelopes.
+// See devshard/docs/gateway-protocol-library.md, "Error stream evidence".
 func DataLines(events []byte) []string {
 	if len(events) == 0 {
 		return nil
@@ -25,7 +25,6 @@ func DataLines(events []byte) []string {
 	return lines
 }
 
-// IsDoneLine reports whether line is the data line that ends a stream.
 func IsDoneLine(line string) bool {
 	payload, isData := completionapi.CutDataPayload(line)
 	return isData && completionapi.IsExactDonePayload(payload)

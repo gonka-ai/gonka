@@ -17,13 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// versiond hosts declare stop_grace_period: 30m so operator evacuation can drain. Fault-injection StopService
-// must not inherit that: without --timeout, compose waits the full grace, the 2m CommandContext SIGKILLs the
-// CLI, and the container is still running (H27/H40), hence composeFaultStopTimeout.
-//
-// gatewayComposeService is the citest gateway. Heartbeat/seed and escrow warmup wait for catalog admission
-// inside the process, but client chat does not. Start the process after the router has admitted the version
-// so the first chat is not a catalog-503 flake.
 const (
 	defaultStackTimeout       = 12 * time.Minute
 	composeCleanupStopTimeout = 5 * time.Second
@@ -37,26 +30,20 @@ const (
 	dumpLogsOnExitEnv = "TESTENV_CITEST_DUMP_LOGS"
 )
 
-// Stack is a generated compose workdir for Docker citest.
+// See devshard/docs/testenv.md#stack-lifecycle.
 type Stack struct {
-	WorkDir       string
-	TestenvDir    string
-	ConfigPath    string
-	ComposePath   string
-	Timeout       time.Duration
-	Observability bool
-	ObsProfile    ObsProfile
-	payloadEnv    map[string]string // merged into .env by PrepareObservabilityOverlay
-	// ProxyOverlay appends docker-compose.proxy.yml. Default citest must
-	// leave this false so existing suites stay on versiond-router:8080.
-	ProxyOverlay bool
-	// ComposeProject is the docker compose project label. Empty uses the
-	// workdir basename (Compose default). Observability citest sets this so
-	// Promtail only ships this stack's containers.
+	WorkDir        string
+	TestenvDir     string
+	ConfigPath     string
+	ComposePath    string
+	Timeout        time.Duration
+	Observability  bool
+	ObsProfile     ObsProfile
+	payloadEnv     map[string]string
+	ProxyOverlay   bool
 	ComposeProject string
 }
 
-// Endpoints are host-published URLs for health probes.
 type Endpoints struct {
 	MockChainRPC   string
 	MockChainGRPC  string
@@ -68,7 +55,6 @@ type Endpoints struct {
 	GatewayHTTP    string
 }
 
-// NewStack creates a temp workdir under testenv and registers cleanup.
 func NewStack(t *testing.T, prefix string) *Stack {
 	t.Helper()
 	RequireDocker(t)
@@ -96,7 +82,6 @@ func NewStack(t *testing.T, prefix string) *Stack {
 	}
 }
 
-// RequireDocker skips when docker is unavailable.
 func RequireDocker(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -104,7 +89,6 @@ func RequireDocker(t *testing.T) {
 	}
 }
 
-// RequireLinuxDevshardd skips when the container-mounted devshardd binary is missing.
 func RequireLinuxDevshardd(t *testing.T, testenvDir string) {
 	t.Helper()
 	devsharddPath := filepath.Join(testenvDir, "..", "..", "build", "devshardd")
@@ -113,7 +97,6 @@ func RequireLinuxDevshardd(t *testing.T, testenvDir string) {
 	}
 }
 
-// RunGencompose renders compose + keyrings into the workdir.
 func (s *Stack) RunGencompose(t *testing.T) {
 	t.Helper()
 	gen := exec.Command("go", "run", "./cmd/gencompose",
@@ -130,7 +113,6 @@ func (s *Stack) RunGencompose(t *testing.T) {
 	PatchComposeUseRandomHostPorts(t, s.ComposePath)
 }
 
-// LoadConfig reads the generated config.yaml after gencompose.
 func (s *Stack) LoadConfig(t *testing.T) *config.File {
 	t.Helper()
 	cfg, err := config.Load(s.ConfigPath)
@@ -138,7 +120,6 @@ func (s *Stack) LoadConfig(t *testing.T) *config.File {
 	return cfg
 }
 
-// Endpoints reads Docker-assigned host-published ports from a running compose stack.
 func (s *Stack) Endpoints(t *testing.T, cfg *config.File) Endpoints {
 	t.Helper()
 	eps := s.MockChainEndpoints(t, cfg)
@@ -150,14 +131,11 @@ func (s *Stack) Endpoints(t *testing.T, cfg *config.File) Endpoints {
 	return eps
 }
 
-// RouterHTTP is the host-published versiond-router URL. Use this when the
-// gateway is stopped (`Endpoints` also queries gateway).
 func (s *Stack) RouterHTTP(t *testing.T) string {
 	t.Helper()
 	return "http://" + s.composePublishedAddr(t, "versiond-router", 8080)
 }
 
-// MockChainEndpoints reads Docker-assigned host ports for a mock-chain-only stack.
 func (s *Stack) MockChainEndpoints(t *testing.T, cfg *config.File) Endpoints {
 	t.Helper()
 	return Endpoints{
@@ -198,39 +176,27 @@ func hostPublishedAddr(composeHost string) string {
 	}
 }
 
-// Up starts the stack with docker compose up (expects citest-images built; pulls missing hub images).
-// Set TESTENV_CITEST_BUILD=1 to pass --build (local iteration); CI should reuse images from citest-images.
-// Up starts the stack with docker compose up (expects citest-images built; pulls missing hub images).
-// The gateway starts only after GET /{version}/healthz succeeds so heartbeats
-// are not 503 undeclared_version.
 func (s *Stack) Up(t *testing.T) {
 	t.Helper()
 	s.upAfterCatalog(t, ComposeBuildEnabled())
 }
 
-// UpBuild starts the stack and always rebuilds images first.
 func (s *Stack) UpBuild(t *testing.T) {
 	t.Helper()
 	s.upAfterCatalog(t, true)
 }
 
-// UpServices starts only the named compose services (optionally rebuilding images).
 func (s *Stack) UpServices(t *testing.T, build bool, services ...string) {
 	t.Helper()
 	s.composeUp(t, build, services)
 }
 
-// UpWithObservability starts the stack and observability overlay (see PrepareObservabilityOverlay).
-// Same image policy as Up: reuse by default; TESTENV_CITEST_BUILD=1 adds --build.
-// (devshardd is volume-mounted; gateway is baked into devshard-runtime — rebuild when that code changes.)
 func (s *Stack) UpWithObservability(t *testing.T, cfg *config.File) {
 	t.Helper()
 	s.PrepareObservabilityOverlay(t, cfg)
 	s.upAfterCatalog(t, ComposeBuildEnabled())
 }
 
-// ComposeBuildEnabled reports whether compose up should pass --build.
-// Opt-in via TESTENV_CITEST_BUILD=1; Makefile citest-* targets build images separately.
 func ComposeBuildEnabled() bool {
 	return os.Getenv("TESTENV_CITEST_BUILD") == "1"
 }
@@ -243,9 +209,6 @@ func dumpLogsOnExitEnabled() bool {
 	return os.Getenv(dumpLogsOnExitEnv) == "1"
 }
 
-// UpInfra starts every compose service except the gateway. Compatibility tests
-// use this to put a short, explicit bound on catalog admission failures instead
-// of inheriting the normal five-minute healthy-stack startup window.
 func (s *Stack) UpInfra(t *testing.T, build bool) {
 	t.Helper()
 	s.ensureProxyOverlay(t)
@@ -254,16 +217,12 @@ func (s *Stack) UpInfra(t *testing.T, build bool) {
 	s.composeUp(t, build, infra)
 }
 
-// UpGateway creates the gateway after a caller has established catalog
-// admission. This preserves the heartbeat ordering enforced by Up; StartGateway
-// is reserved for a gateway container that was already created and then stopped.
 func (s *Stack) UpGateway(t *testing.T) {
 	t.Helper()
 	s.composeUp(t, false, []string{gatewayComposeService})
 }
 
-// upAfterCatalog brings up every compose service except the gateway, waits for
-// router catalog admission, then starts the gateway.
+// See devshard/docs/testenv.md#stack-lifecycle.
 func (s *Stack) upAfterCatalog(t *testing.T, build bool) {
 	t.Helper()
 	s.UpInfra(t, build)
@@ -312,8 +271,6 @@ func composeStopArgs(fileArgs []string, service string, timeout time.Duration) [
 	return append(args, "stop", "--timeout", strconv.Itoa(seconds), service)
 }
 
-// observabilityFragmentArgs prefers the isolated copies written next to the
-// stack. Those copies bind-mount ./data and publish a random host port.
 func (s *Stack) observabilityFragmentArgs(profile ObsProfile) []string {
 	args := make([]string, 0, len(profile.ComposeFragmentNames())*2)
 	for _, frag := range profile.ComposeFragmentNames() {
@@ -398,7 +355,6 @@ func (s *Stack) composeUp(t *testing.T, build bool, services []string) {
 	}
 }
 
-// Down stops the stack and removes volumes.
 func (s *Stack) Down(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -419,7 +375,7 @@ func (s *Stack) Down(t *testing.T) {
 	}
 }
 
-// StopService stops a compose service without removing volumes (fault injection).
+// See devshard/docs/testenv.md#stack-lifecycle.
 func (s *Stack) StopService(t *testing.T, service string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -440,17 +396,11 @@ func (s *Stack) StopService(t *testing.T, service string) {
 	}
 }
 
-// ServiceStopResult records Docker's terminal state after a compose stop. Exit
-// code 137 proves Docker had to consume its SIGKILL backstop even though the
-// compose command itself reports success.
 type ServiceStopResult struct {
 	ContainerID string
 	ExitCode    int
 }
 
-// StopServiceGracefully sends the container stop signal and gives versiond a
-// caller-controlled grace before Docker's SIGKILL backstop. It returns errors
-// instead of failing a test so callers can run it concurrently with live work.
 func (s *Stack) StopServiceGracefully(service string, grace time.Duration) (ServiceStopResult, error) {
 	containerID, err := s.containerID(service)
 	if err != nil {
@@ -472,16 +422,12 @@ func (s *Stack) StopServiceGracefully(service string, grace time.Duration) (Serv
 	return ServiceStopResult{ContainerID: containerID, ExitCode: exitCode}, nil
 }
 
-// StartGateway starts the previously stopped gateway after catalog admission.
-// Heartbeats begin as soon as the process is up; starting before
-// GET /{version}/healthz 503s them.
 func (s *Stack) StartGateway(t *testing.T) {
 	t.Helper()
 	WaitRouterCatalogAdmitted(t, s, 5*time.Minute)
 	s.StartService(t, gatewayComposeService)
 }
 
-// StartService starts a previously stopped compose service.
 func (s *Stack) StartService(t *testing.T, service string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -495,7 +441,6 @@ func (s *Stack) StartService(t *testing.T, service string) {
 	}
 }
 
-// PauseService freezes a compose service (fault injection; process stays up).
 func (s *Stack) PauseService(t *testing.T, service string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -509,7 +454,6 @@ func (s *Stack) PauseService(t *testing.T, service string) {
 	}
 }
 
-// UnpauseService resumes a previously paused compose service.
 func (s *Stack) UnpauseService(t *testing.T, service string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -523,7 +467,6 @@ func (s *Stack) UnpauseService(t *testing.T, service string) {
 	}
 }
 
-// WaitComposeLogsContain polls compose logs until needle appears.
 func (s *Stack) WaitComposeLogsContain(t *testing.T, timeout time.Duration, needle string, services ...string) string {
 	t.Helper()
 	if timeout <= 0 {
@@ -543,12 +486,10 @@ func (s *Stack) WaitComposeLogsContain(t *testing.T, timeout time.Duration, need
 	return last
 }
 
-// ComposeLogs returns tail logs for optional services (all services when empty).
 func (s *Stack) ComposeLogs(services ...string) (string, error) {
 	return s.ComposeLogsTail(120, services...)
 }
 
-// ComposeLogsTail is ComposeLogs with an explicit --tail line count.
 func (s *Stack) ComposeLogsTail(tail int, services ...string) (string, error) {
 	if tail <= 0 {
 		tail = 120
@@ -556,14 +497,10 @@ func (s *Stack) ComposeLogsTail(tail int, services ...string) (string, error) {
 	return s.composeLogs(tail, services)
 }
 
-// ComposeLogsAll returns the full log buffer (no --tail). One-shot warns stay
-// visible after later SSE/debug noise that would evict a short tail window.
 func (s *Stack) ComposeLogsAll(services ...string) (string, error) {
 	return s.composeLogs(0, services)
 }
 
-// ComposeLogsContain reports whether needle appears anywhere in those services'
-// full logs.
 func (s *Stack) ComposeLogsContain(needle string, services ...string) (bool, error) {
 	out, err := s.ComposeLogsAll(services...)
 	if err != nil {
@@ -585,7 +522,6 @@ func (s *Stack) composeLogs(tail int, services []string) (string, error) {
 	return string(out), err
 }
 
-// RequireServicesRunning asserts docker compose reports each service as running.
 func (s *Stack) RequireServicesRunning(t *testing.T, services ...string) {
 	t.Helper()
 	running, err := s.runningServices()
@@ -595,7 +531,6 @@ func (s *Stack) RequireServicesRunning(t *testing.T, services ...string) {
 	}
 }
 
-// ServiceImage is the image name of the running container (Config.Image).
 func (s *Stack) ServiceImage(t *testing.T, service string) string {
 	t.Helper()
 	cmd := exec.Command("docker", append(append([]string{"compose"}, s.composeFileArgs()...), "ps", "-aq", service)...)

@@ -6,9 +6,7 @@ import (
 	"devshard/types"
 )
 
-// StalenessChecker implements AcceptanceChecker by withholding when the
-// mempool contains entries older than a grace window. The signing decision
-// lives here, not in the mempool itself.
+// See docs/host.md, "Withholding the state signature".
 type StalenessChecker struct {
 	mempool *Mempool
 	grace   uint64

@@ -12,7 +12,6 @@ import (
 	"devshard/types"
 )
 
-// GossipHandler implements GossipService.
 type GossipHandler struct {
 	rpcpbconnect.UnimplementedGossipServiceHandler
 	sessionResolver

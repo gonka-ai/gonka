@@ -2,8 +2,6 @@ package transport
 
 import "devshard/transport/rpcpb/rpcpbconnect"
 
-// Per-RPC weights against the peer (MessagesPerMin) budget.
-// Effective max if a method is the only traffic is floor(budget / weight).
 const (
 	RPCWeightGetSignatures = 1
 	RPCWeightGossipNonce   = 1
@@ -18,10 +16,6 @@ const (
 	RPCWeightGetDiffs      = 60
 )
 
-// RPCProcedureWeight is the peer-bucket cost of an authenticated procedure.
-// Watch is 0 (stream cap). Attach is 0 (process floor in the child;
-// per-IP bounds live on versiond / Phase 6 proxy). Unknown authenticated
-// RPCs cost 1.
 func RPCProcedureWeight(procedure string) int {
 	switch procedure {
 	case rpcpbconnect.SessionServiceChatProcedure:

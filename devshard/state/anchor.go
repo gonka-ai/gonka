@@ -13,10 +13,6 @@ import (
 	"devshard/types"
 )
 
-// errAckHashMismatch is a host ack whose hash disagrees with a header this
-// process already stored, or with a host ack already accepted at that height.
-// It is not ErrHeaderPending: compose leaves the ack out, and does not retry it.
-// A later version should open a dispute from this disagreement.
 var errAckHashMismatch = errors.New("host ack hash disagrees with the stored header")
 
 func (sm *StateMachine) floorPointLocked(m uint64) (heightsync.FloorPoint, error) {
@@ -33,6 +29,7 @@ func (sm *StateMachine) floorPointLocked(m uint64) (heightsync.FloorPoint, error
 	return p, nil
 }
 
+// See docs/height-floor.md, "Stamp on a start and a confirm".
 func (sm *StateMachine) checkFloorStampLocked(leg string, m, height uint64, hash []byte) (heightsync.FloorPoint, error) {
 	p, err := sm.floorPointLocked(m)
 	if err != nil {
@@ -40,9 +37,6 @@ func (sm *StateMachine) checkFloorStampLocked(leg string, m, height uint64, hash
 	}
 	stamped := heightsync.StampPresent(hash)
 	if p.Height == 0 {
-		// v7 and later reject a start while F is empty, stamped or not. An
-		// earlier tag still applies an empty first start so a stored session
-		// replays. A stamp on an empty floor was already rejected.
 		if leg == "start" && types.StartRequiresFloor(sm.state.StateRootAndProtocolVersion) {
 			return p, fmt.Errorf("%w: %s stamp %d, floor as of nonce %d is empty", types.ErrStampNotFloor, leg, height, m)
 		}
@@ -64,12 +58,7 @@ func StartStamp(rec *types.InferenceRecord) (uint64, []byte) {
 	return rec.StartedAtHeight, append([]byte(nil), rec.StartedAtBlockHash...)
 }
 
-// checkStartStamp admits the executor's confirm. Both timeout clocks use
-// this rule. A start with no floor may be confirmed at the host's tip: that
-// stamp is what first raises the floor. A start that already carried a floor
-// may be confirmed at that same block, or at a newer one. A lower height, or
-// the same height on a different block, is rejected. An empty confirm is
-// still legal when the start itself carried no floor.
+// See docs/height-floor.md, "Stamp on a start and a confirm".
 func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte) error {
 	want, wantHash := StartStamp(rec)
 	present := heightsync.StampPresent(hash)
@@ -91,10 +80,7 @@ func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte) err
 	return fmt.Errorf("%w: confirm stamp %d, start floor %d", types.ErrStampNotFloor, height, want)
 }
 
-// floorTimeMsLocked is the carried time of a floor point. The header map does
-// not supply this clock. A stored row whose hash agrees and whose time
-// differs is a warning: a later dispute rolls back a timeout that was decided
-// on this claimed time. Caller holds sm.mu.
+// See docs/height-floor.md, "Carried time, not the header map".
 func (sm *StateMachine) floorTimeMsLocked(p heightsync.FloorPoint) (int64, error) {
 	if p.Height == 0 {
 		return 0, nil
@@ -106,9 +92,6 @@ func (sm *StateMachine) floorTimeMsLocked(p heightsync.FloorPoint) (int64, error
 	return 0, fmt.Errorf("%w: height %d", types.ErrFloorTimeMissing, p.Height)
 }
 
-// warnFloorTimeAgainstMapLocked logs a carried floor time that disagrees with
-// a header the poller has since stored. The decision keeps the carried time.
-// Caller holds sm.mu.
 func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	src, ok := sm.storedHeadersLocked()
 	if !ok {
@@ -129,9 +112,7 @@ func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	sm.emitStampTimeMismatchLocked("floor", p.Height, p.Hash, p.TimeMs, row.TimeMs)
 }
 
-// settledFloorPointLocked is the seal and drain clock: the newest carried
-// floor point at least SealDrainFloorLagBlocks below the current floor.
-// Caller holds sm.mu.
+// See docs/height-floor.md, "The three clocks".
 func (sm *StateMachine) settledFloorPointLocked(nonce uint64) (heightsync.FloorPoint, error) {
 	if !sm.floorReady {
 		return heightsync.FloorPoint{}, types.ErrFloorNotRestored
@@ -146,10 +127,6 @@ func (sm *StateMachine) settledFloorPointLocked(nonce uint64) (heightsync.FloorP
 	return p, nil
 }
 
-// stampTimeMsLocked reads a stamp time from the stored header map for gateway
-// TimeoutDue when carried times are unset. StoredAt only — never HeaderTimeMs /
-// fetch under sm.mu. A miss is ErrHeaderPending; a different hash is
-// ErrHeaderMismatch. Seal/drain do not call this. Caller holds sm.mu.
 func (sm *StateMachine) stampTimeMsLocked(height uint64, hash []byte) (int64, error) {
 	if height == 0 {
 		return 0, fmt.Errorf("%w: no height", types.ErrTimeoutNotArmed)
@@ -168,8 +145,6 @@ func (sm *StateMachine) stampTimeMsLocked(height uint64, hash []byte) (int64, er
 	return row.TimeMs, nil
 }
 
-// HeightAckHashDisagrees reports an ack that must not enter the log.
-// A missing row is not a mismatch. The error is not ErrHeaderPending.
 func (sm *StateMachine) HeightAckHashDisagrees(ack *types.MsgHeightAck) error {
 	if sm == nil {
 		return nil
@@ -179,11 +154,7 @@ func (sm *StateMachine) HeightAckHashDisagrees(ack *types.MsgHeightAck) error {
 	return sm.ackHashMismatchLocked(ack)
 }
 
-// ackHashMismatchLocked reports an ack that must not enter the log.
-// A missing row is not a mismatch: the poller may still be catching up, and
-// the ack applies. The check runs on compose for both timeout clocks. A
-// replica applying a committed diff still records the ack and logs the
-// disagreement from NoteHostAck.
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 	if sm == nil || ack == nil || ack.ObservedHeight == 0 || !heightsync.StampPresent(ack.ObservedBlockHash) {
 		return nil
@@ -193,7 +164,6 @@ func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 		return nil
 	}
 	if hash, found := view.StoredHash(ack.ObservedHeight); found && !bytes.Equal(hash, ack.ObservedBlockHash) {
-		// A later version should open a dispute from this disagreement.
 		logging.Warn("host ack hash disagrees with the polled header",
 			"subsystem", "state",
 			"height", ack.ObservedHeight,
@@ -203,7 +173,6 @@ func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 		return fmt.Errorf("%w: height %d", errAckHashMismatch, ack.ObservedHeight)
 	}
 	if hash, found := view.HostAckHash(ack.ObservedHeight); found && !bytes.Equal(hash, ack.ObservedBlockHash) {
-		// A later version should open a dispute from this disagreement.
 		logging.Warn("host ack hash disagrees with an earlier host ack",
 			"subsystem", "state",
 			"height", ack.ObservedHeight,
@@ -236,9 +205,6 @@ func secondsToMs(seconds int64) int64 {
 	return seconds * 1000
 }
 
-// checkTimeoutReasonLocked verifies the timeout reason matches the record
-// status and that the reason has a carried time or a height stamp. It does
-// not read the header map and does not check whether the interval has elapsed.
 func (sm *StateMachine) checkTimeoutReasonLocked(rec *types.InferenceRecord, reason types.TimeoutReason) error {
 	switch reason {
 	case types.TimeoutReason_TIMEOUT_REASON_REFUSED:
@@ -261,7 +227,6 @@ func (sm *StateMachine) checkTimeoutReasonLocked(rec *types.InferenceRecord, rea
 	return nil
 }
 
-// TimeoutMarkMs is the floor block time from which a timeout of this reason applies to rec.
 func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reason types.TimeoutReason) (int64, error) {
 	anchorMs, windowMs, err := timeoutWindow(rec, config, reason)
 	if err != nil {
@@ -273,7 +238,6 @@ func TimeoutMarkMs(rec *types.InferenceRecord, config types.SessionConfig, reaso
 	return anchorMs + windowMs, nil
 }
 
-// TimeoutFloorMs is the block time of the floor the next diff is judged at.
 func (sm *StateMachine) TimeoutFloorMs() (int64, error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -305,19 +269,15 @@ func timeoutWindow(rec *types.InferenceRecord, config types.SessionConfig, reaso
 	return anchorMs, windowMs, nil
 }
 
-// timeoutWindowLocked is the gateway TimeoutDue / verifier trigger clock.
-// Prefer carried stamp times; fall back to StoredAt only (never HeaderTimeMs
-// under sm.mu).
 func (sm *StateMachine) timeoutWindowLocked(rec *types.InferenceRecord, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
 	return sm.timeoutWindowChooseLocked(rec, reason, false)
 }
 
-// timeoutWindowCarriedLocked is the drain / seal-adjacent clock: carried
-// stamp times only (no map).
 func (sm *StateMachine) timeoutWindowCarriedLocked(rec *types.InferenceRecord, reason types.TimeoutReason) (anchorMs, windowMs int64, err error) {
 	return sm.timeoutWindowChooseLocked(rec, reason, true)
 }
 
+// See docs/height-floor.md, "The three clocks".
 func (sm *StateMachine) timeoutWindowChooseLocked(rec *types.InferenceRecord, reason types.TimeoutReason, carriedOnly bool) (anchorMs, windowMs int64, err error) {
 	if err = sm.checkTimeoutReasonLocked(rec, reason); err != nil {
 		return 0, 0, err
@@ -368,12 +328,8 @@ func (sm *StateMachine) timeoutRemainingChooseLocked(rec *types.InferenceRecord,
 	}
 	var p heightsync.FloorPoint
 	if carriedOnly {
-		// Drain ages against the floor four blocks back, carried time only.
 		p, err = sm.settledFloorPointLocked(nonce)
 	} else {
-		// TimeoutDue ages against the current floor's carried time. A map
-		// row does not move this clock; a later dispute rolls the decision
-		// back when that row disagrees.
 		p, err = sm.floorPointLocked(nonce)
 	}
 	if err != nil {
@@ -415,7 +371,6 @@ func (sm *StateMachine) TimeoutRemaining(inferenceID uint64, reason types.Timeou
 	return sm.timeoutRemainingLocked(rec, reason, sm.state.LatestNonce+1)
 }
 
-// RefusalProofMarkMs is the floor block time from which a pending inference is past its refusal deadline plus RefusalProofWindowSeconds. It is a function of journaled state only: the record's anchor, the session config, and the protocol constant.
 func RefusalProofMarkMs(rec *types.InferenceRecord, config types.SessionConfig) (int64, error) {
 	mark, err := TimeoutMarkMs(rec, config, types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	if err != nil {
@@ -428,7 +383,6 @@ func RefusalProofMarkMs(rec *types.InferenceRecord, config types.SessionConfig) 
 	return mark + window, nil
 }
 
-// RefusalProofClosed reports that a pending inference is past its refusal deadline plus RefusalProofWindowSeconds at the next diff's height floor. It is a function of journaled state only, so every verifier that has the journal agrees.
 func (sm *StateMachine) RefusalProofClosed(inferenceID uint64) bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

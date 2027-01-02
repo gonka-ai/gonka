@@ -23,8 +23,6 @@ import (
 	"devshard/testenv/gatewayphase"
 )
 
-// HostFault freezes a whole versiond container, including its devshardd child.
-// It is the original form of a pause event and stays accepted as an alias.
 type HostFault struct {
 	Host       string `yaml:"host" json:"host"`
 	Mode       string `yaml:"mode" json:"mode"`
@@ -32,8 +30,6 @@ type HostFault struct {
 	Duration   string `yaml:"duration" json:"duration"`
 }
 
-// Event is one entry of workload.events. At and Until are offsets from the
-// workload start; Until is the planned revert time for windowed actions.
 type Event struct {
 	ID     string         `yaml:"id"`
 	Case   string         `yaml:"case"`
@@ -44,8 +40,6 @@ type Event struct {
 	Params map[string]any `yaml:"params"`
 }
 
-// EventRecord is one events.json entry. The schema is shared with the
-// invariant evaluators, so every key is always present.
 type EventRecord struct {
 	ID           string         `json:"id"`
 	Case         string         `json:"case"`
@@ -97,8 +91,6 @@ var globalEventTargets = map[string]string{
 
 var signalPattern = regexp.MustCompile(`^(SIG)?[A-Z0-9]+$`)
 
-// TimelineEvents returns host_faults converted to pause events followed by
-// workload.events, with defaulted IDs and global targets.
 func (s Scenario) TimelineEvents() []Event {
 	events := make([]Event, 0, len(s.Workload.HostFaults)+len(s.Workload.Events))
 	for i, fault := range s.Workload.HostFaults {
@@ -154,8 +146,6 @@ type eventWindow struct {
 	start, end time.Duration
 }
 
-// overlaps treats an instant event as a 1ns window so two instants at the same
-// offset collide, while back-to-back windows do not.
 func (w eventWindow) overlaps(other eventWindow) bool {
 	return w.start < max(other.end, other.start+1) && other.start < max(w.end, w.start+1)
 }
@@ -181,8 +171,6 @@ func parseEventWindow(event Event, spec eventActionSpec, workload time.Duration)
 	return eventWindow{start: start, end: end}, nil
 }
 
-// eventLane names the resource an event occupies. Events in one lane run in
-// order and must not overlap: one lane per host, plus one for global actions.
 func eventLane(event Event, nodeHosts map[string]string) string {
 	switch eventActions[event.Action].target {
 	case targetGlobal:
@@ -256,15 +244,11 @@ func validateEvents(s Scenario, workload time.Duration) error {
 	return nil
 }
 
-// isBackground marks a marker for a condition that holds all run, such as a
-// boot-time peer budget: it may overlap other events on its host, which keep
-// the misses, quarantines and requests that fall in their own windows.
 func isBackground(params map[string]any) bool {
 	background, _ := params["background"].(bool)
 	return background
 }
 
-// markerObservations are the faults-fired-and-ml-nodes-bound signals a marker can name in params.observe.
 var markerObservations = map[string]bool{"host_rate_limited": true}
 
 func validateEventParams(event Event) error {
@@ -320,9 +304,6 @@ func validateEventParams(event Event) error {
 	return nil
 }
 
-// pocPhaseSteps is the phase timeline of a windowed epoch_advance:
-// params.phases ("at=phase,...", offsets from the window start) or, by
-// default, PoCGenerate for the first two thirds and PoCValidate after.
 func pocPhaseSteps(params map[string]any, window time.Duration) []gatewayphase.StepJSON {
 	if raw, _ := params["phases"].(string); raw != "" {
 		if parsed, err := gatewayphase.ParseSteps(raw); err == nil {
@@ -359,8 +340,6 @@ func eventSignal(params map[string]any) string {
 	return "KILL"
 }
 
-// zeroPatch builds the revert for a mock-openai FaultPatch: every field the
-// event set is sent back at its zero value.
 func zeroPatch(patch map[string]any) (map[string]any, error) {
 	revert := make(map[string]any, len(patch))
 	for key, value := range patch {
@@ -378,7 +357,6 @@ func zeroPatch(patch map[string]any) (map[string]any, error) {
 	return revert, nil
 }
 
-// eventOps performs container-level actions; tests replace it with fakes.
 type eventOps interface {
 	Compose(ctx context.Context, args ...string) error
 	CPULimit(ctx context.Context, host string) (float64, error)
@@ -386,8 +364,6 @@ type eventOps interface {
 	Tripfile(ctx context.Context, host, path string, present bool) error
 }
 
-// mockControl drives the mock admin routes: ml_fault on mock-openai,
-// participant and epoch on mock-chain, challenge and phase on mock-dapi.
 type mockControl interface {
 	MLFault(ctx context.Context, node string, patch map[string]any) error
 	ChainParticipant(ctx context.Context, address, mode string) error
@@ -396,7 +372,6 @@ type mockControl interface {
 	GatewayPhase(ctx context.Context, steps []gatewayphase.StepJSON) error
 }
 
-// plannedEvent is an event resolved against the generated topology.
 type plannedEvent struct {
 	Event
 	window   eventWindow
@@ -414,7 +389,6 @@ func eventSteps(event plannedEvent, ops eventOps, mocks mockControl) (apply, rev
 			func(ctx context.Context) error { return ops.Compose(ctx, "unpause", target) }
 	case "throttle":
 		cpus, _ := numberParam(event.Params, "cpus")
-		// The revert puts back the limit read before the throttle; if that read failed nothing was throttled, so there is nothing to put back.
 		var before float64
 		read := false
 		return func(ctx context.Context) error {
@@ -454,8 +428,6 @@ func eventSteps(event plannedEvent, ops eventOps, mocks mockControl) (apply, rev
 		if event.window.end <= event.window.start {
 			return func(ctx context.Context) error { return mocks.EpochAdvance(ctx) }, nil
 		}
-		// A windowed advance reports PoC phases for the window, then moves
-		// the chain to the next epoch and returns the stub to Inference.
 		steps := pocPhaseSteps(event.Params, event.window.end-event.window.start)
 		return func(ctx context.Context) error { return mocks.GatewayPhase(ctx, steps) },
 			func(ctx context.Context) error {
@@ -468,8 +440,6 @@ func eventSteps(event plannedEvent, ops eventOps, mocks mockControl) (apply, rev
 		return func(ctx context.Context) error { return mocks.DAPIChallenge(ctx, target, true) },
 			func(ctx context.Context) error { return mocks.DAPIChallenge(ctx, target, false) }
 	case "marker":
-		// A marker injects nothing. It gives a fault that the topology or the
-		// traffic causes, such as a tight peer budget, a window and a case.
 		noop := func(context.Context) error { return nil }
 		return noop, noop
 	}
@@ -478,8 +448,6 @@ func eventSteps(event plannedEvent, ops eventOps, mocks mockControl) (apply, rev
 
 const eventCommandTimeout = 15 * time.Second
 
-// dockerEventTimeout bounds one Docker CLI step. Under full load a compose
-// pause or kill took longer than 15 s, so the apply timed out without a trace.
 const dockerEventTimeout = 90 * time.Second
 
 func eventStepTimeout(action string) time.Duration {
@@ -494,6 +462,7 @@ func logEventError(event plannedEvent, step string, began time.Time, err error) 
 	log.Printf("loadtest: event=%s action=%s target=%s stage=error step=%s took=%s error=%q", event.ID, event.Action, event.Target, step, time.Since(began).Round(time.Millisecond), err.Error())
 }
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func executeEvent(ctx context.Context, started time.Time, event plannedEvent, ops eventOps, mocks mockControl) (record EventRecord) {
 	record = EventRecord{
 		ID: event.ID, Case: event.Case, Action: event.Action, Target: event.Target, Params: event.Params,
@@ -511,8 +480,6 @@ func executeEvent(ctx context.Context, started time.Time, event plannedEvent, op
 	}
 	apply, revert := eventSteps(event, ops, mocks)
 	reverted := revert == nil
-	// The revert also runs after a failed or cancelled apply, because a
-	// failure can be ambiguous; it uses its own context so cancel still cleans up.
 	defer func() {
 		if reverted {
 			return
@@ -536,7 +503,6 @@ func executeEvent(ctx context.Context, started time.Time, event plannedEvent, op
 		logEventError(event, "apply", began, runErr)
 		return
 	}
-	// The fault takes effect somewhere inside apply, so its window opens when apply began.
 	applied, faultStart := time.Now().UTC(), began.UTC()
 	record.StartedAt = &faultStart
 	log.Printf("loadtest: event=%s action=%s target=%s stage=applied took=%s", event.ID, event.Action, event.Target, applied.Sub(began).Round(time.Millisecond))
@@ -567,16 +533,13 @@ func withCommandTimeout(ctx context.Context, timeout time.Duration, step eventSt
 	return step(commandCtx)
 }
 
-// runEventLanes executes each lane in start order; lanes run concurrently.
-// records[i] belongs to events[i].
+// See devshard/docs/testenv.md#traffic-and-events.
 func runEventLanes(ctx context.Context, started time.Time, events []plannedEvent, nodeHosts map[string]string, ops eventOps, mocks mockControl) []EventRecord {
 	records := make([]EventRecord, len(events))
 	lanes := map[string][]int{}
 	for i, event := range events {
 		lane := eventLane(event.Event, nodeHosts)
 		if isBackground(event.Params) {
-			// A background marker holds its window all run; on the host's lane
-			// it would delay every other event on that host until it reverts.
 			lane = "background/" + event.ID
 		}
 		lanes[lane] = append(lanes[lane], i)
@@ -633,7 +596,6 @@ func planEvents(scenario Scenario, cfg *config.File) ([]plannedEvent, map[string
 	return planned, nodeHosts, nil
 }
 
-// participantAddress resolves an HA replica to the on-chain identity it serves.
 func participantAddress(cfg *config.File, host config.HostCfg) string {
 	for _, candidate := range cfg.Hosts {
 		if host.KeyName != "" && candidate.ID == host.KeyName {
@@ -645,16 +607,13 @@ func participantAddress(cfg *config.File, host config.HostCfg) string {
 
 type composeEventOps struct {
 	dir, project, compose string
-	// docker runs one Docker CLI command and returns its trimmed stdout; tests replace it.
-	docker func(ctx context.Context, args ...string) (string, error)
+	docker                func(ctx context.Context, args ...string) (string, error)
 }
 
 func (o composeEventOps) Compose(ctx context.Context, args ...string) error {
-	// Same env as `up`, so compose resolves the project exactly as it was started.
 	return runCommandWithEnv(ctx, o.dir, loadTestComposeEnv(), "docker", append([]string{"compose", "-p", o.project, "-f", o.compose}, args...)...)
 }
 
-// CPULimit reads the container's CPU limit in CPUs; 0 means it has none.
 func (o composeEventOps) CPULimit(ctx context.Context, host string) (float64, error) {
 	container, err := o.container(ctx, host)
 	if err != nil {
@@ -671,7 +630,6 @@ func (o composeEventOps) CPULimit(ctx context.Context, host string) (float64, er
 	return float64(nanoCPUs) / 1e9, nil
 }
 
-// Throttle sets the container CPU limit. docker update leaves the limit as it is for --cpus 0, so 0 lifts it to the host's CPU count, the highest Docker accepts.
 func (o composeEventOps) Throttle(ctx context.Context, host string, cpus float64) error {
 	container, err := o.container(ctx, host)
 	if err != nil {
@@ -746,7 +704,6 @@ func newHTTPMockControl(cfg *config.File) httpMockControl {
 	return control
 }
 
-// MLFault posts a FaultPatch; lifting pause_stream also releases held streams.
 func (c httpMockControl) MLFault(ctx context.Context, node string, patch map[string]any) error {
 	base, ok := c.mlURLs[node]
 	if !ok {
@@ -773,7 +730,6 @@ func (c httpMockControl) DAPIChallenge(ctx context.Context, host string, challen
 	return c.post(ctx, c.dapiURL+"/testenv/challenge", map[string]any{"host": host, "on": challenged})
 }
 
-// GatewayPhase replaces mock-dapi's phase timeline; nil returns to Inference.
 func (c httpMockControl) GatewayPhase(ctx context.Context, steps []gatewayphase.StepJSON) error {
 	if steps == nil {
 		steps = []gatewayphase.StepJSON{}
