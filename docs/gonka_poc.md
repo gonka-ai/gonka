@@ -93,6 +93,12 @@ When the validation stage begins (determined by `IsStartOfPoCValidationStage`):
 - Validation results include fraud detection and statistical analysis
 - Results are sent back as MsgSubmitPocValidation messages
 
+**Lost Validation Jobs (decentralized-api/poc/verdicts.go)**:
+- An ML node that fails a validation job sends no `/validated` callback, so the API node follows every job a node has accepted until its callback arrives
+- A job without a verdict for half of `poc_validation_duration` is dispatched once more, to the node of its model most likely to answer: one that has answered in this stage and, when there is a choice, not the one that lost the job; a node that refuses the job or does not reply is passed over for the next one
+- Each re-dispatch logs `OffChainValidator: no verdict from ML node, re-dispatching` with the node that lost the job in `lostByNode` and the node it goes to in `node`
+- When the validation window closes, the API node logs `OffChainValidator: ML node verdicts` with the numbers of dispatched, re-dispatched and answered jobs and, in `lostByNode`, the jobs that got no verdict at all, counted by the node that had them last
+
 ### Stage 4: PoC Results Computation
 
 At the end of the validation stage (`IsEndOfPoCValidationStage`):

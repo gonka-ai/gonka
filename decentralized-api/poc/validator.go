@@ -57,6 +57,7 @@ type OffChainValidator struct {
 	// guard is the optional DAPI-only early-share guard. A nil guard is a no-op.
 	guard         *EarlyShareGuard
 	artifactStore *artifacts.ManagedArtifactStore
+	verdicts      *VerdictTracker
 }
 
 // ValidationConfig contains configuration for off-chain validation.
@@ -191,6 +192,7 @@ func NewOffChainValidator(
 		config:           config,
 		guard:            guard,
 		artifactStore:    artifactStore,
+		verdicts:         Verdicts,
 	}
 }
 
@@ -575,6 +577,10 @@ func (v *OffChainValidator) executeValidation(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	v.cancelWhenValidationPhaseEnds(ctx, cancel, pocStageStartBlockHeight, challenge)
+
+	if v.verdicts.BeginStage(pocStageStartBlockHeight, verdictKeys(workItems)) {
+		go v.watchVerdicts(pocStageStartBlockHeight, challenge)
+	}
 
 	numWorkers := v.config.WorkerCount
 	if numWorkers > len(workItems) {
@@ -1054,6 +1060,7 @@ func (v *OffChainValidator) dispatchToMLNode(
 	if err == nil {
 		logging.Debug("OffChainValidator: sent to ML node", types.PoC,
 			"participant", work.address, "node", node.Node.Host)
+		v.recordDispatch(pocHeight, node.Node.Id, verdictPayload{work: *work, startHash: pocStartBlockHash, pocParams: pocParams, nodes: nodes})
 		return validateDispatched
 	}
 

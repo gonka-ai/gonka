@@ -228,6 +228,8 @@ func (s *Server) postValidatedArtifacts(ctx echo.Context, scheme types.PocScheme
 		return echo.NewHTTPError(http.StatusBadRequest, "model missing from stage recipe")
 	}
 
+	poc.Verdicts.Answered(body.BlockHeight, poc.VerdictKey{ParticipantAddress: address, ModelID: modelID})
+
 	if body.ShouldAbstain() {
 		logging.Warn("ValidatedArtifactsV2-callback. Abstaining, validator-side incomplete result", types.PoC,
 			"nNanSteps", body.NNanSteps, "nExcluded", body.NExcluded, "nMismatch", body.NMismatch, "nTotal", body.NTotal)
