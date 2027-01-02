@@ -22,6 +22,8 @@ message AcquireMLNodeRequest {
   // Escrow that triggered this acquire (optional). Used by dapi to attribute
   // per-escrow mlnode load for the capacity-fallback divisor.
   string escrow_id               = 3;
+  string session_key             = 4;
+  repeated fixed64 prefix_block_hashes = 5;
 }
 
 message AcquireMLNodeResponse {

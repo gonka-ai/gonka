@@ -199,6 +199,7 @@ type InferenceParams struct {
 	Stream                       bool
 	ForceHeightSyncAnchor        bool
 	LogprobsOptimizationOverride *bool
+	SessionKey                   string
 	ChatFramesEnabled            bool
 	ChatFrames                   *host.ChatFrameSchedule
 }
@@ -1841,6 +1842,7 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 		HeightSyncEscrow:             s.heightSyncEscrowHints(),
 		Payload:                      p.Payload(),
 		LogprobsOptimizationOverride: p.params.LogprobsOptimizationOverride,
+		SessionKey:                   p.params.SessionKey,
 		ChatFrames:                   p.params.ChatFrames,
 		PromptHash:                   p.promptHash,
 		FrameSignerAllowed:           s.frameSignerAllowed(p.hostIdx),

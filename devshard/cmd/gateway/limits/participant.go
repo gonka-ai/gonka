@@ -271,7 +271,15 @@ func (l *ParticipantLimiter) Admits(participant, model string) Admission {
 	if !ok {
 		return AdmissionOpen
 	}
-	return admissionLocked(state, smallestRequest, l.now())
+	return peekLocked(state, l.now())
+}
+
+func peekLocked(state *hostState, now time.Time) Admission {
+	admission := admissionLocked(state, smallestRequest, now)
+	if admission != AdmissionCutOff && !state.passesCeiling(smallestRequest) {
+		return AdmissionPoCCeiling
+	}
+	return admission
 }
 
 // See capacity.md, "Nothing here is persisted".

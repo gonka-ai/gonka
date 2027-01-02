@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"devshard/cmd/gateway/affinity"
 	"devshard/cmd/gateway/chain"
 	"devshard/cmd/gateway/limits"
 	"devshard/types"
@@ -22,6 +23,8 @@ type dispatchObserver interface {
 	NonceQueued(escrowID string, waited time.Duration)
 	ExcludedHostServed(escrowID, participant string)
 	ForcedSend(escrowID, participant string, burnsInARow int64)
+	AffinityLanded(escrowID, model string)
+	AffinityException(escrowID, model string, reason affinity.Exception)
 	ForcedSendRefusedAtCeiling(escrowID, participant, model string, burnsInARow int64)
 }
 
@@ -41,6 +44,7 @@ type dispatcherDeps struct {
 	now                 func() time.Time
 	matchWait           func() time.Duration
 	maxConsecutiveBurns func() int64
+	affinityMaxBurns    func() int64
 	maxBurnsPerRequest  func() int64
 	retirementReserve   func() uint64
 	newTimer            func(time.Duration) (<-chan time.Time, func())
@@ -69,6 +73,7 @@ type dispatcher struct {
 
 	burnsInARow    int64
 	pendingSubmits atomic.Int64
+	targets        targetLedger
 
 	lifecycleMu sync.RWMutex
 	started     bool
@@ -90,6 +95,9 @@ func newDispatcher(deps dispatcherDeps) *dispatcher {
 	}
 	if deps.maxConsecutiveBurns == nil {
 		deps.maxConsecutiveBurns = func() int64 { return 0 }
+	}
+	if deps.affinityMaxBurns == nil {
+		deps.affinityMaxBurns = func() int64 { return noBurnCap }
 	}
 	if deps.maxBurnsPerRequest == nil {
 		deps.maxBurnsPerRequest = func() int64 { return BurnCapOff }
@@ -151,6 +159,13 @@ func (d *dispatcher) submitWaiter(queued *waiter) submitOutcome {
 		return submitAccepted
 	default:
 		return submitFull
+	}
+}
+
+func (d *dispatcher) finish(queued *waiter) {
+	d.pendingSubmits.Add(-1)
+	if queued.homedTo != NoTarget {
+		d.targets.remove(queued.homedTo)
 	}
 }
 
@@ -299,6 +314,18 @@ func (d *dispatcher) recordExcludedServe(participant string) {
 	}
 }
 
+func (d *dispatcher) recordAffinity(served *waiter, landedOn string) {
+	if d.observer == nil {
+		return
+	}
+	switch {
+	case served.target != NoTarget && served.target == landedOn:
+		d.observer.AffinityLanded(d.escrowID, served.profile.Model)
+	case served.exception != affinity.ExceptionNone:
+		d.observer.AffinityException(d.escrowID, served.profile.Model, served.exception)
+	}
+}
+
 func (d *dispatcher) recordForcedSendRefusedAtCeiling(participant string, burnsInARow int64) {
 	if d.observer != nil {
 		d.observer.ForcedSendRefusedAtCeiling(d.escrowID, participant, d.model, burnsInARow)
@@ -330,18 +357,22 @@ func freeze(live availability, hosts int) availability {
 	return live
 }
 
-// admit couples admission to the frozen predicates, and answers with the block that refused and the limiter's own verdict; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
-func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason, limits.Admission) {
+// admit couples admission to the frozen predicates, and answers with the block that refused; blockNone means the tokens were taken. See routing.md, "Where the nonce, the slot and the hold are taken".
+func admit(avail *availability, acquire func(string, limits.TokenCost, bool) (func(), limits.Admission)) func(string, limits.TokenCost, bool) (func(), blockReason) {
 	if avail.frozen == nil {
 		avail.frozen = map[string]blockReason{}
 	}
-	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason, limits.Admission) {
+	return func(participant string, cost limits.TokenCost, overFullWindow bool) (func(), blockReason) {
 		release, admission := acquire(participant, cost, overFullWindow)
 		refused := blockForAdmission(admission)
 		if refused == blockNone {
-			return release, blockNone, admission
+			return release, blockNone
 		}
-		avail.refuseSlot(participant, refused)
-		return nil, refused, admission
+		held := refused
+		if refused == blockPoCCeiling && avail.congested(participant) != blockPoCCeiling {
+			held = blockWindowFull
+		}
+		avail.refuseSlot(participant, held)
+		return nil, refused
 	}
 }

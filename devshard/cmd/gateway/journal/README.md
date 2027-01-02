@@ -124,7 +124,7 @@ A narrator method copies its arguments into a render closure and hands it to `em
 | `phaseNarrator` (`app/observers.go`) | none: the composition root may import `journal`, so it calls the chain methods directly | `KindChainTransition` | money |
 | `escrow.Manager` funding planner (`planner.go`) | `lifecycleNarrator`, bound by `Deps.Narrator` | `KindFundingTransition` | money |
 
-Host, excluded-host and chain transitions ride the money lane, because operators read them exactly when the consumer lags. Host and chain transitions follow edges — the host count and the backoff, and the chain poll — while an excluded-host serve and a forced send follow served nonces, so they move with the request rate; a forced send at most once per run of burns; their volume stays far inside `MoneyCeiling`.
+Host, excluded-host and chain transitions ride the money lane, because operators read them exactly when the consumer lags. Host and chain transitions follow edges — the host count and the backoff, and the chain poll — while an excluded-host serve and a forced send follow served nonces, so they move with the request rate; a forced send that serves at most once per run of burns, and one refused at the PoC ceiling once for each binding that refuses it; their volume stays far inside `MoneyCeiling`.
 
 Escrow transitions ride the money lane: `escrow settled` is the audit record of funds leaving and `settled escrow record dropped` names the only key that could settle an escrow, so neither may be dropped in a flood of progress lines. Their volume follows the escrow tick, far below `MoneyCeiling`.
 

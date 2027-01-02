@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"hash/fnv"
+	"io"
 	"math"
 	"math/rand/v2"
 	"strconv"
@@ -15,11 +16,13 @@ import (
 )
 
 type Config struct {
-	Addr       string
-	Faults     FaultConfig
-	Workers    int
-	Queue      int
-	ReplayFile string
+	Addr        string
+	Faults      FaultConfig
+	Workers     int
+	Queue       int
+	ReplayFile  string
+	PrefixCache PrefixCacheConfig
+	RequestLog  io.Writer
 }
 
 type Stats struct {
@@ -29,6 +32,9 @@ type Stats struct {
 	Timeouts            uint64 `json:"timeouts"`
 	ReplayHits          uint64 `json:"replay_hits"`
 	ReplayMisses        uint64 `json:"replay_misses"`
+	PromptTokens        uint64 `json:"prompt_tokens"`
+	CachedPromptTokens  uint64 `json:"cached_prompt_tokens"`
+	ValidationReplays   uint64 `json:"validation_replays"`
 }
 
 func DefaultConfig() Config {

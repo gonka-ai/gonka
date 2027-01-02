@@ -30,6 +30,15 @@ The engine locks a node through the NodeManager, forwarding the escrow id so dap
 
 Fallback rotates on transport errors and 5xx, never on 4xx. When node capacity has been observed, each attempt takes a local in-flight slot per node and model; a node dapi never reported gets a synthetic budget rather than no bound, and if every node is at its bound the engine waits 100ms and retries.
 
+### Session key and prefix hashes
+
+An execution hands two routing hints to its node manager and to the ML node it calls, so that a node already holding the prompt's KV prefix can be picked. dapi in this tree reads neither. A validation sends neither.
+
+- The session key is the request's `session_key`. It comes from the peer, so only 64 lowercase hex characters are accepted (`validSessionKey`); anything else, control characters included, goes neither into a header nor to the node manager. It travels as `AcquireMLNodeRequest.session_key` and as the `X-Session-Key` header.
+- The prefix hashes are the chained xxhash64 of each full 256-byte block of the chat prompt, at most 512 of them: each block after the first is hashed after the previous hash. The prompt text is every message's role followed by its content, in order, where content is a string or the `text` parts of a part list; a request with no messages has none. They travel as `AcquireMLNodeRequest.prefix_block_hashes` and as the `X-Prefix-Hashes` header, the hashes as little-endian uint64s in padded standard base64.
+
+The hashes are computed from the request map the modify step built (`completionapi.ModifiedRequest.RequestMap`), so the request is parsed once.
+
 ## Validation credits
 
 A validation reserves one credit before node acquisition and holds it across node rotation, so concurrent workers cannot spend the same one. The credit is spent once a node answers 2xx or 4xx and refunded otherwise; other work costs nothing. Exhausted models are rejected before the payload is fetched, but that check is advisory and `reserve` is authoritative. A malformed prompt earns none. A reservation settles once: after `spend` or `refund` the other does nothing, and a refund out of order must keep the oldest-first order.

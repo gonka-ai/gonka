@@ -19,6 +19,8 @@ const ForcedTopLogprobs = 5
 type ModifiedRequest struct {
 	NewBody         []byte
 	AsksForLogprobs bool
+	// See README.md.
+	RequestMap map[string]interface{}
 }
 
 func ModifyRequestBody(requestBytes []byte, defaultSeed int32) (*ModifiedRequest, error) {
@@ -82,10 +84,23 @@ func ModifyRequestBodyWithLogprobsMode(requestBytes []byte, defaultSeed int32, l
 		return nil, err
 	}
 
+	normalizeNumbers(requestMap)
 	return &ModifiedRequest{
 		NewBody:         modifiedRequestBytes,
 		AsksForLogprobs: asksForLogprobs,
+		RequestMap:      requestMap,
 	}, nil
+}
+
+func normalizeNumbers(requestMap map[string]interface{}) {
+	for key, value := range requestMap {
+		switch number := value.(type) {
+		case int:
+			requestMap[key] = float64(number)
+		case int32:
+			requestMap[key] = float64(number)
+		}
+	}
 }
 
 func validateMessageContents(requestMap map[string]interface{}) error {

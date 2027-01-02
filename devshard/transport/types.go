@@ -32,6 +32,7 @@ type InferenceRequest struct {
 	Stream                       bool                    `json:"stream,omitempty"`
 	ForceHeightSyncAnchor        bool                    `json:"force_height_sync_anchor,omitempty"`
 	LogprobsOptimizationOverride *bool                   `json:"logprobs_optimization_override,omitempty"`
+	SessionKey                   string                  `json:"session_key,omitempty"`
 	ChatFrames                   *host.ChatFrameSchedule `json:"chat_frames,omitempty"`
 }
 
@@ -176,6 +177,7 @@ func HostRequestToJSON(req host.HostRequest) (InferenceRequest, error) {
 		Nonce:                        req.Nonce,
 		ForceHeightSyncAnchor:        req.ForceHeightSyncAnchor,
 		LogprobsOptimizationOverride: req.LogprobsOptimizationOverride,
+		SessionKey:                   req.SessionKey,
 		ChatFrames:                   req.ChatFrames,
 	}
 	ir.Payload = PayloadToJSON(req.Payload)
@@ -200,6 +202,7 @@ func HostRequestFromJSON(ir InferenceRequest) (host.HostRequest, error) {
 		Nonce:                        ir.Nonce,
 		ForceHeightSyncAnchor:        ir.ForceHeightSyncAnchor,
 		LogprobsOptimizationOverride: ir.LogprobsOptimizationOverride,
+		SessionKey:                   ir.SessionKey,
 		ChatFrames:                   ir.ChatFrames,
 	}
 	req.Payload = PayloadFromJSON(ir.Payload)

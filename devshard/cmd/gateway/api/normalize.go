@@ -16,7 +16,9 @@ func (s *Server) normalize(body []byte, configured *config.Config, identity cred
 	}
 	defer s.normalizing.Add(-1)
 	started := s.now()
-	normalized, err := filters.NormalizeRequest(body, filterOptions(configured, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles()))
+	options := filterOptions(configured, identity.admin, s.servedModelVocabulary, s.modelFilters.Profiles())
+	options.Affinity = configured.Affinity.Enabled
+	normalized, err := filters.NormalizeRequest(body, options)
 	return normalized, s.now().Sub(started), err
 }
 

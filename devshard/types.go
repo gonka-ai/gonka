@@ -31,6 +31,7 @@ type ExecuteRequest struct {
 	ResponseWriter http.ResponseWriter
 
 	LogprobsOptimizationOverride *bool
+	SessionKey                   string
 
 	ResponseEnvelopeHeight uint64
 	ResponseEnvelopeHash   []byte

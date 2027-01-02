@@ -213,6 +213,16 @@ type Participants struct {
 	Unthrottled []string
 }
 
+type Affinity struct {
+	Enabled         bool
+	TTLMS           int64
+	MaxEntries      int64
+	MaxPinAgeMS     int64
+	ShareCap        int64
+	MaxBurns        int64
+	MinCachedTokens int64
+}
+
 // TimeoutSweep bounds one pre-finalize flush. A zero BudgetPerTick skips that flush. GraceSeconds is ignored.
 type TimeoutSweep struct {
 	BudgetPerTick int64
@@ -237,6 +247,7 @@ type Config struct {
 	HeightSync   HeightSync
 	Engine       Engine
 	Scheduler    Scheduler
+	Affinity     Affinity
 
 	TimeoutSweep TimeoutSweep
 

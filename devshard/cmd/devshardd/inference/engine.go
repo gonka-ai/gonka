@@ -26,6 +26,8 @@ const maxAcquireAttempts = 10
 
 const fallbackSlotWait = 100 * time.Millisecond
 
+const noSessionKey = ""
+
 // See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 type Engine struct {
 	validationBudget            *validationBudget
@@ -76,7 +78,7 @@ func NewEngine(
 func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
 	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
 		result, err := executeInference(ctx, req, e.payloadStore, e.phase.EpochID(), func(ctx context.Context, model string, body []byte) (*http.Response, error) {
-			return e.executeMLRequest(ctx, model, req.EscrowID, body)
+			return e.executeMLRequest(ctx, model, req.EscrowID, req.SessionKey, body)
 		}, e.chainParams, e.logprobsOptimizationEnabled, func() int {
 			return e.vocabularySize(ctx, req.Model)
 		})
@@ -119,8 +121,12 @@ func executeWithRecovery(
 	return run(ctx)
 }
 
-func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, body []byte) (*http.Response, error) {
-	resp, err := e.doWithLockedNode(ctx, observability.PathExecute, model, escrowID, func(endpoint string) (_ *http.Response, err error) {
+func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID, sessionKey string, body []byte) (*http.Response, error) {
+	if !validSessionKey(sessionKey) {
+		sessionKey = noSessionKey
+	}
+	route := prefixRoute{sessionKey: sessionKey, hashes: prefixHashesFrom(ctx)}
+	resp, err := e.doWithLockedNode(ctx, observability.PathExecute, model, escrowID, route, func(endpoint string) (_ *http.Response, err error) {
 		callCtx, op := observability.Request.StartMLNodeCall(ctx, model, endpoint)
 		defer op.FinishErr(&err)
 
@@ -130,6 +136,12 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, b
 			return nil, observability.Classify(observability.ReasonApplicationErr, observability.WhereEngineMLNodeCall, reqErr)
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
+		if route.sessionKey != noSessionKey {
+			httpReq.Header.Set("X-Session-Key", route.sessionKey)
+		}
+		if len(route.hashes) > 0 {
+			httpReq.Header.Set("X-Prefix-Hashes", prefixHashesHeader(route.hashes))
+		}
 		observability.InjectRequestContext(callCtx, httpReq.Header)
 		observability.AttachRequestID(httpReq)
 		return e.httpClient.Do(httpReq)
@@ -146,6 +158,7 @@ func (e *Engine) doWithLockedNode(
 	path observability.Path,
 	model string,
 	escrowID string,
+	route prefixRoute,
 	fn func(endpoint string) (*http.Response, error),
 ) (*http.Response, error) {
 	credit, err := e.reserveValidationCredit(ctx, path, model)
@@ -164,7 +177,7 @@ func (e *Engine) doWithLockedNode(
 			lastReason = observability.ReasonTimeout
 			return nil, observability.Classify(lastReason, observability.WhereEngineMLNodeCall, ctx.Err())
 		}
-		acq, err := e.acquireNode(ctx, model, excluded, escrowID)
+		acq, err := e.acquireNode(ctx, model, excluded, escrowID, route)
 
 		if err != nil {
 			if ctx.Err() != nil {
@@ -248,13 +261,14 @@ func (e *Engine) acquireNode(
 	model string,
 	excluded []string,
 	escrowID string,
+	route prefixRoute,
 ) (_ *mlnodegen.AcquireMLNodeResponse, err error) {
 	spanCtx, op := observability.Request.StartMLNodeAcquire(ctx, model, len(excluded))
 	defer op.FinishErr(&err)
 
 	acqCtx, cancel := context.WithTimeout(spanCtx, acquireTimeout)
 	defer cancel()
-	acq, err := e.mlClient.Acquire(acqCtx, model, excluded, escrowID)
+	acq, err := e.mlClient.Acquire(acqCtx, model, excluded, escrowID, route.sessionKey, route.hashes)
 	if err != nil {
 		return nil, err
 	}

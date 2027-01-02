@@ -3,6 +3,8 @@ package limits
 import (
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -450,4 +452,47 @@ func TestNarrowingFloorsAtTheCeilingWhenThePoCRateIsBelowThePlainRate(t *testing
 	limiter.OnResult(Result{Participant: ceilingHost, Model: earnedModel, Verdict: Overload, Carried: ceilingRequest})
 
 	wantWindowRequests(t, limiter, 2, "after the overload")
+}
+
+// Test flow:
+//  1. Build a limiter under a preserved phase with a one-failure cut-off and fill the host's window: once up to a ceiling of 2 requests, once below a ceiling of 16.
+//  2. For the half-open case, open the cut-off with a transport fault and let its open period pass.
+//  3. Assert the peek names the PoC ceiling on a host held there, and a full window on a host below it.
+//  4. Assert the host view answers by the same rule and calls none of them available.
+func TestAdmitsNamesThePoCCeilingOnAHostHeldThere(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		rate     float64
+		requests int
+		halfOpen bool
+		want     Admission
+	}{
+		{name: "full window at the ceiling", rate: 2, requests: 2, want: AdmissionPoCCeiling},
+		{name: "half-open at the ceiling", rate: 2, requests: 2, halfOpen: true, want: AdmissionPoCCeiling},
+		{name: "full window below the ceiling", rate: 16, requests: plainRequests, want: AdmissionWindowFull},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			settings := pocCeilingConfig(testCase.rate)
+			settings.AfterFailures, settings.BaseOpen, settings.MaxOpen = 1, time.Minute, time.Minute
+			clock := newMovingClock(testEpoch)
+			limiter := newTestLimiter(settings, clock.now)
+			observeHost(limiter, 10_000, preservedPhase)
+			for range testCase.requests {
+				_, admission := limiter.Acquire(ceilingHost, earnedModel, ceilingRequest)
+				require.Equal(t, AdmissionOpen, admission)
+			}
+			if testCase.halfOpen {
+				limiter.answered(ceilingHost, earnedModel, TransportFault)
+				clock.advance(2 * time.Minute)
+			}
+
+			require.Equal(t, testCase.want, limiter.Admits(ceilingHost, earnedModel))
+			window, tracked := limiter.WindowFor(ceilingHost, earnedModel)
+			require.True(t, tracked)
+			require.False(t, window.Available)
+		})
+	}
 }
