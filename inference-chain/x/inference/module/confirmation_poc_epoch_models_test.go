@@ -17,6 +17,8 @@ func TestEvaluateConfirmation_MeasuredWeightLimitedToEpochModels(t *testing.T) {
 		modelAGroupID = uint64(78)
 		modelBGroupID = uint64(79)
 		hostWeight    = int64(100)
+
+		validatorModelWeight = int64(200)
 	)
 
 	tests := []struct {
@@ -87,8 +89,8 @@ func TestEvaluateConfirmation_MeasuredWeightLimitedToEpochModels(t *testing.T) {
 					{ModelId: "model-b", VotingPower: 400},
 				},
 				MlNodes: []*types.ModelMLNodes{
-					{MlNodes: []*types.MLNodeInfo{{NodeId: "v-node-a", PocWeight: 200}}},
-					{MlNodes: []*types.MLNodeInfo{{NodeId: "v-node-b", PocWeight: 200}}},
+					{MlNodes: []*types.MLNodeInfo{{NodeId: "v-node-a", PocWeight: validatorModelWeight}}},
+					{MlNodes: []*types.MLNodeInfo{{NodeId: "v-node-b", PocWeight: validatorModelWeight}}},
 				},
 			}
 			participants := []*types.ActiveParticipant{host, validator}
@@ -138,19 +140,21 @@ func TestEvaluateConfirmation_MeasuredWeightLimitedToEpochModels(t *testing.T) {
 				CapWeightApplied: true,
 				Participants:     participants,
 			}))
-			require.NoError(t, k.SetParticipant(ctx, types.Participant{
-				Index:             testutil.Executor,
-				Address:           testutil.Executor,
-				ValidatorKey:      "validator-key",
-				InferenceUrl:      "http://executor.example.com",
-				Status:            types.ParticipantStatus_ACTIVE,
-				CurrentEpochStats: types.NewCurrentEpochStats(),
-			}))
-			k.SetRandomSeed(ctx, types.RandomSeed{
-				Participant: testutil.Executor,
-				EpochIndex:  epoch,
-				Signature:   "seed-signature",
-			})
+			for _, participant := range participants {
+				require.NoError(t, k.SetParticipant(ctx, types.Participant{
+					Index:             participant.Index,
+					Address:           participant.Index,
+					ValidatorKey:      "validator-key-" + participant.Index,
+					InferenceUrl:      "http://" + participant.Index + ".example.com",
+					Status:            types.ParticipantStatus_ACTIVE,
+					CurrentEpochStats: types.NewCurrentEpochStats(),
+				}))
+				k.SetRandomSeed(ctx, types.RandomSeed{
+					Participant: participant.Index,
+					EpochIndex:  epoch,
+					Signature:   "seed-signature",
+				})
+			}
 
 			am := NewAppModule(nil, k, nil, nil, nil, nil)
 			am.captureConfirmationValidationSnapshot(ctx, triggerHeight, triggerHeight)
@@ -158,28 +162,34 @@ func TestEvaluateConfirmation_MeasuredWeightLimitedToEpochModels(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found)
 
-			for _, model := range tt.commitModels {
+			submitValidatedNonces := func(address, model string, weight int64) {
 				require.NoError(t, k.SetPoCV2StoreCommit(ctx, types.PoCV2StoreCommit{
-					ParticipantAddress:       testutil.Executor,
+					ParticipantAddress:       address,
 					PocStageStartBlockHeight: triggerHeight,
-					Count:                    uint32(hostWeight),
+					Count:                    uint32(weight),
 					RootHash:                 make([]byte, 32),
 					CommitBlockHeight:        triggerHeight,
 					ModelId:                  model,
 				}))
 				require.NoError(t, k.SetMLNodeWeightDistribution(ctx, types.MLNodeWeightDistribution{
-					ParticipantAddress:       testutil.Executor,
+					ParticipantAddress:       address,
 					PocStageStartBlockHeight: triggerHeight,
 					ModelId:                  model,
-					Weights:                  []*types.MLNodeWeight{{NodeId: "node-" + model, Weight: uint32(hostWeight)}},
+					Weights:                  []*types.MLNodeWeight{{NodeId: "node-" + model, Weight: uint32(weight)}},
 				}))
 				require.NoError(t, k.SetPocValidationV2(ctx, types.PoCValidationV2{
-					ParticipantAddress:          testutil.Executor,
+					ParticipantAddress:          address,
 					ValidatorParticipantAddress: testutil.Validator,
 					PocStageStartBlockHeight:    triggerHeight,
-					ValidatedWeight:             hostWeight,
+					ValidatedWeight:             weight,
 					ModelId:                     model,
 				}))
+			}
+			for _, model := range validator.Models {
+				submitValidatedNonces(validator.Index, model, validatorModelWeight)
+			}
+			for _, model := range tt.commitModels {
+				submitValidatedNonces(host.Index, model, hostWeight)
 			}
 
 			require.NoError(t, am.updateConfirmationWeights(ctx, &types.ConfirmationPoCEvent{
