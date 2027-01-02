@@ -389,7 +389,7 @@ func TestProbeLeavesTheClientsCommitUnchanged(t *testing.T) {
 //  3. Let the prober build the probe, advance the clock and fire the timer.
 //  4. Assert nonce 1 is committed as a probe of `hostB` built from the request, the request is served by `hostA` at nonce 2, and no ghost line was written at any point.
 func TestAProbeThatCannotBeBuiltHoldsTheNonceUntilItCan(t *testing.T) {
-	for name, skip := range map[string]ProbeSkip{"no request": ProbeSkipNoRequest, "no room": ProbeSkipNoRoom} {
+	for name, skip := range map[string]ProbeSkip{"no request": ProbeSkipNoRequest, "no room": ProbeSkipNoRoom, "vote backlog": ProbeSkipVoteBacklog} {
 		t.Run(name, func(t *testing.T) {
 			prober := &recordingProber{skipWith: skip}
 			test := newHarness(t, harnessConfig{shadowed: shadowing(hostB), prober: prober})

@@ -52,22 +52,25 @@ type Result struct {
 
 // Binding is everything the runner needs that only exists after the scheduler is built. See README.md.
 type Binding struct {
-	Escrows  Escrows
-	Lifetime context.Context
-	Voter    warmup.Voter
-	Probes   warmup.Probes
-	Outcomes Outcomes
-	Owed     OwedVotes
+	Escrows      Escrows
+	Lifetime     context.Context
+	Voter        warmup.Voter
+	Backlog      Backlog
+	Probes       warmup.Probes
+	Outcomes     Outcomes
+	Owed         OwedVotes
+	MaxOwedVotes func(model string) int64
 	// HardTimeout is read once per probe: the engine's bound on a client attempt, the only bound a probe has.
 	HardTimeout func() time.Duration
 }
 
 // Runner satisfies scheduler.ShadowProber. See ../docs/routing.md, "Shadow participants".
 type Runner struct {
-	binding Binding
-	bounds  Bounds
-	now     func() time.Time
-	send    sendFunc
+	binding   Binding
+	bounds    Bounds
+	now       func() time.Time
+	send      sendFunc
+	owedVotes owedCounter
 
 	mu      sync.Mutex
 	stopped bool
@@ -115,6 +118,7 @@ func (r *Runner) Probe(request scheduler.ProbeRequest) bool {
 		return false
 	}
 	request.Assignment.ReleaseEscrow()
+	r.takeOwed(request.Model)
 	go func() {
 		defer r.running.Done()
 		r.run(sentProbe{request: request, prepared: prepared, params: params, session: session, release: release})
@@ -169,18 +173,24 @@ func (r *Runner) run(probe sentProbe) {
 	probe.session.ArmQuietSettle()
 	if err == nil {
 		probe.release()
+		r.releaseOwed(probe.request.Model)
 		r.report(result)
 		return
 	}
 	releaseVote := r.holdForVote(probe)
-	defer releaseVote()
 	r.owe(probe)
 	r.report(result)
-	r.binding.Voter.Settle(lifetime, probe.request.Assignment.Escrow, probe.request.Model, probe.params, probe.prepared.Nonce(), answered)
-	probe.session.ArmQuietSettle()
-	if lifetime.Err() == nil {
-		r.paid(probe)
-	}
+	escrowID, model, nonce, session := probe.request.Assignment.Escrow, probe.request.Model, probe.prepared.Nonce(), probe.session
+	r.running.Add(1)
+	r.binding.Voter.Owe(lifetime, escrowID, model, probe.params, nonce, answered, func() {
+		defer r.running.Done()
+		r.releaseOwed(model)
+		session.ArmQuietSettle()
+		if lifetime.Err() == nil {
+			r.paid(escrowID, nonce)
+		}
+		releaseVote()
+	})
 }
 
 func (r *Runner) owe(probe sentProbe) {
@@ -193,9 +203,9 @@ func (r *Runner) owe(probe sentProbe) {
 	})
 }
 
-func (r *Runner) paid(probe sentProbe) {
+func (r *Runner) paid(escrowID string, nonce uint64) {
 	if r.binding.Owed != nil {
-		r.binding.Owed.Paid(probe.request.Assignment.Escrow, probe.prepared.Nonce())
+		r.binding.Owed.Paid(escrowID, nonce)
 	}
 }
 

@@ -47,7 +47,7 @@ func TestFailedProbeIsReportedBeforeItsVoteReturns(t *testing.T) {
 	fixture.runner.Bind(Binding{
 		Escrows:     fixture.escrows,
 		Lifetime:    t.Context(),
-		Voter:       warmup.Voter{Posters: func(string, any) (engine.TimeoutPoster, bool) { return poster, true }},
+		Voter:       warmup.Voter{Posters: func(string, any) (engine.TimeoutPoster, bool) { return poster, true }, Queue: engine.NewVoteQueue(time.Now)},
 		Probes:      fixture.probes,
 		Outcomes:    fixture.outcomes,
 		HardTimeout: func() time.Duration { return fixture.hardTime },

@@ -12,6 +12,8 @@ type ShadowProbeRecorder struct {
 	firstToken   *prometheus.HistogramVec
 	duration     *prometheus.HistogramVec
 	outputTokens *prometheus.CounterVec
+	owedVotes    *prometheus.GaugeVec
+	refused      *prometheus.CounterVec
 }
 
 func NewShadowProbeRecorder(telemetry *Metrics) *ShadowProbeRecorder {
@@ -34,8 +36,16 @@ func NewShadowProbeRecorder(telemetry *Metrics) *ShadowProbeRecorder {
 			Name: "devshard_gateway_shadow_probe_output_tokens_total",
 			Help: "Output tokens shadow participants reported for their probe answers.",
 		}, []string{"participant", "model"}),
+		owedVotes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "devshard_gateway_shadow_owed_votes",
+			Help: "Shadow probes sent whose timeout vote is not yet finished, by model.",
+		}, []string{"model"}),
+		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "devshard_gateway_shadow_vote_backlog_refusals_total",
+			Help: "Probe builds refused because the model is at its cap of owed shadow votes, by model; the dispatcher asks once per queued request and again on every hold, so this counts asks, not held nonces.",
+		}, []string{"model"}),
 	}
-	telemetry.Register(recorder.probes, recorder.firstToken, recorder.duration, recorder.outputTokens)
+	telemetry.Register(recorder.probes, recorder.firstToken, recorder.duration, recorder.outputTokens, recorder.owedVotes, recorder.refused)
 	return recorder
 }
 
@@ -53,4 +63,14 @@ func (r *ShadowProbeRecorder) ShadowProbeAnswered(participant, model, outcome st
 // ShadowProbeUnanswered records a probe the shadow participant did not answer.
 func (r *ShadowProbeRecorder) ShadowProbeUnanswered(participant, model, outcome string) {
 	r.probes.WithLabelValues(metricLabel(participant, labelUnknown), metricLabel(model, labelUnknown), metricLabel(outcome, labelUnknown)).Inc()
+}
+
+// ShadowVotesOwed sets the number of shadow probes of the model whose timeout vote is not finished.
+func (r *ShadowProbeRecorder) ShadowVotesOwed(model string, owed int64) {
+	r.owedVotes.WithLabelValues(metricLabel(model, labelUnknown)).Set(float64(owed))
+}
+
+// ShadowVoteBacklogRefused counts a probe the model's cap of owed votes refused to build.
+func (r *ShadowProbeRecorder) ShadowVoteBacklogRefused(model string) {
+	r.refused.WithLabelValues(metricLabel(model, labelUnknown)).Inc()
 }

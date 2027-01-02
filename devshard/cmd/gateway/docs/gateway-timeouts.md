@@ -43,7 +43,7 @@ flowchart LR
     V --> M["MsgTimeoutInference"]
 ```
 
-One schedule holds every timeout vote the gateway owes. Sessions push facts into it: the mark a vote may run from, and the block time their floor has reached. When a floor crosses a mark, the vote runs on its own goroutine under the existing posting limit. Nothing waits per nonce. One wall timer covers wall gates and floor pushes for the whole process.
+One schedule holds every timeout vote the gateway owes. Sessions push facts into it: the mark a vote may run from, and the block time their floor has reached. When a floor crosses a mark, the vote runs on its own goroutine under the existing posting limit. Nothing waits per nonce. One wall timer covers wall gates and floor pushes for the whole process. The exception is the vote a failed shadow probe owes, which waits in the shadow runner's `engine.VoteQueue` outside this schedule, where its rounds are spaced by the vote pacer that the schedule does not apply.
 
 The session registers an execution action when a confirm applies, and once per `Started` record when it opens. That is the sweep's selection, done on the event instead of on a 15s scan. A race claims each nonce it commits, so the session's action for that nonce does not start while the race is still deciding it. At settle the race registers what it decides to post, with callbacks for its held finishes, held winners, and escrow hold, and then releases its claims. The claim replaces `racesFromNonce` and the grace: it ends exactly when the race does, not 120s later. The 15s tick stops selecting timeouts.
 

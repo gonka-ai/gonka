@@ -11,7 +11,7 @@ import (
 	"devshard/user"
 )
 
-// TimeoutPoster posts one nonce's vote and says when the protocol will accept it.
+// TimeoutPoster posts one nonce's vote and says when the protocol will accept it, so a queue can hold the vote without a goroutine sleeping for it, as the race's settle queue and the shadow runner's VoteQueue do. See README, "Timeout votes".
 type TimeoutPoster interface {
 	SettleTimeout(ctx context.Context, step TimeoutStep) (TimeoutVote, error)
 	VoteDeadline(nonce uint64, startedAt time.Time) time.Time
@@ -32,6 +32,7 @@ type voteScheduler interface {
 	ScheduleVote(step TimeoutStep, escrowMissing bool, tried, release, pay func()) bool
 }
 
+// TimeoutVote is what one round posted; a deferred round carries in Kind the vote it now waits for.
 type TimeoutVote struct {
 	Kind          TimeoutKind
 	Detail        string

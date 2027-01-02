@@ -19,6 +19,9 @@ func (r *Runner) Params(request *scheduler.RequestProfile, startedAt int64) (any
 	if !isInference {
 		return nil, scheduler.ProbeSkipNoRequest
 	}
+	if r.atBacklogCap(request.Model) {
+		return nil, scheduler.ProbeSkipVoteBacklog
+	}
 	ceiling := r.bounds.Of(request.Model).ceiling(request.InputTokens)
 	if ceiling < ProbeMinOutputTokens {
 		return nil, scheduler.ProbeSkipNoRoom
