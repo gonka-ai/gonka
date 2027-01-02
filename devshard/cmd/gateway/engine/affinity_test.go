@@ -15,13 +15,19 @@ type recordedWinner struct {
 	participant  string
 	session      string
 	promptTokens uint64
-	alias        bool
+}
+
+type aliasedKey struct {
+	key           affinity.Key
+	alias         affinity.Key
+	recordsBefore int
 }
 
 type spyMemory struct {
 	participant string
 	status      affinity.Status
 	recorded    []recordedWinner
+	aliased     []aliasedKey
 	lookedUp    []uint64
 }
 
@@ -34,8 +40,8 @@ func (s *spyMemory) Record(key affinity.Key, participant, session string, prompt
 	s.recorded = append(s.recorded, recordedWinner{key: key, participant: participant, session: session, promptTokens: promptTokens})
 }
 
-func (s *spyMemory) RecordAlias(key affinity.Key, participant, session string, promptTokens uint64) {
-	s.recorded = append(s.recorded, recordedWinner{key: key, participant: participant, session: session, promptTokens: promptTokens, alias: true})
+func (s *spyMemory) Alias(key, alias affinity.Key) {
+	s.aliased = append(s.aliased, aliasedKey{key: key, alias: alias, recordsBefore: len(s.recorded)})
 }
 
 func affinityCoordinator(memory hostMemory, key affinity.Key) *raceCoordinator {
@@ -79,7 +85,7 @@ func TestTheFirstAttemptAsksForTheHostTheKeyLastWon(t *testing.T) {
 
 // Test flow:
 //  1. Build a coordinator over a spy memory and crown a winner.
-//  2. Assert the key was recorded against the winner's participant.
+//  2. Assert the key was recorded against the winner's participant, and nothing was aliased for a request with no session digest.
 //  3. Crown a winner for a request with no key and assert nothing was recorded.
 func TestTheCrownedHostBecomesTheKeysLastWinner(t *testing.T) {
 	memory := &spyMemory{}
@@ -89,6 +95,7 @@ func TestTheCrownedHostBecomesTheKeysLastWinner(t *testing.T) {
 	coordinator.crownWinner(&liveAttempt{participant: "host-b"}, crownFirstClaim)
 
 	require.Equal(t, []recordedWinner{{key: "key", participant: "host-b", promptTokens: 5_000}}, memory.recorded)
+	require.Empty(t, memory.aliased)
 
 	unkeyed := &spyMemory{}
 	affinityCoordinator(unkeyed, affinity.NoKey).crownWinner(&liveAttempt{participant: "host-b"}, crownFirstClaim)
@@ -145,8 +152,8 @@ func TestAWinUnderAnIssuedSessionBringsItsEchoAndItsRepeatBackToTheHost(t *testi
 // Test flow:
 //  1. Build a coordinator whose request carries an affinity key, a different session digest, an issued session key and an admission count.
 //  2. Crown a winner.
-//  3. Assert the key was recorded with the session key and the count, and the digest was recorded as an alias with the same two.
-//  4. Repeat with a digest equal to the key and assert only the one record is made.
+//  3. Assert the key alone was recorded with the session key and the count, and only after that was the digest aliased to the key.
+//  4. Repeat with a digest equal to the key and assert the one record is made and nothing is aliased.
 func TestTheSessionDigestIsRecordedAsAnAliasOfTheKey(t *testing.T) {
 	memory := &spyMemory{}
 	coordinator := affinityCoordinator(memory, "derived")
@@ -154,14 +161,13 @@ func TestTheSessionDigestIsRecordedAsAnAliasOfTheKey(t *testing.T) {
 
 	coordinator.crownWinner(&liveAttempt{participant: "host-a"}, crownFirstClaim)
 
-	require.Equal(t, []recordedWinner{
-		{key: "derived", participant: "host-a", session: "K", promptTokens: 7_000},
-		{key: "digest", participant: "host-a", session: "K", promptTokens: 7_000, alias: true},
-	}, memory.recorded)
+	require.Equal(t, []recordedWinner{{key: "derived", participant: "host-a", session: "K", promptTokens: 7_000}}, memory.recorded)
+	require.Equal(t, []aliasedKey{{key: "derived", alias: "digest", recordsBefore: 1}}, memory.aliased)
 
 	echoed := &spyMemory{}
 	echo := affinityCoordinator(echoed, "digest")
 	echo.request.SessionDigest = "digest"
 	echo.crownWinner(&liveAttempt{participant: "host-a"}, crownFirstClaim)
 	require.Len(t, echoed.recorded, 1)
+	require.Empty(t, echoed.aliased)
 }

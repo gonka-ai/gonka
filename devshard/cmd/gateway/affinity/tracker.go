@@ -24,14 +24,13 @@ type Limits struct {
 type Weights func() map[string]int
 
 type entry struct {
-	key          Key
+	keys         []Key
 	participant  string
 	session      string
 	pinnedAt     time.Time
 	recordedAt   time.Time
 	promptTokens uint64
 	capped       bool
-	alias        bool
 }
 
 // Tracker maps a key to the participant that last won it, newest first, within the bounds of Limits. See routing.md, "Host affinity".
@@ -92,25 +91,19 @@ func (t *Tracker) Session(key Key) string {
 
 // Record makes the participant the key's last winner under the session key the gateway issued for it and remembers the prompt it won with, unless that would take it past its share, and sheds what has expired or no longer fits.
 func (t *Tracker) Record(key Key, participant, session string, promptTokens uint64) {
-	t.record(key, participant, session, promptTokens, false)
-}
-
-// RecordAlias is Record for a second key of a conversation already recorded under another; it takes no share of the pins.
-func (t *Tracker) RecordAlias(key Key, participant, session string, promptTokens uint64) {
-	t.record(key, participant, session, promptTokens, true)
-}
-
-func (t *Tracker) record(key Key, participant, session string, promptTokens uint64, alias bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
 	bounds := t.limits()
-	fresh := entry{key: key, participant: participant, session: session, pinnedAt: now, recordedAt: now, promptTokens: promptTokens, alias: alias}
+	fresh := entry{keys: []Key{key}, participant: participant, session: session, pinnedAt: now, recordedAt: now, promptTokens: promptTokens}
 	element := t.entries[key]
 	if element == nil {
 		t.pin(nil, fresh, bounds)
 	} else if found := element.Value.(*entry); found.participant == participant && now.Sub(found.pinnedAt) <= bounds.MaxPinAge {
-		found.recordedAt, found.session = now, session
+		found.recordedAt = now
+		if session != NoSession {
+			found.session = session
+		}
 		if !found.holdsLongerPrefix(promptTokens, bounds) {
 			found.promptTokens = promptTokens
 		}
@@ -118,8 +111,33 @@ func (t *Tracker) record(key Key, participant, session string, promptTokens uint
 	} else if !found.outweighs(participant, promptTokens, now, bounds) {
 		t.pin(element, fresh, bounds)
 	}
+	t.shed(now, bounds)
+}
+
+// Alias gives the pin that key holds a second name, so a conversation reached by either is counted once; any pin the alias held by itself is dropped.
+func (t *Tracker) Alias(key, alias Key) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	element, known := t.entries[key]
+	if !known {
+		return
+	}
+	if previous, taken := t.entries[alias]; taken {
+		if previous == element {
+			return
+		}
+		t.remove(previous)
+	}
+	found := element.Value.(*entry)
+	found.keys = append(found.keys, alias)
+	t.entries[alias] = element
+	t.shed(t.now(), t.limits())
+}
+
+func (t *Tracker) shed(now time.Time, bounds Limits) {
 	for oldest := t.order.Back(); oldest != nil; oldest = t.order.Back() {
-		if t.order.Len() <= bounds.MaxEntries && now.Sub(oldest.Value.(*entry).recordedAt) <= bounds.TTL {
+		overBound := len(t.entries) > bounds.MaxEntries && t.order.Len() > 1
+		if !overBound && now.Sub(oldest.Value.(*entry).recordedAt) <= bounds.TTL {
 			return
 		}
 		t.remove(oldest)
@@ -128,10 +146,6 @@ func (t *Tracker) record(key Key, participant, session string, promptTokens uint
 
 func (e *entry) expired(now time.Time, bounds Limits) bool {
 	return now.Sub(e.recordedAt) > bounds.TTL
-}
-
-func (e *entry) pinsShare() bool {
-	return !e.capped && !e.alias
 }
 
 func (e *entry) outweighs(participant string, promptTokens uint64, now time.Time, bounds Limits) bool {
@@ -145,14 +159,22 @@ func (e *entry) holdsLongerPrefix(promptTokens uint64, bounds Limits) bool {
 
 func (t *Tracker) pin(previous *list.Element, fresh entry, bounds Limits) {
 	if previous != nil {
+		replaced := previous.Value.(*entry)
+		fresh.keys = replaced.keys
+		if fresh.session == NoSession {
+			fresh.session = replaced.session
+		}
 		t.remove(previous)
 	}
-	fresh.capped = !fresh.alias && t.pastShare(fresh.participant, bounds.ShareCap)
-	if fresh.pinsShare() {
+	fresh.capped = t.pastShare(fresh.participant, bounds.ShareCap)
+	if !fresh.capped {
 		t.held[fresh.participant]++
 		t.pinned++
 	}
-	t.entries[fresh.key] = t.order.PushFront(&fresh)
+	element := t.order.PushFront(&fresh)
+	for _, key := range fresh.keys {
+		t.entries[key] = element
+	}
 }
 
 func (t *Tracker) pastShare(participant string, sharePercent int) bool {
@@ -172,9 +194,11 @@ func (t *Tracker) pastShare(participant string, sharePercent int) bool {
 
 func (t *Tracker) remove(element *list.Element) {
 	removed := element.Value.(*entry)
-	delete(t.entries, removed.key)
+	for _, key := range removed.keys {
+		delete(t.entries, key)
+	}
 	t.order.Remove(element)
-	if !removed.pinsShare() {
+	if removed.capped {
 		return
 	}
 	t.pinned--
@@ -183,9 +207,9 @@ func (t *Tracker) remove(element *list.Element) {
 	}
 }
 
-// Len is the number of entries held.
+// Len is the number of keys held, aliases included.
 func (t *Tracker) Len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.order.Len()
+	return len(t.entries)
 }
