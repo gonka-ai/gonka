@@ -159,6 +159,7 @@ func applyTunables(configuration *Config, tunables env.Tunables) {
 	overrideIfSet(&configuration.Engine.LoserGraceMS, tunables.EngineLoserGraceMS)
 	overrideIfSet(&configuration.Engine.MaxConcurrentTimeoutVotes, tunables.EngineMaxConcurrentTimeoutVotes)
 	overrideIfSet(&configuration.Engine.HedgeFirstTokenFloorMS, tunables.EngineHedgeFirstTokenFloorMS)
+	overrideIfSet(&configuration.Engine.MidAnswerStallMS, tunables.EngineMidAnswerStallMS)
 	overrideIfSet(&configuration.Engine.MaxAttemptsPerRequest, tunables.EngineMaxAttemptsPerRequest)
 	overrideIfSet(&configuration.Engine.MaxStartedAttemptsPerRequest, tunables.EngineMaxStartedAttemptsPerRequest)
 	overrideIfSet(&configuration.Stream.DrainTimeoutSeconds, tunables.DrainTimeoutSeconds)

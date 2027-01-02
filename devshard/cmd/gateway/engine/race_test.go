@@ -128,6 +128,7 @@ type hostScript struct {
 	err         error
 	catchUpHeld bool
 	catchUp     *catchUpScript
+	drive       func(ctx context.Context, write func(string)) error
 }
 
 // catchUpScript holds an attempt in its catch-up: it reports the host unreachable once fault closes and fails once fail closes.
@@ -225,6 +226,11 @@ func (t *scriptedTarget) Send(ctx context.Context, nonce scheduler.Prepared, str
 		case <-script.resume:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+	}
+	if script.drive != nil {
+		if err := script.drive(ctx, func(chunk string) { _, _ = stream.Write([]byte(chunk)) }); err != nil {
+			return nil, err
 		}
 	}
 	for chunk := range script.fed() {
@@ -380,6 +386,8 @@ type stubPerf struct {
 	contextLimitRecorded chan struct{}
 	overruns             []string
 }
+
+func (p *stubPerf) RecordSample(perf.Sample) {}
 
 func (p *stubPerf) RecordOutputOverrun(participant, _ string) {
 	p.mu.Lock()

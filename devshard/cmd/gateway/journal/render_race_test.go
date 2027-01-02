@@ -120,6 +120,8 @@ func widestFinishedStep() engine.RaceStep {
 			UsageCompletionTokens: 512,
 			MaxChunkGap:           1200 * time.Millisecond, MaxChunkGapAt: 310,
 			MeanChunkGap:   21 * time.Millisecond,
+			Stall:          engine.StallSilence,
+			LongestSilence: 45 * time.Second,
 			UpstreamStatus: 502, UpstreamBody: "upstream is down",
 			LastChunkHead:     `data: {"choices":[],"usage":{"completion_tokens":0}}`,
 			FirstChunkHead:    `data: {"choices":[{"delta":{}}],"prompt_token_ids":[...]}`,
@@ -230,3 +232,27 @@ type capturedLines struct {
 }
 
 func (l *capturedLines) Info(_ string, keyvals ...any) { l.fields = keyvals }
+
+// Test flow:
+//  1. Render the delivery fields of one stalled outcome and of one that was never silent.
+//  2. Assert the first names the stall cause and its longest silence.
+//  3. Assert the second names neither.
+func TestAFinishLineNamesAStallOnlyWhenTheAttemptHadOne(t *testing.T) {
+	t.Parallel()
+	stalled := engine.AttemptOutcome{Stall: engine.StallRate, LongestSilence: 25 * time.Second}
+
+	fields := appendAttemptDeliveryFields(nil, &stalled)
+	if got, _ := loggedValue(fields, "stall_cause"); got != "rate" {
+		t.Errorf("stall_cause = %v, want rate", got)
+	}
+	if got, _ := loggedValue(fields, "longest_silence_ms"); got != int64(25_000) {
+		t.Errorf("longest_silence_ms = %v, want 25000", got)
+	}
+
+	quiet := appendAttemptDeliveryFields(nil, &engine.AttemptOutcome{})
+	for _, key := range []string{"stall_cause", "longest_silence_ms"} {
+		if _, held := loggedValue(quiet, key); held {
+			t.Errorf("%s reported for an attempt that never stalled", key)
+		}
+	}
+}

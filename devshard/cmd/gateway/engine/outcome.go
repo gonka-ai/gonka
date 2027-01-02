@@ -90,6 +90,10 @@ type AttemptOutcome struct {
 	ReceiptDeadlineMissed    bool
 	FirstTokenDeadlineMissed bool
 
+	Stall          StallCause
+	StallCharged   bool
+	LongestSilence time.Duration
+
 	// Capability is a refusal read off the dispatch error, where the SSE error fields stay empty.
 	Capability     CapabilitySignal
 	ContentSource  string

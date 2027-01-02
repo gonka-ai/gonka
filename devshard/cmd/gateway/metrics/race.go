@@ -35,6 +35,7 @@ type RaceRecorder struct {
 	writtenOff       *prometheus.CounterVec
 	transportErrors  *prometheus.CounterVec
 	missedDeadlines  *prometheus.CounterVec
+	attemptStalls    *prometheus.CounterVec
 	requests         *prometheus.CounterVec
 	hiddenFailures   *prometheus.CounterVec
 	sweeps           *prometheus.CounterVec
@@ -92,6 +93,10 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 			Name: "devshard_gateway_attempts_written_off_total",
 			Help: "Total gateway attempts that ended without content after the race stopped counting them toward its attempt budget, by model.",
 		}, []string{"model"}),
+		attemptStalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "devshard_gateway_attempt_stalls_total",
+			Help: "Total attempts that stalled mid-answer by participant, model, and cause, counted whether or not the stall is charged.",
+		}, []string{"participant_key", "model", "cause"}),
 		transportErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "devshard_gateway_participant_transport_errors_total",
 			Help: "Total participant-bound request errors by participant, model, and upstream status.",
@@ -160,7 +165,7 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 		}, []string{"participant_key", "model"}),
 	}
 	recorder.participantFamilies = []partialDeleter{
-		recorder.attemptsStarted, recorder.attemptsTerminal, recorder.attemptFailures, recorder.transportErrors,
+		recorder.attemptStalls, recorder.attemptsStarted, recorder.attemptsTerminal, recorder.attemptFailures, recorder.transportErrors,
 		recorder.missedDeadlines, recorder.timeoutActions, recorder.missRejects, recorder.carryOverflows, recorder.receiptSeconds, recorder.firstContent,
 		recorder.prefillPerToken, recorder.outputTokens, recorder.totalAttempt, recorder.maxChunkGap, recorder.meanChunkGap,
 	}
@@ -171,7 +176,7 @@ func NewRaceRecorder(telemetry *Metrics, now func() time.Time, staleness func() 
 func (r *RaceRecorder) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
 		r.attemptsStarted, r.attemptsTerminal, r.attemptFailures, r.writtenOff, r.transportErrors, r.missedDeadlines, r.requests,
-		r.hiddenFailures, r.timeoutActions, r.missRejects, r.carryOverflows, r.sweeps,
+		r.hiddenFailures, r.attemptStalls, r.timeoutActions, r.missRejects, r.carryOverflows, r.sweeps,
 		r.receiptSeconds, r.firstContent, r.prefillPerToken, r.outputTokens, r.totalAttempt,
 		r.maxChunkGap, r.meanChunkGap,
 	}
@@ -204,6 +209,9 @@ func (r *RaceRecorder) RecordRace(outcome engine.RaceOutcome) {
 			}
 		}
 		r.countMissedDeadlines(participant, model, attempt)
+		if attempt.Stall != engine.StallNone {
+			r.attemptStalls.WithLabelValues(participant, model, string(attempt.Stall)).Inc()
+		}
 		if !attempt.WrittenOffAt.IsZero() {
 			r.writtenOff.WithLabelValues(model).Inc()
 		}

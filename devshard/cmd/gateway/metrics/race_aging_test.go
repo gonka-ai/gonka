@@ -34,11 +34,12 @@ func newAgingRecorder(telemetry *Metrics, clock *handClock, staleness time.Durat
 	return NewRaceRecorder(telemetry, clock.now, func() time.Duration { return staleness })
 }
 
-// recordEveryParticipantSeries writes each of the thirteen participant-labelled families at least once for one participant.
+// recordEveryParticipantSeries writes each of the fourteen participant-labelled families at least once for one participant.
 func recordEveryParticipantSeries(recorder *RaceRecorder, participant string) {
 	winner := winningAttempt()
 	winner.Participant = participant
 	winner.MaxChunkGap, winner.MeanChunkGap = 2*time.Second, 40*time.Millisecond
+	winner.Stall = engine.StallSilence
 	failed := engine.AttemptOutcome{
 		Participant: participant, Nonce: 12, Role: engine.RoleSpeculative, StartReason: engine.EscalationReasonFirstToken,
 		SendTime: at(0), Terminal: engine.TerminalUpstreamServerError, UpstreamStatus: 502,
@@ -65,13 +66,13 @@ func TestAParticipantUnseenPastTheStalenessWindowLosesEverySeries(t *testing.T) 
 	recorder := newAgingRecorder(telemetry, clock, testHostStaleness)
 	recordEveryParticipantSeries(recorder, "gonka1gone")
 	recordEveryParticipantSeries(recorder, "gonka1stays")
-	require.Equal(t, 13, familiesCarrying(t, telemetry, "participant_key", "gonka1gone"))
+	require.Equal(t, 14, familiesCarrying(t, telemetry, "participant_key", "gonka1gone"))
 
 	clock.advance(testHostStaleness + time.Minute)
 	recordEveryParticipantSeries(recorder, "gonka1stays")
 
 	require.Zero(t, familiesCarrying(t, telemetry, "participant_key", "gonka1gone"))
-	require.Equal(t, 13, familiesCarrying(t, telemetry, "participant_key", "gonka1stays"))
+	require.Equal(t, 14, familiesCarrying(t, telemetry, "participant_key", "gonka1stays"))
 }
 
 // Test flow:
@@ -89,7 +90,7 @@ func TestTheSweepRunsAtMostOncePerTenthOfTheStalenessWindow(t *testing.T) {
 
 	clock.advance(3 * time.Minute)
 	recordEveryParticipantSeries(recorder, "gonka1stays")
-	require.Equal(t, 13, familiesCarrying(t, telemetry, "participant_key", "gonka1gone"),
+	require.Equal(t, 14, familiesCarrying(t, telemetry, "participant_key", "gonka1gone"),
 		"three minutes after the last sweep is inside a tenth of the window, so nothing may be swept yet")
 
 	clock.advance(3 * time.Minute)

@@ -16,7 +16,7 @@ func TestEngineTimingsReachTheSnapshotFromAnOverride(t *testing.T) {
 	receipt, floor, ceiling, stall, grace, hedge := int64(7_000), int64(1_500), int64(25_000), int64(45_000), int64(120_000), int64(900)
 
 	built, err := Build(env.Values{}, Overrides{
-		Tunables: env.Tunables{EngineReceiptTimeoutMS: &receipt, EngineFirstTokenFloorMS: &floor, EngineFirstTokenCeilingMS: &ceiling, EngineInterChunkStallMS: &stall, EngineLoserGraceMS: &grace, EngineHedgeFirstTokenFloorMS: &hedge},
+		Tunables: env.Tunables{EngineReceiptTimeoutMS: &receipt, EngineFirstTokenFloorMS: &floor, EngineFirstTokenCeilingMS: &ceiling, EngineInterChunkStallMS: &stall, EngineLoserGraceMS: &grace, EngineHedgeFirstTokenFloorMS: &hedge, EngineMidAnswerStallMS: int64Pointer(0)},
 	})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -33,6 +33,7 @@ func TestEngineTimingsReachTheSnapshotFromAnOverride(t *testing.T) {
 		{"inter_chunk_stall_ms", built.Engine.InterChunkStallMS, stall},
 		{"loser_grace_ms", built.Engine.LoserGraceMS, grace},
 		{"hedge_first_token_floor_ms", built.Engine.HedgeFirstTokenFloorMS, hedge},
+		{"mid_answer_stall_ms", built.Engine.MidAnswerStallMS, 0},
 	} {
 		if field.got != field.want {
 			t.Errorf("engine_%s = %d, want %d", field.name, field.got, field.want)
@@ -46,7 +47,7 @@ func TestEngineTimingsReachTheSnapshotFromAnOverride(t *testing.T) {
 func TestEngineTimingsReachTheSnapshotFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 	built, err := Build(env.Values{
-		Tunables: env.Tunables{EngineReceiptTimeoutMS: int64Pointer(9_000), EngineFirstTokenFloorMS: int64Pointer(1_200), EngineFirstTokenCeilingMS: int64Pointer(21_000), EngineInterChunkStallMS: int64Pointer(20_000), EngineLoserGraceMS: int64Pointer(90_000), EngineHedgeFirstTokenFloorMS: int64Pointer(0), ChainSnapshotMaxAgeSeconds: int64Pointer(45)},
+		Tunables: env.Tunables{EngineReceiptTimeoutMS: int64Pointer(9_000), EngineFirstTokenFloorMS: int64Pointer(1_200), EngineFirstTokenCeilingMS: int64Pointer(21_000), EngineInterChunkStallMS: int64Pointer(20_000), EngineLoserGraceMS: int64Pointer(90_000), EngineHedgeFirstTokenFloorMS: int64Pointer(0), ChainSnapshotMaxAgeSeconds: int64Pointer(45), EngineMidAnswerStallMS: int64Pointer(0)},
 	}, Overrides{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -63,6 +64,7 @@ func TestEngineTimingsReachTheSnapshotFromTheEnvironment(t *testing.T) {
 		{"engine_inter_chunk_stall_ms", built.Engine.InterChunkStallMS, 20_000},
 		{"engine_loser_grace_ms", built.Engine.LoserGraceMS, 90_000},
 		{"engine_hedge_first_token_floor_ms", built.Engine.HedgeFirstTokenFloorMS, 0},
+		{"engine_mid_answer_stall_ms", built.Engine.MidAnswerStallMS, 0},
 		{"chain_snapshot_max_age_seconds", built.Chain.SnapshotMaxAgeSeconds, 45},
 	} {
 		if field.got != field.want {
@@ -79,10 +81,10 @@ func TestAnEngineOverrideOutranksTheEnvironment(t *testing.T) {
 	t.Parallel()
 	fromEnv, fromAdmin := int64(9_000), int64(3_000)
 	values := env.Values{
-		Tunables: env.Tunables{EngineReceiptTimeoutMS: &fromEnv, EngineFirstTokenFloorMS: &fromEnv, EngineFirstTokenCeilingMS: &fromEnv, EngineInterChunkStallMS: &fromEnv, EngineLoserGraceMS: &fromEnv, EngineHedgeFirstTokenFloorMS: &fromEnv, ChainSnapshotMaxAgeSeconds: int64Pointer(90)},
+		Tunables: env.Tunables{EngineReceiptTimeoutMS: &fromEnv, EngineFirstTokenFloorMS: &fromEnv, EngineFirstTokenCeilingMS: &fromEnv, EngineInterChunkStallMS: &fromEnv, EngineLoserGraceMS: &fromEnv, EngineHedgeFirstTokenFloorMS: &fromEnv, ChainSnapshotMaxAgeSeconds: int64Pointer(90), EngineMidAnswerStallMS: int64Pointer(60_000)},
 	}
 	overrides := Overrides{
-		Tunables: env.Tunables{EngineReceiptTimeoutMS: &fromAdmin, EngineFirstTokenFloorMS: &fromAdmin, EngineFirstTokenCeilingMS: int64Pointer(12_000), EngineInterChunkStallMS: &fromAdmin, EngineLoserGraceMS: int64Pointer(30_000), EngineHedgeFirstTokenFloorMS: &fromAdmin, ChainSnapshotMaxAgeSeconds: int64Pointer(45)},
+		Tunables: env.Tunables{EngineReceiptTimeoutMS: &fromAdmin, EngineFirstTokenFloorMS: &fromAdmin, EngineFirstTokenCeilingMS: int64Pointer(12_000), EngineInterChunkStallMS: &fromAdmin, EngineLoserGraceMS: int64Pointer(30_000), EngineHedgeFirstTokenFloorMS: &fromAdmin, EngineMidAnswerStallMS: int64Pointer(45_000), ChainSnapshotMaxAgeSeconds: int64Pointer(45)},
 	}
 
 	built, err := Build(values, overrides)
@@ -101,6 +103,7 @@ func TestAnEngineOverrideOutranksTheEnvironment(t *testing.T) {
 		{"engine_inter_chunk_stall_ms", built.Engine.InterChunkStallMS, fromAdmin},
 		{"engine_loser_grace_ms", built.Engine.LoserGraceMS, 30_000},
 		{"engine_hedge_first_token_floor_ms", built.Engine.HedgeFirstTokenFloorMS, fromAdmin},
+		{"engine_mid_answer_stall_ms", built.Engine.MidAnswerStallMS, 45_000},
 		{"chain_snapshot_max_age_seconds", built.Chain.SnapshotMaxAgeSeconds, 45},
 	} {
 		if field.got != field.want {

@@ -3,6 +3,7 @@ package filters
 import (
 	"bytes"
 	stdjson "encoding/json"
+	"slices"
 
 	json "github.com/goccy/go-json"
 
@@ -44,6 +45,15 @@ func (d *Document) countMessagesAndTools() {
 	tools, _ := d.Array("tools")
 	d.shape.Messages = len(messages)
 	d.shape.Tools = len(tools)
+}
+
+func (d *Document) hasToolHistory() bool {
+	messages, _ := d.Array("messages")
+	return slices.ContainsFunc(messages, func(entry any) bool {
+		message, _ := entry.(map[string]any)
+		_, calls := message["tool_calls"]
+		return calls
+	})
 }
 
 func (d *Document) patternBudget(limit int) *patternBudget {

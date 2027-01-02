@@ -585,7 +585,7 @@ func TestAGoneEscrowDoesNotRenameASettledVote(t *testing.T) {
 	}
 }
 
-func engineRecordingInto(t *testing.T, windows hostWindows, hosts hostTracker) *Engine {
+func engineRecordingInto(t *testing.T, windows hostWindows, hosts hostPerf) *Engine {
 	t.Helper()
 	deps := completeEngineDeps(t)
 	deps.Windows, deps.Perf = windows, hosts

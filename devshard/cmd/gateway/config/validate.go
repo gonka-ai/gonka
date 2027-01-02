@@ -38,10 +38,14 @@ const (
 	maxStartedAttemptsPerRequest = 1_000
 	maxDispatchQueueDepth        = 65_536
 
-	maxSnapshotAgeSeconds          = 86_400
-	maxVersionsPollIntervalSeconds = 86_400
-	maxEngineTimingMS              = 86_400_000
-	snapshotAgePollMultiple        = 7
+	maxSnapshotAgeSeconds           = 86_400
+	maxVersionsPollIntervalSeconds  = 86_400
+	maxEngineTimingMS               = 86_400_000
+	midAnswerStallOff               = 0
+	chatFrameHoldMS                 = 15_000
+	minimumMidAnswerStallMS         = midAnswerStallFrameHoldMultiple * chatFrameHoldMS
+	midAnswerStallFrameHoldMultiple = 2
+	snapshotAgePollMultiple         = 7
 
 	minAddressDataLength = 4
 
@@ -390,6 +394,9 @@ func (c *Config) validateEngine(complain func(format string, args ...any)) {
 	}
 	if c.Engine.HedgeFirstTokenFloorMS > maxEngineTimingMS {
 		complain("engine_hedge_first_token_floor_ms: %d must be <= %d", c.Engine.HedgeFirstTokenFloorMS, maxEngineTimingMS)
+	}
+	if stall := c.Engine.MidAnswerStallMS; stall != midAnswerStallOff && (stall < minimumMidAnswerStallMS || stall > maxEngineTimingMS) {
+		complain("engine_mid_answer_stall_ms: %d must be 0 (off) or between %d and %d", stall, minimumMidAnswerStallMS, maxEngineTimingMS)
 	}
 	if c.Engine.MaxConcurrentTimeoutVotes < 0 {
 		complain("engine_max_concurrent_timeout_votes: %d must be >= 0 (0 = as many as races owe votes)", c.Engine.MaxConcurrentTimeoutVotes)

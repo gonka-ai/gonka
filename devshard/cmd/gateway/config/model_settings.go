@@ -19,6 +19,7 @@ type ModelSettings struct {
 	EngineInterChunkStallMS            *int64                `json:"engine_inter_chunk_stall_ms,omitempty"`
 	EngineLoserGraceMS                 *int64                `json:"engine_loser_grace_ms,omitempty"`
 	EngineHedgeFirstTokenFloorMS       *int64                `json:"engine_hedge_first_token_floor_ms,omitempty"`
+	EngineMidAnswerStallMS             *int64                `json:"engine_mid_answer_stall_ms,omitempty"`
 	EngineMaxAttemptsPerRequest        *int64                `json:"engine_max_attempts_per_request,omitempty"`
 	EngineMaxStartedAttemptsPerRequest *int64                `json:"engine_max_started_attempts_per_request,omitempty"`
 	DrainTimeoutSeconds                *int64                `json:"drain_timeout_seconds,omitempty"`
@@ -115,6 +116,7 @@ func applyModelSettings(configuration *Config, settings ModelSettings) {
 	overrideIfSet(&configuration.Engine.InterChunkStallMS, settings.EngineInterChunkStallMS)
 	overrideIfSet(&configuration.Engine.LoserGraceMS, settings.EngineLoserGraceMS)
 	overrideIfSet(&configuration.Engine.HedgeFirstTokenFloorMS, settings.EngineHedgeFirstTokenFloorMS)
+	overrideIfSet(&configuration.Engine.MidAnswerStallMS, settings.EngineMidAnswerStallMS)
 	overrideIfSet(&configuration.Engine.MaxAttemptsPerRequest, settings.EngineMaxAttemptsPerRequest)
 	overrideIfSet(&configuration.Engine.MaxStartedAttemptsPerRequest, settings.EngineMaxStartedAttemptsPerRequest)
 	overrideIfSet(&configuration.Stream.DrainTimeoutSeconds, settings.DrainTimeoutSeconds)

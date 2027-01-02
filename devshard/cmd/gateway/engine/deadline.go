@@ -47,6 +47,7 @@ type deadlinePlan struct {
 	PickStopped   bool
 	RetryRuledOut bool
 	SlowOutputDue []time.Time // per live attempt under-floor grace deadlines
+	ProgressDue   time.Time
 }
 
 // nextDeadline is the earliest armed deadline and what fires there, precedence breaking exact ties. See race.md, "Deadlines".
@@ -72,6 +73,7 @@ func nextDeadline(now time.Time, plan deadlinePlan) deadlineArm {
 		}
 	}
 	consider(plan.latencyDeadline(), triggerMissedDeadline)
+	consider(plan.ProgressDue, triggerStall)
 	consider(plan.Pick, triggerPick)
 	consider(plan.writeOff(now), triggerWriteOff)
 	if arm.Trigger != triggerEscalation {
@@ -189,6 +191,8 @@ func (c *raceCoordinator) fire(arm deadlineArm) {
 		c.escalate(arm.Escalation)
 	case triggerMissedDeadline:
 		c.judgeMissedDeadlines()
+	case triggerStall:
+		c.judgeStalls()
 	case triggerPick:
 		c.stopPicking()
 	case triggerWriteOff:
@@ -286,6 +290,7 @@ func (c *raceCoordinator) cancelAll() {
 		if !attempt.launchTime.IsZero() && !now.Before(attempt.launchTime.Add(c.deps.Policy.HardTimeoutOrDefault())) {
 			attempt.backstopped = true
 		}
+		attempt.meter.end(now)
 		attempt.cancel()
 	}
 }
@@ -296,7 +301,13 @@ func (c *raceCoordinator) plan() deadlinePlan {
 		c.scratch = append(c.scratch, c.escalationAttempt(attempt))
 	}
 	var slowDue []time.Time
+	var progressDue time.Time
 	for _, attempt := range c.attempts {
+		if !attempt.done && !attempt.stallJudged {
+			if due := attempt.meter.due(c.deps.Now(), c.deps.Policy.stallThreshold()); !due.IsZero() {
+				progressDue = earlierSet(progressDue, due)
+			}
+		}
 		if !attempt.slowOutputArmed() {
 			continue
 		}
@@ -315,6 +326,7 @@ func (c *raceCoordinator) plan() deadlinePlan {
 		PickStopped:   c.picking() && c.pickStopped,
 		RetryRuledOut: c.retryRuledOut,
 		SlowOutputDue: slowDue,
+		ProgressDue:   progressDue,
 	}
 }
 
@@ -374,6 +386,8 @@ func (c *raceCoordinator) abandonCancelled() {
 			continue
 		}
 		attempt.abandon(now, readNonceFinish(c.target, attempt.nonce))
+		attempt.meter.end(now)
+		c.judgeFinishedStall(attempt, AttemptOutcome{}, now)
 		c.retire(attempt)
 		c.traceUnreported(attempt, ReasonAbandonedAfterCancel)
 	}

@@ -29,6 +29,8 @@ Two shapes, for two different questions.
 
 **Outcomes are decayed counters.** Success and failure each hold a running count and the time they were last touched; reading one multiplies it by `2^(-elapsed / halfLife)`. That answers "how has this host been doing lately" without keeping a history. A consecutive-failure integer sits beside them for the trigger that does not care about rates at all. When ejection trips, the outcome counters are reset, and they are reset again on every sample that lands while the host is still ejected, so the host is judged on what it does after the ejection rather than on the evidence that caused it or on the attempts that were already in flight when it tripped. The consecutive-failure integer is not reset: a host whose first answer after release fails again is ejected at once.
 
+**A charged sample carries timings only.** The race records a mid-answer stall's failure the moment it charges it, so the same attempt's final sample is marked `Charged`: it counts neither way and runs no ejection trigger. A success there would clear the failure run it just joined, and a trigger read on an old run would eject a host again after its ejection lapsed, on no new evidence.
+
 **Latencies are a ring, not a decayed counter**, because the escalation ladder needs a *quantile* and a decayed counter cannot produce one. Sixty-four samples per host and model, and the p75 is refused until at least ten of them exist rather than reported from a window too short to mean anything.
 
 ## What a host is measured against

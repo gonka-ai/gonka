@@ -404,6 +404,7 @@ func Load() (Values, error) {
 	readStrictInt("GATEWAY_ENGINE_LOSER_GRACE_MS", &values.EngineLoserGraceMS)
 	readStrictInt("GATEWAY_ENGINE_MAX_CONCURRENT_TIMEOUT_VOTES", &values.EngineMaxConcurrentTimeoutVotes)
 	readStrictInt("GATEWAY_ENGINE_HEDGE_FIRST_TOKEN_FLOOR_MS", &values.EngineHedgeFirstTokenFloorMS)
+	readStrictInt("GATEWAY_ENGINE_MID_ANSWER_STALL_MS", &values.EngineMidAnswerStallMS)
 	readStrictInt("GATEWAY_ENGINE_MAX_STARTED_ATTEMPTS_PER_REQUEST", &values.EngineMaxStartedAttemptsPerRequest)
 	readStrictInt("GATEWAY_ENGINE_MAX_ATTEMPTS_PER_REQUEST", &values.EngineMaxAttemptsPerRequest)
 	readStrictInt("GATEWAY_DRAIN_TIMEOUT_SECONDS", &values.DrainTimeoutSeconds)

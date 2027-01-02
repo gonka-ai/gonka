@@ -48,6 +48,7 @@ func (c *raceCoordinator) apply(event AttemptEvent) {
 		}
 	case AttemptSlowOutput:
 		c.tripSlowOutput(attempt)
+		c.judgeStall(attempt, event.At)
 	case AttemptDone:
 		if event.Outcome != nil {
 			event.Outcome.MissProof.takeHeldFinish()
@@ -65,6 +66,8 @@ func (c *raceCoordinator) complete(attempt *liveAttempt, event AttemptEvent) {
 		return
 	}
 	attempt.recordDeadlines(attempt.outcome)
+	c.judgeFinishedStall(attempt, *attempt.outcome, attempt.completed)
+	attempt.recordStall(attempt.outcome)
 	attempt.outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	c.countRefusal(attempt)
 	c.traceStep(RaceStep{
@@ -128,6 +131,7 @@ func (c *raceCoordinator) unreportedOutcome(attempt *liveAttempt) AttemptOutcome
 		Terminal:    TerminalUnclassified,
 	}
 	attempt.recordDeadlines(&outcome)
+	attempt.recordStall(&outcome)
 	outcome.WrittenOffAt = c.writtenOffAt(attempt)
 	return outcome
 }
@@ -169,6 +173,7 @@ func (c *raceCoordinator) tripSlowOutput(attempt *liveAttempt) {
 	if c.clientGoneAt.IsZero() || attempt != c.winner {
 		return
 	}
+	attempt.meter.end(c.deps.Now())
 	attempt.cancel()
 }
 
@@ -376,13 +381,15 @@ func pocBypassActive(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
 	return modes.PoCMode == config.PoCModeRelaxed && snapshot.RequestsBlocked
 }
 
-// The narrower phase that takes a host away mid-attempt; only the bypass has an attempt running in it.
-func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
-	if modes.PoCMode != config.PoCModeRelaxed {
-		return false
-	}
+// The narrower phase that takes a host away mid-attempt. With the bypass off an attempt launched before it still runs into it.
+func inPoCGeneration(snapshot chain.PhaseSnapshot) bool {
 	return snapshot.EpochPhase == chain.EpochPhasePoCGenerate ||
 		snapshot.ConfirmationPoCPhase == chain.ConfirmationPoCGeneration
+}
+
+// pocGenerating is that phase as the deadlines and the phase abort see it: under the bypass only.
+func pocGenerating(snapshot chain.PhaseSnapshot, modes config.Modes) bool {
+	return modes.PoCMode == config.PoCModeRelaxed && inPoCGeneration(snapshot)
 }
 
 // Asked with the phase the coordinator sees, so the log line and the ladders cannot disagree.

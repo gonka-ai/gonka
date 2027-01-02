@@ -9,6 +9,7 @@ type Sample struct {
 	FirstContent       time.Duration
 	TimePerOutputToken time.Duration
 	LaunchedAt         time.Time
+	Charged            bool
 }
 
 func (s Sample) launchedBefore(instant time.Time) bool {

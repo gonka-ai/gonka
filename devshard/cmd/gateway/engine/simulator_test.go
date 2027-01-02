@@ -386,6 +386,7 @@ func engineSettings(policy EscalationPolicy, modes config.Modes) *config.Config 
 
 			MaxStartedAttemptsPerRequest: int64(policy.MaxStartedAttempts),
 			HedgeFirstTokenFloorMS:       policy.HedgeFirstTokenFloor.Milliseconds(),
+			MidAnswerStallMS:             policy.MidAnswerStall.Milliseconds(),
 		},
 	}
 }
