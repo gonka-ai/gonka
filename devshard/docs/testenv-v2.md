@@ -56,8 +56,7 @@ From repo root or `devshard/`:
 make -C devshard ci-testenv-unit
 ```
 
-Covers: `common/runtimeconfig` (+ client), `common/chain`, `devshard/chainoracle`,
-`devshard/runtimeparams`, `devshard/testenv` unit tests, `decentralized-api/nodemanager`.
+Covers: `common/runtimeconfig` (+ client), `common/chain`, `devshard/chainoracle`, `devshard/runtimeparams`, `devshard/testenv` unit tests, `decentralized-api/nodemanager`.
 
 Docker stack behavior and adversarial citests:
 
