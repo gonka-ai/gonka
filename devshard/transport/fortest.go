@@ -8,10 +8,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/net/http2"
+
+	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
 // See devshard/docs/transport.md, "Test and testenv hooks".
@@ -142,9 +145,19 @@ func (l *memoryListener) dial(ctx context.Context, _, _ string) (net.Conn, error
 	}
 }
 
+// closeAfterWatch keeps Watch off keep-alive: from go1.27 a kept connection drains a closed body while its reader holds the body mutex, a wait synctest cannot see, so the fake clock never ends it.
+func closeAfterWatch(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, rpcpbconnect.PeerAuthServiceWatchProcedure) {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (c *PeerConnConfig) ServeInMemoryForTest(handler http.Handler) (stop func()) {
 	listener := newMemoryListener()
-	server := &http.Server{Handler: handler}
+	server := &http.Server{Handler: closeAfterWatch(handler)}
 	go func() { _ = server.Serve(listener) }()
 	roundTripper := &http.Transport{DialContext: listener.dial}
 	c.http1RoundTripper = roundTripper
