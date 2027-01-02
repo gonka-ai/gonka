@@ -10,15 +10,11 @@ A request is rewritten, posted to `/v1/chat/completions`, processed, and the can
 
 The processor slims each chunk as it parses it, so the stored payload is what the finish hashes. Keep: slimming precedes the hash; a slimmed payload under a hash of the whole body can never be verified. The stored copy keeps logprobs, while the caller gets them only if it asked, so the live relay uses the forwarded copy and not the stored one, including when a host answers with plain JSON to a streaming client.
 
-Tests: `TestTheStoredPayloadIsSlimAndItsHashCoversTheSlimBytes`, `TestTheGatewayGetsStreamedLogprobsOnlyWhenItAsked`, `TestAJSONHostRelayedToAStreamingClientCarriesLogprobsOnlyWhenAsked`.
-
 ### An earlier stored response wins
 
 One inference can run twice: a host closed mid-generation leaves its detached run going while the reconnect runs the model again. Validators fetch the stored bytes, so the finish must commit the hashes and token counts of those bytes, computed the way verification computes them. A run whose store loses returns that result and writes nothing more to the client, and a late run must not replace the payload on either storage backend. With recovery requested, the stored response is returned without running the model; a failed read fails the execution, because running the model could commit a hash the stored payload contradicts.
 
 Stored payloads are searched under the current phase epoch and the escrow epoch around it. Replay to a client strips logprobs unless asked for and keeps a strict events envelope with newlines inside one frame. The finish is owed whether or not the caller is still reading.
-
-Tests: `TestASecondExecutionCommitsTheHashesOfWhatIsStored`, `TestOverlappingExecutionsAgreeOnTheStoredPayload`, `TestALateDetachedRunDoesNotReplaceTheCommittedFilePayload`.
 
 ## Proxy
 
@@ -27,8 +23,6 @@ The ML client follows no redirects and times out at 32 minutes, matching the ses
 - A client that leaves does not stop the work: the rest of the stream is still read, stored and committed.
 - If the upstream fails after headers were sent, one sanitized error event is written, closing an open event first. Raw error text must never land inside the signed body.
 - A partial answer is an error and is not stored, because what is stored is hashed and paid for.
-
-Tests: `TestExecuteInferenceRefusesATruncatedStream`, `TestACallerThatStopsReadingStillFinishesTheInference`, `TestAnAnswerlessStreamFailsTheInference`.
 
 ## Node acquisition and fallback
 
@@ -50,13 +44,9 @@ The payload is fetched from the executor over Connect `GetPayload`. A missing Co
 
 A `429`, including `escrow_lookup_limited`, describes the caller's rate and says nothing about the payload: the engine waits and tries once more, keeping its lease so that no sibling starts a second deferral, and only a `429` on that retry counts against the executor. A fetch whose attach budget runs out while the last attach was refused with `429` follows the same rule. The wait is the default, the lookup window, or the executor's longer `Retry-After`, capped ([transport rate limits](./grpc-transport-connection.md#per-peer-child)). The read cap and a `429` share one Connect code; only an oversized body is "too large".
 
-Tests: `TestFetchPayloadsWithRateLimitRetry_LaterAttemptStillVotesFalse`, `TestLeaseValidator_SiblingCannotTakeLeaseDuringRateLimitWait`.
-
 ### Refused attach door
 
 A refusal with "escrow settled / not found" on an escrow this host's chain says is open is retried until the header budget ends, then blamed on the executor (`fetchPastRefusedDoor`). The chain is asked again before voting, because this host's node may have lagged the settlement. Once refused, the attempt keeps retrying even if a concurrent fetch revives the shared door. A cancelled caller or a released peer generation is this process stopping, not a silent executor.
-
-Tests: `TestFetchPastRefusedDoor_ShortHonestRefusal_Fetches`, `TestFetchPastRefusedDoor_RefusalOutlastsBudget_VotesFalse`, `TestFetchPastRefusedDoor_Concurrent`, `TestFetchPastRefusedDoor_SettleSeenLate_NoVote`, `TestFetchPayloads_DropThenStalledReattachVotesFalse`.
 
 ## Fault attribution
 
@@ -81,5 +71,3 @@ With Postgres, a lease per escrow and inference keeps replicas from validating t
 A successful `Validate` does not complete the lease; submitting `MsgValidation` does. Before publishing, both the time since acquire and current ownership must still hold (`AllowValidationSubmit`); on failure the caller must call `ReleaseValidationLease`, which is why the local acquire stays recorded. Release ignores the cancelled request context and is bounded at 5s, so shutdown does not leave a row pending until its TTL and block the sibling.
 
 Executor clients are cached per escrow and dropped two epochs behind, because the chain has pruned those escrows and a cached attach door would re-attach, hit `escrow_not_found` and be counted against this host's address. A client for an escrow already past that point is not cached, so the caller closes it after the fetch.
-
-Tests: `TestLeaseConflict_SentinelDoesNotClaimAnotherInstance`, `TestLeaseValidator_LeaseDBError_FailsClosed`, `TestLeaseValidator_Success_DoesNotSetSubmitted`, `TestLeaseValidator_RefusedAcquire_UnreadableRow`.

@@ -146,33 +146,33 @@ Keep: do not turn an absent input of this table into a rejection.
 
 ### L0b compares one signer with itself
 
-Confirm and finish are both signed by the executor, so within one diff a finish below its confirm is rejected. Start is user-signed and carries a possibly higher height, so it is compared with neither: an executor behind the user's carried height is honest. A leg without a hash is skipped. Test: `TestLogPlane_PerInferenceHeightOrder`.
+Confirm and finish are both signed by the executor, so within one diff a finish below its confirm is rejected. Start is user-signed and carries a possibly higher height, so it is compared with neither: an executor behind the user's carried height is honest. A leg without a hash is skipped.
 
 ### L0 above the floor is a mark
 
-A sequencer stamp above the floor records `height_unbacked`. A rejection would let a replica with a lower floor stall an escrow over a claim that never enters the floor. Test: `TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected`.
+A sequencer stamp above the floor records `height_unbacked`. A rejection would let a replica with a lower floor stall an escrow over a claim that never enters the floor.
 
 ### L1 bounds
 
-L1 checks heartbeats and acks. Their block hashes are at most `MaxObservedBlockHashBytes` (32) and may be empty; only the upper bound is enforced. A peer-seen bitmap is exactly `ceil(slots/8)` bytes. The origin signature limit belongs to the envelope section bounds (`section_bounds.go`), not to L1. L1 has no turn-number rule, because a turn is named by the nonce its span starts at. Tests: `TestLogPlane_OversizedFieldsRejected`, `TestLogPlane_TurnIdentityIsLogAssigned`.
+L1 checks heartbeats and acks. Their block hashes are at most `MaxObservedBlockHashBytes` (32) and may be empty; only the upper bound is enforced. A peer-seen bitmap is exactly `ceil(slots/8)` bytes. The origin signature limit belongs to the envelope section bounds (`section_bounds.go`), not to L1. L1 has no turn-number rule, because a turn is named by the nonce its span starts at.
 
 ### L2 accepts the identities settlement accepts
 
 Hosts sign acks with the warm key after cutover, and a heartbeat ack can name a slot that has never executed, so its binding may not exist yet. L2 therefore accepts the cold slot key. A slot with a bound warm key accepts only that key besides. While the slot is unbound, L2 also accepts a warm key bound to another slot of the same validator, or a key approved by `AcceptWarm`, the same authorization check finishes use.
 
-Keep: compose and apply must see the same `AcceptWarm`, or a first-time warm ack passes the sequencer's best-effort compose and then fails on the host. `AcceptWarm` must not write `WarmKeys`, because a dropped trial transaction must not bind a key. Test (L2 consults `AcceptWarm`, with a stub callback): `TestLogPlane_AcceptWarmAllowsUnboundAck`.
+Keep: compose and apply must see the same `AcceptWarm`, or a first-time warm ack passes the sequencer's best-effort compose and then fails on the host. `AcceptWarm` must not write `WarmKeys`, because a dropped trial transaction must not bind a key.
 
 ### L4 ties both legs to one producer rule
 
-A request-leg heartbeat and a response-leg ack are each produced as `max(anchor, F(m))`, where `m` is the producing nonce, and L4 compares them with the section under that rule. Strict equality with the anchor would mark every honest party that had to lift to the floor, and would catch no one who puts the same false height in both places. A carry-forward request section relays a peer's tip, so there is nothing first-party to bind the heartbeat to. The request-leg mark stores the signed digest (`CanonicalRequestLegBytes`), not the HTTP body. `CheckEnvelopeBinding` runs only L4 and L5a at the transport edge and never invalidates; `TurnStart` on an envelope mark is reliable only when the request nonce is the first nonce of the span. Tests: `TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding`, `TestLogPlane_AckLiftDoesNotTripEnvelopeBinding`, `TestLogPlane_CarryForwardSectionSkipsHeartbeatBinding`, `TestMarks_RequestLegEvidenceVerifiesOffline`.
+A request-leg heartbeat and a response-leg ack are each produced as `max(anchor, F(m))`, where `m` is the producing nonce, and L4 compares them with the section under that rule. Strict equality with the anchor would mark every honest party that had to lift to the floor, and would catch no one who puts the same false height in both places. A carry-forward request section relays a peer's tip, so there is nothing first-party to bind the heartbeat to. The request-leg mark stores the signed digest (`CanonicalRequestLegBytes`), not the HTTP body. `CheckEnvelopeBinding` runs only L4 and L5a at the transport edge and never invalidates; `TurnStart` on an envelope mark is reliable only when the request nonce is the first nonce of the span.
 
 ### L6 blames the author of the pair
 
-A pair identical to `F(m)` at the producing nonce is the floor being echoed, so the mark keeps the carrier in `Slot` and adds the signer that established the pair as `Origin`. A party behind the floor has only one legal value, so without this every honest carrier would collect the mark. Only a real header is compared. Tests: `TestLogPlane_L6BlamesTheFloorsAuthorForACarriedPair`, `TestLogPlane_L6SkipsDummyOracleHeader`.
+A pair identical to `F(m)` at the producing nonce is the floor being echoed, so the mark keeps the carrier in `Slot` and adds the signer that established the pair as `Origin`. A party behind the floor has only one legal value, so without this every honest carrier would collect the mark. Only a real header is compared.
 
 ### Marks are bounded and counted once
 
-A diff returns at most `MaxDiffLogPlaneMarks` marks; code that builds a costly blob asks `admit` first. Mark logs are rings of 1024 entries and blobs over `MaxMarkBlobBytes` (256) are hashed on append, so a large request body cannot grow memory. `invalid` and `mark` touch no metrics, because the same diff is evaluated many times; see [metrics](./height-sync-implementation.md#metrics-logs-and-the-operator-view). `height_unbacked` is logged at error level and every other mark at debug. Envelope admission failures (`INVALID(strong_required)`) belong to the transport plane and have no log-plane counterpart. Tests: `TestCheckDiffLogPlane_MarksCapped`, `TestMarkLog_AppendCapsBlob`.
+A diff returns at most `MaxDiffLogPlaneMarks` marks; code that builds a costly blob asks `admit` first. Mark logs are rings of 1024 entries and blobs over `MaxMarkBlobBytes` (256) are hashed on append, so a large request body cannot grow memory. `invalid` and `mark` touch no metrics, because the same diff is evaluated many times; see [metrics](./height-sync-implementation.md#metrics-logs-and-the-operator-view). `height_unbacked` is logged at error level and every other mark at debug. Envelope admission failures (`INVALID(strong_required)`) belong to the transport plane and have no log-plane counterpart.
 
 ## Summary: which outcomes are meant to become disputes
 

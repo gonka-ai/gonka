@@ -41,8 +41,6 @@ Entries below the floor (the first height of epoch `current - 1`; epochs 0 and 1
 
 `OracleFiller.FillBatch` replaces the deadline `Source.readBatch` passes (four times the fetch timeout) with its own: `context.WithoutCancel`, then `DefaultBatchTimeout` (20s). `WithFetchTimeout` therefore does not change this filler's batch deadline. Keep a bound on whichever deadline applies: only one catch-up job runs at a time, so a hung RPC would stall every later one.
 
-Test (`Source`'s own batch deadline, with a fake filler): `TestSourceCatchUpBatchTimeoutLetsTheNextJobRun`.
-
 ### Catch-up order
 
 One catch-up job runs at a time. It reads missing heights in batches of up to 20 and stores each batch in one apply. Gaps below the contiguous run fill from high to low, so the first applied batch already extends the run; holes above it fill from low to high. A job that leaves its span incomplete goes to the back of the queue, behind work that can still be stored, and is dropped after the third attempt. With no tip yet, `EnsureFrom` remembers the height until the first stored header sets one.
@@ -82,8 +80,6 @@ Legacy mode is due at `wall anchor + interval + extra`, where extra is the gatew
 Keep: an unarmed `Due` returns the zero time, which is in year 1 and looks long past, so callers check `armed` before comparing.
 
 Header mode follows `Decide` with no extra: a due stamp is placed 1ms in the past and a missing one stays `FeedPoll` (250ms) ahead, so the gateway wakes and reads the map again. A past wall anchor does not open it.
-
-Tests: `TestDue_LegacyZeroAnchorIsUnarmed`.
 
 ## Legacy shadow
 

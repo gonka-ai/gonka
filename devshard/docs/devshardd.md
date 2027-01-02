@@ -27,17 +27,15 @@ Epoch changes (runtime-config long-poll, or chain polling as fallback) are the s
 
 After the HTTP servers drain, `CloseHosts` cancels validations and releases pending leases while the database pool and the ML client are still open, so the lease `DELETE` can run. Closers run in reverse registration order: `CloseHosts` is registered before the epoch-change cancel so that epoch callbacks are cancelled first. `CloseHosts` and `ClosePeerRPC` are registered on their own instead of `HostManager.Close`, because the header-time cache and the store already have closers. `WaitRecoveryRepairs` is a closer too: a rebuild interrupted after its clear leaves rows empty until a later recovery repeats it from its pending mark.
 
-Tests: `TestStartRecovery_WaitReleasesParkedWorkers`.
-
 ## HTTP surface
 
 The session listener serves h2c, which is what `versiond` dials (`h2cPublicServer` makes `Shutdown` wait for in-flight streams), and binds loopback only: the port is not a published hop. `devshardd` serves session traffic; the read-only public `/v1/` routes belong to `edge-api`.
 
-- `GET /ready` answers "can this process serve": chain reached at least once, storage open, not draining. Session recovery is not part of the status code, because a host with a long journal would be restarted by the `versiond` ready timeout before it ever served, and escrows load on demand anyway. The body reports `recovery_complete` and the counts, which only a version cutover with a healthy old generation waits on. Test: `TestReadyReflectsSessionRecoveryProgress`.
+- `GET /ready` answers "can this process serve": chain reached at least once, storage open, not draining. Session recovery is not part of the status code, because a host with a long journal would be restarted by the `versiond` ready timeout before it ever served, and escrows load on demand anyway. The body reports `recovery_complete` and the counts, which only a version cutover with a healthy old generation waits on.
 - `GET /clock` exists for the gateway's clock probe and must keep answering while draining; `versiond` strips the version segment, so do not mount it on the `versiond` mux. A testenv fault can make it return 503 without affecting `/healthz` or inference.
 - `POST /rpc/release` is called by `versiond` on a retired generation: it stops signing as this host and ends inbound Watch. Requests already accepted keep running; it does not start a drain. Lease taking stops before peer connections close, and a validation that already holds the payload keeps its context and may still vote.
 - `/debug/pprof/` is bound only when `DEVSHARD_ADMIN_ADDR` is set, at the canonical paths so that the index links resolve.
-- The memory debug endpoint serves the latest stored snapshot and never takes one, so a scrape cannot stop the world. The JSON field names served by `/stats/memory` are fixed (`TestStatsMemoryJSONFields`).
+- The memory debug endpoint serves the latest stored snapshot and never takes one, so a scrape cannot stop the world. The JSON field names served by `/stats/memory` are fixed.
 
 A lost chain connection does not mark the process unready. Every replica sees it at once, the process can still serve its shard, and storage readiness is a separate gate.
 
@@ -56,8 +54,6 @@ Keep: both halves. The middleware reads the storage configuration once, when it 
 The session, bind and payload-authorization lookups read through the cache. Settlement and the warm-up writes use the live bridge, so they reflect chain truth.
 
 Keep: a field added to `bridge.EscrowInfo` must also be added to both `EscrowCacheFromInfo` and `EscrowInfoFromCache`, or to `escrowCacheExclusions` with a reason. The two mappers are hand-written field lists and a missed field silently drops out of cached escrows.
-
-Tests: `TestEscrowCacheRoundTripCarriesEveryField`, `TestCachingEscrowBridge_RefusesStaleCacheRow`, `TestCachingEscrowBridge_RefusesUnstampedCacheRow`.
 
 ### Warm keys
 
@@ -79,8 +75,6 @@ The escrow-created event carries only an id, so the escrow is fetched once and h
 
 The new-block event carries height, hash, header time, chain id and the block's result events, so height-sync uses this feed as its tip and needs no block HTTP endpoint. Warm-key grants and revocations emitted at end of block are read from those result events. A grant's expiry is not an event: nothing is emitted when the time passes, so readers judge it from `expires_at`.
 
-Tests: `TestSubscribe_CoalescesSameQuery`.
-
 ## Host-event warm-up
 
 The host-event poller always runs, feeding blocks, warm keys and the escrow warm-up. `DEVSHARD_HOST_EVENTS_ENABLED` only removes the escrow event kinds. The warm-up (`escrowWarmSink`) prefetches escrow metadata into `escrow_cache` when an escrow is created, so a first attach or receipt can be admitted without a request-time chain query; owner chat still reads the escrow from the chain. It never starts a host or stamps a runtime version. Settlement drops the cache row and finalizes any live session, so a missed websocket event cannot leave a settled escrow serving.
@@ -90,8 +84,6 @@ The host-event poller always runs, feeding blocks, warm keys and the escrow warm
 When dapi reports that the host's cursor can no longer be served, events were lost, so every locally active session is rechecked against the chain and the settled ones are finalized (`RehydrateOpenEscrows`). The same sweep runs when the poller starts, when dapi lacks the feed and when an event is given up on. Warm-key copies reload on next use.
 
 The sweep runs inline on the host-events loop, so it is bounded: 5s per query, 30s in total, and at least a minute between complete sweeps so that a reset loop cannot re-query every open escrow on each poll. It fails open: a chain error leaves the session active, and a failed listing, query or finalize, or an exhausted budget, clears the throttle, so the next reset sweeps again at once. Warm cache rows are not rebuilt here; a later bind falls back to a live fetch.
-
-Tests: `TestEscrowWarmSink_RehydrateFinalizesChainSettledSessions`, `TestEscrowWarmSink_RehydrateThrottlesRepeatSweeps`, `TestEscrowWarmSink_RehydrateRetriesAfterIncompleteSweep`, `TestEscrowWarmSink_RehydrateHungChainDoesNotStallEventLoop`.
 
 ## devshard-host
 

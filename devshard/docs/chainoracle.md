@@ -27,8 +27,6 @@ Keep: a new oracle starts disconnected, so a cached header is not served until t
 
 A failing NodeManager backs off from 1 to 5 minutes, and an `Unimplemented` one (an old dapi) is probed again after 5 minutes, so an upgrade is picked up without a restart. A not-found, dummy or wrong-height NodeManager answer for one `At` does not put the backend into backoff; `At` then tries the chain and caches a miss for that height only if that yields nothing either. Transport failure and `Unimplemented` do back off.
 
-Test (a wrong-height answer does not back off `Latest`): `TestOracle_AtNotFoundDoesNotBackoffLatest`.
-
 ### Heights At will fetch
 
 `At` prefers the cached window, then the NodeManager, then the chain. A height above the known tip or `AtLookback` (100, the size of the cached window) or more below it returns a dummy header without a call. Misses are cached for 5s, concurrent requests for one height share one call, and dummy headers are never cached.
@@ -63,8 +61,6 @@ A verifier is bound to a chain id and a pinned validator set. A header must matc
 - A subscriber first replays history and only then receives live headers. The switch to live happens under the same lock as the last catch-up read, so a block produced in between is neither lost nor reordered. The `Subscribe` goroutine is the only closer of its channel; fan-out and `Close` only cancel.
 
 `standalone` wires the mock observer and the server into one HTTP service, used only by its own tests. `Run` receives from each of its two goroutine error channels exactly once; receiving an already-consumed one again blocks forever.
-
-Tests: `TestMockObserver_MultiValidator_QuorumFloor`, `TestMockObserver_PowerWeighted_HeavyAlwaysSigns`, `TestMockObserver_Subscribe_CatchUpThenLiveMonotonic`, `TestService_RunReturnsOnContextCancel`.
 
 ## Chain parameters
 

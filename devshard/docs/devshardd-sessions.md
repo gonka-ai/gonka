@@ -14,15 +14,11 @@ A live session is preferred, then recovery from the store, then creation. `Sessi
 
 An execution-timeout vote challenges the executor once and sends no diffs, so a host that never bound the escrow stays unbound and the timeout stands.
 
-Tests: `TestBindGroupPeerFromBody_BoundsTheStartProof`, `TestExecutionTimeout_ColdExecutorStaysUnbound`.
-
 ### Settlement racing creation
 
 `storeSessionIfAbsent` rechecks the settled tombstone under `sessionsMutex` before installing a session, because settlement can land after `create` read an open escrow.
 
 Keep: the recheck and the install stay under one lock. Settlement marks the session inactive and drops its server so recovery cannot resurrect it, and a stored row that is not active is never rebuilt.
-
-Tests: `TestStoreSessionIfAbsent_RejectsSettlementRacingCreate`, `TestHandleSettlementFinalized_DoesNotResurrect`, `TestRecoverStoredSession_RejectsSettledStatus`.
 
 ## Attach and payload epochs
 
@@ -37,8 +33,6 @@ Eligibility is on the escrow record, so the chain must be asked before it is kno
 Keep: do not key this budget on the origin IP. Hop-stamped addresses would collapse all clients into one slot; `versiond` applies that cap after it sees a bind miss.
 
 Escrows inside retention (current epoch and the two before it) are kept in a roster; a pruned one returns `ErrEpochPruned` and a settled one is returned for the caller to reject, and neither is stored. A fresh `escrow_cache` row stands in for a query, so the first attach of a warmed escrow is not a cold miss. For owner chat (`ownerEscrow`), a row naming another creator refuses without a query; a row naming the caller takes the uncharged path but still reads the chain, so that settlement and slot changes are seen, and skips a not-found cached before the row landed.
-
-Tests: `TestRecoverSessions_NotesOwnerAsKnownCreator`.
 
 ## Failure cache
 
@@ -58,8 +52,6 @@ A miss recorded by a read that cannot create must not block a later bind that ca
 
 A client whose nonce is behind the shared store (a warm overlap) gets its session dropped and recovered once (`ReloadStaleSession`); if it is still wrong the mismatch is cached briefly (`RememberStaleNonce`), so a bogus client cannot force eviction and recovery on every request.
 
-Tests: `TestRememberResolutionFailure_BoundsMapUnderLiveTombstoneBurst`.
-
 ## Recovery
 
 `StartRecovery` runs the backlog in the background; a session asked for before its turn is recovered on demand. The returned function waits for the backlog and is safe to call after the context is cancelled.
@@ -68,21 +60,15 @@ Tests: `TestRememberResolutionFailure_BoundsMapUnderLiveTombstoneBurst`.
 
 The background pass asks the chain about each locally active session first and finalizes a settled one instead of replaying it, because a missed settlement event would otherwise leave it serving work the chain will refuse to pay. Query errors and a missing bridge fail open. The settled mark is persisted and final, on the word of this host's own chain node: an in-memory tombstone alone would expire and let the next bind revive the row. `GetEscrow` takes no context, so the checks are bounded at 5s each and 30s in total; past the budget the remaining sessions recover without the check.
 
-Tests: `TestRecoverSessions_DoesNotReviveChainSettledEscrow`, `TestRecoverSessions_HungChainDoesNotBlockStartup`, `TestRecoverSessions_RecoversWhenChainUnreachable`.
-
 Sessions below the retention cutoff are skipped, so recovery does not rebuild a host that `EvictBefore` would close at once.
 
 ### Snapshot restore
 
 A session restores a host snapshot when one exists and replays only later diffs; a snapshot that cannot be loaded or decoded falls back to a full replay. The store can be shared between hosts and a snapshot is not self-authenticating, so when the journal holds a state hash for the snapshot's nonce, `verifySnapshotRoot` compares the roots. On a mismatch the restored state machine is thrown away and a fresh one replays everything; never replay on top of it. Replay does not wait for header times; they are caught up from the lowest unfinished start height.
 
-Tests: `TestRecoverSessions_SnapshotRootMismatchReplaysFromOne`, `TestRecoverSessions_RejectedSnapshotDoesNotPoisonReplay`, `TestRecoverSessions_ReplaysADiffWrittenBeforeTheMaxTokensFloor`.
-
 ### Demand priority
 
 Every escrow that reaches `getOrCreate` during the recovery window is remembered. The queue hands those out first, a worker already recovering one of them is never parked, and a worker about to take a cold session waits while an on-demand load is in flight, so a request waits at most for the cold sessions already running. The mark outlives the request, so a later pass still treats the escrow as warm. The set holds up to 4096 ids, oldest dropped first. `stop` releases parked workers so shutdown cannot block behind the gate, and the gate builds its condition variable lazily so a zero-value `HostManager` works.
-
-Tests: `TestRecoveryGate_DoesNotParkRequestedEscrow`, `TestRecoveryGate_PromotesParkedWorkerWhenItsEscrowIsRequested`, `TestRecoveryGate_RequestedMarkerIsSticky`, `TestRecoveryGate_StopReleasesParkedWorker`, `TestRecoverSessions_AllRequestedBacklogNeverParks`.
 
 ### Validation observability and sealed index
 
@@ -93,8 +79,6 @@ Keep: never re-record a partial nonce range. The drain removes the live row that
 The rebuild (`startObsRepair`) runs after the session is published, behind `ObsRepairGate`, which queues the session's live writes so the two never overlap; it pages the journal from the store, since replay does not retain diffs. The pending mark clears only after the queued writes are flushed, so a restart before that repeats the whole repair. A replica that finds the rebuild lock held leaves rows and mark to the holder. Failures leave counters stale, so only the stats API may depend on them.
 
 `RecoveryComplete` is false while the backlog or a repair in this process is running. It turns true even if a repair failed or another instance holds the rebuild, so it does not prove the sealed-inference index is whole. `RecoverSessions` can return while rebuilds are still writing, so a caller that removes the data directory calls `WaitRecoveryRepairs` first.
-
-Tests: `TestRecoverSessions_SnapshotPathLeavesValidationObsAlone`, `TestRecoverSessions_FullReplayRebuildsValidationObsInBackground`, `TestRecoverSessions_FailedObsRepairRepeatsAfterRestart`, `TestRecoverSessions_ObsRepairSkipsWhileAnotherReplicaHoldsTheLock`.
 
 ## Closing and eviction
 
@@ -110,15 +94,13 @@ Each session keeps host-signed clients for the other slots (`wireHostToHost`), u
 
 The state signature of an inbound nonce gossip is verified before it is accumulated. Chat never uses these clients.
 
-Tests: `TestHostManager_PeerHostInfoErrorStillOpensSession`, `TestHostManager_BlankPeerURLLeavesOnlyThatSlotEmpty`, `TestHostManager_BindDoesNotWaitForPeerLookups`, `TestRecoverSessions_PeerHostInfoErrorStillRecovers`.
-
 ## Route order
 
 `Register` mounts the `/stats` routes before the lazy session routes, so that they are not wrapped by the session middleware that `RegisterLazySessionRoutes` applies.
 
 ## Height-sync wiring
 
-The latest header comes from the live Comet `NewBlock` cache while the subscription is up and fresh, then from the NodeManager's `GetBlockHeader`, skipped for 15 minutes after `Unimplemented` and on a 1, 5, then 15 minute backoff after other failures, then from a chain client at most once per refresh interval. Heights inside the lookback of the tip are served from the cached window and the same sources. A miss returns a dummy header. The host's own subscription writes the header-time map as verified; the host-event poller writes it too. A failed cache open leaves the map empty.
+The latest header comes from the live Comet `NewBlock` cache while the subscription is up and fresh, then from the NodeManager's `GetBlockHeader` unless it is [backing off](./chainoracle.md#nodemanager-backoff), then from a chain client at most once per refresh interval. Heights inside the lookback of the tip are served from the cached window and the same sources. A miss returns a dummy header. The host's own subscription writes the header-time map as verified; the host-event poller writes it too. A failed cache open leaves the map empty.
 
 Runtime parameters overlay only the scheduling knobs; see [heartbeat configuration](./height-sync-implementation.md#heartbeat-configuration).
 
@@ -127,8 +109,6 @@ Runtime parameters overlay only the scheduling knobs; see [heartbeat configurati
 A build with `devshard_testenv` can shift or fabricate the latest tip (`DEVSHARD_TESTENV_ORACLE_*`) and withhold payload responses (`DEVSHARD_TESTENV_PAYLOAD_*`). The oracle overlay changes `Latest` only; `At`, `Prove` and `Subscribe` stay canonical.
 
 Keep: production builds must compile the stubs that ignore these variables. A payload GET fails before authentication, so a stray variable would turn a real executor into a payload withholder that other validators vote against.
-
-Test: `TestPayloadFaultFromEnv_RespectsBuildTag`.
 
 ## Serving payloads
 
@@ -143,8 +123,6 @@ A requester must be a group member or a warm key of one, with a signature from a
 - Retries stop after the lease's epoch plus one: the phase reaches epoch+1 at `poc_start` while escrows of the lease epoch still serve until `set_new_validators`.
 - A submitted lease stays retryable, because a mempool transaction is not durable until it is applied in a diff.
 - Challenged inferences are released so the vote path can publish them.
-
-Tests: `TestRetryStaleValidationsForEscrow_LeaseAtPhaseEpochPlusOneIsValidated`.
 
 ## Stats
 
