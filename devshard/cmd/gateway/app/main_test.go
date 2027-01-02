@@ -142,7 +142,7 @@ func sessionsReading(records devshardLookup, storageDir string, reader chain.Rea
 			Serving: func(context.Context, string) (registry.EscrowSession, error) {
 				return nil, errNoChainDialed
 			},
-			ReadOnly:  readOnlySessions(records, storageDir, nil),
+			ReadOnly:  readOnlySessions(records, storageDir, nil, nil),
 			Reader:    reader,
 			Transport: chainWithoutADial{},
 		}, nil
@@ -180,7 +180,7 @@ func TestComposeReadsThePublicAPIThroughTheSourcesClient(t *testing.T) {
 	sources := func(config.Chain, config.HeightSync, string, *transport.PeerRPCAdoption, user.StepTimer) (chainSources, error) {
 		return chainSources{
 			Serving:   func(context.Context, string) (registry.EscrowSession, error) { return nil, errNoChainDialed },
-			ReadOnly:  readOnlySessions(gatewayStore, storageDir, nil),
+			ReadOnly:  readOnlySessions(gatewayStore, storageDir, nil, nil),
 			Reader:    chainWithoutADial{},
 			Transport: chainWithoutADial{},
 			PublicAPI: client,

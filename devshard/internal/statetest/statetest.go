@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"common/chainoracle/blocks"
+	"common/chainoracle/blocks/lightproof"
 	"devshard/heightsync"
 	"devshard/internal/testutil"
 	"devshard/signing"
@@ -61,4 +63,27 @@ func ArmRefusalDue(t *testing.T, sm *state.StateMachine, inferenceID uint64) {
 	}})
 	require.NoError(t, sm.RestoreStateWithFloor(st, floor))
 	require.NoError(t, sm.TimeoutDue(inferenceID, types.TimeoutReason_TIMEOUT_REASON_REFUSED))
+}
+
+// SeedStartFloor commits a one-slot heartbeat and its signed acknowledgment.
+// Both replicas apply the same proof before the first start at nonce 3.
+func SeedStartFloor(t *testing.T, sm *state.StateMachine, header *blocks.Header, source lightproof.Source, signer signing.Signer) {
+	t.Helper()
+	blocks, cp, err := lightproof.Build(t.Context(), sm.MainnetCheckpoint(), header.Height, source)
+	require.NoError(t, err)
+	proof := &types.DevshardTx{Tx: &types.DevshardTx_MainnetHeight{MainnetHeight: &types.MsgMainnetHeight{Height: header.Height, TimeUnixNano: cp.Time.UnixNano(), LightBlocks: blocks}}}
+	_, err = sm.ApplyLocal(1, []*types.DevshardTx{proof, {Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{SlotsNum: 1, Reason: string(heightsync.ReasonQuietSession)}}}})
+	require.NoError(t, err)
+	ack := &types.MsgHeightAck{SlotId: 0, RefNonce: 1, ObservedHeight: uint64(header.Height), ObservedBlockHash: header.BlockHash, ObservedTimeMs: header.Time.UnixMilli(), SyncState: types.SyncState_SYNCED, PeerSeen: []byte{1}}
+	require.NoError(t, heightsync.SignAck(signer, ack))
+	repeat := &types.DevshardTx{Tx: &types.DevshardTx_MainnetHeight{MainnetHeight: &types.MsgMainnetHeight{Height: header.Height, TimeUnixNano: cp.Time.UnixNano()}}}
+	_, err = sm.ApplyLocal(2, []*types.DevshardTx{repeat, {Tx: &types.DevshardTx_HeightAck{HeightAck: ack}}})
+	require.NoError(t, err)
+}
+
+func StartAt(header *blocks.Header) *types.DevshardTx {
+	tx := testutil.StartTxVersioned(3, "v7")
+	start := tx.GetStartInference()
+	start.ObservedHeight, start.ObservedBlockHash, start.ObservedTimeMs = uint64(header.Height), header.BlockHash, header.Time.UnixMilli()
+	return tx
 }

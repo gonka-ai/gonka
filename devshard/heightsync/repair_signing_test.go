@@ -40,9 +40,10 @@ func TestVerifyRepairRequestAllowed_WarmKey(t *testing.T) {
 	v := signing.NewSecp256k1Verifier()
 	require.Error(t, VerifyRepairRequest(v, req, cold.Address()), "exact match against cold must fail")
 
-	actors := signing.SlotActors{
+	actors := signing.SlotActors{NonceOnly: true, LocalAdmission: true,
 		SlotKeys: map[uint32]string{0: cold.Address(), 1: cold.Address()},
-		WarmKeys: map[uint32]string{0: warm.Address()},
+		History:  signing.WarmKeyHistory{0: {{Addr: warm.Address(), FromNonce: 1, GrantID: 1}}},
+		Nonce:    5,
 	}
 	require.NoError(t, VerifyRepairRequestAllowed(v, req, actors))
 

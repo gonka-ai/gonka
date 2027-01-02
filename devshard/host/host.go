@@ -238,9 +238,10 @@ type Host struct {
 	slotToAddr  map[uint32]string   // slotID -> validator address
 	addrToSlots map[string][]uint32 // address -> all slotIDs owned
 
-	sortedSlots []uint32            // deterministic slot order for this host
-	executing   map[uint64]struct{} // inference IDs with in-flight execution
-	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
+	sortedSlots        []uint32 // deterministic slot order for this host
+	sortedSigningSlots []uint32
+	executing          map[uint64]struct{} // inference IDs with in-flight execution
+	validating         map[uint64]struct{} // inference IDs with queued or in-flight validation
 	// validationCooldown is inference ID -> not-before. The zero time holds the
 	// inference until it leaves the validatable set; any other time expires.
 	validationCooldown map[uint64]time.Time
@@ -317,14 +318,16 @@ func NewHost(
 		}
 	}
 
-	// Check state's WarmKeys for existing bindings, then try the warm key
-	// resolver directly (without caching in SM state, which would change
-	// the state root before any diffs are applied).
+	// A warm signer owns the slots the history binds it to, or, before the
+	// gateway has bound it, the slots whose cold key granted it according to
+	// the grant source. Neither read writes state.
 	if len(slotIDs) == 0 {
-		warmKeys := sm.WarmKeys()
-		for slotID, warmAddr := range warmKeys {
-			if warmAddr == addr {
-				slotIDs[slotID] = true
+		history := sm.WarmKeyHistory()
+		for slotID := range history {
+			for _, live := range history.Live(slotID) {
+				if live == addr {
+					slotIDs[slotID] = true
+				}
 			}
 		}
 	}
@@ -341,6 +344,16 @@ func NewHost(
 	}
 
 	sortedSlots := slices.Sorted(maps.Keys(slotIDs))
+
+	// Signing roles may move between slots of the same cold participant.
+	// Keep the participant domain fixed while checking each slot dynamically.
+	candidates := make(map[uint32]bool)
+	for slot := range slotIDs {
+		for _, owned := range addrToSlots[slotToAddr[slot]] {
+			candidates[owned] = true
+		}
+	}
+	sortedCandidates := slices.Sorted(maps.Keys(candidates))
 
 	// Derive deterministic seed from signer + escrowID.
 	seedSig, err := signer.Sign([]byte(escrowID))
@@ -364,6 +377,7 @@ func NewHost(
 		slotToAddr:         slotToAddr,
 		addrToSlots:        addrToSlots,
 		sortedSlots:        sortedSlots,
+		sortedSigningSlots: sortedCandidates,
 		executing:          make(map[uint64]struct{}),
 		validating:         make(map[uint64]struct{}),
 		validationCooldown: make(map[uint64]time.Time),
@@ -691,6 +705,15 @@ func (h *Host) SlotIDs() map[uint32]bool      { return h.slotIDs }
 // Deterministic: derived from sortedSlots which is sorted at construction time.
 func (h *Host) PrimarySlot() uint32 { return h.sortedSlots[0] }
 
+// StateSigningSlot labels an existing state signature at its exact nonce.
+func (h *Host) StateSigningSlot(nonce uint64) (uint32, error) {
+	slots := h.stateSigningSlots(nonce)
+	if len(slots) == 0 {
+		return 0, types.ErrWarmKeyUnconfirmed
+	}
+	return slots[0], nil
+}
+
 // IsGroupMemberAddr returns true if addr is a group member (owns at least one slot).
 // Safe to call without locking -- addrToSlots is immutable after construction.
 func (h *Host) IsGroupMemberAddr(addr string) bool {
@@ -712,6 +735,12 @@ func (h *Host) SnapshotState() types.EscrowState {
 	return h.sm.SnapshotState()
 }
 
+// WarmKeyBoundTo reports whether the history binds addr, at the next nonce,
+// to a slot of validator.
+func (h *Host) WarmKeyBoundTo(addr, validator string) bool {
+	return h.sm.HostSignerBoundAddr(validator, addr)
+}
+
 // SnapshotForTimeout copies the escrow summary and one inference record under
 // the same lock. The returned state has a nil inference map.
 func (h *Host) SnapshotForTimeout(inferenceID uint64) (types.EscrowState, *types.InferenceRecord, bool) {
@@ -720,7 +749,7 @@ func (h *Host) SnapshotForTimeout(inferenceID uint64) (types.EscrowState, *types
 	return h.sm.SnapshotWithInference(inferenceID)
 }
 
-// IsWarmKeyAddress returns true if addr is a known warm key in the current state.
+// IsWarmKeyAddress returns true if addr has a live binding in the current state.
 func (h *Host) IsWarmKeyAddress(addr string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -729,28 +758,24 @@ func (h *Host) IsWarmKeyAddress(addr string) bool {
 
 func (h *Host) Signer() signing.Signer { return h.signer }
 
-// SlotActors is the host-signature identity set for this escrow (cold keys,
-// bound warm keys, live authz). Same rule as HeightAck L2 and confirm/finish.
+// SlotActors is the host-signature identity set for admission at the next
+// nonce: cold keys, the binding history, the grant source for a key the
+// history does not cover (one the sequencer may bind in its next diff) and
+// the grant source against a bound key whose grant has ended. Same rule as
+// HeightAck L2 and confirm/finish, plus the local-admission fallback.
 //
-// The returned value memoises its authz lookups, so a caller that checks two
-// identities for one request -- the repair handler checks the signer and the
-// HTTP sender -- should reuse one value rather than call this twice. The memo
-// is not synchronised; treat the value as request-scoped.
+// The returned value memoises its grant-source lookups, so a caller that
+// checks two identities for one request -- the repair handler checks the
+// signer and the HTTP sender -- should reuse one value rather than call this
+// twice. The memo is not synchronised; treat the value as request-scoped.
 func (h *Host) SlotActors() signing.SlotActors {
-	authz := make(map[[2]string]bool, 2)
-	return signing.SlotActors{
-		SlotKeys: h.slotToAddr,
-		WarmKeys: h.sm.WarmKeys(),
-		AcceptWarm: func(_ uint32, recovered, expected string) bool {
-			pair := [2]string{recovered, expected}
-			ok, seen := authz[pair]
-			if !seen {
-				ok = h.sm.CheckWarmKey(recovered, expected)
-				authz[pair] = ok
-			}
-			return ok
-		},
-	}
+	return h.sm.HostSlotActors()
+}
+
+// SlotActorsAt checks a signature at its signed nonce. V7 uses that diff's
+// authenticated checkpoint, including for late signatures after a revoke.
+func (h *Host) SlotActorsAt(nonce uint64) signing.SlotActors {
+	return h.sm.HostSlotActorsAt(nonce)
 }
 
 // HeightSyncEscrowHints returns escrow-derived height-sync cadence hints after applied diffs.
@@ -777,6 +802,24 @@ func (h *Host) LatestHeight(ctx context.Context) (int64, error) {
 
 // ChainOracle returns the injected BlockOracle or nil if unwired.
 func (h *Host) ChainOracle() blocks.BlockOracle { return h.oracle }
+
+// RequiresMainnetHeightProof reports whether this escrow uses carried proofs.
+func (h *Host) RequiresMainnetHeightProof() bool {
+	return types.RequiresMainnetHeightProof(h.sm.ProtocolVersion())
+}
+
+// OutstandingLocalHeightAcks selects pending ACKs that still contribute to
+// their retained heartbeat turn. Relayed ACKs are independent of this host's response.
+func (h *Host) OutstandingLocalHeightAcks(txs []*types.DevshardTx) []*types.DevshardTx {
+	var outstanding []*types.DevshardTx
+	for _, tx := range txs {
+		ack := tx.GetHeightAck()
+		if ack != nil && h.slotIDs[ack.SlotId] && h.sm.HeightSyncAckOutstanding(ack.RefNonce, ack.SlotId) {
+			outstanding = append(outstanding, tx)
+		}
+	}
+	return outstanding
+}
 
 func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostResponse, error) {
 	h.mu.Lock()
@@ -815,8 +858,26 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	}
 
 	needOracle := h.oracleNeededLocked(req, newlyApplied)
+	var tip mainnetTipObservation
+	proofOracle, hasProofClock := h.oracle.(interface {
+		LatestForProofObservation(context.Context) (*blocks.Header, time.Time, error)
+	})
+	reuseTip := needOracle && hasProofClock && types.RequiresMainnetHeightProof(h.sm.ProtocolVersion())
+	if reuseTip {
+		cp := h.sm.MainnetCheckpoint()
+		tip.checkpointHeight, tip.checkpointHash = cp.Height, cp.Hash
+	}
 	h.mu.Unlock()
-	hdr, hdrErr := h.latestHeaderIf(ctx, needOracle)
+	var hdr *blocks.Header
+	var hdrErr error
+	if reuseTip {
+		hdr, tip.validUntil, hdrErr = proofOracle.LatestForProofObservation(ctx)
+		if hdrErr == nil && hdr != nil && !blocks.IsDummyHeader(hdr) {
+			tip.header, tip.receivedAt = hdr, time.Now()
+		}
+	} else {
+		hdr, hdrErr = h.latestHeaderIf(ctx, needOracle)
+	}
 	h.mu.Lock()
 
 	// (a2) Answer heartbeats addressed to this host's slot (spec §10.4).
@@ -832,7 +893,7 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	}
 
 	// (c) Sign state (with acceptance check + mempool staleness).
-	stateSig, root, nonce, err := h.signIfAccepted(lastAppliedTxs)
+	stateSig, root, nonce, err := h.signIfAccepted(ctx, lastAppliedTxs, tip)
 	if err != nil {
 		h.mu.Unlock()
 		return nil, observability.Classify(observability.ReasonStateSignErr, observability.WhereHostSignState, err)
@@ -1091,7 +1152,7 @@ func (h *Host) disappearedFinishObs(inferenceID uint64) disappearedFinishObs {
 
 // signIfAccepted computes state root, checks acceptance, signs if allowed,
 // stores sig and checks finalization. Caller must hold h.mu.
-func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byte, nonce uint64, err error) {
+func (h *Host) signIfAccepted(ctx context.Context, applied []*types.DevshardTx, observations ...mainnetTipObservation) (stateSig, root []byte, nonce uint64, err error) {
 	nonce = h.sm.LatestNonce()
 	root, err = h.sm.ComputeStateRoot()
 	if err != nil {
@@ -1104,14 +1165,23 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 		}
 	}
 
-	sig, err := h.signState(nonce, root)
+	sig, signingSlots, err := h.signState(ctx, nonce, root, observations...)
 	if err != nil {
+		if errors.Is(err, types.ErrHeaderPending) || errors.Is(err, types.ErrWarmKeyUnconfirmed) {
+			// Freshness and signer authority gate state signatures, not execution of an already
+			// authenticated diff. Aborting here would strand a receipt that
+			// signReceipt has already queued, without running its execution job.
+			// Recovery must also be able to pass old checkpoints on its way
+			// to a fresh diff; never sign those intermediate roots.
+			logging.Debug("state signature withheld: checkpoint or signer unavailable", "subsystem", "host", "nonce", nonce, "error", err)
+			return nil, root, nonce, nil
+		}
 		return nil, nil, 0, fmt.Errorf("sign state root: %w", err)
 	}
 	stateSig = sig
 
 	if h.store != nil {
-		for slotID := range h.slotIDs {
+		for _, slotID := range signingSlots {
 			if err := h.store.AddSignature(h.escrowID, nonce, slotID, sig); err != nil {
 				logging.Debug("store own sig failed", "subsystem", "host", "nonce", nonce, "error", err)
 			}
@@ -2141,6 +2211,12 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		return fmt.Errorf("host not configured for sig accumulation (verifier=%v, store=%v)", h.verifier != nil, h.store != nil)
 	}
 
+	// A shared HA store can be ahead of this replica's applied machine. A
+	// durable root alone does not authenticate the signer at that nonce.
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) && nonce > h.sm.LatestNonce() {
+		return fmt.Errorf("gossip nonce %d has not been applied locally", nonce)
+	}
+
 	expected, ok := h.slotToAddr[senderSlot]
 	if !ok {
 		return fmt.Errorf("sender slot %d not in group", senderSlot)
@@ -2160,7 +2236,8 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 	if err != nil {
 		return fmt.Errorf("recover address: %w", err)
 	}
-	if !h.SlotActors().Allows(senderSlot, addr) {
+	actors := h.SlotActorsAt(nonce)
+	if !actors.Allows(senderSlot, addr) {
 		return fmt.Errorf("sig from slot %d: expected %s, got %s", senderSlot, expected, addr)
 	}
 
@@ -2179,6 +2256,9 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		storeAddr = expected
 	}
 	for _, slot := range h.addrToSlots[storeAddr] {
+		if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) && !actors.Allows(slot, addr) {
+			continue
+		}
 		if err := h.store.AddSignature(h.escrowID, nonce, slot, sig); err != nil {
 			return err
 		}
@@ -2201,13 +2281,13 @@ func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]t
 		}
 
 		// Sign state with acceptance check (same path as HandleRequest).
-		stateSig, root, nonce, err := h.signIfAccepted(nil)
+		stateSig, root, nonce, err := h.signIfAccepted(ctx, nil)
 		if err != nil {
 			return sigs, fmt.Errorf("sign recovered state: %w", err)
 		}
 
 		if stateSig != nil && h.store != nil {
-			for slotID := range h.slotIDs {
+			for _, slotID := range h.stateSigningSlots(nonce) {
 				sigs = append(sigs, types.GossipSig{
 					Nonce:     nonce,
 					StateHash: root,
@@ -2261,8 +2341,42 @@ func (h *Host) checkFinalization(nonce uint64) {
 	if err != nil {
 		return
 	}
+	weight := len(sigs)
+	if types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		// Shared rows can have been written by another replica. Validate the
+		// actual signatures before counting participant weight, not row count.
+		if nonce > h.sm.LatestNonce() {
+			return
+		}
+		records, err := h.store.GetDiffs(h.escrowID, nonce, nonce)
+		if err != nil || len(records) != 1 {
+			return
+		}
+		content, err := proto.Marshal(&types.StateSignatureContent{StateRoot: records[0].StateHash, EscrowId: h.escrowID, Nonce: nonce})
+		if err != nil {
+			return
+		}
+		verifier := h.verifier
+		if verifier == nil {
+			verifier = signing.NewSecp256k1Verifier()
+		}
+		actors := h.SlotActorsAt(nonce)
+		counted := make(map[string]bool)
+		weight = 0
+		for slot, sig := range sigs {
+			recovered, err := verifier.RecoverAddress(content, sig)
+			if err != nil || !actors.Allows(slot, recovered) {
+				continue
+			}
+			cold := h.slotToAddr[slot]
+			if !counted[cold] {
+				counted[cold] = true
+				weight += len(h.addrToSlots[cold])
+			}
+		}
+	}
 	threshold := 2*len(h.group)/3 + 1
-	if len(sigs) >= threshold {
+	if weight >= threshold {
 		if err := h.store.MarkFinalized(h.escrowID, nonce); err != nil {
 			logging.Debug("mark finalized failed", "subsystem", "host", "nonce", nonce, "error", err)
 			return
@@ -2281,18 +2395,68 @@ func (h *Host) GetSignatures(nonce uint64) (map[uint32][]byte, error) {
 	return h.store.GetSignatures(h.escrowID, nonce)
 }
 
-// signState marshals StateSignatureContent{root, escrowID, nonce} and signs it.
-func (h *Host) signState(nonce uint64, root []byte) ([]byte, error) {
-	sigContent := &types.StateSignatureContent{
-		StateRoot: root,
-		EscrowId:  h.escrowID,
-		Nonce:     nonce,
+// stateSigningSlots rechecks startup slot ownership against the exact state
+// nonce. A replica can outlive its warm grant or a sequenced nonce revoke.
+// Host membership is immutable; the state machine synchronizes its own reads.
+func (h *Host) stateSigningSlots(nonce uint64) []uint32 {
+	if !types.RequiresMainnetHeightProof(h.sm.ProtocolVersion()) {
+		return h.sortedSlots
 	}
+	actors := h.SlotActorsAt(nonce)
+	var slots []uint32
+	for _, slot := range h.sortedSigningSlots {
+		if actors.Allows(slot, h.signer.Address()) {
+			slots = append(slots, slot)
+		}
+	}
+	return slots
+}
+
+type mainnetTipObservation struct {
+	header           *blocks.Header
+	receivedAt       time.Time
+	validUntil       time.Time
+	checkpointHeight int64
+	checkpointHash   []byte
+}
+
+// signState marshals StateSignatureContent{root, escrowID, nonce} and signs it.
+func (h *Host) signState(ctx context.Context, nonce uint64, root []byte, observations ...mainnetTipObservation) ([]byte, []uint32, error) {
+	slots := h.stateSigningSlots(nonce)
+	if len(slots) == 0 {
+		return nil, nil, types.ErrWarmKeyUnconfirmed
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var requestTip func() *blocks.Header
+	if len(observations) > 0 {
+		requestTip = func() *blocks.Header { return h.reusableMainnetTip(observations[0], time.Now()) }
+	}
+	if err := h.sm.CheckMainnetHeightFreshnessWithTip(ctx, time.Now(), requestTip); err != nil {
+		return nil, nil, err
+	}
+	sigContent := &types.StateSignatureContent{StateRoot: root, EscrowId: h.escrowID, Nonce: nonce}
 	sigData, err := proto.Marshal(sigContent)
 	if err != nil {
-		return nil, fmt.Errorf("marshal state sig content: %w", err)
+		return nil, nil, fmt.Errorf("marshal state sig content: %w", err)
 	}
-	return h.signer.Sign(sigData)
+	sig, err := h.signer.Sign(sigData)
+	return sig, slots, err
+}
+
+func (h *Host) reusableMainnetTip(observation mainnetTipObservation, now time.Time) *blocks.Header {
+	until := observation.receivedAt.Add(time.Second)
+	if observation.validUntil.Before(until) {
+		until = observation.validUntil
+	}
+	if observation.header == nil || !now.Before(until) {
+		return nil
+	}
+	cp := h.sm.MainnetCheckpoint()
+	if cp.Height != observation.checkpointHeight || !bytes.Equal(cp.Hash, observation.checkpointHash) {
+		return nil
+	}
+	return observation.header
 }
 
 // signProposer marshals msg and signs it, returning the proposer signature.

@@ -18,9 +18,14 @@ func TestAssignedCountsStartsAcrossServiceNoncesAndTrialApply(t *testing.T) {
 			user := testutil.MustGenerateKey(t)
 			group := testutil.MakeGroup(hosts)
 			cfg := testutil.DefaultConfig(3)
+			var opts []SMOption
+			if types.RequiresMainnetHeightProof(version) {
+				opts = append(opts, WithMainnetHeights(testutil.PinMainnet(t, &cfg)))
+			}
+			opts = append(opts, WithStateRootAndProtocolVersion(version))
 			newSM := func() *StateMachine {
 				sm, err := NewStateMachine("escrow-1", cfg, group, 10000, user.Address(), signing.NewSecp256k1Verifier(),
-					testutil.MustMemoryStore(t, "escrow-1", user.Address(), cfg, group, 10000), WithStateRootAndProtocolVersion(version))
+					testutil.MustMemoryStore(t, "escrow-1", user.Address(), cfg, group, 10000), opts...)
 				require.NoError(t, err)
 				if types.StartRequiresFloor(version) {
 					seedFloor(t, sm, 100, []byte{0xaa})
@@ -33,6 +38,7 @@ func TestAssignedCountsStartsAcrossServiceNoncesAndTrialApply(t *testing.T) {
 				if nonce == 1 || nonce == 4 {
 					txs = restamp(t, sm, hosts, "escrow-1", nonce, []*types.DevshardTx{startTx(nonce)})
 				}
+				txs = testutil.WithHeight(t, version, nonce, txs)
 				before := sm.SnapshotState()
 				preview, err := sm.PreviewLocalBestEffort(nonce, txs)
 				require.NoError(t, err)
@@ -45,10 +51,10 @@ func TestAssignedCountsStartsAcrossServiceNoncesAndTrialApply(t *testing.T) {
 				require.Equal(t, sm.SnapshotState(), replay.SnapshotState())
 			}
 			st := sm.SnapshotState()
-			_, err := sm.ApplyLocal(11, restamp(t, sm, hosts, "escrow-1", 11, []*types.DevshardTx{
+			_, err := sm.ApplyLocal(11, testutil.WithHeight(t, version, 11, restamp(t, sm, hosts, "escrow-1", 11, []*types.DevshardTx{
 				startTx(11),
 				txFinish(&types.MsgFinishInference{InferenceId: 999}),
-			}))
+			})))
 			require.Error(t, err)
 			require.Equal(t, st, sm.SnapshotState(), "a rejected batch rolls back the accepted start")
 			want := uint64(0)
@@ -86,11 +92,12 @@ func TestAssignedSurvivesSealingAndSettlementRestore(t *testing.T) {
 	newSM := func(t *testing.T) *StateMachine {
 		cfg := types.SessionConfig{TokenPrice: 1, VoteThreshold: 1, InferenceSealGraceSeconds: 3600,
 			InferenceSealGraceNonces: 6, AutoSealEveryNNonces: 1}
+		source := testutil.PinMainnet(t, &cfg)
 		group := testutil.MakeGroup(f.hosts)
 		sm, err := NewStateMachine(journalEscrowID, cfg, group, 1_000_000, f.user.Address(),
 			signing.NewSecp256k1Verifier(),
 			testutil.MustMemoryStore(t, journalEscrowID, f.user.Address(), cfg, group, 1_000_000),
-			WithStateRootAndProtocolVersion("v7"))
+			WithStateRootAndProtocolVersion("v7"), WithMainnetHeights(source))
 		require.NoError(t, err)
 		seedFloor(t, sm, 100, []byte{0xaa})
 		return sm

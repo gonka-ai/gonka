@@ -136,8 +136,15 @@ func (s *CometServer) GetNodeInfo(_ context.Context, _ *cmtservice.GetNodeInfoRe
 	}, nil
 }
 
-func (s *CometServer) GetBlockByHeight(_ context.Context, req *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
+func (s *CometServer) GetBlockByHeight(ctx context.Context, req *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
 	if s.rpc == nil {
+		if s.store.MainnetProofs {
+			lb, err := s.store.MainnetLightBlock(ctx, req.Height)
+			if err != nil {
+				return nil, err
+			}
+			return &cmtservice.GetBlockByHeightResponse{BlockId: protoBlockID(lb.Commit.BlockID), SdkBlock: sdkBlock(lb.Header)}, nil
+		}
 		return nil, status.Error(codes.Unimplemented, "mockchain grpc: no block source")
 	}
 	header, id, err := s.rpc.BlockAt(&req.Height)
@@ -153,7 +160,7 @@ func protoBlockID(id cmttypes.BlockID) *cmtproto.BlockID {
 }
 
 func sdkBlock(header *cmttypes.Header) *cmtservice.Block {
-	return &cmtservice.Block{Header: cmtservice.Header{Height: header.Height, ChainID: header.ChainID, Time: header.Time}}
+	return &cmtservice.Block{Header: cmtservice.Header{Height: header.Height, ChainID: header.ChainID, Time: header.Time, ValidatorsHash: header.ValidatorsHash, NextValidatorsHash: header.NextValidatorsHash, AppHash: header.AppHash}}
 }
 
 func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestBlockRequest) (*cmtservice.GetLatestBlockResponse, error) {
@@ -165,6 +172,10 @@ func (s *CometServer) GetLatestBlock(_ context.Context, _ *cmtservice.GetLatestB
 		return &cmtservice.GetLatestBlockResponse{BlockId: protoBlockID(id), SdkBlock: sdkBlock(header)}, nil
 	}
 	height := s.store.GetBlockHeight()
+	if lb, err := s.store.MainnetLightBlock(context.Background(), height); err == nil {
+		id := lb.Commit.BlockID.ToProto()
+		return &cmtservice.GetLatestBlockResponse{BlockId: &id, SdkBlock: &cmtservice.Block{Header: cmtservice.Header{Height: lb.Height, ChainID: lb.ChainID, Time: lb.Time, ValidatorsHash: lb.ValidatorsHash, NextValidatorsHash: lb.NextValidatorsHash, AppHash: lb.AppHash}}}, nil
+	}
 	return &cmtservice.GetLatestBlockResponse{
 		SdkBlock: &cmtservice.Block{
 			Header: cmtservice.Header{

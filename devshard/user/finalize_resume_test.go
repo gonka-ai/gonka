@@ -205,6 +205,10 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := testutil.DefaultConfig(numHosts)
+	opts := []state.SMOption{state.WithStateRootAndProtocolVersion(protocol)}
+	if types.RequiresMainnetHeightProof(protocol) {
+		opts = append(opts, state.WithMainnetHeights(testutil.PinMainnet(t, &config)))
+	}
 	verifier := signing.NewSecp256k1Verifier()
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
@@ -217,7 +221,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
-		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, state.WithStateRootAndProtocolVersion(protocol))
+		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, opts...)
 		h, err := host.NewHost(sm, hosts[i], stub.NewInferenceEngine(), "escrow-1", group, nil, host.WithGrace(100), host.WithChainOracle(testTip()))
 		require.NoError(t, err)
 		clients[i] = &InProcessClient{Host: h}
@@ -226,7 +230,7 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 		}
 	}
 
-	userSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, state.WithStateRootAndProtocolVersion(protocol))
+	userSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier, opts...)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier, WithStorage(store))
 	require.NoError(t, err)
 
@@ -244,7 +248,11 @@ func newStoredFinalizeFixture(t *testing.T, numHosts int, wrap func(i int, c Hos
 
 func (f *storedFinalizeFixture) recover(t *testing.T) *Session {
 	t.Helper()
-	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", f.protocol, f.group, f.clients, state.WithStateRootAndProtocolVersion(f.protocol))
+	opts := []state.SMOption{state.WithStateRootAndProtocolVersion(f.protocol)}
+	if types.RequiresMainnetHeightProof(f.protocol) {
+		opts = append(opts, state.WithMainnetHeights(testutil.PinMainnet(t, &types.SessionConfig{})))
+	}
+	recovered, _, err := recoverForTest(t, f.store, f.user, signing.NewSecp256k1Verifier(), "escrow-1", f.protocol, f.group, f.clients, opts...)
 	require.NoError(t, err)
 	return recovered
 }

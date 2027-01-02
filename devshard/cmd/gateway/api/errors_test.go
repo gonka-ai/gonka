@@ -268,3 +268,14 @@ func TestAHostsUnavailableRetryAfterFollowsTheModelsOwnCutoff(t *testing.T) {
 		t.Fatalf("Retry-After on the network path = %q, want 5", got)
 	}
 }
+
+// Test flow:
+//  1. Write a wrapped pre-commit refusal through the HTTP error handler.
+//  2. The caller must receive a size rejection without a capacity retry.
+func TestOversizedPreparedRequestReturns413(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	newErrorsTestServer().writeErrorFor(recorder, fmt.Errorf("prepare: %w", scheduler.ErrRequestTooLarge))
+	if recorder.Code != http.StatusRequestEntityTooLarge || recorder.Header().Get("Retry-After") != "" {
+		t.Fatalf("unexpected size response: status %d, headers %v", recorder.Code, recorder.Header())
+	}
+}

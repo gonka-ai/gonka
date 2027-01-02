@@ -358,11 +358,12 @@ func buildHostManager(
 		payloadStore,
 		chainRuntime.identity,
 	)
+	manager.SetWarmKeyGrantSource(chainBridge)
 	manager.SetAvailabilityProvider(availabilityTracker)
 	manager.SetMaxNonceProvider(runtimeparams.MaxNonceFromSnapshot(chainParams))
 	manager.SetParamsProvider(runtimeparams.FromSnapshot(chainParams))
 	manager.SetBinaryVersion(cfg.BinaryLogVersion)
-	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient()); err != nil {
+	if err := manager.SetHeightSyncFromEnv(ctx, chainRuntime.client, mlClient.NodeManagerClient(), cfg.Node.ChainRpcUrl); err != nil {
 		return nil, fmt.Errorf("height sync oracle: %w", err)
 	}
 	manager.AttachHeaderTimeCache(ctx, filepath.Join(cfg.DataDir, headertime.SQLiteFileName))
@@ -502,6 +503,7 @@ func startHostEventsWarm(
 		IncludeEscrow:  cfg.HostEventsEnabled,
 		BlocksVerified: true,
 		Escrow:         sink,
+		TrustWarmFeed:  mlClient != nil,
 		Warm:           chainBridge.WarmKeys(),
 		Holes:          holes,
 	}

@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -46,21 +45,12 @@ func prepareDiffBatch(recs []types.DiffRecord) (*preparedDiffBatch, error) {
 		if err != nil {
 			return nil, err
 		}
-		var warmJSON *string
-		if len(rec.WarmKeyDelta) > 0 {
-			raw, err := json.Marshal(rec.WarmKeyDelta)
-			if err != nil {
-				return nil, fmt.Errorf("marshal warm keys nonce %d: %w", rec.Nonce, err)
-			}
-			str := string(raw)
-			warmJSON = &str
-		}
 		b.nonces = append(b.nonces, int64(rec.Nonce))
 		b.txs = append(b.txs, txsProto)
 		b.userSigs = append(b.userSigs, rec.UserSig)
 		b.posts = append(b.posts, rec.PostStateRoot)
 		b.hashes = append(b.hashes, rec.StateHash)
-		b.warm = append(b.warm, warmJSON)
+		b.warm = append(b.warm, rec.LegacyWarmKeysJSON)
 		b.created = append(b.created, rec.CreatedAt)
 		for slotID, sig := range rec.Signatures {
 			b.sigNonces = append(b.sigNonces, int64(rec.Nonce))
