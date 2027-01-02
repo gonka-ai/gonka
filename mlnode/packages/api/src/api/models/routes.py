@@ -355,7 +355,7 @@ async def get_disk_space(request: Request) -> DiskSpaceInfo:
     manager = get_model_manager(request)
     
     try:
-        space_info = manager.get_disk_space()
+        space_info = await manager.get_disk_space_async()
         logger.info(
             f"Disk space: cache={space_info.cache_size_gb} GB, "
             f"available={space_info.available_gb} GB"

@@ -1,12 +1,16 @@
 """Unit tests for ModelManager."""
 
 import asyncio
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+import anyio
 import pytest
 from unittest.mock import Mock, patch, MagicMock, AsyncMock
 import requests
 from api.models.manager import ModelManager, DownloadTask
-from api.models.types import Model, ModelStatus
+from api.models.routes import get_disk_space as disk_space_route
+from api.models.types import DiskSpaceInfo, Model, ModelStatus
 
 
 class MockCacheInfo:
@@ -778,3 +782,304 @@ async def test_download_retry_count_tracking(mock_subprocess, mock_list_files, m
     assert task_obj.retry_count == 2
     assert task_obj.status == ModelStatus.DOWNLOADED
 
+
+# Reached only when a test fails: these waits return as soon as the code under test signals.
+GUARD_TIMEOUT_SECONDS = 5
+DOWNLOAD_PID = 1234
+
+
+def _record_thread(threads, result):
+    """A stand-in for a blocking call that notes which thread it ran on."""
+    def call(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return result
+    return call
+
+
+def _patch_process_tree(children, wait_procs):
+    parent = Mock(children=Mock(return_value=children))
+    return patch.multiple('api.models.manager.psutil', Process=Mock(return_value=parent), wait_procs=wait_procs)
+
+
+@pytest.mark.asyncio
+async def test_add_model_checks_cache_off_the_event_loop(manager, sample_model):
+    """The loop also serves the inference streams, so a slow Hugging Face answer must not hold it."""
+    threads = []
+    with patch.object(manager, 'is_model_exist', side_effect=_record_thread(threads, True)):
+        await manager.add_model(sample_model)
+    
+    assert threads and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.asyncio.create_subprocess_exec')
+async def test_download_is_verified_off_the_event_loop(mock_subprocess, manager, sample_model):
+    mock_process = AsyncMock()
+    mock_process.returncode = 0
+    mock_process.communicate.return_value = (b"", b"")
+    mock_subprocess.return_value = mock_process
+    task_obj = DownloadTask(sample_model)
+    threads = []
+    
+    with patch.object(manager, 'is_model_exist', side_effect=_record_thread(threads, True)):
+        await manager._download_model("test/model:abc123", sample_model, task_obj)
+    
+    assert task_obj.status == ModelStatus.DOWNLOADED
+    assert threads and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+async def test_stall_monitor_reads_cache_size_off_the_event_loop(manager, sample_model):
+    task_obj = DownloadTask(sample_model)
+    threads = []
+    
+    def read_cache_size(model):
+        threads.append(threading.current_thread())
+        task_obj.status = ModelStatus.PARTIAL
+        return 0
+    
+    with patch.object(manager, '_get_repo_cache_size', side_effect=read_cache_size):
+        await manager._monitor_download_progress("test/model:abc123", sample_model, task_obj, check_interval=0)
+    
+    assert threads and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+async def test_cancelled_terminate_still_kills_off_the_event_loop(sample_model):
+    """A caller cancelled while it waits for SIGTERM to work must still kill a process that ignored it."""
+    task_obj = DownloadTask(sample_model)
+    task_obj.process = Mock(pid=DOWNLOAD_PID, wait=AsyncMock())
+    survivor = Mock()
+    waiting, released, killed = threading.Event(), threading.Event(), threading.Event()
+    survivor.kill.side_effect = killed.set
+    threads = []
+    
+    def wait_procs(processes, timeout):
+        threads.append(threading.current_thread())
+        waiting.set()
+        released.wait(GUARD_TIMEOUT_SECONDS)
+        return [], processes
+    
+    with _patch_process_tree([survivor], wait_procs):
+        terminate = asyncio.create_task(task_obj._terminate_process_tree())
+        await asyncio.to_thread(waiting.wait, GUARD_TIMEOUT_SECONDS)
+        terminate.cancel()
+        released.set()
+        
+        assert await asyncio.to_thread(killed.wait, GUARD_TIMEOUT_SECONDS)
+    
+    assert threads and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+async def test_terminate_cancelled_before_the_wait_starts_still_kills(sample_model):
+    """The kill must not be dropped while it is still queued behind busy worker threads."""
+    task_obj = DownloadTask(sample_model)
+    task_obj.process = Mock(pid=DOWNLOAD_PID, wait=AsyncMock())
+    survivor = Mock()
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    worker_released = threading.Event()
+    busy_worker = loop.run_in_executor(None, worker_released.wait)
+    
+    async def cancel_then_terminate():
+        asyncio.current_task().cancel()
+        await task_obj._terminate_process_tree()
+    
+    with _patch_process_tree([survivor], Mock(return_value=([], [survivor]))):
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.create_task(cancel_then_terminate())
+        finally:
+            worker_released.set()
+        await busy_worker
+        # The only worker runs the queued kill before this call.
+        await asyncio.to_thread(worker_released.wait)
+    
+    survivor.kill.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_terminate_waits_for_the_process_it_terminated(sample_model):
+    """A retry can start the next process while the terminated one is still being waited for."""
+    task_obj = DownloadTask(sample_model)
+    terminated = Mock(pid=DOWNLOAD_PID, wait=AsyncMock())
+    restarted = Mock(wait=AsyncMock())
+    task_obj.process = terminated
+    
+    def wait_procs(processes, timeout):
+        task_obj.process = restarted
+        return processes, []
+    
+    with _patch_process_tree([], wait_procs):
+        await task_obj._terminate_process_tree()
+    
+    terminated.wait.assert_awaited_once()
+    restarted.wait.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_disk_space_route_scans_cache_off_the_event_loop(manager):
+    threads = []
+    space = DiskSpaceInfo(cache_size_gb=1.0, available_gb=2.0, cache_path="/tmp/test_cache")
+    request = Mock(app=Mock(state=Mock(model_manager=manager)))
+    
+    with patch.object(manager, 'get_disk_space', side_effect=_record_thread(threads, space)):
+        assert await disk_space_route(request) == space
+    
+    assert threads and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_delete_model_removes_files_off_the_event_loop(mock_scan, manager, sample_model):
+    threads = []
+    strategy = Mock(expected_freed_size_str="1.0 GB", execute=Mock(side_effect=_record_thread(threads, None)))
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.side_effect = _record_thread(threads, cache_info)
+    
+    assert await manager.delete_model(sample_model) == "deleted"
+    assert len(threads) == 2 and threading.current_thread() not in threads
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_delete_model_forgets_model_and_keeps_lock_while_removing_files(mock_scan, manager, sample_model):
+    """During the removal a status request must read the disk, and no download of the model may start."""
+    downloaded = DownloadTask(sample_model)
+    downloaded.status = ModelStatus.DOWNLOADED
+    manager._download_tasks["test/model:abc123"] = downloaded
+    seen_during_removal = []
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = lambda: seen_during_removal.append(
+        (dict(manager._download_tasks), manager._lock.locked())
+    )
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    
+    assert await manager.delete_model(sample_model) == "deleted"
+    assert seen_during_removal == [({}, True)]
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_cancelled_delete_model_keeps_lock_until_files_are_removed(mock_scan, manager, sample_model):
+    """The removal thread outlives a cancelled deletion, so no download of the model may start before it ends."""
+    removing, cancelled, recorded = threading.Event(), threading.Event(), threading.Event()
+    lock_held_after_cancel = []
+    
+    def remove_files():
+        removing.set()
+        cancelled.wait(GUARD_TIMEOUT_SECONDS)
+        lock_held_after_cancel.append(manager._lock.locked())
+        recorded.set()
+    
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = remove_files
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    
+    deletion = asyncio.create_task(manager.delete_model(sample_model))
+    try:
+        assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+        deletion.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deletion
+    finally:
+        cancelled.set()
+    
+    assert await asyncio.to_thread(recorded.wait, GUARD_TIMEOUT_SECONDS)
+    assert lock_held_after_cancel == [True]
+    # The end of the removal releases the lock.
+    await asyncio.wait_for(manager._lock.acquire(), GUARD_TIMEOUT_SECONDS)
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_delete_cancelled_by_cancel_scope_ends_at_once_and_removal_keeps_lock(mock_scan, manager, sample_model):
+    """The app's middleware runs a route in a cancel scope, which cancels again on every event loop cycle until the route ends."""
+    removing, finish = threading.Event(), threading.Event()
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = lambda: (removing.set(), finish.wait(GUARD_TIMEOUT_SECONDS))
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    scope = anyio.CancelScope()
+    
+    async def route():
+        with scope:
+            await manager.delete_model(sample_model)
+    
+    deletion = asyncio.create_task(route())
+    try:
+        assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+        scope.cancel()
+        await asyncio.sleep(0)
+        ended, locked = deletion.done(), manager._lock.locked()
+    finally:
+        finish.set()
+    
+    assert ended, "the cancelled delete still waits for the removal, so the cancel scope cancels it again on every cycle"
+    assert locked, "the lock was released while the files were being removed"
+    # The end of the removal releases the lock.
+    await asyncio.wait_for(manager._lock.acquire(), GUARD_TIMEOUT_SECONDS)
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_disk_space_is_not_read_while_files_are_being_removed(mock_scan, manager, sample_model):
+    """A scan that meets a deletion halfway fails and reports an empty cache, so it waits for the deletion."""
+    removing, finish = threading.Event(), threading.Event()
+    strategy = Mock(expected_freed_size_str="1.0 GB")
+    strategy.execute.side_effect = lambda: (removing.set(), finish.wait(GUARD_TIMEOUT_SECONDS))
+    cache_info = Mock(repos=[MockRepo("test/model", [MockRevision("abc123")])])
+    cache_info.delete_revisions.return_value = strategy
+    mock_scan.return_value = cache_info
+    space = DiskSpaceInfo(cache_size_gb=1.0, available_gb=2.0, cache_path="/tmp/test_cache")
+    
+    with patch.object(manager, 'get_disk_space', return_value=space) as read_space:
+        deletion = asyncio.create_task(manager.delete_model(sample_model))
+        try:
+            assert await asyncio.to_thread(removing.wait, GUARD_TIMEOUT_SECONDS)
+            request = asyncio.create_task(manager.get_disk_space_async())
+            await asyncio.wait([request], timeout=0.05)
+            reads_during_removal = read_space.call_count
+        finally:
+            finish.set()
+        
+        assert await deletion == "deleted"
+        assert await request == space
+    
+    assert reads_during_removal == 0
+
+
+@pytest.mark.asyncio
+@patch('api.models.manager.scan_cache_dir')
+async def test_delete_model_cancels_download_that_is_being_added(mock_scan, manager, sample_model):
+    """A delete that arrives while add_model still checks the cache must stop the download it starts."""
+    mock_scan.return_value = MockCacheInfo([])
+    checking, answered = threading.Event(), threading.Event()
+    
+    def check_slowly(model):
+        checking.set()
+        assert answered.wait(GUARD_TIMEOUT_SECONDS), "the cache check ran on the event loop"
+        return False
+    
+    async def download(*args):
+        await asyncio.Event().wait()
+    
+    with patch.object(manager, 'is_model_exist', side_effect=check_slowly), \
+         patch.object(manager, '_download_model', side_effect=download):
+        add = asyncio.create_task(manager.add_model(sample_model))
+        await asyncio.to_thread(checking.wait, GUARD_TIMEOUT_SECONDS)
+        delete = asyncio.create_task(manager.delete_model(sample_model))
+        await asyncio.sleep(0)
+        answered.set()
+        
+        await add
+        assert await delete == "cancelled"
+    
+    assert manager._download_tasks == {}

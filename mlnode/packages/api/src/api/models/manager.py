@@ -79,10 +79,12 @@ class DownloadTask:
     
     async def _terminate_process_tree(self):
         """Terminate the process and all its children."""
-        if not self.process:
+        # A retry may replace self.process while this waits.
+        process = self.process
+        if not process:
             return
         
-        pid = self.process.pid
+        pid = process.pid
         
         try:
             parent = psutil.Process(pid)
@@ -96,21 +98,26 @@ class DownloadTask:
             
             self.logger.info(f"Sent SIGTERM to process tree (PID {pid}), waiting for graceful shutdown...")
             
-            _, alive = psutil.wait_procs(processes, timeout=5)
-            
-            for p in alive:
-                try:
-                    p.kill()
-                except psutil.NoSuchProcess:
-                    pass
+            # Shielded, so a cancelled caller still kills a process that ignored SIGTERM.
+            await asyncio.shield(asyncio.to_thread(self._kill_survivors, processes))
             
         except psutil.NoSuchProcess:
             self.logger.debug(f"Process {pid} already terminated")
         
         try:
-            await asyncio.wait_for(self.process.wait(), timeout=10)
+            await asyncio.wait_for(process.wait(), timeout=10)
         except asyncio.TimeoutError:
             self.logger.warning(f"Process {pid} did not terminate after 10s")
+    
+    @staticmethod
+    def _kill_survivors(processes: List[psutil.Process]) -> None:
+        _, alive = psutil.wait_procs(processes, timeout=5)
+        
+        for p in alive:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass
     
     def update_progress(self, current_cache_size: int):
         if current_cache_size != self.last_cache_size:
@@ -147,6 +154,7 @@ class ModelManager:
         
         self._download_tasks: Dict[str, DownloadTask] = {}
         self._lock = asyncio.Lock()
+        self._removal: Optional[asyncio.Future] = None
         
         self.stall_timeout = float(os.environ.get("MODEL_DOWNLOAD_STALL_TIMEOUT", "600"))
         
@@ -277,7 +285,7 @@ class ModelManager:
                     logger.debug(f"Monitor stopping for {task_id}: status changed or cancelled")
                     break
                 
-                current_size = self._get_repo_cache_size(model)
+                current_size = await asyncio.to_thread(self._get_repo_cache_size, model)
                 task_obj.update_progress(current_size)
                 
                 if task_obj.is_stalled(stall_timeout):
@@ -326,7 +334,8 @@ class ModelManager:
                     f"Maximum concurrent downloads ({self.MAX_CONCURRENT_DOWNLOADS}) reached"
                 )
             
-            if self.is_model_exist(model):
+            # Off the event loop: it also serves the inference streams, and Hugging Face may answer slowly.
+            if await asyncio.to_thread(self.is_model_exist, model):
                 logger.info(f"Model {task_id} already exists in cache")
                 task = DownloadTask(model)
                 task.status = ModelStatus.DOWNLOADED
@@ -422,7 +431,7 @@ class ModelManager:
                 
                 logger.info(f"Download completed for {task_id}, verifying...")
                 
-                if self._verify_download_success(model):
+                if await asyncio.to_thread(self._verify_download_success, model):
                     task_obj.status = ModelStatus.DOWNLOADED
                     logger.info(f"Successfully downloaded and verified model {task_id}")
                     return
@@ -500,30 +509,29 @@ class ModelManager:
         return await asyncio.to_thread(self.get_model_status, model)
     
     async def cancel_download(self, model: Model):
-        """Cancels an ongoing download.
+        """Cancels an ongoing download. The caller holds the manager lock.
         
         Raises:
             ValueError: If no download is in progress for the specified model.
         """
         task_id = self._get_task_id(model)
         
-        async with self._lock:
-            if task_id not in self._download_tasks:
-                raise ValueError(f"No download task found for {task_id}")
-            
-            task = self._download_tasks[task_id]
-            
-            if task.status != ModelStatus.DOWNLOADING:
-                raise ValueError(f"Model {task_id} is not downloading (status: {task.status})")
-            
-            await task.cancel()
-            
-            try:
-                await task.task
-            except asyncio.CancelledError:
-                pass
-            
-            logger.info(f"Cancelled download for {task_id}")
+        if task_id not in self._download_tasks:
+            raise ValueError(f"No download task found for {task_id}")
+        
+        task = self._download_tasks[task_id]
+        
+        if task.status != ModelStatus.DOWNLOADING:
+            raise ValueError(f"Model {task_id} is not downloading (status: {task.status})")
+        
+        await task.cancel()
+        
+        try:
+            await task.task
+        except asyncio.CancelledError:
+            pass
+        
+        logger.info(f"Cancelled download for {task_id}")
     
     async def delete_model(self, model: Model) -> str:
         """Deletes a model from the cache or cancels an ongoing download.
@@ -540,6 +548,23 @@ class ModelManager:
         Raises:
             ValueError: If the model or specific revision is not found.
         """
+        # One lock for the whole deletion, so no download of the model starts halfway through it.
+        await self._lock.acquire()
+        try:
+            return await self._delete_model(model)
+        finally:
+            if self._removal is not None and not self._removal.done():
+                # The thread that removes the files outlives a cancelled call, so its end releases the lock.
+                self._removal.add_done_callback(self._release_lock_after_removal)
+            else:
+                self._lock.release()
+    
+    def _release_lock_after_removal(self, removal: asyncio.Future):
+        self._lock.release()
+        if not removal.cancelled() and removal.exception() is not None:
+            logger.error(f"Error removing model files after the delete was cancelled: {removal.exception()}")
+    
+    async def _delete_model(self, model: Model) -> str:
         task_id = self._get_task_id(model)
         was_downloading = False
         
@@ -548,12 +573,11 @@ class ModelManager:
             if task.status == ModelStatus.DOWNLOADING:
                 logger.info(f"Cancelling active download for {task_id}")
                 await self.cancel_download(model)
-                async with self._lock:
-                    del self._download_tasks[task_id]
+                del self._download_tasks[task_id]
                 was_downloading = True
         
         try:
-            cache_info = scan_cache_dir(self.cache_dir)
+            cache_info = await asyncio.to_thread(scan_cache_dir, self.cache_dir)
         except Exception as e:
             if was_downloading:
                 logger.info(f"Download cancelled for {task_id}, cache directory does not exist: {e}")
@@ -594,11 +618,13 @@ class ModelManager:
             f"{action} for {model.hf_repo} ({len(revisions_to_delete)} revision(s)): "
             f"{strategy.expected_freed_size_str}"
         )
-        strategy.execute()
-        
+        # Forget the model first, so its status is read from disk while the files are being removed.
         if task_id in self._download_tasks:
             del self._download_tasks[task_id]
             logger.debug(f"Removed {task_id} from download tasks")
+        
+        self._removal = asyncio.ensure_future(asyncio.to_thread(strategy.execute))
+        await asyncio.shield(self._removal)
         
         return "deleted"
     
@@ -670,3 +696,8 @@ class ModelManager:
                 available_gb=0.0,
                 cache_path=self.cache_dir
             )
+    
+    async def get_disk_space_async(self) -> DiskSpaceInfo:
+        # Under the lock: a scan that meets a deletion halfway fails and reports an empty cache.
+        async with self._lock:
+            return await asyncio.to_thread(self.get_disk_space)
