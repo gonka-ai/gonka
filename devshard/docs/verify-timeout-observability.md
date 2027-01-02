@@ -52,7 +52,7 @@ type inflightVerify struct {
 }
 ```
 
-`release` removes that entry. A queue injected with `WithVerifierQueue` holds its own occupancy: it is recorded on the same queue instance.
+`endInflight` removes that entry when the call returns; `release` only gives the slot back. A queue injected with `WithVerifierQueue` holds its own occupancy: it is recorded on the same queue instance.
 
 `acquire` stays `(ctx, addr)`. A follow-up `beginInflight(addr, rec)` / `endInflight(addr, rec)` keeps the semaphore ignorant of metadata. `snapshot(addr) (inflight []inflightVerify, waiters int)`.
 
@@ -150,12 +150,12 @@ Do not start inflight until after the parent-ctx check that skips the RPC (other
 
 ## Required behaviour (`devshard/user`)
 
-- While one collection holds the verifier slot and a second expires in the queue, `snapshot` contains the first one's escrow and nonce, and the expire log fields include `inflight=1` and the holder nonce.
+- While one collection holds a verifier's only slot and a second expires in the queue, `snapshot` contains the first one's escrow and nonce, and the expire log fields include `inflight=1` and the holder nonce.
 - No `timeout_vote_sent` is logged when the wait for a slot expires.
 - A call that runs longer than `VerifyTimeoutSlowLog` logs the slow stage, including when the verifier accepts.
-- An RPC that returns `context.DeadlineExceeded` after the send logs `timeout_vote_rpc_timeout`, not `queue_expired`.
-- A deadline while acquiring the slot classifies as `queue_expired`; a deadline after the send classifies as `rpc_timeout`.
-- The error-miss expire path logs `timeout_vote_queue_expired` (today silent).
+- An RPC that returns `context.DeadlineExceeded` after the send logs `timeout_vote_rpc_timeout`, not `timeout_vote_queue_expired`.
+- A deadline while acquiring the slot classifies as `verifier_queue_expired`; a deadline after the send classifies as `verifier_rpc_timeout`.
+- The error-miss expire path must log `timeout_vote_queue_expired` too. This is not implemented: when a wait for a slot expires, `CollectErrorMissVotes` only logs `timeout_vote_result` with the error.
 
 ---
 
