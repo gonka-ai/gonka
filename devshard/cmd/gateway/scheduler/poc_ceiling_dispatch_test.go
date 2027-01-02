@@ -75,6 +75,7 @@ func TestATargetAtItsPoCCeilingLapsesBeforeANonceIsSpentOnIt(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, group[1], assignment.Host)
+			fleet.scheduler.Stop()
 			require.Empty(t, fleet.observer.burns())
 			_, exceptions := fleet.observer.affinity()
 			require.Equal(t, []affinity.Exception{affinity.ExceptionGateBlocked}, exceptions)

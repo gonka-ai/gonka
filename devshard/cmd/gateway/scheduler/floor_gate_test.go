@@ -127,7 +127,8 @@ func TestAPinnedPickWaitsForItsEscrowsFloor(t *testing.T) {
 // Test flow:
 //  1. Publish one escrow with a closed floor and bind a request to its second host.
 //  2. Pick the request, which waits for the floor.
-//  3. Assert the request still lands on the host it is bound for, counted as a hit with no exception.
+//  3. Stop the scheduler, which waits for its dispatchers to finish reporting.
+//  4. Assert the request still landed on the host it is bound for, counted as a hit with no exception.
 func TestAPickBoundForAHostKeepsItsTargetAcrossTheFloorWait(t *testing.T) {
 	harness := newSchedulerHarness(t, schedulerConfig{})
 	gated := gateFloor(t, harness, escrowA, false)
@@ -140,6 +141,7 @@ func TestAPickBoundForAHostKeepsItsTargetAcrossTheFloorWait(t *testing.T) {
 	if awaited := gated.awaited.Load(); awaited != 1 {
 		t.Fatalf("floor waited on %d times, want 1", awaited)
 	}
+	harness.scheduler.Stop()
 	if landed, exceptions := harness.observer.affinity(); landed != 1 || len(exceptions) != 0 {
 		t.Fatalf("affinity = %d hits, exceptions %v, want 1 hit and none", landed, exceptions)
 	}
@@ -311,7 +313,8 @@ func TestAClosedEscrowReachingTheHostIsPickedBeforeOtherClosedOnes(t *testing.T)
 // Test flow:
 //  1. Publish a closed escrow with a floor wait that moves the clock by ten seconds.
 //  2. Pick a request.
-//  3. Assert the one recorded queue wait does not include the floor wait.
+//  3. Stop the scheduler, which waits for its dispatchers to finish reporting.
+//  4. Assert the one recorded queue wait does not include the floor wait.
 func TestTheQueueWaitStartsOnceTheFloorOpens(t *testing.T) {
 	harness := newSchedulerHarness(t, schedulerConfig{})
 	gated := gateFloor(t, harness, escrowA, false)
@@ -320,6 +323,7 @@ func TestTheQueueWaitStartsOnceTheFloorOpens(t *testing.T) {
 	_, err := harness.scheduler.Pick(t.Context(), RequestProfile{Model: modelA, Target: hostB})
 
 	require.NoError(t, err)
+	harness.scheduler.Stop()
 	waits := harness.observer.waits()
 	require.Len(t, waits, 1)
 	require.Less(t, waits[0], floorWait, "the queue wait still counts the floor wait")
