@@ -145,7 +145,6 @@ func (l *memoryListener) dial(ctx context.Context, _, _ string) (net.Conn, error
 	}
 }
 
-// closeAfterWatch keeps Watch off keep-alive: from go1.27 a kept connection drains a closed body while its reader holds the body mutex, a wait synctest cannot see, so the fake clock never ends it.
 func closeAfterWatch(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, rpcpbconnect.PeerAuthServiceWatchProcedure) {
