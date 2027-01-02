@@ -118,6 +118,7 @@ type PeerConnConfig struct {
 	// HTTP/1.1 fallback stays Connect. Ignored when H2URL is empty.
 	GRPC                 bool
 	ChatCompressMinBytes int
+	http1RoundTripper    http.RoundTripper
 }
 
 func (c PeerConnConfig) version() string {
@@ -245,6 +246,8 @@ type PeerConn struct {
 	doorWaitMu sync.Mutex
 	doorCh     chan struct{}
 	noDoorLog  atomic.Int64 // unix nano of the last "no attach door" log
+
+	rateLimitedUntil atomic.Int64
 
 	// budget is the advertised peer-weight bucket (messages_per_min /
 	// messages_burst × RPCProcedureWeight). Shared by every RPCClient on
@@ -377,12 +380,15 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 
 func newPeerConnTransports(cfg PeerConnConfig, maxConns int) (*originSwitchTransport, http.RoundTripper) {
 	dialer := httpguard.NewDialer()
-	h1 := &http.Transport{
+	var h1 http.RoundTripper = &http.Transport{
 		MaxIdleConnsPerHost: min(maxConns, DefaultRPCMaxIdleConnsPerPeer),
 		MaxConnsPerHost:     maxConns,
 		IdleConnTimeout:     120 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 		DialContext:         DefaultHostConnectionTracker().TrackDialContext(dialer.DialContext, transportAddress(cfg.BaseURL)),
+	}
+	if cfg.http1RoundTripper != nil {
+		h1 = cfg.http1RoundTripper
 	}
 	h2URL := parseH2Origin(cfg.DialSet.H2URL)
 	var h2 http.RoundTripper
@@ -584,6 +590,7 @@ func (p *PeerConn) Start() {
 func (p *PeerConn) loop() {
 	defer close(p.done)
 	backoff := time.Duration(0)
+	var failLog attachFailureLog
 	for {
 		if !p.liveSession() && !p.hasAttachDoor() {
 			p.clearToken()
@@ -591,14 +598,15 @@ func (p *PeerConn) loop() {
 			if !p.waitForAttachDoor() {
 				return
 			}
-			backoff = 0
+			backoff = min(backoff, p.attachBackoff(0))
 			continue
 		}
 		if outboundPeerReleased.Load() {
 			p.dropRetired()
 			return
 		}
-		if err := p.cfg.sleep(p.ctx, p.cfg.jitter(backoff)); err != nil {
+		wait := max(p.cfg.jitter(backoff), time.Duration(p.rateLimitedUntil.Load()-p.cfg.now().UnixNano()))
+		if err := p.cfg.sleep(p.ctx, wait); err != nil {
 			return
 		}
 		if outboundPeerReleased.Load() {
@@ -614,20 +622,37 @@ func (p *PeerConn) loop() {
 			if !p.waitForAttachDoor() {
 				return
 			}
-			backoff = 0
+			backoff = min(backoff, p.attachBackoff(0))
 			continue
 		}
 		p.incAttach(err)
 		if err != nil {
-			logging.Warn("peer rpc attach failed",
-				"subsystem", "transport",
-				"host", p.cfg.HostAddress,
-				"error", err,
-			)
+			if shouldLog, failures := failLog.failed(p.cfg.now()); shouldLog {
+				logging.Warn("peer rpc attach failed",
+					"subsystem", "transport",
+					"host", p.cfg.HostAddress,
+					"failures", failures,
+					"error", err,
+				)
+			}
+			until := notRateLimited
+			if isAttachRateLimited(err) {
+				until = p.cfg.now().Add(p.cfg.attachRateLimitWait(err)).UnixNano()
+			}
+			p.rateLimitedUntil.Store(until)
 			p.setState(stateUnauthenticated)
 			p.clearToken()
 			backoff = p.attachBackoff(backoff)
 			continue
+		}
+		p.rateLimitedUntil.Store(notRateLimited)
+		if failures, down, ok := failLog.recovered(p.cfg.now()); ok {
+			logging.Info("peer rpc attach recovered",
+				"subsystem", "transport",
+				"host", p.cfg.HostAddress,
+				"total_failures", failures,
+				"down", down,
+			)
 		}
 		p.publishToken(tok, exp)
 		p.setState(stateReady)

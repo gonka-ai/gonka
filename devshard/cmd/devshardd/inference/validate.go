@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -409,7 +410,7 @@ func fetchSignedPayloads(
 		// the payload fetch got no response. A session this process already
 		// closed returns before that budget and stays untagged.
 		if payloadAttachTimedOut(ctx, waitCtx) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, attachTimeoutError(rpc, err)
 		}
 		return nil, err
 	}
@@ -430,7 +431,7 @@ func fetchSignedPayloads(
 		// silent executor above, it has until the header budget runs out,
 		// counted from the start of the fetch.
 		if !time.Now().Before(deadline) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, attachTimeoutError(rpc, err)
 		}
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
@@ -438,11 +439,21 @@ func fetchSignedPayloads(
 		cancelReady()
 		if werr != nil {
 			if timedOut {
-				return nil, tagExecutorPayloadFault(err)
+				return nil, attachTimeoutError(rpc, err)
 			}
 			return nil, err
 		}
 	}
+}
+
+func attachTimeoutError(rpc *transport.RPCClient, err error) error {
+	wait, isLimited := rpc.AttachRateLimited()
+	if !isLimited {
+		return tagExecutorPayloadFault(err)
+	}
+	refusal := connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("attach: %v", err))
+	refusal.Meta().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+	return fmt.Errorf("%w: %w", ErrPayloadRateLimited, refusal)
 }
 
 // payloadAttachTimedOut reports that the handshake wait expired while this
