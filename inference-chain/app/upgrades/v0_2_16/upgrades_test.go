@@ -525,7 +525,7 @@ func TestGrantDeclarePoCIntentAuthzCreatesMissingGrant(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	granter := sdk.AccAddress([]byte("granter_____________"))
 	grantee := sdk.AccAddress([]byte("grantee_____________"))
-	expiration := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	expiration := ctx.BlockTime().Add(24 * time.Hour)
 	authzKeeper := &mockAuthzKeeper{
 		grants: []testGrant{warmKeyMarkerGrant(t, granter, grantee, &expiration)},
 	}
@@ -542,7 +542,7 @@ func TestGrantDeclarePoCIntentAuthzSkipsExistingGrant(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	granter := sdk.AccAddress([]byte("granter_____________"))
 	grantee := sdk.AccAddress([]byte("grantee_____________"))
-	expiration := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	expiration := ctx.BlockTime().Add(24 * time.Hour)
 	authzKeeper := &mockAuthzKeeper{
 		grants: []testGrant{warmKeyMarkerGrant(t, granter, grantee, &expiration)},
 		existing: map[string]authz.Authorization{

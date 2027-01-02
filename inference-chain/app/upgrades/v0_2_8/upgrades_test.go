@@ -472,7 +472,7 @@ func TestMigrateAuthzGrantsForPocV2_PreservesExpiration(t *testing.T) {
 
 	granter := sdk.AccAddress([]byte("granter1___________"))
 	grantee := sdk.AccAddress([]byte("grantee1___________"))
-	expiration := time.Date(2027, 6, 15, 12, 0, 0, 0, time.UTC)
+	expiration := time.Now().Add(24 * time.Hour)
 
 	// Add a MsgStartInference grant with specific expiration
 	mockAuthz.addGrant(granter, grantee, types.LegacyMsgStartInferenceTypeURL, &expiration, k.Codec())
