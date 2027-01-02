@@ -136,6 +136,7 @@ type attemptState struct {
 	lastChunkHead  string
 	maxChunkGap    time.Duration
 	maxGapChunk    int64
+	maxAnswerPause time.Duration
 	droppedEvents  int64
 
 	usageCompletionTokens int64
@@ -312,7 +313,13 @@ func (s *attemptState) recordChunkGap(now time.Time, chunk []byte) {
 		return
 	}
 	gap := now.Sub(previous)
-	if gap <= s.maxChunkGap || filters.HasSSEDone(chunk) {
+	if filters.HasSSEDone(chunk) {
+		return
+	}
+	if !s.firstContent.IsZero() {
+		s.maxAnswerPause = max(s.maxAnswerPause, gap)
+	}
+	if gap <= s.maxChunkGap {
 		return
 	}
 	s.maxChunkGap, s.maxGapChunk = gap, s.streamChunks

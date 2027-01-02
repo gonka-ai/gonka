@@ -142,6 +142,7 @@ A won or lost attempt whose nonce is still open when it completes is not judged 
 - `ClockOffset` compares the executor's stamp against the midpoint of the send-to-receipt window rather than the dispatch, which would charge the host for the outbound leg; half a second is added back because the executor stamps whole seconds downward.
 - `TimePerOutputToken` starts at the first content chunk, so prefill is not charged to decode speed.
 - `MaxChunkGap` keeps the longest silence a host left mid-stream for observability and the ledger's `slow_chunks` finding. It does not name the attempt `stalled`: after content starts, that terminal follows content-token throughput. It counts from when the previous chunk's write and flush to the client returned, so time blocked on a slow client is not the host's. The silence before `[DONE]` is the end of the stream, not a host that went quiet. `MeanChunkGap` is the inverse of the delivered rate.
+- `MaxAnswerPause` is the longest of those silences that began after the first content. One that reaches the inter-chunk stall makes the perf sample unresponsive; labels and limiter verdicts do not read it.
 - A served attempt's label reason is blanked, except under `VisibilityNoWinner`: blanking it there renders the panel's headline case as "unknown".
 
 ### Content-token throughput

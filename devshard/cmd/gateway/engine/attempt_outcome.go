@@ -160,6 +160,7 @@ func (s *attemptState) outcome(spec AttemptSpec) *AttemptOutcome {
 		HostTerminated:        s.hostTerminated,
 		MaxChunkGap:           s.maxChunkGap,
 		MaxChunkGapAt:         s.maxGapChunk,
+		MaxAnswerPause:        s.maxAnswerPause,
 		MeanChunkGap:          s.meanChunkGap(),
 		DroppedEvents:         s.droppedEvents,
 
