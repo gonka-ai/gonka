@@ -52,6 +52,27 @@ func TestANonceStreamOfEvenHostsHasNoUnvoteableHost(t *testing.T) {
 	}
 }
 
+// Test flow:
+//  1. Build the same four-slot session where `gonka1aaa` holds three slots and `gonka1bbb` one, on v7, and one more where `gonka1aaa` holds every slot.
+//  2. Build the nonce stream over each.
+//  3. Assert the first has no unvoteable host, since from v7 the one slot of `gonka1bbb` is enough to vote on the nonces of `gonka1aaa`, and the second still names `gonka1aaa`.
+func TestANonceStreamOnV7NamesOnlyAHostThatHoldsEverySlot(t *testing.T) {
+	t.Parallel()
+	skewed := newFakeSession("gonka1aaa", "gonka1aaa", "gonka1aaa", "gonka1bbb")
+	assignSlots(skewed, "gonka1aaa", "gonka1aaa", "gonka1aaa", "gonka1bbb")
+	skewed.escrowState.StateRootAndProtocolVersion = "v7"
+	if hosts := newNonceStream(skewed, "qwen", fixedClock()).UnvoteableHosts(); len(hosts) != 0 {
+		t.Errorf("unvoteable hosts = %v, want none", hosts)
+	}
+
+	alone := newFakeSession("gonka1aaa", "gonka1aaa", "gonka1aaa", "gonka1aaa")
+	assignSlots(alone, "gonka1aaa", "gonka1aaa", "gonka1aaa", "gonka1aaa")
+	alone.escrowState.StateRootAndProtocolVersion = "v7"
+	if hosts, want := newNonceStream(alone, "qwen", fixedClock()).UnvoteableHosts(), []string{"gonka1aaa"}; !reflect.DeepEqual(hosts, want) {
+		t.Errorf("unvoteable hosts = %v, want %v", hosts, want)
+	}
+}
+
 func assignSlots(session *fakeSession, holders ...string) {
 	for slot, holder := range holders {
 		session.escrowState.Group = append(session.escrowState.Group, types.SlotAssignment{SlotID: uint32(slot), ValidatorAddress: holder})

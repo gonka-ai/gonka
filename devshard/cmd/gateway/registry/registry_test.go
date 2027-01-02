@@ -138,6 +138,20 @@ func (f *fakeSession) SnapshotState() types.EscrowState             { return f.e
 func (f *fakeSession) SnapshotStateNoInferences() types.EscrowState { return f.escrowState }
 func (f *fakeSession) SealedInferences() int                        { return f.sealed }
 func (f *fakeSession) VoteThreshold() uint32                        { return f.escrowState.Config.VoteThreshold }
+func (f *fakeSession) VoteThresholdFor(nonce uint64) uint32 {
+	group := f.escrowState.Group
+	if len(group) == 0 {
+		return f.escrowState.Config.VoteThreshold
+	}
+	executor := group[nonce%uint64(len(group))].ValidatorAddress
+	var executorSlots uint32
+	for _, slot := range group {
+		if slot.ValidatorAddress == executor {
+			executorSlots++
+		}
+	}
+	return types.ExecutorVoteThreshold(f.escrowState.StateRootAndProtocolVersion, f.escrowState.Config.VoteThreshold, uint32(len(group)), executorSlots)
+}
 
 func (f *fakeSession) ProtocolVersion() string { return f.escrowState.StateRootAndProtocolVersion }
 

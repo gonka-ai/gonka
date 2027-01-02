@@ -165,6 +165,15 @@ func armedSessionFor(t *testing.T, group []types.SlotAssignment, signers []*sign
 
 func armedSessionWithSM(t *testing.T, group []types.SlotAssignment, signers []*signing.Secp256k1Signer, config types.SessionConfig, balance, grace uint64, smOpts []state.SMOption, opts ...SessionOption) (*Session, *signing.Secp256k1Signer, *floorRig) {
 	t.Helper()
+	session, user, rig := unseededArmedSession(t, group, signers, config, balance, grace, smOpts, opts...)
+	seedFloorByInference(t, session)
+	return session, user, rig
+}
+
+// unseededArmedSession is armedSessionWithSM before its first inference. A v7
+// session cannot seed the floor with a start, so its heartbeats raise it.
+func unseededArmedSession(t *testing.T, group []types.SlotAssignment, signers []*signing.Secp256k1Signer, config types.SessionConfig, balance, grace uint64, smOpts []state.SMOption, opts ...SessionOption) (*Session, *signing.Secp256k1Signer, *floorRig) {
+	t.Helper()
 	rig := &floorRig{}
 	rig.height.Store(100)
 	rig.clock.Store(time.Now().UnixNano())
@@ -219,7 +228,6 @@ func armedSessionWithSM(t *testing.T, group []types.SlotAssignment, signers []*s
 	}, opts...)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier, all...)
 	require.NoError(t, err)
-	seedFloorByInference(t, session)
 	return session, user, rig
 }
 

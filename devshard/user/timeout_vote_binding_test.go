@@ -152,7 +152,7 @@ func TestCollectTimeoutVotes_RejectsSpoofedVoterSlot(t *testing.T) {
 	})
 
 	require.Empty(t, votes, "vote claiming another validator's slot must not be collected")
-	require.False(t, f.session.HasSufficientTimeoutVotes(votes))
+	require.False(t, f.session.HasSufficientTimeoutVotes(f.id, votes))
 }
 
 type delayedVerifier struct {
@@ -195,7 +195,7 @@ func TestCollectTimeoutVotes_SpoofedVoteDoesNotDisplaceHonestQuorum(t *testing.T
 		require.NotEqual(t, f.signers[0].Address(), f.userSM.SlotAddress(v.VoterSlot),
 			"no vote may be credited to the spoofing responder")
 	}
-	require.True(t, f.session.HasSufficientTimeoutVotes(votes), "honest weight exceeds threshold 3")
+	require.True(t, f.session.HasSufficientTimeoutVotes(f.id, votes), "honest weight exceeds threshold 3")
 	f.coverRefusal(t)
 
 	before := f.userSM.SnapshotState()
@@ -218,7 +218,7 @@ func TestCollectTimeoutVotes_AcceptsPrimarySlotOfMultiSlotHost(t *testing.T) {
 
 	require.Len(t, votes, 1, "a host signing for another of its own slots is valid")
 	require.Equal(t, uint32(2), votes[0].VoterSlot)
-	require.True(t, f.session.HasSufficientTimeoutVotes(votes), "weight 4 exceeds threshold 3")
+	require.True(t, f.session.HasSufficientTimeoutVotes(f.id, votes), "weight 4 exceeds threshold 3")
 }
 
 func TestCollectTimeoutVotes_RejectsForeignEscrowSignature(t *testing.T) {
@@ -229,6 +229,53 @@ func TestCollectTimeoutVotes_RejectsForeignEscrowSignature(t *testing.T) {
 	})
 
 	require.Empty(t, votes, "vote signed over a different escrow id must not be collected")
+}
+
+// Test flow:
+//  1. Build a v6 and a v7 session over a 16-slot group where one address holds 8 slots and three others hold 3, 3 and 2.
+//  2. Ask whether votes on a nonce of the 8-slot address are sufficient: from every other address, from two of them, and with the executor's own vote added.
+//  3. Assert v6 needs more than 8 and so never passes, while v7 passes weight 5 and does not count the executor's own vote.
+func TestHasSufficientTimeoutVotes_MeasuresTheThresholdOverTheVoters(t *testing.T) {
+	signers := make([]*signing.Secp256k1Signer, 4)
+	for i := range signers {
+		signers[i] = testutil.MustGenerateKey(t)
+	}
+	userKey := testutil.MustGenerateKey(t)
+	group := testutil.MakeMultiSlotGroup(signers, []int{8, 3, 3, 2})
+	config := types.SessionConfig{
+		RefusalTimeout: 60, ExecutionTimeout: 1200, TokenPrice: 1,
+		VoteThreshold: uint32(len(group)) / 2,
+	}
+	verifier := signing.NewSecp256k1Verifier()
+	accept := func(slots ...uint32) []*types.TimeoutVote {
+		votes := make([]*types.TimeoutVote, 0, len(slots))
+		for _, slot := range slots {
+			votes = append(votes, &types.TimeoutVote{VoterSlot: slot, Accept: true})
+		}
+		return votes
+	}
+	// Nonce 3 runs on slot 3, held by signers[0]; slots 8, 11 and 14 are the first of the other three addresses.
+	const nonce = uint64(3)
+	for _, tc := range []struct {
+		version           string
+		threshold         uint32
+		allOthers, twoOf  bool
+		withExecutorVotes bool
+	}{
+		{version: "v6", threshold: 8, allOthers: false, twoOf: false, withExecutorVotes: true},
+		{version: "v7", threshold: 4, allOthers: true, twoOf: true, withExecutorVotes: false},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			sm := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier,
+				state.WithStateRootAndProtocolVersion(tc.version))
+			session, err := NewSession(sm, userKey, "escrow-1", group, make([]HostClient, len(group)), verifier)
+			require.NoError(t, err)
+			require.Equal(t, tc.threshold, sm.VoteThresholdFor(nonce))
+			require.Equal(t, tc.allOthers, session.HasSufficientTimeoutVotes(nonce, accept(8, 11, 14)), "weight 8")
+			require.Equal(t, tc.twoOf, session.HasSufficientTimeoutVotes(nonce, accept(8, 14)), "weight 5")
+			require.Equal(t, tc.withExecutorVotes, session.HasSufficientTimeoutVotes(nonce, accept(0, 8)), "executor 8 + weight 3")
+		})
+	}
 }
 
 func TestHasSufficientTimeoutVotes_DedupesByAddress(t *testing.T) {
@@ -254,7 +301,7 @@ func TestHasSufficientTimeoutVotes_DedupesByAddress(t *testing.T) {
 		{VoterSlot: 0, Accept: true},
 		{VoterSlot: 1, Accept: true},
 	}
-	require.False(t, session.HasSufficientTimeoutVotes(votes),
+	require.False(t, session.HasSufficientTimeoutVotes(6, votes),
 		"one address must contribute weight 2 once, not 2 twice")
 }
 
@@ -370,7 +417,7 @@ func TestSendPendingDiff_ReportsDroppedTimeoutTx(t *testing.T) {
 			2: &mockTimeoutVerifier{accept: true, signer: f.signers[2], group: f.group, slotIdx: 2},
 			6: &mockTimeoutVerifier{accept: true, signer: f.signers[3], group: f.group, slotIdx: 6},
 		})
-		require.True(t, f.session.HasSufficientTimeoutVotes(votes))
+		require.True(t, f.session.HasSufficientTimeoutVotes(f.id, votes))
 		f.coverRefusal(t)
 
 		f.session.AddPendingTimeoutTx(f.id, types.TimeoutReason_TIMEOUT_REASON_REFUSED, votes)
@@ -387,7 +434,7 @@ func TestVoteTimeout_ReservedSpaceCarriesTimeoutInOnePaidNonce(t *testing.T) {
 	s := f.session
 	verifier := &mockTimeoutVerifier{accept: true, signer: f.signers[2], group: f.group, slotIdx: 2}
 	votes := f.collect(t, map[int]TimeoutVerifier{2: verifier})
-	require.True(t, s.HasSufficientTimeoutVotes(votes))
+	require.True(t, s.HasSufficientTimeoutVotes(f.id, votes))
 	s.diffTxByteLimit = proto.Size(timeoutTxFor(f.id, votes))
 
 	var invalid []*types.DevshardTx
@@ -451,7 +498,7 @@ func TestCollectTimeoutVotes_WarmKeySignedVotesAccepted(t *testing.T) {
 	for _, v := range votes {
 		require.Equal(t, coldKeys[v.VoterSlot].Address(), session.StateMachine().SlotAddress(v.VoterSlot))
 	}
-	require.True(t, session.HasSufficientTimeoutVotes(votes))
+	require.True(t, session.HasSufficientTimeoutVotes(1, votes))
 }
 
 func TestCollectTimeoutVotes_UnauthorizedWarmKeyRejected(t *testing.T) {
@@ -538,7 +585,7 @@ func TestCollectTimeoutVotes_WarmKeyFromCachedBindingWhenResolverFails(t *testin
 			InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 		}, verifiers, nil)
 	require.NoError(t, err)
-	require.True(t, session.HasSufficientTimeoutVotes(votes),
+	require.True(t, session.HasSufficientTimeoutVotes(1, votes),
 		"cached warm bindings must verify without reaching the resolver")
 }
 
@@ -590,7 +637,7 @@ func TestCollectTimeoutVotes_SecondGrantedWarmKeyDoesNotDiscardHonestQuorum(t *t
 	for _, v := range votes {
 		require.NotEqual(t, uint32(4), v.VoterSlot, "the warm2 vote must not be collected")
 	}
-	require.True(t, session.HasSufficientTimeoutVotes(votes))
+	require.True(t, session.HasSufficientTimeoutVotes(id, votes))
 
 	// The hand-rolled session starts this inference on an empty floor, so
 	// StartedAtHeight stays 0. A refusal applies only once that stamp is set.
