@@ -245,7 +245,7 @@ There is **no** separate metrics endpoint for active source in v1; use logs or `
 
 ## 4. End-to-end scenarios (Testermint)
 
-Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,exclude` after `local-test-net/./stop-rebuild.sh`.
+Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,exclude` after `local-test-net/./stop-rebuild.sh`. Each section below is one class in `testermint/src/test/kotlin`; both have `RuntimeConfig` in the name, so `--tests "*RuntimeConfig*"` selects them.
 
 ### dapi gRPC long-poll, ~5–10 min
 
@@ -269,5 +269,7 @@ Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,
 | 1 | Governance flip → host 503 then 200 via proxy — **disabled**: chain and versiond react correctly; proxy/curl path does not surface 503 fast enough (accepted) |
 | 2 | After `waitForNextEpoch`, devshardd long-poll epoch matches chain within ~30s |
 | 3 | Restart `genesis-api`; chat completion recovers within ~90s |
+
+**Coverage split:** the gRPC section owns the long-poll RPC contract (idle, epoch change, governance wake). The host-path section adds only host inference and a dapi restart, so do not repeat the long-poll matrix there.
 
 **Infra:** versiond genesis boot, `build/devshardd`, compose overlay — [`testermint-infrastructure.md`](./testermint-infrastructure.md).

@@ -75,7 +75,7 @@ Heap byte totals are already on this scrape as the standard Go collectors (`go_m
 
 ## Gateway process
 
-The gateway (`devshard/cmd/gateway`) records no memory snapshot and has no `/v1/debug/memory` route; only `devshardd` does. The gateway's admin-gated `GET /v1/debug/memstats` returns the Go memory counters with `loaded_runtimes` and `num_goroutine`.
+The gateway (`devshard/cmd/gateway`) records no memory snapshot and has no route that serves one; only `devshardd` records it and serves it, at `GET /stats/memory`. The gateway's admin-gated `GET /v1/debug/memstats` returns the Go memory counters with `loaded_runtimes` and `num_goroutine`.
 
 ## What the gateway scrapes
 

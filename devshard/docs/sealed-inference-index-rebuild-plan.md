@@ -126,7 +126,7 @@ Required behaviour:
 
 ### Step 5 — verification
 
-- `go test -race ./storage/ ./state/ ./cmd/devshardd/...` from `devshard/` (the Postgres-backed tests need Docker).
+- `go test -race ./storage/ ./state/ ./cmd/devshardd/...` from `devshard/` (the Postgres-backed tests need Docker; add `-skip Postgres` without it).
 - Snapshot path (unit): planted rich rows survive recovery and `DeleteSealedInferences` is never called. Gap fill on an already-indexed set inserts 0.
 - Full-replay path (unit): the session is published before the wipe, and after `WaitRecoveryRepairs` the rows are rich.
 - `recovery_complete` waits for the backlog **and** `WaitRecoveryRepairs`.
