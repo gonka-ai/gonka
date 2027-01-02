@@ -85,8 +85,6 @@ The gap fill must not issue 1.5M `GetSealedInference` reads. Today the only bulk
 2. Implement on `SQLite`, `Postgres`, `Memory`, `HybridStorage`, `ManagedStorage`. `ObsRepairGate` queues sealed-inference inserts while a repair is in progress (reads still pass through).
 3. Reuse the existing `sealed_inferences` query shape; add an index on `(epoch_id, escrow_id)` only if the plan shows a scan. Postgres already keys `(epoch_id, escrow_id, inference_id)`.
 
-Tests: extend `runSealedInferenceLifecycle` in `storage/shared_test.go` so every backend is covered by one assertion set.
-
 ### Step 2 — state: split the rebuild into two entry points
 
 Replace the single `RebuildSealedInferenceIndex` with:
@@ -98,7 +96,7 @@ Both batch their inserts in a single transaction rather than one round trip per 
 
 Keep `RebuildSealedInferenceIndex` as a thin wrapper over the gap fill for the v3 `user/recover.go` caller, so that path stops losing stats without restructuring it.
 
-Tests in `state/seal_test.go`:
+Required behaviour:
 
 - A sealed id with a rich stored row survives the gap fill (`ObsPresent` stays true, votes/model/tokens unchanged).
 - A sealed id with no row gets a bare row with the correct `sealed_nonce`.
@@ -115,9 +113,9 @@ In `cmd/devshardd/session/manager.go` `recoverStoredSession`, move the call insi
 
 `obsRepairJob` already carries `records` and `sealed`, so no new plumbing is needed beyond invoking the second rebuild in `startObsRepair`.
 
-Tests in `manager_snapshot_recovery_test.go`:
+Required behaviour:
 
-- Snapshot path: a pre-existing rich row is intact after recovery, and `DeleteSealedInferences` is never called (assert via the store wrapper).
+- Snapshot path: a pre-existing rich row is intact after recovery, and `DeleteSealedInferences` is never called.
 - Full replay: the session is published before the sealed-index rebuild finishes, and after `WaitRecoveryRepairs` the rows are rich.
 - Rejected-snapshot path (root mismatch) takes the full-replay branch.
 
@@ -128,14 +126,14 @@ Tests in `manager_snapshot_recovery_test.go`:
 
 ### Step 5 — verification
 
-- `go test -race ./storage/ ./state/ ./cmd/devshardd/...` from `devshard/` (`-skip 'Postgres|MigrateSQLiteToPostgres'` if Docker is unavailable).
-- Snapshot path (unit): planted rich rows survive recovery and `DeleteSealedInferences` is never called (`TestRecoverSessions_SnapshotPathLeavesSealedInferenceRows`). Gap fill on an already-indexed set inserts 0 (`TestFillSealedInferenceIndexGaps_Idempotent`, `BenchmarkFillSealedInferenceIndexGaps_NoGaps`).
-- Full-replay path (unit): the session is published before the wipe, and after `WaitRecoveryRepairs` the rows are rich (`TestRecoverSessions_FullReplayRebuildsSealedIndexInBackground`).
-- `recovery_complete` waits for the backlog **and** `WaitRecoveryRepairs` (`TestStartRecovery_CompleteAfterSealedIndexRepair`).
+- `go test -race ./storage/ ./state/ ./cmd/devshardd/...` from `devshard/` (the Postgres-backed tests need Docker).
+- Snapshot path (unit): planted rich rows survive recovery and `DeleteSealedInferences` is never called. Gap fill on an already-indexed set inserts 0.
+- Full-replay path (unit): the session is published before the wipe, and after `WaitRecoveryRepairs` the rows are rich.
+- `recovery_complete` waits for the backlog **and** `WaitRecoveryRepairs`.
 - Operator restart with a long journal and a current snapshot: sealed-inference stats are identical before and after, and the recovery log reports `filled sealed inference index gaps inserted=0` (or a handful) with a duration that does not scale with sealed-row count.
 - Restart with no snapshot: stats are briefly incomplete, then match after `rebuilt validation obs` (`sealed_inferences` and `duration` on that line).
 
-See [Measuring the 1–3 fix](#measuring-the-1-3-fix) for benches and log fields.
+See [Measuring the 1–3 fix](#measuring-the-13-fix) for benches and log fields.
 
 ## Measuring the 1–3 fix
 
@@ -147,32 +145,32 @@ From `devshard/`. `-run '^$'` skips unit tests (including Docker Postgres):
 
 ```
 GOMODCACHE="$HOME/go/pkg/mod" GOCACHE="$HOME/Library/Caches/go-build" \
-  go test -run '^$' -bench 'BenchmarkSealedInference|BenchmarkFillSealed|BenchmarkValidationObs' \
+  go test -run '^$' -bench '^Benchmark(SealedInference|FillSealed|ValidationObs)' \
   -benchmem -benchtime=1x ./storage/ ./state/
 ```
 
-The `BenchmarkPostgres*` set is the same shapes against a testcontainers Postgres, so it needs Docker and is not covered by the command above:
+The Postgres set is the same shapes against a testcontainers Postgres, so it needs Docker and is not covered by the command above:
 
 ```
 GOMODCACHE="$HOME/go/pkg/mod" GOCACHE="$HOME/Library/Caches/go-build" \
-  go test -run '^$' -bench 'BenchmarkPostgres' -benchmem -benchtime=1x \
+  go test -run '^$' -bench 'Postgres' -benchmem -benchtime=1x \
   -timeout 30m ./storage/
 ```
 
 Use `-count=3` locally when you want variance; CI should stay at `-benchtime=1x` and n≤20k.
 
-| Bench | What it stands in for | Healthy result |
+| Measurement | What it stands in for | Healthy result |
 | --- | --- | --- |
-| `BenchmarkSealedInferenceIDs` | Snapshot gap fill's only I/O | One `SELECT id, nonce` scan; ~8ms at 20k SQLite on Apple M4 Max |
-| `BenchmarkFillSealedInferenceIndexGaps_NoGaps` | Snapshot restart with durable rows | `inserted=0`; ~8ms at 20k, matching the list |
-| `BenchmarkFillSealedInferenceIndexGaps_AllMissing` | Cold index (still no delete) | Batched inserts only; ~425ms at 20k SQLite before the prepared-statement fix |
-| `BenchmarkSealedInferenceIndex_UnbatchedInsert` | Pre-fix recovery (1 Exec/id) | Baseline; ~650ms at 20k SQLite |
-| `BenchmarkSealedInferenceIndex_BatchedInsert` | Gap fill's inserts, where rows may exist | Same 20k in 500-row txs, upsert prepared once per chunk; ~49ms SQLite, ~99ms Postgres (one `unnest` statement per chunk) |
-| `BenchmarkPostgresSealedInferenceIndex_BulkInsert` | Full-replay repair's load after the wipe | `COPY`, no per-row conflict probe; ~30ms at 20k, ~3× the upsert. SQLite has no separate path and reuses the batched insert. |
-| `BenchmarkValidationObsDrain_PerID` / `_Batched` | The other half of the same repair | ~846ms vs ~65ms at 20k; the batched form is what the rebuild calls |
-| `BenchmarkValidationObsRecord_PerDiff` / `_Chunked` | Journal replay into obs | ~320ms vs ~51ms at 20k |
-| `BenchmarkPostgres*` | All of the above on Postgres | See [Postgres vs SQLite](#postgres-vs-sqlite) |
-| `BenchmarkPostgresSealedInferenceIndex_ChunkedTxPerRow` | The insert between steps 1–3 and the batching fix | ~3058ms at 20k, i.e. no better than unbatched: on Postgres the cost was round trips, not commits |
+| Listing the sealed ids | Snapshot gap fill's only I/O | One `SELECT id, nonce` scan; ~8ms at 20k SQLite on Apple M4 Max |
+| Gap fill with no gaps | Snapshot restart with durable rows | `inserted=0`; ~8ms at 20k, matching the list |
+| Gap fill with every row missing | Cold index (still no delete) | Batched inserts only; ~425ms at 20k SQLite before the prepared-statement fix |
+| Index insert, one statement per id | Pre-fix recovery (1 Exec/id) | Baseline; ~650ms at 20k SQLite |
+| Index insert, batched | Gap fill's inserts, where rows may exist | Same 20k in 500-row txs, upsert prepared once per chunk; ~49ms SQLite, ~99ms Postgres (one `unnest` statement per chunk) |
+| Index bulk load on Postgres | Full-replay repair's load after the wipe | `COPY`, no per-row conflict probe; ~30ms at 20k, ~3× the upsert. SQLite has no separate path and reuses the batched insert. |
+| Validation obs drain, per id and batched | The other half of the same repair | ~846ms vs ~65ms at 20k; the batched form is what the rebuild calls |
+| Validation obs record, per diff and chunked | Journal replay into obs | ~320ms vs ~51ms at 20k |
+| The same shapes on Postgres | All of the above on Postgres | See [Postgres vs SQLite](#postgres-vs-sqlite) |
+| Index insert on Postgres, chunked transaction with one statement per row | The insert between steps 1–3 and the batching fix | ~3058ms at 20k, i.e. no better than unbatched: on Postgres the cost was round trips, not commits |
 
 ### Postgres vs SQLite
 
@@ -263,9 +261,9 @@ Companion child item 1. `cmd/devshardd/server.go:35-42`: drop `recovered` from t
 
 Status code = can serve. Body field = backlog drained. `waitForChildServingReady` in versiond already keys on status, so flow A (solo boot) starts working as soon as this ships.
 
-Tests: `/ready` is 200 while `recoveryComplete()` is still false; 503 while draining or storage is unready; body still has `recovery_complete: false` until the waiter from Step 4/8 flips.
+Required behaviour: `/ready` is 200 while `recoveryComplete()` is still false; 503 while draining or storage is unready; body still has `recovery_complete: false` until the waiter from Step 4/8 flips.
 
-Implemented: `cmd/devshardd/server.go` keys 503 on chain/storage/drain only; `TestReadyReflectsSessionRecoveryProgress` pins 200-during-recovery plus the counter fields.
+Implemented: `cmd/devshardd/server.go` keys 503 on chain/storage/drain only, so `/ready` answers 200 during recovery and carries the counter fields.
 
 ### Step 7 — evict and re-recover on `types.ErrInvalidNonce`
 
@@ -277,7 +275,7 @@ On nonce mismatch from a live session (apply / gossip / owner chat):
 2. `recoverStoredSession` again (same `recoveryGate` / singleflight as `getOrCreate` at `session/manager.go:379`).
 3. Reuse `resolutionFailures` (`manager.go:427-456`) so a client that keeps sending a bad nonce cannot spin reload. A genuine catch-up mismatch is not a permanent failure — short TTL, not `permanentFailureTTL`.
 
-Tests: a session recovered at nonce N, then a store-ahead apply of N+1, evicts and succeeds; a bogus nonce is negative-cached and does not re-enter recovery on every request.
+Required behaviour: a session recovered at nonce N, then a store-ahead apply of N+1, evicts and succeeds; a bogus nonce is negative-cached and does not re-enter recovery on every request.
 
 ### Step 8 — recovery counters include sealed-index repair
 
@@ -287,13 +285,13 @@ This is Step 4 plus companion child items 2 and 4, done together so `recovery_co
 - Promote the log-only counters from `completed devshard session recovery` (`manager.go:682-689`) onto `readyStatus` and a Prometheus gauge: `sessions_total`, `sessions_recovered`, `sessions_failed`, `sessions_version_skipped`, `sessions_pending`.
 - Pending includes both the recovery queue and in-flight sealed-index / validation-obs repair jobs.
 
-Tests: body counters during recovery; `recovery_complete` stays false until `WaitRecoveryRepairs` returns; a full-replay escrow that is published but still in `startObsRepair` does not flip the field.
+Required behaviour: the body carries counters during recovery; `recovery_complete` stays false until `WaitRecoveryRepairs` returns; a full-replay escrow that is published but still in `startObsRepair` does not flip the field.
 
 ### Step 9 — versiond overlap wait (v5, not this branch)
 
 Companion versiond items 1–6. After `waitForChildReady` at `versioned/internal/process/manager.go:1020` and **before** the `m.processes` swap at `1029-1055`, poll admin `/ready` until `recovery_complete: true`.
 
-- New helper: status plus `recoveryComplete *bool`. Today's `getHTTPStatus` (`manager.go:2059`) is status-only and must stay that way for `watchChildReadiness` (`manager.go:305`) — pin with a test that the monitor never reads the body.
+- New helper: status plus `recoveryComplete *bool`. Today's `getHTTPStatus` (`manager.go:2059`) is status-only and must stay that way for `watchChildReadiness` (`manager.go:305`) — the monitor must never read the body.
 - `VERSIOND_RECOVERY_TIMEOUT`, default 30m. Do not reuse the 60s `ReadyTimeout` (`manager.go:169-170`).
 - Bail-outs from companion flow D: missing field → cut over cold; old child leaves `Running` → publish immediately; `hostDraining` / ctx done / timeout → abort, old keeps the route.
 - Gate: overlap branch only, `devshardAdminEligible` plus a non-zero admin port. Solo start and the stop/start branch never wait.

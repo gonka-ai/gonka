@@ -75,31 +75,7 @@ Heap byte totals are already on this scrape as the standard Go collectors (`go_m
 
 ## Gateway process
 
-`devshardctl` records the same two lines, `memory snapshot` and `memory heap`, on the same 10 minute interval. Both binaries use `devshard/memwatch` for the process counters and the heap stacks. The lines are told apart by which container logged them.
-
-The gateway's own counts replace the host's session counts. They are lengths, not bytes:
-
-| Field | Meaning |
-|---|---|
-| `runtimes` | Escrows loaded in this process |
-| `live_inferences` | Records in the live inference maps, summed |
-| `sealed_inferences` | Records folded into the sealed accumulator, summed |
-| `retained_diffs` | Diffs held in `sess.diffs`, summed. A session with a store keeps at most 256 |
-| `pending_txs` | Transactions waiting for the next diff, summed |
-| `signature_nonces` | Nonces with signatures held in memory, summed |
-| `nonce_states` | Protocol outcomes held in memory, summed |
-| `applied_tx_keys` | Transaction keys already in a diff, summed |
-| `pending_tx_keys` | Transaction keys waiting for the next diff, summed |
-| `hosts_catching_up` | Hosts with a chunked catch-up running, summed |
-| `active_user_requests` | Chat requests in flight, summed |
-| `pending_race_cleanup` | Background race cleanups still in flight, summed |
-| `timeout_vote_posts` | Timeout vote posts in flight in this process |
-| `fattest_escrow` | Escrow id with the most live inferences |
-| `fattest_live` | That escrow's live count |
-
-`GET /v1/debug/memory` returns the latest snapshot as JSON, including the 12 stacks. It is admin-gated with the other `/v1/debug/` routes. The handler serves the stored snapshot and does not take a new one.
-
-`GET /v1/debug/memstats` is unchanged. It reads the same counters through `memwatch.ReadProcess` and adds `loaded_runtimes` and `num_goroutine`.
+The gateway (`devshard/cmd/gateway`) records no memory snapshot and has no `/v1/debug/memory` route; only `devshardd` does. The gateway's admin-gated `GET /v1/debug/memstats` returns the Go memory counters with `loaded_runtimes` and `num_goroutine`.
 
 ## What the gateway scrapes
 

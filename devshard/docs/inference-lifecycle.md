@@ -103,11 +103,11 @@ The same set of triggers drives in-RAM eviction and the durable sealed index wri
 An applied diff transitions an inference to `StatusValidated`, `StatusInvalidated`, or `StatusTimedOut`. There is no further protocol path that needs the live inference record. Fired by:
 
 - `applyValidation` flipping `Status` from `Finished` / `Challenged` to `Validated` / `Invalidated`,
-- `applyTimeoutInference` flipping to `TimedOut`.
+- `applyTimeout` flipping to `TimedOut`.
 
 ### Trigger B — settlement entry
 
-`PhaseFinalizing → PhaseSettlement` transitions (deadline-only after §1). At that point no further `MsgValidation`, `MsgChallenge`, or `MsgValidationVote` will be accepted by the state machine, and every record still live is drained into the sealed accumulator. How pending and started records are settled there is in [state-machine.md](./state-machine.md#finalization-and-settlement).
+`PhaseFinalizing → PhaseSettlement` transitions (deadline-only after §1). At that point no further `MsgValidation` or `MsgValidationVote` will be accepted by the state machine, and every record still live is drained into the sealed accumulator. How pending and started records are settled there is in [state-machine.md](./state-machine.md#finalization-and-settlement).
 
 ### Trigger C — stale-finished grace (temporary)
 
@@ -140,7 +140,7 @@ A host that returns HTTP 200 `text/event-stream` whose body contains a non-retri
 
 Without `MsgErrorMiss`, the record stays `StatusFinished`. The client was shown the host error, the executor was credited `ActualCost`, and the record is eligible for validation.
 
-The gateway starts a miss only when the attempt saw that terminal error (`errorTerminal`), it holds a signed `MsgFinishInference`, and the payload it would send proves the error (`streamevidence.ProvesErrorMiss` in `devshard/gatewayprotocol/streamevidence`, the rule `VerifyErrorMiss` applies and both gateways share). A retriable capability error does not set `errorTerminal`. An error stream with no finish artifact is logged as `error_miss_skipped` (`no_finish_artifact`), and one whose payload does not prove the error as `error_miss_skipped` (`no_error_proof`); in both cases the hold on the attempt's Finish is released at once. Neither is a miss; if the nonce is still open, the ordinary timeout path runs instead. A probe, a phase-transition abort, or an escrow-state block also skips the vote. Content before the error does not by itself suppress the miss.
+The gateway starts a miss only when the attempt ended in that terminal error (`TerminalErrorStream`), it holds a signed `MsgFinishInference`, and the payload it would send proves the error (`streamevidence.ProvesErrorMiss` in `devshard/gatewayprotocol/streamevidence`, the rule `VerifyErrorMiss` applies and both gateways share). A retriable capability error ends as `TerminalCapabilityRefused` and claims no miss. When the payload does not prove the error, the hold on the attempt's Finish is released at once. Without both a signed Finish and a payload that proves the error there is no miss; if the nonce is still open, the ordinary timeout path runs instead. A probe, a phase-transition abort, or an escrow-state block also skips the vote. Content before the error does not by itself suppress the miss.
 
 `VerifyErrorMiss` is local. It accepts only when the record exists and is `StatusStarted` or `StatusFinished`, the finish matches the inference id, escrow, and executor slot, and the proposer signature verifies. A record that is already `StatusFinished` must carry the same `ResponseHash` as the finish. The payload must be non-empty, its SHA-256 must equal the finish `ResponseHash` or `ServedHash`, and `IsTerminalErrorResponse` must accept it. Reject causes are `no_finish_tx`, `sig`, `no_payload`, `hash_mismatch`, and `not_error_body`.
 
@@ -154,6 +154,6 @@ StatusStarted
 
 Net ledger: the `ReservedCost` taken at start is returned in full, the executor's host `Cost` is unwound to zero, and the executor takes one `Missed`. `StatusTimedOut` is not in the owed-validation set (`StatusFinished` and `StatusChallenged` only) and is seal-eligible.
 
-The caller still receives `hostApplicationError`. The miss changes accounting, not that response.
+The caller still receives `HostApplicationError`. The miss changes accounting, not that response.
 
-Observability: stage `error_miss` (`inference_id`/`nonce`, `host`, `error_type`, `error_code`, `response_hash`, `votes`, `accepted`) and `devshard_inference_timeouts_total{reason="error"}` when the miss lands. Rejected verifier votes increment `devshard_gateway_error_miss_verify_rejects_total{cause,completeness}` (`cause` is `no_finish_tx` / `no_payload` / `sig` / `hash_mismatch` / `not_error_body`, `unknown` for a blank cause and `other` for any other cause a verifier returns; `completeness` is `cancelled` / `drift` / `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.
+Observability: the state machine logs `inference -> timed_out` with `reason=error_miss` at debug level when the miss lands, and the gateway counts its vote actions in `devshard_gateway_timeout_actions_total{kind="error_miss"}`. Rejected verifier votes increment `devshard_gateway_error_miss_verify_rejects_total{cause,completeness}` (`cause` is `no_finish_tx` / `no_payload` / `sig` / `hash_mismatch` / `not_error_body`, `unknown` for a blank cause and `other` for any other cause a verifier returns; `completeness` is `cancelled` / `drift` / `truncated`). Alert only on `{cause=hash_mismatch,completeness=drift}`.

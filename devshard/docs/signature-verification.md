@@ -33,7 +33,7 @@ Canonical bytes are built by these helpers, one per message family:
 
 Protobuf does not encode the message type name. Two messages with the same field numbers and wire types marshal to identical bytes, so a signature over one verifies as the other. `types.CanonicalSignedBytes` prefixes a unique domain tag for families that share a layout (`MsgValidation` / `MsgValidationVote`) or a proto3-omissible prefix (`TimeoutVoteContent` / `ErrorMissVoteContent`). Height-sync messages already had tags.
 
-CI enforces this: `TestSignedProtoPreimagesAreNotInterchangeable` walks every `proto/devshard/v1` message, requires it to be classified as signed or not, and fails if two signed preimages in the same domain have equal or subset field layouts. `make test` runs it; the unit-test workflow also has a named step so a collision shows up as its own check.
+CI enforces this: a unit test in `devshard/types` walks every `proto/devshard/v1` message, requires it to be classified as signed or not, and fails if two signed preimages in the same domain have equal or subset field layouts. `make test` runs it; the unit-test workflow also has a named step so a collision shows up as its own check.
 
 Two rules apply to all of them:
 
@@ -95,7 +95,7 @@ Two exported state-machine helpers wrap this for callers that hold no lock. Both
 
 Do these in order. Steps 2 and 4 are where people go wrong.
 
-1. **Add one canonical-bytes helper** for the new message, alongside the existing ones. Prefer `types.CanonicalSignedBytes`, which applies deterministic marshal and, when needed, a unique domain tag. If the new proto's field numbers and wire types overlap an existing signed message, it **must** get a unique domain — protobuf does not encode the type name. Classify the message in `signed_preimage_test.go` (signed vs unsigned); `TestSignedProtoPreimagesAreNotInterchangeable` will fail the unit-test workflow until the layout or domain is unique.
+1. **Add one canonical-bytes helper** for the new message, alongside the existing ones. Prefer `types.CanonicalSignedBytes`, which applies deterministic marshal and, when needed, a unique domain tag. If the new proto's field numbers and wire types overlap an existing signed message, it **must** get a unique domain — protobuf does not encode the type name. Classify the message as signed or unsigned in the preimage test in `devshard/types`, which fails the unit-test workflow until the layout or domain is unique.
 
 2. **Sign and verify through that same helper.** Never rebuild the preimage at the verification site. If signing zeroes a signature field before marshaling, verification must zero the same field, which is why it belongs in one function.
 
@@ -189,4 +189,4 @@ Once `WarmKeys[slot]` is set, it is never re-validated against the chain — ste
 - Do not call `host.SlotActors()` twice in one handler; the second call loses the memo and repeats the chain lookup.
 - Do not copy the `WarmKeys` map to check one address. The state machine's helpers read it under `RLock` without copying.
 - `ecrecover` dominates the cost of any verification by roughly three orders of magnitude over the identity check. Optimise the number of *bridge* calls, not the number of string comparisons.
-- Protobuf does not encode the message type. A new signed proto with the same field numbers and wire types as an existing one is a signature-replay bug. Give it a unique domain tag in `CanonicalSignedBytes` (or disjoint fields) and classify it in `signed_preimage_test.go`.
+- Protobuf does not encode the message type. A new signed proto with the same field numbers and wire types as an existing one is a signature-replay bug. Give it a unique domain tag in `CanonicalSignedBytes` (or disjoint fields) and classify it in the preimage test in `devshard/types`.

@@ -243,13 +243,13 @@ There is **no** separate metrics endpoint for active source in v1; use logs or `
 
 ---
 
-## 4. E2E test scenarios (Testermint)
+## 4. End-to-end scenarios (Testermint)
 
 Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,exclude` after `local-test-net/./stop-rebuild.sh`.
 
-### `RuntimeConfigTests` — dapi gRPC long-poll, ~5–10 min
+### dapi gRPC long-poll, ~5–10 min
 
-| # | Proves |
+| # | Behaviour |
 |---|--------|
 | 1 | Initial snapshot matches chain after sync (incl. phase-4 fields) |
 | 2 | `max_wait=0` → immediate `unchanged` (legacy client) |
@@ -262,14 +262,12 @@ Run: `cd testermint && ./gradlew :test --tests "<Class>" -DexcludeTags=unstable,
 | 9 | Governance `validation_rate` propagates to runtime snapshot within ~30s (observability; bind uses escrow row) |
 | 10 | Governance `vote_threshold_factor` propagates to runtime snapshot within ~30s (observability; bind uses escrow row) |
 
-### `DevsharddRuntimeConfigTests` — versiond + devshardd host path, ~6–12 min
+### versiond + devshardd host path, ~6–12 min
 
-| # | Proves |
+| # | Behaviour |
 |---|--------|
-| 1 | Governance flip → host 503 then 200 via proxy — **`@Disabled`**: chain and versiond react correctly; proxy/curl path does not surface 503 fast enough (accepted) |
+| 1 | Governance flip → host 503 then 200 via proxy — **disabled**: chain and versiond react correctly; proxy/curl path does not surface 503 fast enough (accepted) |
 | 2 | After `waitForNextEpoch`, devshardd long-poll epoch matches chain within ~30s |
 | 3 | Restart `genesis-api`; chat completion recovers within ~90s |
-
-**Coverage split:** `RuntimeConfigTests` owns the **long-poll RPC contract** (idle, epoch, governance wake). `DevsharddRuntimeConfigTests` adds **host inference + dapi restart** only — avoid duplicating the long-poll matrix in the devshardd class.
 
 **Infra:** versiond genesis boot, `build/devshardd`, compose overlay — [`testermint-infrastructure.md`](./testermint-infrastructure.md).
