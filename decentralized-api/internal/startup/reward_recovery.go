@@ -166,17 +166,16 @@ func (c *RewardRecoveryChecker) AutoRewardRecovery() {
 		}
 		seedValue = generatedSeed
 		logging.Info("[AutoRewardRecovery] Generated seed for epoch", types.Claims,
-			"epochIndex", epochIndex, "seed", seedValue,
+			"epochIndex", epochIndex,
 			"reason", map[bool]string{true: "epoch mismatch", false: "seed was zero"}[previousSeed.EpochIndex != epochIndex])
 	} else {
 		seedValue = previousSeed.Seed
 		logging.Info("[AutoRewardRecovery] Using stored seed", types.Claims,
-			"epochIndex", epochIndex, "seed", seedValue)
+			"epochIndex", epochIndex)
 	}
 
 	logging.Info("[AutoRewardRecovery] Attempting automatic reward recovery", types.Claims,
 		"epochIndex", epochIndex,
-		"seed", seedValue,
 		"totalAmount", totalAmount,
 		"address", address)
 

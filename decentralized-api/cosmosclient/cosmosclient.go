@@ -54,7 +54,7 @@ func NewInferenceCosmosClientWithRetry(
 	config *apiconfig.ConfigManager) (*InferenceCosmosClient, error) {
 	var client *InferenceCosmosClient
 	var err error
-	logging.Info("Connecting to cosmos sdk node", inferencetypes.System, "config", config, "height", config.GetHeight())
+	logging.Info("Connecting to cosmos sdk node", inferencetypes.System, "height", config.GetHeight())
 	for i := 0; i < maxRetries; i++ {
 		client, err = NewInferenceCosmosClient(ctx, addressPrefix, config)
 		if err == nil {
