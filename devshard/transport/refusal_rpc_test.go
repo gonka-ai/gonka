@@ -94,28 +94,18 @@ func TestRefusalRetryUsesThePeerRPC(t *testing.T) {
 
 const refusalJournalDiffs = 30_000
 
-// refusalLargeJournalDiffs is the soak's journal: about 148,000 diffs of
-// about 500 bytes, 74 MiB of wire.
 const refusalLargeJournalDiffs = 148_000
 
-// largeJournalHeapPages is how far HeapAlloc may sit above the seeded journal
-// during one catch-up call. The live set is the stored page plus the body
-// this stub marshals to measure it. A decoded journal is on the order of
-// 100 MiB and fails the bound.
 const largeJournalHeapPages = 4
 
 const refusalJournalEscrow = "escrow-refusal-journal"
 
-// recordedChallenge is one ChallengeReceipt the executor was sent, measured
-// the way RPCClient marshals the Connect body.
 type recordedChallenge struct {
 	size    int
 	nonces  []uint64
 	payload bool
 }
 
-// recordingExecutor stands in for the executor. SessionHead is configured
-// per case. ChallengeReceipt records the body and answers without a receipt.
 type recordingExecutor struct {
 	t            *testing.T
 	nonce        uint64
@@ -202,9 +192,6 @@ func (e *recordingExecutor) record(size int, diffs []types.DiffWire, payload boo
 	e.calls = append(e.calls, recordedChallenge{size: size, nonces: nonces, payload: payload})
 }
 
-// sampleHeap records retained heap while this call's page is still reachable.
-// A GC first drops pages the walk has already finished, so the high-water is
-// the live page rather than bytes the collector has not swept.
 func (e *recordingExecutor) sampleHeap() {
 	if !e.trackHeap {
 		return
@@ -306,10 +293,6 @@ func refusalPayloadRequest() transport.VerifyTimeoutRequest {
 	}
 }
 
-// newRefusalJournalServerClock is a verifier whose store holds n contiguous
-// diffs and whose escrow state says the same tip. The live inference map
-// stays one pending record; the journal is not replayed into it. header
-// selects the stamp clock; false keeps the legacy wall.
 func newRefusalJournalServerClock(t *testing.T, n int, header bool) (*transport.Server, []byte) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -380,8 +363,6 @@ func assertColdJournalThenPayload(t *testing.T, calls []recordedChallenge) {
 	assertNoncesThenPayload(t, calls, 1, refusalJournalDiffs)
 }
 
-// assertNoncesThenPayload requires one contiguous nonce run, each nonce once,
-// and the payload on the last call only.
 func assertNoncesThenPayload(t *testing.T, calls []recordedChallenge, from uint64, n int) {
 	t.Helper()
 	assertBodiesUnderReadCap(t, calls)
@@ -424,11 +405,9 @@ func runRefusalCheck(t *testing.T, srv *transport.Server, exec *recordingExecuto
 	return resp
 }
 
-// TestRefusalChallengePagesStayUnderReadCap pins the refused-timeout
-// ChallengeReceipt shape. The executor is at a matching tip, ahead of the
-// verifier, or cold. No body may exceed the Connect read cap, and the cold
-// executor is sent every nonce once, in order, then the payload.
-// Today each case sends the journal in one request.
+// Test flow:
+// 1. Run refused-timeout checks with the executor at a matching tip, ahead of the verifier, or cold.
+// 2. Require no body past the read cap, and a cold executor to receive every nonce once in order and then the payload.
 func TestRefusalChallengePagesStayUnderReadCap(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "legacy"
@@ -474,13 +453,10 @@ func testRefusalChallengePagesStayUnderReadCap(t *testing.T, header bool) {
 	})
 }
 
-// TestRefusalLargeJournal is the soak's journal, about 148,000 diffs of about
-// 500 bytes, checked in process. HeapAlloc is sampled on every catch-up call
-// after a GC, while that call's page is still reachable. The rise above the
-// seeded journal stays within a few challenge pages. One refused-timeout
-// check covers a down executor, one behind, and one caught up. A held
-// executor is absent: the verify budget ends in a yes, and the walk does
-// not count as delivered.
+// Test flow:
+// 1. Seed a journal of about 148,000 diffs of about 500 bytes.
+// 2. Sample `HeapAlloc` on each catch-up call while its page is reachable, for an executor that is down, behind or caught up.
+// 3. Require the rise to stay within a few pages, and a held executor to end in a yes.
 func TestRefusalLargeJournal(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "legacy"
@@ -503,9 +479,6 @@ func testRefusalLargeJournal(t *testing.T, header bool) {
 	n := refusalLargeJournalDiffs
 	half := uint64(n / 2)
 
-	// The held executor runs first. It votes yes when the budget ends, and
-	// the unanswered page does not count as a delivered journal, so the
-	// next cold check still sends every diff.
 	t.Run("deadline", func(t *testing.T) {
 		exec := &recordingExecutor{
 			t:            t,

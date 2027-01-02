@@ -353,7 +353,6 @@ func TestReplaySSEBody_ServeInferenceRequestGating(t *testing.T) {
 				MaxTokens:   testutil.TestMaxTokens,
 			}
 
-			// First execution completes and stores the streamed response payload.
 			firstResp, err := env.server.Host().HandleRequest(context.Background(), host.HostRequest{
 				Diffs:   []types.Diff{diff1},
 				Nonce:   1,
@@ -365,7 +364,6 @@ func TestReplaySSEBody_ServeInferenceRequestGating(t *testing.T) {
 			require.NoError(t, err)
 			stored = map[uint64][]byte{1: storedStream}
 
-			// Reconnect through Server.ServeInference with signed ChatFrameSink.
 			reqBody, err := HostRequestToJSON(host.HostRequest{
 				Diffs:                        []types.Diff{diff1},
 				Nonce:                        1,

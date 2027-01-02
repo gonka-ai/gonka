@@ -24,11 +24,10 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// TestAttachOriginThroughNginxAndVersiond is the old non-HA wrapping:
-// nginx location /devshard/ (exempt 500 r/s, burst 2000) sets X-Real-IP from
-// $remote_addr and strips /devshard/, then the real versiond Handler keeps
-// that header and strips the version. A caller header naming the other
-// address must not move the flood onto that address.
+// Test flow:
+// 1. Wire the non-HA wrapping: nginx `location /devshard/` (r/s exempt, burst 2000) sets `X-Real-IP` from `$remote_addr` and strips `/devshard/`, then the real versiond handler keeps the header and strips the version.
+// 2. Flood Attach with a caller header naming another address.
+// 3. Require the flood to stay on the real address.
 func TestAttachOriginThroughNginxAndVersiond(t *testing.T) {
 	nginxBin, err := exec.LookPath("nginx")
 	require.NoError(t, err, "nginx is required; CI installs it in build-and-test-devshard")
@@ -117,8 +116,6 @@ func recordRealIP(mu *sync.Mutex, seen *[]string, next http.Handler) http.Handle
 	})
 }
 
-// childRPC is the devshard mount: /sessions/{id}/rpc/{procedure} becomes the
-// Connect procedure path the mux serves.
 func childRPC(auth *PeerAuthHandler) http.Handler {
 	inner := withTestEscrow(NewMux(auth, nil))
 	mount := "/sessions/" + testEscrowID + "/rpc"
@@ -202,8 +199,6 @@ http {
 	return conf
 }
 
-// startProcess runs cmd and waits until addr accepts TCP. prepare runs
-// before the process starts.
 func startProcess(t *testing.T, cmd *exec.Cmd, logPath string, prepare func(*exec.Cmd), addr string) {
 	t.Helper()
 	if prepare != nil {

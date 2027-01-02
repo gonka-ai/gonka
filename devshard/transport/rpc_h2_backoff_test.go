@@ -69,7 +69,6 @@ func TestH2BackoffRetainsHistoryAndSuccessClearsIt(t *testing.T) {
 	require.True(t, ok)
 	c.finish("origin", generation, nil)
 	require.Empty(t, c.entries)
-	// A stale failure cannot undo success or consume the next probe's lease.
 	next, ok := c.begin("origin")
 	require.True(t, ok)
 	c.finish("origin", generation, io.EOF)

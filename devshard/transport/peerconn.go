@@ -28,7 +28,7 @@ import (
 const (
 	defaultAttachBackoffMin = 50 * time.Millisecond
 	defaultAttachBackoffMax = 5 * time.Second
-	defaultWatchStale       = 90 * time.Second // 3 × 30s heartbeat
+	defaultWatchStale       = 90 * time.Second
 	attachNonceBytes        = 16
 	tokenRefreshFraction    = 0.75
 	reattachReasonWatch     = "watch"
@@ -38,28 +38,17 @@ const (
 	minAttachTTL            = 30 * time.Second
 )
 
-// DefaultAttachTimeout bounds one Attach (first handshake or TTL refresh).
-// Same hang cap as DefaultHeightSeedTimeout; a distinct name so a hung
-// refresh is not confused with a hung seed. A failed refresh keeps Watch
-// and the live token while this timeout fires.
 const DefaultAttachTimeout = 5 * time.Second
 
-// ErrPeerNotReady is returned when an RPC is issued before Attach has
-// published a token. Callers must fail fast — do not wait on Attach.
+// See devshard/docs/peer-connections.md, "Calls before a token exists".
 var ErrPeerNotReady = errors.New("peer rpc session not ready")
 
-// ErrPeerPayloadUnanswered wraps ErrPeerNotReady when a payload RPC's own
-// handshake wait expired, or the live token was gone when that RPC was
-// built. A connection this process already closed stays a plain
-// ErrPeerNotReady.
 var ErrPeerPayloadUnanswered = fmt.Errorf("%w: payload session unanswered", ErrPeerNotReady)
 
 var (
-	errWatchStale   = errors.New("watch heartbeat stale")
-	errAttachTTL    = errors.New("attach expires_at is out of range")
-	errNoAttachDoor = errors.New("peer rpc has no attach door")
-	// errWatchStreamCap is a local max_streams refusal. The token is still
-	// good; Watch waits for a free slot instead of Attaching again.
+	errWatchStale     = errors.New("watch heartbeat stale")
+	errAttachTTL      = errors.New("attach expires_at is out of range")
+	errNoAttachDoor   = errors.New("peer rpc has no attach door")
 	errWatchStreamCap = errors.New("too many concurrent streams")
 )
 
@@ -68,54 +57,27 @@ var (
 	peerConnRegistry = map[string]*PeerConn{}
 )
 
-// PeerConnConfig is one Attach/Watch session to a (host, version, URL, signer) child.
 type PeerConnConfig struct {
-	BaseURL      string
-	RoutePrefix  string
-	DoorEscrowID string
-	HostAddress  string
-	Signer       signing.Signer
-	MaxConns     int
-	// DirectMux skips /sessions/{id}/rpc on the Connect base. Tests that
-	// point at rpcserver.NewMux set this.
-	DirectMux bool
-	Adoption  *PeerRPCAdoption
-	// WatchStale is how long to wait between Watch beats before reconnecting.
-	// Zero means 90s.
-	WatchStale time.Duration
-	BackoffMin time.Duration
-	BackoffMax time.Duration
-	Now        func() time.Time
-	Sleep      func(context.Context, time.Duration) error
-	Jitter     func(time.Duration) time.Duration
-	// ReadMaxBytes overrides DefaultRPCReadMaxBytes for handshake and
-	// ordinary unary Connect clients. Zero uses 16 KiB.
-	// GetDiffs and GetMempool responses use DefaultRPCQueryReadMaxBytes (10 MiB).
-	// VerifyTimeout / VerifyErrorMiss / ChallengeReceipt use
-	// DefaultRPCLargeReadMaxBytes (10 MiB). GetPayload client reads use
-	// GetPayload client reads use the smallest rpcPayloadReadBuckets
-	// entry >= PayloadReadLimit (32 / 64 / 256 / 512 MiB). Chat stays
-	// DefaultMaxBodySize.
-	ReadMaxBytes int
-	// MinTTL is the floor for AttachResponse.expires_at remaining time.
-	// Zero uses minAttachTTL (30s). Tests that must use a SessionTTL
-	// below that floor (unix-second TTL refresh) set this explicitly.
-	MinTTL time.Duration
-	// DialSet is the optional h2 origin. Empty H2URL means HTTP/1.1 on
-	// BaseURL only. Production fills H2URL with InferenceUrl's own origin
-	// (PeerRPCDialSetFromEnv); tests may point it elsewhere. TLS SNI and
-	// verify use InferenceURL's hostname.
-	DialSet PeerRPCDialSet
-	// H2ProbeTimeout bounds dial and TLS for the h2 origin. The Attach
-	// RPC uses DefaultAttachTimeout. Zero uses DefaultRPCH2ProbeTimeout (3s).
-	H2ProbeTimeout time.Duration
-	// H2ReadIdleTimeout PINGs a quiet h2 mux. Zero uses
-	// DefaultRPCH2ReadIdleTimeout (15s).
-	H2ReadIdleTimeout time.Duration
-	// H2PingTimeout bounds that PING. Zero uses DefaultRPCH2PingTimeout (5s).
-	H2PingTimeout time.Duration
-	// GRPC uses connect.WithGRPC while the live origin is HTTP/2. The
-	// HTTP/1.1 fallback stays Connect. Ignored when H2URL is empty.
+	BaseURL              string
+	RoutePrefix          string
+	DoorEscrowID         string
+	HostAddress          string
+	Signer               signing.Signer
+	MaxConns             int
+	DirectMux            bool
+	Adoption             *PeerRPCAdoption
+	WatchStale           time.Duration
+	BackoffMin           time.Duration
+	BackoffMax           time.Duration
+	Now                  func() time.Time
+	Sleep                func(context.Context, time.Duration) error
+	Jitter               func(time.Duration) time.Duration
+	ReadMaxBytes         int
+	MinTTL               time.Duration
+	DialSet              PeerRPCDialSet
+	H2ProbeTimeout       time.Duration
+	H2ReadIdleTimeout    time.Duration
+	H2PingTimeout        time.Duration
 	GRPC                 bool
 	ChatCompressMinBytes int
 	http1RoundTripper    http.RoundTripper
@@ -136,9 +98,7 @@ func (c PeerConnConfig) childID() string {
 	return c.HostAddress + "@" + c.version()
 }
 
-// PeerChildID is the adoption / Prometheus identity for a host child
-// (addr@version). BindEscrowHosts and SetPeerConnReady must use the same
-// string.
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func PeerChildID(hostAddress, routePrefix string) string {
 	hostAddress = strings.TrimSpace(hostAddress)
 	if hostAddress == "" {
@@ -154,10 +114,7 @@ func (c PeerConnConfig) signerAddress() string {
 	return c.Signer.Address()
 }
 
-// registryKey is the PeerConn map identity: host child + signer.
-// The server keeps one session per peer address, so two InferenceUrls for
-// the same child and signer share one Watch. Different signers do not.
-// Prometheus still uses childID.
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (c PeerConnConfig) registryKey() string {
 	return c.childID() + "|" + c.signerAddress()
 }
@@ -195,7 +152,6 @@ func (c PeerConnConfig) jitter(d time.Duration) time.Duration {
 	if c.Jitter != nil {
 		return c.Jitter(d)
 	}
-	// Full jitter in [d/2, d].
 	half := d / 2
 	span := d - half
 	if span <= 0 {
@@ -204,30 +160,24 @@ func (c PeerConnConfig) jitter(d time.Duration) time.Duration {
 	return half + time.Duration(rand.Int64N(int64(span)+1))
 }
 
-// PeerConn is one Attach → Watch session per (host, version, signer).
+// See devshard/docs/peer-connections.md, "Identity and sharing".
+// See devshard/docs/peer-connections.md, "Starting and doors".
 type PeerConn struct {
-	cfg    PeerConnConfig
-	http   *http.Client
-	origin *originSwitchTransport
-	// authDoor is first Attach (URL escrow is the AllowsSender door).
-	authDoor rpcpbconnect.PeerAuthServiceClient
-	// authHost is Watch and live renewals: /sessions/_/rpc, no door.
-	authHost rpcpbconnect.PeerAuthServiceClient
-	// authHostProbe Attaches on the h2 origin only (refreshLive). Nil when
-	// H2URL is empty.
+	cfg           PeerConnConfig
+	http          *http.Client
+	origin        *originSwitchTransport
+	authDoor      rpcpbconnect.PeerAuthServiceClient
+	authHost      rpcpbconnect.PeerAuthServiceClient
 	authHostProbe rpcpbconnect.PeerAuthServiceClient
-	// httpH2 is pinned to the h2 origin; native gRPC clients use it.
-	httpH2 *http.Client
-	// authDoorGRPC / authHostGRPC are native gRPC (connect.WithGRPC). Used
-	// only while usingH2(); HTTP/1.1 fallback keeps authDoor / authHost.
-	authDoorGRPC rpcpbconnect.PeerAuthServiceClient
-	authHostGRPC rpcpbconnect.PeerAuthServiceClient
-	key          string
-	refs         atomic.Int32
-	state        atomic.Int32 // 0 unauthenticated, 1 attaching, 2 ready
+	httpH2        *http.Client
+	authDoorGRPC  rpcpbconnect.PeerAuthServiceClient
+	authHostGRPC  rpcpbconnect.PeerAuthServiceClient
+	key           string
+	refs          atomic.Int32
+	state         atomic.Int32
 
 	token   atomic.Pointer[[]byte]
-	expires atomic.Int64 // unix seconds
+	expires atomic.Int64
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -235,39 +185,25 @@ type PeerConn struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 
-	// waitMu / waitCh wake WaitReady. close-and-replace is the broadcast:
-	// publishToken, setState(ready), last door gone, Close.
 	waitMu sync.Mutex
 	waitCh chan struct{}
 
-	// doorWaitMu / doorCh wake the attach loop when a door appears.
-	// Separate from waitCh so WaitReady and the no-door wait do not
-	// consume each other's broadcast.
 	doorWaitMu sync.Mutex
 	doorCh     chan struct{}
-	noDoorLog  atomic.Int64 // unix nano of the last "no attach door" log
+	noDoorLog  atomic.Int64
 
 	rateLimitedUntil atomic.Int64
 
-	// budget is the advertised peer-weight bucket (messages_per_min /
-	// messages_burst × RPCProcedureWeight). Shared by every RPCClient on
-	// this connection. IP Attach is not paced: success refunds.
 	budget  peerRPCBudget
 	streams peerStreamBudget
 	firstOK atomic.Bool
 
-	// doors are escrow IDs of live RPCClient refs. First Attach (and
-	// re-Attach after a full session loss) must use one of these, not
-	// HostRPCEscrowID: checkAllow needs a real roster. deadDoors are
-	// settled / not-found ids that must not be retried.
-	doorMu     sync.Mutex
-	doors      map[string]int
-	deadDoors  map[string]struct{}
-	refusals   map[string]uint64 // dead-door answers per id; reviveDoor keeps them
-	hadDoor    bool              // set by the first real addDoor; empty doors then mean none
-	attachDoor string
-	// authByDoor caches PeerAuth clients per escrow. The creator door is
-	// seeded from authDoor; other doors are built once and dropped with the door.
+	doorMu           sync.Mutex
+	doors            map[string]int
+	deadDoors        map[string]struct{}
+	refusals         map[string]uint64
+	hadDoor          bool
+	attachDoor       string
 	authByDoor       map[string]rpcpbconnect.PeerAuthServiceClient
 	authByDoorGRPC   map[string]rpcpbconnect.PeerAuthServiceClient
 	doorClientsBuilt int
@@ -290,6 +226,7 @@ func stateName(s int32) string {
 	}
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 	if cfg.MaxConns <= 0 {
 		cfg.MaxConns = DefaultRPCMaxConnsPerPeer
@@ -318,16 +255,10 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 	if hostBase != doorBase {
 		authHost = rpcpbconnect.NewPeerAuthServiceClient(httpClient, hostBase, opts...)
 	}
-	// Native gRPC needs HTTP/2 framing end to end, so its clients are pinned
-	// to the h2 origin and never follow the switch onto HTTP/1.1. A gRPC
-	// request selected just before the switch flips off still fails on the
-	// dead mux rather than reaching nginx with gRPC framing.
 	var httpH2 *http.Client
 	if h2 := origin.h2Only(); h2 != nil {
 		httpH2 = &http.Client{Transport: peerRPCInstrumentation(h2, cfg, maxConns, &origin.inflight), CheckRedirect: noFollowRedirects}
 	}
-	// The live-session HTTP/2 probe Attaches on a client pinned to the h2
-	// origin, so the shared switch flips only after that probe succeeded.
 	var authHostProbe rpcpbconnect.PeerAuthServiceClient
 	if httpH2 != nil {
 		authHostProbe = rpcpbconnect.NewPeerAuthServiceClient(httpH2, hostBase, opts...)
@@ -372,8 +303,6 @@ func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 			p.authByDoorGRPC[cfg.DoorEscrowID] = authDoorGRPC
 		}
 	}
-	// Zero state is already unauthenticated, so setState would no-op and the
-	// gauge would stay unpublished until the first real transition.
 	p.publishChildState(stateUnauthenticated)
 	return p
 }
@@ -409,9 +338,6 @@ func peerRPCInstrumentation(base http.RoundTripper, cfg PeerConnConfig, maxConns
 	return DefaultHostConnectionTracker().WrapRoundTripper(&poolWatchRoundTripper{base: base, peer: cfg.childID(), max: maxConns, shared: inflight})
 }
 
-// outboundPeerReleased is process-wide. The retiring child sets it so a
-// later RPC cannot open a new PeerConn. Live tokens are not revoked; this
-// process stops using them.
 var outboundPeerReleased atomic.Bool
 
 var (
@@ -438,9 +364,6 @@ func signalPeerRelease() {
 
 var errPeerRetired = errors.New("peer generation retired")
 
-// payloadFetchGate cancels payload RPCs that are still on the peer when
-// this generation is released. Replacing the context lets a test clear the
-// gate; callers snapshot ctx under the mutex and re-check the flag.
 var payloadFetchGate struct {
 	mu     sync.Mutex
 	ctx    context.Context
@@ -462,16 +385,10 @@ func cancelInflightPayloadFetches() {
 	cancel()
 }
 
-// OutboundPeersReleased reports that this process has dropped its outbound
-// peer sessions. Payload fetches that fail after this are this process's
-// closed connection, not an executor fault.
 func OutboundPeersReleased() bool {
 	return outboundPeerReleased.Load()
 }
 
-// WithPayloadFetchCancel returns a child of parent that is also cancelled
-// when outbound peers are released. The parent stays live so a validation
-// that already has the payload can finish.
 func WithPayloadFetchCancel(parent context.Context) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
@@ -502,11 +419,7 @@ func WithPayloadFetchCancel(parent context.Context) (context.Context, context.Ca
 	}
 }
 
-// ReleaseOutboundPeerConns stops every outbound Attach/Watch in this process
-// and refuses new ones. It also cancels payload fetches still waiting on
-// those peers. The admin listener calls it when versiond retires this
-// generation, after validation enqueue has been stopped. Safe to call more
-// than once.
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func ReleaseOutboundPeerConns() {
 	signalPeerRelease()
 	cancelInflightPayloadFetches()
@@ -528,14 +441,11 @@ func ReleaseOutboundPeerConns() {
 	wg.Wait()
 }
 
-// testPeerConnBeforeInsert runs after NewPeerConn and before the registry
-// insert. Tests set the release flag in that gap.
 var testPeerConnBeforeInsert func()
 
-// testWatchRecvExit runs when a Watch receive goroutine has handed off the
-// stream end and is about to exit.
 var testWatchRecvExit func(*PeerConn)
 
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 	if outboundPeerReleased.Load() {
 		pc := NewPeerConn(cfg)
@@ -556,9 +466,6 @@ func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 		hook()
 	}
 	peerConnMu.Lock()
-	// ReleaseOutboundPeerConns may have drained the registry while this
-	// conn was built outside the lock. Inserting it would Start an Attach
-	// on the retiring generation.
 	if outboundPeerReleased.Load() {
 		peerConnMu.Unlock()
 		fresh.Close()
@@ -567,7 +474,6 @@ func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 	if pc := peerConnRegistry[key]; pc != nil {
 		pc.refs.Add(1)
 		peerConnMu.Unlock()
-		// Never Start'ed. Close cancels the unused context.
 		fresh.Close()
 		return pc
 	}
@@ -577,9 +483,7 @@ func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 	return fresh
 }
 
-// Start runs the Attach/Watch loop. Idempotent. Tests that construct via
-// NewPeerConn must call Start. Registry-backed conns start from the first
-// NewRPCClient so addDoor runs before the first Attach.
+// See devshard/docs/peer-connections.md, "Starting and doors".
 func (p *PeerConn) Start() {
 	if p == nil {
 		return
@@ -587,6 +491,7 @@ func (p *PeerConn) Start() {
 	p.startOnce.Do(func() { go p.loop() })
 }
 
+// See devshard/docs/peer-connections.md, "The attach loop and its waits".
 func (p *PeerConn) loop() {
 	defer close(p.done)
 	backoff := time.Duration(0)
@@ -673,9 +578,6 @@ func (p *PeerConn) loop() {
 				p.dropRetired()
 				return
 			}
-			// A Watch that delivered a beat was healthy. The next failure
-			// starts again at BackoffMin. Fast failures (no beat) keep
-			// growing, including across a successful Attach.
 			if sawBeat {
 				backoff = 0
 			}
@@ -754,12 +656,9 @@ func (p *PeerConn) doorWaiter() <-chan struct{} {
 	return p.doorCh
 }
 
+// See devshard/docs/peer-connections.md, "Token refresh".
+// See devshard/docs/peer-connections.md, "Watch".
 func (p *PeerConn) serveWatch(tok []byte, exp time.Time) (bool, error) {
-	// Refresh is scheduled on its own deadline so it still fires while Watch
-	// is down. Shutting down, EOF, and a local stream-cap refusal reopen
-	// Watch with the same token, on the same exponential backoff as Attach.
-	// session expired and any other Unauthenticated end the loop so the
-	// caller clears the token and Attaches again.
 	refreshBackoff := time.Duration(0)
 	var reopenBackoff atomic.Int64
 	var sawBeat atomic.Bool
@@ -834,11 +733,6 @@ func (p *PeerConn) serveWatch(tok []byte, exp time.Time) (bool, error) {
 			if err == nil {
 				err = io.EOF
 			}
-			// A dead HTTP/2 origin leaves this loop. The next Attach probes
-			// h2 again and drops to HTTP/1.1 if the origin still does not
-			// answer it. Shutting down, a clean EOF, and a local
-			// stream-cap refusal stay here and reopen Watch with the same
-			// token.
 			if errors.Is(err, errWatchStreamCap) || (!isRPCH2TransportMiss(err) && watchReopen(err)) {
 				reopenBackoff.Store(int64(p.attachBackoff(time.Duration(reopenBackoff.Load()))))
 				continue
@@ -853,17 +747,11 @@ func (p *PeerConn) serveWatch(tok []byte, exp time.Time) (bool, error) {
 			newTok, newExp, err := p.attach()
 			p.incAttach(err)
 			if err != nil {
-				// Renewal failure alone does not invalidate a working Watch/token.
 				if hostRenewalLost(err) {
-					// The host no longer admits this token, and `_` cannot
-					// open a session. Retrying refresh never succeeds, so
-					// the caller clears the token and Attaches on a door.
 					stopWatch()
 					p.incReattach(reattachReasonTTL)
 					return sawBeat.Load(), err
 				}
-				// Watch and token stay. Retry refresh; do not drop to
-				// unauthenticated.
 				refreshBackoff = nextAttachBackoff(refreshBackoff, p.cfg.BackoffMin, p.cfg.BackoffMax)
 				refreshDue = time.Now().Add(p.nextRefreshWait(exp, refreshBackoff))
 				continue
@@ -918,18 +806,12 @@ func (p *PeerConn) nextRefreshWait(exp time.Time, refreshBackoff time.Duration) 
 		min = defaultAttachBackoffMin
 	}
 	if refreshBackoff > 0 {
-		// The first failed-refresh step is BackoffMin. Do not jitter it
-		// to BackoffMin/2. Larger backoffs still jitter so a shared
-		// timeout does not resynchronize a reconnect storm.
 		if refreshBackoff <= min {
 			return refreshBackoff
 		}
 		return p.cfg.jitter(refreshBackoff)
 	}
 	d := p.refreshDelay(exp)
-	// refreshDelay floors expired / sub-min TTL to BackoffMin so Attach
-	// cannot tight-loop on the host's renewal bucket. Do not jitter that
-	// floor down to BackoffMin/2.
 	if d <= min {
 		return d
 	}
@@ -943,9 +825,6 @@ func (p *PeerConn) refreshDelay(exp time.Time) time.Duration {
 	if min <= 0 {
 		min = defaultAttachBackoffMin
 	}
-	// AttachResponse.expires_at is unix seconds, so remaining can collapse
-	// to 0 in the same second. Floor to BackoffMin so we do not tight-loop
-	// Attach.
 	if ttl <= 0 {
 		return min
 	}
@@ -960,9 +839,6 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 	if p.cfg.Signer == nil {
 		return nil, time.Time{}, fmt.Errorf("peer conn: signer is required")
 	}
-	// One DefaultAttachTimeout for the Attach RPC, including a cold door
-	// lookup. Dial and TLS use h2ProbeTimeout inside the h2 transport.
-	// InferenceUrl is not a second attempt.
 	overall, cancel := context.WithTimeout(p.ctx, DefaultAttachTimeout)
 	defer cancel()
 	if p.liveSession() {
@@ -990,11 +866,6 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 		}
 		generation, probe := uint64(0), false
 		if !h2Tried && p.cfg.DialSet.H2URL != "" {
-			// Another PeerConn may already hold this origin's probe lease.
-			// Waiting out the whole Attach deadline there never reached
-			// HTTP/1.1. The lease wait gets half; the rest stays for the
-			// HTTP/1.1 attempt. A wait that expires is not a probe, so it
-			// does not cache a miss.
 			leaseCtx, cancelLease := context.WithTimeout(overall, halfRemaining(overall))
 			generation, probe = rpch2Miss.acquire(leaseCtx, inferenceHostKey(p.cfg.BaseURL))
 			cancelLease()
@@ -1019,11 +890,6 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 			if !isRPCH2Miss(err) {
 				return nil, time.Time{}, err
 			}
-			// The origin did not speak HTTP/2 (older wrapping, closed or
-			// held listen, no ALPN). Pin this host to HTTP/1.1 for the
-			// miss TTL and Attach on the same door over Connect/HTTP/1.1.
-			// Concurrent RPCs follow the switch; none of them was on a
-			// mux that never came up. Warn once per host per TTL.
 			p.noteH2Miss(err)
 			msg, err = p.newAttachRequest()
 			if err != nil {
@@ -1045,19 +911,12 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 	}
 }
 
-// refreshLive renews a live session token on the host client. A PeerConn
-// that fell back to HTTP/1.1 probes HTTP/2 again here once the miss TTL
-// has passed, on a client pinned to the h2 origin: concurrent RPCs stay on
-// HTTP/1.1 until the probe has succeeded, and only then does the shared
-// switch flip. The token is the peer's identity on either transport, so
-// the successful HTTP/2 refresh moves Watch and later RPCs onto the mux. A
-// miss pins HTTP/1.1 for another TTL and the refresh completes there.
+// See devshard/docs/peer-connections.md, "Probe lease and budgets".
 func (p *PeerConn) refreshLive(ctx context.Context) ([]byte, time.Time, error) {
 	msg, err := p.newAttachRequest()
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	// Lease waiting and the probe together use at most half the renewal budget.
 	probeCtx, cancelProbe := context.WithTimeout(ctx, halfRemaining(ctx))
 	defer cancelProbe()
 	generation, probe := uint64(0), false
@@ -1065,9 +924,6 @@ func (p *PeerConn) refreshLive(ctx context.Context) ([]byte, time.Time, error) {
 		generation, probe = rpch2Miss.acquire(probeCtx, inferenceHostKey(p.cfg.BaseURL))
 	}
 	if probe {
-		// The probe gets half of the refresh budget. An origin that takes
-		// the whole deadline to answer the probe must still leave time for
-		// the HTTP/1.1 renewal below; a probe timeout is not a miss.
 		tok, exp, err := p.attachOnce(probeCtx, p.authHostProbe, msg)
 		cancelProbe()
 		rpch2Miss.finish(inferenceHostKey(p.cfg.BaseURL), generation, err)
@@ -1081,9 +937,6 @@ func (p *PeerConn) refreshLive(ctx context.Context) ([]byte, time.Time, error) {
 		if isRPCH2Miss(err) {
 			noteRPCH2Miss(inferenceHostKey(p.cfg.BaseURL), p.cfg.DialSet.H2URL, err)
 		} else if !isContextDone(err) {
-			// A response from H2 (including 429/503) is authoritative. Retrying on
-			// H1 could bypass admission or repeat work. A probe deadline may still
-			// use the remaining budget to preserve the existing H1 session.
 			return nil, time.Time{}, err
 		}
 
@@ -1095,8 +948,6 @@ func (p *PeerConn) refreshLive(ctx context.Context) ([]byte, time.Time, error) {
 	return p.attachOnce(ctx, p.peerAuthClient(true), msg)
 }
 
-// halfRemaining is half of ctx's remaining time, or DefaultAttachTimeout/2
-// when ctx has no deadline.
 func halfRemaining(ctx context.Context) time.Duration {
 	d, ok := ctx.Deadline()
 	if !ok {
@@ -1109,8 +960,6 @@ func halfRemaining(ctx context.Context) time.Duration {
 	return rem
 }
 
-// noteH2Miss records that this InferenceUrl host does not speak HTTP/2
-// and switches this PeerConn to Connect over HTTP/1.1 on InferenceUrl.
 func (p *PeerConn) noteH2Miss(err error) {
 	noteRPCH2Miss(inferenceHostKey(p.cfg.BaseURL), p.cfg.DialSet.H2URL, err)
 	p.origin.setH2(false)
@@ -1139,15 +988,11 @@ func (p *PeerConn) newAttachRequest() (*rpcpb.AttachRequest, error) {
 
 func (p *PeerConn) attachOnce(ctx context.Context, client rpcpbconnect.PeerAuthServiceClient, msg *rpcpb.AttachRequest) ([]byte, time.Time, error) {
 	req := connect.NewRequest(msg)
-	// A refresh already holds a session token. The child skips the anonymous
-	// Attach bucket only when LookupToken accepts this header.
 	if tok := p.LiveToken(); len(tok) > 0 {
 		SetSessionHeader(req.Header(), tok)
 	}
 	resp, err := client.Attach(ctx, req)
 	if err != nil {
-		// Timeout/cancel of this Attach must win over a racing RST /
-		// INTERNAL_ERROR so a slow live refresh is not an h2 miss.
 		if ctxErr := ctx.Err(); isContextDone(ctxErr) {
 			return nil, time.Time{}, ctxErr
 		}
@@ -1162,8 +1007,6 @@ func (p *PeerConn) attachOnce(ctx context.Context, client rpcpbconnect.PeerAuthS
 	return resp.Msg.GetSessionToken(), expires, nil
 }
 
-// httpFor is the HTTP client for a Connect client: the h2-pinned one for
-// native gRPC, the switching one otherwise.
 func (p *PeerConn) httpFor(grpc bool) *http.Client {
 	if grpc && p.httpH2 != nil {
 		return p.httpH2
@@ -1175,8 +1018,6 @@ func (p *PeerConn) useGRPC() bool {
 	return p != nil && p.cfg.GRPC && p.origin.usingH2()
 }
 
-// peerAuthClient is the door (first Attach) or host (Watch / live renew)
-// client. Native gRPC is only selected while the live origin is h2.
 func (p *PeerConn) peerAuthClient(host bool) rpcpbconnect.PeerAuthServiceClient {
 	if host {
 		if p.useGRPC() && p.authHostGRPC != nil {
@@ -1198,13 +1039,10 @@ func h2ProbeTimeout(cfg PeerConnConfig) time.Duration {
 	return DefaultRPCH2ProbeTimeout
 }
 
-// UsingH2 is whether this PeerConn speaks prior-knowledge HTTP/2 on the
-// public origin, not Connect over HTTP/1.1.
 func (p *PeerConn) UsingH2() bool {
 	return p != nil && p.origin.usingH2()
 }
 
-// UsingGRPC is whether live RPCs use connect.WithGRPC. False on HTTP/1.1.
 func (p *PeerConn) UsingGRPC() bool {
 	return p.useGRPC()
 }
@@ -1258,9 +1096,7 @@ func (p *PeerConn) minTTL() time.Duration {
 	return minAttachTTL
 }
 
-// attachExpiry accepts expires_at remaining in [minTTL, maxAttachTTL].
-// Zero means the server omitted it and we use defaultAttachTTL. Anything
-// else is a protocol error so a host cannot drive Attach in a tight loop.
+// See devshard/docs/peer-connections.md, "Token refresh".
 func (p *PeerConn) attachExpiry(expiresAt int64) (time.Time, error) {
 	now := p.cfg.now()
 	if expiresAt == 0 {
@@ -1274,6 +1110,7 @@ func (p *PeerConn) attachExpiry(expiresAt int64) (time.Time, error) {
 	return exp, nil
 }
 
+// See devshard/docs/peer-connections.md, "Watch".
 func (p *PeerConn) watch(ctx context.Context, token []byte, onBeat func()) error {
 	if !p.acquireStream() {
 		return errWatchStreamCap
@@ -1281,11 +1118,6 @@ func (p *PeerConn) watch(ctx context.Context, token []byte, onBeat func()) error
 	defer p.releaseStream()
 	req := connect.NewRequest(&rpcpb.WatchRequest{SessionToken: token})
 	SetSessionHeader(req.Header(), token)
-	// Watch's HTTP request must not use ctx. PeerConn.Close cancels ctx
-	// first; x/net Body.Close then returns on cs.ctx.Done without waiting
-	// for forgetStreamID, so CloseIdleConnections leaves the mux up until
-	// IdleConnTimeout. An independent reqCtx keeps Close blocking until
-	// the stream is gone.
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	defer reqCancel()
 	stream, err := p.peerAuthClient(true).Watch(reqCtx, req)
@@ -1293,9 +1125,6 @@ func (p *PeerConn) watch(ctx context.Context, token []byte, onBeat func()) error
 		return err
 	}
 
-	// The stream end has its own slot. A beat still queued in beats must
-	// not push session expired off the channel: the reader would then
-	// wait for WatchStale on a token the host no longer serves.
 	beats := make(chan struct{}, 1)
 	ended := make(chan error, 1)
 	recvDone := make(chan struct{})
@@ -1330,7 +1159,6 @@ func (p *PeerConn) watch(ctx context.Context, token []byte, onBeat func()) error
 		case <-timer.C:
 			return errWatchStale
 		case err := <-ended:
-			// A beat received before the end still counts toward sawBeat.
 			select {
 			case <-beats:
 				if onBeat != nil {
@@ -1391,8 +1219,6 @@ func (p *PeerConn) waiter() <-chan struct{} {
 	return p.waitCh
 }
 
-// LiveToken is the current session id, or nil if unauthenticated. Fail-fast:
-// never waits for Attach.
 func (p *PeerConn) LiveToken() []byte {
 	if p == nil {
 		return nil
@@ -1430,9 +1256,7 @@ func (p *PeerConn) tokenUnexpired() bool {
 	return !p.cfg.now().After(time.Unix(exp, 0))
 }
 
-// liveSession is a published token in state ready, ignoring local expiry.
-// Attach renewals use this so a clock-expired token still refreshes on the
-// host path.
+// See devshard/docs/peer-connections.md, "Token refresh".
 func (p *PeerConn) liveSession() bool {
 	return p != nil && p.state.Load() == stateReady && p.tokenPresent()
 }
@@ -1441,8 +1265,6 @@ func (p *PeerConn) Ready() bool {
 	return p.liveSession() && p.tokenUnexpired()
 }
 
-// metricPeer is the Prometheus / adoption identity: addr@version.
-// Distinct from registryKey, which also includes the signer.
 func (p *PeerConn) metricPeer() string {
 	if p == nil {
 		return ""
@@ -1450,10 +1272,8 @@ func (p *PeerConn) metricPeer() string {
 	return p.cfg.childID()
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (p *PeerConn) connID() string {
-	// Instance identity, not registryKey: acquire's unused NewPeerConn
-	// shares the registry key with the winner and Close must not drop
-	// the winner's series.
 	return fmt.Sprintf("%p", p)
 }
 
@@ -1479,7 +1299,7 @@ func (p *PeerConn) setState(s int32) {
 
 var (
 	childMetricMu     sync.Mutex
-	childMetricStates = map[string]map[string]int32{} // childID -> connID -> state
+	childMetricStates = map[string]map[string]int32{}
 )
 
 func bestChildState(conns map[string]int32) int32 {
@@ -1548,8 +1368,7 @@ func (p *PeerConn) incReattach(reason string) {
 	RecordPeerReconnect(p.metricPeer(), reason)
 }
 
-// Close stops the attach loop. Tests that called NewPeerConn+Start must
-// Close. Registry-backed conns use Release.
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func (p *PeerConn) Close() {
 	if p == nil {
 		return
@@ -1558,9 +1377,6 @@ func (p *PeerConn) Close() {
 		p.cancel()
 		p.startOnce.Do(func() { close(p.done) })
 		<-p.done
-		// watch() has already Close'd the Watch stream (or never started).
-		// Close idle HTTP/1.1 conns this PeerConn owns. Do not CloseIdle
-		// the pooled h2 transport: overlay muxes every peer onto one TCP.
 		if p.http != nil {
 			p.http.CloseIdleConnections()
 		}
@@ -1571,8 +1387,6 @@ func (p *PeerConn) Close() {
 	})
 }
 
-// PeerConnRegistered is whether any registry-backed PeerConn is still live
-// for this host+version (any signer).
 func PeerConnRegistered(hostAddress, version string) bool {
 	if hostAddress == "" {
 		return false
@@ -1591,9 +1405,6 @@ func PeerConnRegistered(hostAddress, version string) bool {
 	return false
 }
 
-// dropRetired removes this conn from the registry and cancels it once this
-// generation is released. The loop then returns. WaitReady observes the
-// cancelled context. The next SelectTransport does not receive this object.
 func (p *PeerConn) dropRetired() {
 	p.setState(stateUnauthenticated)
 	p.clearToken()
@@ -1606,9 +1417,7 @@ func (p *PeerConn) dropRetired() {
 	p.wakeWaiters()
 }
 
-// Release drops a registry reference and Closes when the last user leaves.
-// Map delete and the last ref drop run under peerConnMu so acquire cannot
-// bump a dying conn.
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (p *PeerConn) Release() {
 	if p == nil {
 		return
@@ -1625,9 +1434,6 @@ func (p *PeerConn) Release() {
 	p.Close()
 }
 
-// watchReopen is a Watch that ended because this child is going away or the
-// stream closed cleanly. The token is still good on the other children, so
-// the client opens Watch again and does not Attach.
 func watchReopen(err error) bool {
 	if err == nil || errors.Is(err, io.EOF) {
 		return true
@@ -1638,11 +1444,7 @@ func watchReopen(err error) bool {
 	return strings.Contains(err.Error(), "host shutting down")
 }
 
-// hostRenewalLost is a refresh on `_` refused because the host does not
-// hold a live session for this token. A child with the fix answers
-// Unauthenticated "session expired" or "handshake required". An older child
-// ran the roster check on `_` and answered "escrow is not open". Other
-// errors (shutting down, rate limits, Unavailable, signature) keep the token.
+// See devshard/docs/peer-connections.md, "Token refresh".
 func hostRenewalLost(err error) bool {
 	if err == nil {
 		return false
@@ -1694,8 +1496,6 @@ func (t *poolWatchRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		inflight.Add(-1)
 		return resp, err
 	}
-	// Connect server-streams typically return after headers. Count Watch
-	// (and any other body) until Close, not RoundTrip return.
 	if resp.Body == nil || resp.Body == http.NoBody {
 		inflight.Add(-1)
 		return resp, nil
@@ -1704,6 +1504,7 @@ func (t *poolWatchRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	return resp, nil
 }
 
+// See devshard/docs/peer-connections.md, "Watch".
 type countedBody struct {
 	io.ReadCloser
 	inflight *atomic.Int32

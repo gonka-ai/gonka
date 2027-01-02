@@ -1,10 +1,5 @@
 package transport
 
-// HostConnectionTracker counts TCP connections per remote host. Connect
-// over HTTP/1.1 (DEVSHARD_RPC_H2_UPGRADE off, or a peer whose public port
-// does not speak HTTP/2) is still one connection per request. On an HTTP/2
-// origin the same gauges count connections, not streams.
-
 import (
 	"context"
 	"io"
@@ -119,7 +114,6 @@ func (t *HostConnectionTracker) TrackDialContext(
 	}
 }
 
-// Snapshots returns one entry per address with any open, idle or held connection, order unspecified.
 func (t *HostConnectionTracker) Snapshots() []HostConnectionSnapshot {
 	if t == nil {
 		return nil
@@ -234,7 +228,6 @@ func (t *HostConnectionTracker) trackConn(conn net.Conn, fallbackAddress string)
 	return tracked
 }
 
-// tls.Conn exposes its underlying tracked dial connection via NetConn.
 func unwrapTrackedConn(conn net.Conn) *trackedConn {
 	for conn != nil {
 		if tracked, ok := conn.(*trackedConn); ok {

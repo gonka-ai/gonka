@@ -93,7 +93,7 @@ func newTimeoutVoteFixture(t *testing.T) *timeoutVoteFixture {
 		ExecutionTimeout: 1200,
 		TokenPrice:       1,
 		FeePerNonce:      5,
-		VoteThreshold:    uint32(len(group)) / 2, // 7/2 = 3, need >3
+		VoteThreshold:    uint32(len(group)) / 2,
 	}
 	session, _, rig := armedSessionFor(t, group, signers, config, 100000, 100)
 	id := sendUnreceiptedAtSlotOne(t, session, rig, len(group))
@@ -103,9 +103,6 @@ func newTimeoutVoteFixture(t *testing.T) *timeoutVoteFixture {
 	return &timeoutVoteFixture{session: session, userSM: userSM, signers: signers, group: group, config: config, rig: rig, id: id}
 }
 
-// coverRefusal waits out RefusalTimeout after the start stamp, then moves the
-// floor. The chain accepts a refusal only once the new floor's polled header
-// time is past the start stamp's header time by that window.
 func (f *timeoutVoteFixture) coverRefusal(t *testing.T) {
 	t.Helper()
 	rec := f.userSM.SnapshotState().Inferences[f.id]
@@ -183,9 +180,8 @@ func TestCollectTimeoutVotes_SpoofedVoteDoesNotDisplaceHonestQuorum(t *testing.T
 		}
 	}
 
-	// Executor is group[1 % 7] = signers[1], which CollectTimeoutVotes excludes.
 	votes := f.collect(t, map[int]TimeoutVerifier{
-		0: &slotClaimingVerifier{signer: f.signers[0], claimedSlot: 2, escrowID: "escrow-1"}, // spoofer
+		0: &slotClaimingVerifier{signer: f.signers[0], claimedSlot: 2, escrowID: "escrow-1"},
 		2: honest(f.signers[2], 2),
 		6: honest(f.signers[3], 6),
 	})
@@ -208,7 +204,6 @@ func TestCollectTimeoutVotes_SpoofedVoteDoesNotDisplaceHonestQuorum(t *testing.T
 func TestCollectTimeoutVotes_AcceptsPrimarySlotOfMultiSlotHost(t *testing.T) {
 	f := newTimeoutVoteFixture(t)
 
-	// signers[2] owns slots 2..5. Contact it at index 3 while it reports slot 2.
 	require.Equal(t, uint32(3), f.group[3].SlotID)
 	require.Equal(t, f.signers[2].Address(), f.group[3].ValidatorAddress)
 
@@ -248,7 +243,6 @@ func TestHasSufficientTimeoutVotes_DedupesByAddress(t *testing.T) {
 	session, err := NewSession(sm, userKey, "escrow-1", group, clients, verifier)
 	require.NoError(t, err)
 
-	// Slots 0 and 1 are both owned by signers[0].
 	require.Equal(t, sm.SlotAddress(0), sm.SlotAddress(1))
 	votes := []*types.TimeoutVote{
 		{VoterSlot: 0, Accept: true},
@@ -267,7 +261,7 @@ func TestApplyTimeout_SingleSpoofedVoteRejectsWholeTx(t *testing.T) {
 	group := testutil.MakeMultiSlotGroup(signers, []int{1, 1, 4, 1})
 	config := types.SessionConfig{
 		RefusalTimeout: 1, ExecutionTimeout: 1200, TokenPrice: 1, FeePerNonce: 5,
-		VoteThreshold: uint32(len(group)) / 2, // 3
+		VoteThreshold: uint32(len(group)) / 2,
 	}
 	verifier := signing.NewSecp256k1Verifier()
 	id := uint64(len(group)) + 1
@@ -301,9 +295,8 @@ func TestApplyTimeout_SingleSpoofedVoteRejectsWholeTx(t *testing.T) {
 		require.Len(t, applied, 1)
 	}
 
-	// signers[2] (slot 2, weight 4) + signers[3] (slot 6, weight 1) = 5 > 3.
 	honest := []*types.TimeoutVote{signVote(signers[2], 2), signVote(signers[3], 6)}
-	spoofed := signVote(signers[0], 2) // own key, someone else's slot
+	spoofed := signVote(signers[0], 2)
 
 	clean := statetest.MustStateMachine(t, "escrow-1", config, group, 100000, userKey.Address(), verifier, state.WithHeaderTimes(feed.gateway))
 	seed(clean)
@@ -592,8 +585,6 @@ func TestCollectTimeoutVotes_SecondGrantedWarmKeyDoesNotDiscardHonestQuorum(t *t
 	}
 	require.True(t, session.HasSufficientTimeoutVotes(votes))
 
-	// The hand-rolled session starts this inference on an empty floor, so
-	// StartedAtHeight stays 0. A refusal applies only once that stamp is set.
 	statetest.ArmRefusalDue(t, userSM, id)
 
 	before := userSM.SnapshotState()

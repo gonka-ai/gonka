@@ -25,7 +25,6 @@ import (
 	"devshard/types"
 )
 
-// ensureFromRecorder records WarmUnfinishedHeaders catch-up requests after recover.
 type ensureFromRecorder struct {
 	mu      sync.Mutex
 	ensured []uint64
@@ -69,9 +68,6 @@ func newTestStateMachine(
 	return sm
 }
 
-// recoverForTest rebuilds the session on the same polled header-time map the
-// live machine used. RecoverSession constructs a new state machine, so the
-// map has to be passed in again.
 func recoverForTest(
 	t *testing.T,
 	store storage.Storage,
@@ -96,9 +92,6 @@ func newTestStore(t *testing.T) *storage.SQLite {
 	return db
 }
 
-// setupRecoverableSession creates a session with SQLite storage and sends
-// numInferences inferences. Returns the store, group, hosts, user signer,
-// and the final nonce reached.
 func setupRecoverableSession(
 	t *testing.T, numHosts int, numInferences int, store storage.Storage,
 ) ([]types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
@@ -112,7 +105,6 @@ func setupRecoverableSession(
 	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Create storage session.
 	require.NoError(t, store.CreateSession(storage.CreateSessionParams{
 		EscrowID:       "escrow-1",
 		Version:        "v6",
@@ -122,7 +114,6 @@ func setupRecoverableSession(
 		InitialBalance: 100000,
 	}))
 
-	// Create hosts.
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
@@ -132,7 +123,6 @@ func setupRecoverableSession(
 		clients[i] = &InProcessClient{Host: h}
 	}
 
-	// Create user session with storage.
 	userSM := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier, WithStorage(store))
 	require.NoError(t, err)
@@ -168,7 +158,6 @@ func TestRecoverSession_HappyPath(t *testing.T) {
 
 	group, hosts, user := setupRecoverableSession(t, numHosts, numInferences, store)
 
-	// Build fresh clients for recovery.
 	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
@@ -181,14 +170,12 @@ func TestRecoverSession_HappyPath(t *testing.T) {
 		clients[i] = &InProcessClient{Host: h}
 	}
 
-	// Recover.
 	session, _, err := recoverForTest(t, store, user, verifier, "escrow-1", "v6", group, clients)
 	require.NoError(t, err)
 	t.Cleanup(func() { flushSignatureWriter(session) })
 	require.Equal(t, uint64(numInferences), session.Nonce())
 	require.Len(t, session.Diffs(), numInferences)
 
-	// Verify can send nonce 6.
 	ctx := context.Background()
 	params := InferenceParams{
 		Model: "llama", Prompt: testutil.TestPrompt,
@@ -199,8 +186,9 @@ func TestRecoverSession_HappyPath(t *testing.T) {
 	require.Equal(t, uint64(numInferences+1), resp.Nonce)
 }
 
-// Production reproduction: a node that had served sub-floor reservations could not restart once the
-// floor landed, because replaying its own persisted diffs re-ran a rule written after they were made.
+// Test flow:
+// 1. Persist one diff that starts an inference with max_tokens below the floor this build refuses.
+// 2. Require restart to replay that diff and reach nonce 1 with one diff held.
 func TestRecoverSession_ReplaysADiffWrittenBeforeTheMaxTokensFloor(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -284,12 +272,6 @@ func TestRecoverSession_EmptySession(t *testing.T) {
 	require.Equal(t, uint64(0), session.Nonce())
 }
 
-// setupRecoverableHeartbeatSession is the durable-store heartbeat fixture, and
-// like its in-memory counterpart it arrives with F already seeded: §10.3.1 gives
-// the cadence nothing to stamp until a host-signed stamp has landed, so a
-// recovery test that starts at nonce 0 would have no turns to recover. The
-// bootstrap inference occupies the first nonces, which is why these tests name
-// turns through turnStarts/nthTurn rather than counting from 1.
 func setupRecoverableHeartbeatSession(
 	t *testing.T,
 	store storage.Storage,
@@ -300,8 +282,6 @@ func setupRecoverableHeartbeatSession(
 	return setupRecoverableHeartbeatSessionConfig(t, store, height, now, nil)
 }
 
-// setupRecoverableHeartbeatSessionConfig is setupRecoverableHeartbeatSession
-// with a config tweak applied before the session is stored.
 func setupRecoverableHeartbeatSessionConfig(
 	t *testing.T,
 	store storage.Storage,
@@ -457,15 +437,6 @@ func recoverHeartbeatSession(
 	return session
 }
 
-// heartbeatTxForTurn finds the heartbeat that opens the turn at turnStart. A
-// turn is named by the nonce its first heartbeat lands at, so that nonce is the
-// selector — nothing on the heartbeat itself names the turn.
-// turnStarts lists the identity of each turn in diffs — the nonce its span
-// opened at — oldest first.
-//
-// Turns are not numbered on the wire, so a test names one by the nonce the log
-// assigned it. The starts cannot be computed as 1, 1+slots, 1+2*slots: ack flush
-// rounds consume nonces between spans, so the gaps are not uniform.
 func turnStarts(diffs []types.Diff, slots uint64) []uint64 {
 	var starts []uint64
 	var openEnd uint64
@@ -481,7 +452,7 @@ func turnStarts(diffs []types.Diff, slots uint64) []uint64 {
 			continue
 		}
 		if len(starts) > 0 && d.Nonce <= openEnd {
-			continue // joins the span already open
+			continue
 		}
 		starts = append(starts, d.Nonce)
 		openEnd = d.Nonce + slots - 1
@@ -489,9 +460,6 @@ func turnStarts(diffs []types.Diff, slots uint64) []uint64 {
 	return starts
 }
 
-// nthTurn is the identity of the ordinal-th turn (1-based) in diffs, or 0 when
-// the log does not have that many turns. Zero is deliberate: callers asserting a
-// turn was never opened look it up the same way, and no turn is ever named 0.
 func nthTurn(diffs []types.Diff, slots, ordinal uint64) uint64 {
 	starts := turnStarts(diffs, slots)
 	if ordinal == 0 || ordinal > uint64(len(starts)) {
@@ -500,7 +468,6 @@ func nthTurn(diffs []types.Diff, slots, ordinal uint64) uint64 {
 	return starts[ordinal-1]
 }
 
-// lastTurn is the identity of the newest turn in diffs, or 0 if there is none.
 func lastTurn(diffs []types.Diff, slots uint64) uint64 {
 	starts := turnStarts(diffs, slots)
 	if len(starts) == 0 {
@@ -509,8 +476,6 @@ func lastTurn(diffs []types.Diff, slots uint64) uint64 {
 	return starts[len(starts)-1]
 }
 
-// journalDiffs is the durable log. sess.diffs keeps only the catch-up suffix
-// once every host cursor has moved past a prefix.
 func journalDiffs(t *testing.T, session *Session) []types.Diff {
 	t.Helper()
 	if session.store == nil || session.Nonce() == 0 {
@@ -527,7 +492,7 @@ func journalDiffs(t *testing.T, session *Session) []types.Diff {
 
 func heartbeatTxForTurn(diffs []types.Diff, turnStart uint64) *types.MsgHeartbeat {
 	if turnStart == 0 {
-		return nil // no such turn; see nthTurn
+		return nil
 	}
 	for _, d := range diffs {
 		if d.Nonce != turnStart {
@@ -574,8 +539,6 @@ func TestRecoverSession_HeartbeatContinuesTurnStart(t *testing.T) {
 	require.Equal(t, heightsync.TurnComplete, prev.State)
 
 	require.NoError(t, recovered.MaybeHeartbeat(ctx))
-	// The in-memory suffix may already have dropped the turn the hosts just
-	// acknowledged. The store still has the span the producer composed.
 	hb := heartbeatTxForTurn(journalDiffs(t, recovered), lastTurn(journalDiffs(t, recovered), 3))
 	require.NotNil(t, hb, "recovery must compose a fresh turn")
 	require.Greater(t, lastTurn(journalDiffs(t, recovered), 3), thirdTurn,
@@ -586,9 +549,9 @@ func TestRecoverSession_HeartbeatContinuesTurnStart(t *testing.T) {
 	}
 }
 
-// TestRecoverSession_HeartbeatDrainCatchUpAfterCrashBeforeDispatch: the drain
-// nonce is persist-first. A crash before dispatch must still deliver it on
-// recovery catch-up.
+// Test flow:
+// 1. Crash after persisting a drain nonce and before dispatch.
+// 2. Require recovery catch-up to deliver it.
 func TestRecoverSession_HeartbeatDrainCatchUpAfterCrashBeforeDispatch(t *testing.T) {
 	store := newTestStore(t)
 	var height uint64 = 100
@@ -912,14 +875,9 @@ func TestRecoverSession_HeartbeatAckFlushPersistedBeforeHostCatchup(t *testing.T
 	require.Empty(t, recovered.PendingTxs())
 }
 
-// A recovered producer whose courier view is blank still keeps the cadence, and
-// what it stamps is the floor.
-//
-// This used to be a "no observed height" test: the producer read its own view,
-// so losing that view stalled the turn. Since §10.3.1 the view is not a source
-// for the log at all — F is, and F is a fold of diffs, so recovery rebuilds it
-// from the store. A restarted sequencer that cannot reach any follower therefore
-// has nothing missing: it heartbeats on time, carrying a height its peers signed.
+// Test flow:
+// 1. Recover a producer with an empty courier view.
+// 2. Require it to keep the cadence and stamp the floor rebuilt from the store.
 func TestRecoverSession_BlindCourierStillHeartbeatsCarryingTheFloor(t *testing.T) {
 	store := newTestStore(t)
 	var height uint64 = 100
@@ -973,7 +931,6 @@ func TestRecoverSession_SeedBeforeFirstDurableDiffStaysVolatile(t *testing.T) {
 	ctx := context.Background()
 
 	session.SeedHeightSync(ctx)
-	// Quorum is half the roster. The tail is a sweep SeedHeightSync does not wait for.
 	seeded := 0
 	for _, client := range seedClients {
 		h, hash, ok := client.ObservedStampNow()
@@ -1019,8 +976,6 @@ func TestRecoverSession_SeedBeforeFirstDurableDiffStaysVolatile(t *testing.T) {
 	require.Zero(t, floor)
 	require.Zero(t, recovered.HeartbeatSkippedNoHeight())
 
-	// Handing the producer a courier tip changes nothing. The opening span
-	// already went out, and a user-chosen height is still not a stamp.
 	recovered.SetObservedHeight(func() (uint64, []byte, bool) { return 55, []byte{0xaa}, true })
 	nonce := recovered.Nonce()
 	require.NoError(t, recovered.MaybeHeartbeat(ctx))
@@ -1126,10 +1081,6 @@ func TestRecoverSession_HostRestartLosesLocalHeartbeatAckMempool(t *testing.T) {
 	require.Len(t, rec1.Acks, len(hosts)-1)
 
 	freshTarget := recoveryHeartbeatClients(t, group, hosts, user)[targetHostIdx]
-	// The gateway has already dropped the prefix every live cursor passed.
-	// Teach the restarted host that prefix from the store, then catch it up
-	// from the trimmed start. Rewinding the cursor to 0 would send a chain
-	// that no longer begins at nonce 1.
 	session.mu.Lock()
 	var floor uint64
 	if len(session.diffs) > 0 {
@@ -1207,8 +1158,6 @@ func TestRecoverSession_LateAckAfterTurnPruneComposesAndApplies(t *testing.T) {
 	}))
 
 	sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
-	// Each turn owns numHosts consecutive nonces, so clearing the retain window
-	// takes that many diffs per turn.
 	finalNonce := (heightsync.DefaultTurnRetain + 5) * numHosts
 	for nonce := uint64(1); nonce <= finalNonce; nonce++ {
 		txs := []*types.DevshardTx{{
@@ -1333,9 +1282,6 @@ func TestRecoverSession_OpenTurnRepairProbeStateIsVolatile(t *testing.T) {
 	rec = recSM.HeightSyncTurnRecord(1)
 	require.NotNil(t, rec)
 	require.Equal(t, heightsync.TurnDegraded, rec.State)
-	// The heartbeat landed at nonce 2, inside the span turn 1 owns, so it joined
-	// that turn and its ack credits slot 0 there rather than opening a turn of
-	// its own. Slots 1 and 2 are the ones still owed.
 	require.ElementsMatch(t, []uint32{1, 2}, recSM.HeightSyncMissingAcks(1))
 	require.NotEmpty(t, recSM.HeightSyncRepairDue())
 
@@ -1448,10 +1394,9 @@ func TestRecoverSession_ReplayWithoutEnvelopeAfterEdgeMarkIsDeterministic(t *tes
 	require.Equal(t, recSM.HeightSyncMarks(), offlineSM.HeightSyncMarks())
 }
 
-// A recovered empty log has no turns behind it and, under §10.3.1, none ahead of
-// it either until a host stamp arrives: F does not exist, so the producer has no
-// height it is allowed to write. Once one inference seeds F the first turn opens,
-// named by the nonce its span lands at.
+// Test flow:
+// 1. Recover an empty log.
+// 2. Require no turn start before the first heartbeat, an unstamped opening span, and the host's ack to seed F and the floor.
 func TestRecoverSession_EmptyLogWaitsForTheFirstHostStamp(t *testing.T) {
 	store := newTestStore(t)
 	var height uint64 = 100
@@ -1589,9 +1534,6 @@ func setSessionOraclesHeight(oracles []*sessionOracle, height uint64) {
 	}
 }
 
-// appendHeartbeatAndHostAckDiff opens an unstamped heartbeat turn (HReq=0, so
-// it is not repair-due) and lands a host-signed ack at ackHeight so hNow can
-// close a prior turn's D_ack window.
 func appendHeartbeatAndHostAckDiff(
 	t *testing.T,
 	store storage.Storage,
@@ -1665,11 +1607,9 @@ func heightAcksInTxs(txs []*types.DevshardTx) []*types.MsgHeightAck {
 	return out
 }
 
-// heartbeatsForTurn collects the heartbeats of the turn whose span starts at
-// turnStart, i.e. those landing in [turnStart, turnStart+slots).
 func heartbeatsForTurn(diffs []types.Diff, turnStart, slots uint64) []*types.MsgHeartbeat {
 	if turnStart == 0 {
-		return nil // no such turn; see nthTurn
+		return nil
 	}
 	var out []*types.MsgHeartbeat
 	for _, d := range diffs {
@@ -1685,9 +1625,6 @@ func heartbeatsForTurn(diffs []types.Diff, turnStart, slots uint64) []*types.Msg
 	return out
 }
 
-// heightAcksForTurn collects the acks answering the turn whose span starts at
-// turnStart. An ack names its turn through ref_nonce, which is a nonce inside
-// that span.
 func heightAcksForTurn(diffs []types.Diff, turnStart, slots uint64) []*types.MsgHeightAck {
 	var out []*types.MsgHeightAck
 	for _, d := range diffs {
@@ -1740,10 +1677,8 @@ func TestRecoverSession_WarmKeyDelta(t *testing.T) {
 		InitialBalance: 100000,
 	}))
 
-	// Inference 1 executor = slot 1%3 = 1 -> hosts[1].
 	executorSlot := uint32(1 % numHosts)
 
-	// Resolver recognizes warmKey as authorized for the executor's cold key.
 	resolver := func(warm, cold string) (bool, error) {
 		if warm == warmKey.Address() && cold == hosts[executorSlot].Address() {
 			return true, nil
@@ -1755,7 +1690,6 @@ func TestRecoverSession_WarmKeyDelta(t *testing.T) {
 		state.WithWarmKeyResolver(resolver),
 	)
 
-	// Nonce 1: StartInference + ConfirmStart (status -> Started). No warm keys yet.
 	confirmSig := testutil.SignExecutorReceipt(t, hosts[executorSlot], "escrow-1", 1,
 		testutil.TestPromptHash[:], "llama", 100, testutil.TestMaxTokens)
 	txs1 := []*types.DevshardTx{
@@ -1772,8 +1706,6 @@ func TestRecoverSession_WarmKeyDelta(t *testing.T) {
 		Diff: diff1, StateHash: root1,
 	}))
 
-	// Nonce 2: FinishInference signed by warmKey. The resolver resolves during
-	// ApplyLocal, caching the warm key in state. Capture delta.
 	warmBefore := sm.WarmKeys()
 	finishMsg := &types.MsgFinishInference{
 		InferenceId: 1, ResponseHash: testutil.TestResponseHash, ServedHash: testutil.TestServedHash,
@@ -1793,7 +1725,6 @@ func TestRecoverSession_WarmKeyDelta(t *testing.T) {
 		Diff: diff2, StateHash: root2, WarmKeyDelta: delta,
 	}))
 
-	// Recover WITHOUT a resolver. Warm keys must come from stored delta only.
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm2 := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
@@ -1806,7 +1737,6 @@ func TestRecoverSession_WarmKeyDelta(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), session.Nonce())
 
-	// State root after recovery must match original.
 	recRoot, err := recSM.ComputeStateRoot()
 	require.NoError(t, err)
 	origRoot, err := sm.ComputeStateRoot()
@@ -1850,14 +1780,12 @@ func TestRecoverSession_WithSMOptions(t *testing.T) {
 		return false, nil
 	}
 
-	// Recover with a warm key resolver option.
 	session, recSM, err := recoverForTest(t, store, user, verifier, "escrow-1", "v6", group, clients,
 		state.WithWarmKeyResolver(resolver),
 	)
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), session.Nonce())
 
-	// The resolver should be wired: CheckWarmKey triggers it.
 	recSM.CheckWarmKey("unknown-addr", hosts[0].Address())
 	require.True(t, resolverCalled, "resolver must be called after recovery with WithWarmKeyResolver")
 }
@@ -1929,7 +1857,6 @@ func TestRecoverSession_SignaturesRestored(t *testing.T) {
 	session, _, err := recoverForTest(t, store, user, verifier, "escrow-1", "v6", group, clients)
 	require.NoError(t, err)
 
-	// Each inference gets a signature from the executor host.
 	sigs := session.Signatures()
 	hasSigs := false
 	for _, nonceSigs := range sigs {
@@ -1940,14 +1867,13 @@ func TestRecoverSession_SignaturesRestored(t *testing.T) {
 	}
 	require.True(t, hasSigs, "recovered session should have signatures")
 
-	// Verify the prompt hash is computed correctly for test data (sanity check).
 	_, err = devshard.CanonicalPromptHash(testutil.TestPrompt)
 	require.NoError(t, err)
 }
 
-// TestRecoverSession_SnapshotOnly_RestoresSignatures covers reboot after a
-// final-nonce snapshot flush: recovery skips diff replay, so signatures must
-// be reloaded from the store (otherwise settlement sees empty s.signatures).
+// Test flow:
+// 1. Recover after a final-nonce snapshot flush.
+// 2. Require signatures reloaded from the store so settlement can proceed.
 func TestRecoverSession_SnapshotOnly_RestoresSignatures(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -1956,7 +1882,6 @@ func TestRecoverSession_SnapshotOnly_RestoresSignatures(t *testing.T) {
 	group, hosts, user := setupRecoverableSession(t, numHosts, numInferences, store)
 	finalNonce := uint64(numInferences)
 
-	// Ensure final-nonce signatures are in the store (Phase B / processResponse path).
 	stored, err := store.GetSignatures("escrow-1", finalNonce)
 	require.NoError(t, err)
 	if len(stored) == 0 {
@@ -1968,8 +1893,6 @@ func TestRecoverSession_SnapshotOnly_RestoresSignatures(t *testing.T) {
 	}
 	require.NotEmpty(t, stored, "precondition: store must have signatures at final nonce")
 
-	// Rebuild once to get a session at LatestNonce, mark every host caught up,
-	// then flush so the next recover takes the snapshot-only early-return path.
 	verifier := signing.NewSecp256k1Verifier()
 	live, _, err := recoverForTest(t, store, user, verifier, "escrow-1", "v6", group,
 		buildRecoveryClients(t, hosts, group, user))
@@ -2252,8 +2175,6 @@ func recoverSnapshotOnlyWithDurableHostTx(t *testing.T, tx *types.DevshardTx) *S
 	return recovered
 }
 
-// buildRecoveryClients creates a fresh set of in-process host clients for
-// recovery, mirroring setupRecoverableSession's client factory.
 func buildRecoveryClients(t *testing.T, hosts []*signing.Secp256k1Signer, group []types.SlotAssignment, user *signing.Secp256k1Signer) []HostClient {
 	t.Helper()
 	config := testutil.DefaultConfig(len(hosts))
@@ -2268,11 +2189,9 @@ func buildRecoveryClients(t *testing.T, hosts []*signing.Secp256k1Signer, group 
 	return clients
 }
 
-// TestRecoverSession_NewFormatSnapshot_RestoresHostCursor verifies that
-// when the snapshot was written in the new wrapper format with a populated
-// HostSyncNonce, recovery restores that cursor verbatim into the session.
-// This is the primary fix for the post-restart "invalid nonce: must be
-// sequential" cascade observed on mainnet 2026-04-24.
+// Test flow:
+// 1. Recover a wrapped snapshot with host cursors.
+// 2. Require them restored verbatim.
 func TestRecoverSession_NewFormatSnapshot_RestoresHostCursor(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2309,12 +2228,9 @@ func TestRecoverSession_NewFormatSnapshot_RestoresHostCursor(t *testing.T) {
 	require.Equal(t, cursor, got, "hostSyncNonce must round-trip through snapshot")
 }
 
-// TestRecoverSession_NewFormatSnapshot_BackfillsStrandedHost reproduces
-// the mainnet bug: a snapshot is taken at nonce N; the proxy restarts;
-// host X had only applied diffs up to N-2 because it was offline during
-// nonce N-1 and N. Recovery must keep diffs (X.cursor, N] in sess.diffs
-// so the next outgoing request can resend the gap, otherwise the host
-// rejects the new diff with "invalid nonce: must be sequential".
+// Test flow:
+// 1. Snapshot at nonce N with one host three diffs behind.
+// 2. Require the gap diffs backfilled so the next request is sequential.
 func TestRecoverSession_NewFormatSnapshot_BackfillsStrandedHost(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2389,10 +2305,9 @@ func TestRecoverSession_NewFormatSnapshot_ProcessResponseUsesActualDiffNonce(t *
 	require.NoError(t, err)
 }
 
-// A bare EscrowState snapshot is not a snapshot this process restores. Recovery
-// replays the journal from nonce 1, so the tampered balance in the blob does
-// not become the live state, and sess.diffs is the replay, not a backfill
-// under that blob.
+// Test flow:
+// 1. Store a bare `EscrowState` snapshot with a tampered balance.
+// 2. Require a journal replay from nonce 1 that ignores the blob.
 func TestRecoverSession_BareSnapshotIsIgnored(t *testing.T) {
 	session, recSM, honest := recoverIgnoringSnapshot(t, func(honest types.EscrowState) []byte {
 		honest.Balance++
@@ -2415,8 +2330,9 @@ func TestRecoverSession_BareSnapshotIsIgnored(t *testing.T) {
 	require.Equal(t, honest.Balance, blob.State.Balance, "the replay save replaces the bare blob")
 }
 
-// A snapshot taken before any host answered has no host_sync_nonce. It is
-// restored with every host at 0, and the backfill starts at nonce 1.
+// Test flow:
+// 1. Restore a snapshot with no `host_sync_nonce`.
+// 2. Require every host at 0 and the backfill from nonce 1.
 func TestRecoverSession_SnapshotWithoutCursorIsRestored(t *testing.T) {
 	const n = 5
 	store := newTestStore(t)
@@ -2431,9 +2347,9 @@ func TestRecoverSession_SnapshotWithoutCursorIsRestored(t *testing.T) {
 	require.Equal(t, uint64(1), session.Diffs()[0].Nonce)
 }
 
-// A host that never answered is missing from the cursor. The snapshot is still
-// restored, the hosts that answered keep their cursors, and the snapshot on
-// disk is not replaced, so every later restart restores it again.
+// Test flow:
+// 1. Restore a cursor that misses one host.
+// 2. Require the other cursors kept and the snapshot on disk unchanged across restarts.
 func TestRecoverSession_SilentHostKeepsTheSnapshot(t *testing.T) {
 	const n = 5
 	store := newTestStore(t)
@@ -2456,7 +2372,9 @@ func TestRecoverSession_SilentHostKeepsTheSnapshot(t *testing.T) {
 	}
 }
 
-// A cursor past the snapshot nonce is a host claim the journal cannot back.
+// Test flow:
+// 1. Restore a cursor past the snapshot nonce.
+// 2. Require it clamped, since the journal cannot back the claim.
 func TestRecoverSession_CursorPastSnapshotIsClamped(t *testing.T) {
 	const n = 5
 	store := newTestStore(t)
@@ -2469,8 +2387,6 @@ func TestRecoverSession_CursorPastSnapshotIsClamped(t *testing.T) {
 	require.Equal(t, map[int]uint64{0: n, 1: n, 2: n}, hostCursorOf(session))
 }
 
-// saveHonestSnapshot replays the journal through 1..nonce and saves that state
-// with cursor.
 func saveHonestSnapshot(t *testing.T, store storage.Storage, group []types.SlotAssignment, user *signing.Secp256k1Signer, nonce uint64, cursor map[int]uint64) {
 	t.Helper()
 	sm := newTestStateMachine(t, "escrow-1", testutil.DefaultConfig(len(group)), group, 100000, user.Address(), signing.NewSecp256k1Verifier())
@@ -2580,9 +2496,9 @@ func TestRecoverSession_CursorZeroBackfillIsPaged(t *testing.T) {
 		"the height-sync fold, the cursor-0 backfill and the applied-key reload each read one page; validation obs is not rebuilt")
 }
 
-// A snapshot restore does not replay from nonce 1, so it must not clear the
-// obs rows the live path already wrote. Applied keys are paged back from the
-// whole journal, including the prefix sess.diffs no longer holds.
+// Test flow:
+// 1. Restore from a snapshot.
+// 2. Require existing obs rows kept and applied keys paged from the whole journal.
 func TestRecoverSession_SnapshotPathSkipsObsRebuild(t *testing.T) {
 	store := newTestStore(t)
 	hosts := make([]*signing.Secp256k1Signer, 3)
@@ -2636,8 +2552,6 @@ func TestRecoverSession_SnapshotPathSkipsObsRebuild(t *testing.T) {
 	require.True(t, suffix, "a tx in the backfill suffix is re-seeded")
 }
 
-// obsFaultStore fails the rebuild's final drain, after the clear has run, or
-// the clear itself.
 type obsFaultStore struct {
 	storage.Storage
 	failDrain bool
@@ -2665,9 +2579,9 @@ func requireObsRebuildPending(t *testing.T, store storage.Storage, want bool) {
 	require.Equal(t, want, pending)
 }
 
-// A full replay saves its snapshot before the obs rebuild. A rebuild that
-// fails after its clear must not leave the next start trusting that snapshot's
-// obs rows: the mark makes the snapshot restore repeat the rebuild.
+// Test flow:
+// 1. Fail an obs rebuild after its clear.
+// 2. Require the mark to make the next snapshot restore repeat it.
 func TestRecoverSession_FailedObsRebuildRepeatsAfterRestart(t *testing.T) {
 	store := newTestStore(t)
 	group, hosts, user := setupRecoverableSession(t, 3, 4, store)
@@ -2694,8 +2608,9 @@ func TestRecoverSession_FailedObsRebuildRepeatsAfterRestart(t *testing.T) {
 	require.Zero(t, again.clearCalls(), "a finished rebuild is not repeated")
 }
 
-// The retry rebuilds from the whole journal, not just the snapshot tail, and
-// a retry that fails keeps the mark without stopping the session.
+// Test flow:
+// 1. Retry a pending obs rebuild from the whole journal, once clean and once with its clear failing.
+// 2. Require the cleared rows rebuilt and the mark dropped on success; on failure, the mark kept and the session running.
 func TestRecoverSession_PendingObsRebuildOnSnapshotPath(t *testing.T) {
 	setup := func(t *testing.T) (*storage.SQLite, []types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 		t.Helper()
@@ -2720,7 +2635,6 @@ func TestRecoverSession_PendingObsRebuildOnSnapshotPath(t *testing.T) {
 		snap := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), signing.NewSecp256k1Verifier()).ExportState()
 		snap.LatestNonce = 2
 		writeSnapshot(store, "escrow-1", 2, snap, map[int]uint64{0: 2, 1: 2, 2: 2}, nil, nil, nil)
-		// The state a rebuild leaves when it dies right after its clear.
 		require.NoError(t, store.SetValidationObsRebuildPending("escrow-1", true))
 		return store, group, hosts, user
 	}
@@ -2766,10 +2680,6 @@ func validationRecord(nonce, inferenceID uint64, slot uint32) types.DiffRecord {
 	}}
 }
 
-// legacyMetaWrapper wraps a Storage and forces meta.Version to "" for a
-// specific escrow, simulating a corrupt or pre-versioning row. GetSessionMeta
-// on real backends rejects empty stored versions; this wrapper is only used
-// to exercise RecoverSession's boundVersion fallback when meta.Version is "".
 type legacyMetaWrapper struct {
 	storage.Storage
 	legacyEscrow string
@@ -2786,11 +2696,9 @@ func (w *legacyMetaWrapper) GetSessionMeta(escrowID string) (*storage.SessionMet
 	return meta, nil
 }
 
-// TestRecoverSession_LegacyEmptyMetaVersion locks in the legacy bridge in
-// RecoverSession: when storage returns meta.Version == "" (a pre-versioning
-// row), recovery must succeed by falling back to the caller's boundVersion
-// and the resulting state machine must be stamped with that bound value so
-// the next settlement payload reports the running binary's composition tag.
+// Test flow:
+// 1. Recover a session whose stored meta has an empty version.
+// 2. Require the caller's bound version used and stamped on the state machine.
 func TestRecoverSession_LegacyEmptyMetaVersion(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2822,7 +2730,9 @@ func TestRecoverSession_LegacyEmptyMetaVersion(t *testing.T) {
 		"recovered state machine uses the session protocol version")
 }
 
-// TestRecoverSession_EmptyVersionRejected requires a version from storage or caller.
+// Test flow:
+// 1. Recover with no version from storage or caller.
+// 2. Require an error.
 func TestRecoverSession_EmptyVersionRejected(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2846,10 +2756,9 @@ func TestRecoverSession_EmptyVersionRejected(t *testing.T) {
 	require.Contains(t, err.Error(), "session version required")
 }
 
-// validateDiffRange proves persisted-history integrity before replay. Both a
-// gap in the middle and a missing tail (diffs end before latest_nonce, which
-// would otherwise recover silently behind the hosts) must carry the
-// deactivate-and-skip sentinel; a contiguous range must pass.
+// Test flow:
+// 1. Check a gap, a missing tail and a contiguous range with `validateDiffRange`.
+// 2. Require ErrLocalStateUnrecoverable for the gap, the missing tail and the missing head, and no error for the contiguous ranges.
 func TestValidateDiffRange(t *testing.T) {
 	recs := func(nonces ...uint64) []types.DiffRecord {
 		out := make([]types.DiffRecord, len(nonces))
@@ -2863,28 +2772,22 @@ func TestValidateDiffRange(t *testing.T) {
 	require.NoError(t, validateDiffRange(recs(7, 8), 7, 8))
 	require.NoError(t, validateDiffRange(nil, 5, 4), "empty range after snapshot")
 
-	// Mid-range gap: the escrow 32269 shape (1..6 stored, then 151).
 	err := validateDiffRange(recs(1, 2, 3, 4, 5, 6, 151, 152), 1, 152)
 	require.ErrorIs(t, err, ErrLocalStateUnrecoverable)
 	require.ErrorContains(t, err, "missing nonce 7, next stored nonce is 151")
 
-	// Missing tail: latest_nonce points past the stored diffs.
 	err = validateDiffRange(recs(1, 2, 3, 4, 5, 6), 1, 152)
 	require.ErrorIs(t, err, ErrLocalStateUnrecoverable)
 	require.ErrorContains(t, err, "missing trailing nonces 7..152")
 
-	// Missing head right after a snapshot.
 	err = validateDiffRange(recs(12), 11, 12)
 	require.ErrorIs(t, err, ErrLocalStateUnrecoverable)
 	require.ErrorContains(t, err, "missing nonce 11")
 }
 
-// TestRecoverSession_BackfillGapUnrecoverable verifies a missing diff inside
-// the required pre-snapshot backfill range [min host cursor+1, snapNonce] is
-// a proven integrity failure. The snapshot here is current (nothing to
-// replay), so without backfill validation recovery returns success with a
-// non-contiguous sess.diffs and the stranded host rejects catch-up forever
-// with "invalid nonce: must be sequential".
+// Test flow:
+// 1. Remove a diff inside the backfill range of a current snapshot.
+// 2. Require an unrecoverable error instead of a non-contiguous success.
 func TestRecoverSession_BackfillGapUnrecoverable(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2906,12 +2809,9 @@ func TestRecoverSession_BackfillGapUnrecoverable(t *testing.T) {
 		Group:          group,
 		InitialBalance: 100000,
 	}))
-	// Diff 3 is lost; latest_nonce lands on 4.
 	for _, n := range []uint64{1, 2, 4} {
 		require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: n}}))
 	}
-	// Snapshot is current at 4, so nothing is replayed. Host 0 is stranded at
-	// nonce 2 and needs the backfill range 3..4, which has a hole.
 	sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	saveSnapshot(store, sm, "escrow-1", 4, map[int]uint64{0: 2, 1: 4, 2: 4})
 
@@ -2923,10 +2823,9 @@ func TestRecoverSession_BackfillGapUnrecoverable(t *testing.T) {
 	require.ErrorContains(t, err, "missing nonce 3, next stored nonce is 4")
 }
 
-// A snapshot ahead of latest_nonce is ignored and recovery replays from 1.
-// The backfill validation must not run against the ignored snapshot's nonce:
-// contiguous history through latest_nonce is fully recoverable and must not
-// be classified as missing a tail.
+// Test flow:
+// 1. Present a snapshot ahead of `latest_nonce`.
+// 2. Require it ignored, a replay from 1 and no backfill validation against its nonce.
 func TestRecoverSession_IgnoredFutureSnapshotRecovers(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
@@ -2951,8 +2850,6 @@ func TestRecoverSession_IgnoredFutureSnapshotRecovers(t *testing.T) {
 	for _, n := range []uint64{1, 2, 3} {
 		require.NoError(t, store.AppendDiff("escrow-1", types.DiffRecord{Diff: types.Diff{Nonce: n}}))
 	}
-	// Snapshot claims nonce 5 while latest_nonce is 3 (e.g. session row lost
-	// a write the async snapshot kept).
 	sm := newTestStateMachine(t, "escrow-1", config, group, 100000, user.Address(), verifier)
 	saveSnapshot(store, sm, "escrow-1", 5, map[int]uint64{0: 5, 1: 5, 2: 5})
 
@@ -2964,10 +2861,9 @@ func TestRecoverSession_IgnoredFutureSnapshotRecovers(t *testing.T) {
 	require.Len(t, session.Diffs(), 3)
 }
 
-// The production failure this guards: a gateway built after the min_tokens floor could not start at
-// all, because recovery replays diffs an earlier build wrote and one of them reserved a single token.
-// "create runtimes: runtime 51153: create session: recover session: replay nonce 1003:
-// max_tokens below min_tokens floor: max_tokens 1, floor 64".
+// Test flow:
+// 1. Replay a diff that starts an inference with max_tokens 0, written before the build enforced its floor.
+// 2. Require the session to start.
 func TestRecoverSession_ReplaysADiffWrittenBeforeTheMinTokensFloor(t *testing.T) {
 	store := newTestStore(t)
 	group, hosts, user := setupRecoverableSession(t, 2, 0, store)

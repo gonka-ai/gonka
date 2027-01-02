@@ -162,8 +162,6 @@ func TestChatFrameSink_FlushesEachToken(t *testing.T) {
 		chunks = append(chunks, append([]byte(nil), chunk...))
 		return nil
 	})
-	// The executor writes one scanner line and flushes, then the blank line
-	// and flushes again. Both lines are one event and must be one frame.
 	data := "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}"
 	require.NoError(t, relaySSELines(data+"\n", sink))
 	require.Empty(t, chunks, "the data line flush is not its own frame")
@@ -184,9 +182,9 @@ func TestChatFrameSink_FlushesAtCoalesceMaxWithoutEvent(t *testing.T) {
 	require.Equal(t, 1, n, "a line with no blank line still leaves at 16 KiB")
 }
 
-// The default sends every token in its own frame. Each flush ends a deflate
-// block; the window must survive it, or every frame repeats the event's id,
-// object, created and model. BestSpeed starts each block with an empty window.
+// Test flow:
+// 1. Stream one token per frame through the sink.
+// 2. Require the deflate window to survive each flush, so frames do not repeat the id, object, created and model fields.
 func TestChatFrameSink_PerTokenFramesKeepTheWindow(t *testing.T) {
 	var body strings.Builder
 	body.WriteString("data: {\"devshard_receipt\":{}}\n\n")

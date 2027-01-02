@@ -68,9 +68,9 @@ func TestSession_DropSealedOutcomesKeepsThemAWindowPastTheirSeal(t *testing.T) {
 	require.Empty(t, session.nonceStates, "outcomes sealed a full retention window ago are dropped")
 }
 
-// A mismatch recorded for a nonce that never had an outcome is dropped once
-// that inference is sealed past the retention window. A sample inside the
-// window, and one that was never sealed, stay.
+// Test flow:
+// 1. Record clock mismatches for nonces 4 and 7, both sealed past retention (4 also has a live outcome), nonce 8 sealed inside the window, and nonce 99 never sealed.
+// 2. Require the mismatches for nonces 4 and 7 to be dropped; 8 and 99 stay.
 func TestDropSealedOutcomesDropsUntrackedClockMismatches(t *testing.T) {
 	session := setupStoredSession(t, storage.NewMemory())
 	session.mu.Lock()

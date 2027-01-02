@@ -41,9 +41,6 @@ func (o *sessionOracle) Latest(context.Context) (*blocks.Header, error) {
 		return nil, errors.New("follower unavailable")
 	}
 	h := o.height.Load()
-	// Zero header time: compose fills observed_time_ms from the header map
-	// when present (optimistic map rule). A fixed fake time would disagree
-	// with the poller and reject ConfirmStart / Finish / HeightAck.
 	return blocks.HashOnlyHeader(h, time.Time{}, "fake-chain", append([]byte(nil), o.hash...)), nil
 }
 func (o *sessionOracle) At(ctx context.Context, _ int64) (*blocks.Header, error) {
@@ -161,14 +158,6 @@ func TestUser_ForceHeightSyncTurn_SlotsNumFollowsGroupNotCadenceOverride(t *test
 	require.Equal(t, uint64(numHosts), force.EndNonce)
 }
 
-// setupHeartbeatSession is the blind-roster fixture: the followers seed F on the
-// bootstrap inference and then go away, so acks are ORACLE_UNAVAILABLE while the
-// escrow still has logical time.
-//
-// Blindness has to be arrived at rather than started from. A roster that
-// could never read a height still receives the unstamped opening span, and
-// its acks carry no height, so F stays empty. A follower that dies
-// mid-session is the failure that actually happens.
 func setupHeartbeatSession(t *testing.T, height *uint64) *Session {
 	t.Helper()
 	return setupBlindHeartbeatSession(t, height)
@@ -195,9 +184,6 @@ func sessionOracles(n int, height uint64) ([]blocks.BlockOracle, []*sessionOracl
 	return oracles, own
 }
 
-// setupHeartbeatSessionWithOracles builds the roster and runs one inference
-// so F is already a host stamp. The ordinary cadence then copies that floor.
-// The unstamped opening span is the path exercised on a floorless session.
 func setupHeartbeatSessionWithOracles(t *testing.T, height *uint64, oracles []blocks.BlockOracle, extra ...SessionOption) *Session {
 	t.Helper()
 	session := setupFloorlessHeartbeatSession(t, height, oracles, extra...)
@@ -205,13 +191,6 @@ func setupHeartbeatSessionWithOracles(t *testing.T, height *uint64, oracles []bl
 	return session
 }
 
-// seedFloorByInference is the §10.3.1 bootstrap, and it is also the shape of it:
-// the start lands hashless, because F does not exist yet, and the executor's
-// host-signed confirm/finish rides the next diff and sets F. Hence the drain —
-// the receipts sit in pendingTxs until some diff carries them into the log.
-//
-// One inference credits one slot, and Q is two, so this is deliberately not a
-// turnover: every fixture built on it still owes a heartbeat immediately.
 func seedFloorByInference(t *testing.T, session *Session) {
 	t.Helper()
 	_, err := session.SendInference(context.Background(), InferenceParams{
@@ -227,9 +206,6 @@ func seedFloorByInference(t *testing.T, session *Session) {
 	require.Zero(t, session.HeartbeatTurnovers(), "one slot is not Q: the cadence is still owed a turn")
 }
 
-// setupFloorlessHeartbeatSession is the session before its first inference: no
-// host stamp has landed, so F does not exist. Only fixtures about that state, or
-// ones that drive the scheduler directly, want it.
 func setupFloorlessHeartbeatSession(t *testing.T, height *uint64, oracles []blocks.BlockOracle, extra ...SessionOption) *Session {
 	t.Helper()
 	return setupFloorlessHeartbeatSessionTimes(t, height, oracles, polledSource(t), extra...)
@@ -247,8 +223,6 @@ func setupFloorlessHeartbeatSessionTimes(t *testing.T, height *uint64, oracles [
 	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Hosts stamp the same header time the gateway will check. A second map
-	// with its own wall clock makes best-effort compose drop the ack.
 	hostTimes := userTimes
 	if hostTimes == nil {
 		hostTimes = polledSource(t)
@@ -285,8 +259,6 @@ func setupFloorlessHeartbeatSessionTimes(t *testing.T, height *uint64, oracles [
 	return session
 }
 
-// composedJournal keeps every diff compose produced. sess.diffs drops the
-// prefix once every host cursor passes it, and these tests read the log.
 type composedJournal struct {
 	mu    sync.Mutex
 	diffs []types.Diff
@@ -315,9 +287,6 @@ func seenDiffs(session *Session) []types.Diff {
 	return append([]types.Diff(nil), j.diffs...)
 }
 
-// heartbeatDiffsAfter is the span dispatched after nonce base, in nonce order.
-// A turn is named by the nonce its span lands at, and since §10.3.1 that is never
-// nonce 1: the bootstrap inference goes first.
 func heartbeatDiffsAfter(diffs []types.Diff, base uint64) []types.Diff {
 	var out []types.Diff
 	for _, d := range diffs {
@@ -424,8 +393,9 @@ func TestHeartbeat_QuietSessionOpensTurn(t *testing.T) {
 	require.Equal(t, uint64(100), rec.HReq)
 }
 
-// TestHeartbeat_DrainsPendingRaiseBeforeSpan is the producer fix for mixing a
-// host raise into heartbeat 1 while later slots still stamp the old F.
+// Test flow:
+// 1. Queue a host raise before a span.
+// 2. Require it drained onto its own nonce, so all heartbeats stamp the new floor.
 func TestHeartbeat_DrainsPendingRaiseBeforeSpan(t *testing.T) {
 	var height uint64 = 100
 	now := time.Unix(1000, 0).UTC()
@@ -505,10 +475,9 @@ func TestHeartbeat_ForceSlotsNumFollowsGroupNotCadenceOverride(t *testing.T) {
 	require.Equal(t, base+3, force.EndNonce)
 }
 
-// TestBootstrapSpan_UnstampedWhileFloorEmpty is the opening span. The courier
-// tip is available and is not written onto the heartbeat. The heartbeats do
-// not raise F. A host ack of its tip does, and a second call sends no further
-// unstamped heartbeat.
+// Test flow:
+// 1. Open the first span with a courier tip available.
+// 2. Require unstamped heartbeats, `F` raised only by a host ack, and no second unstamped heartbeat.
 func TestBootstrapSpan_UnstampedWhileFloorEmpty(t *testing.T) {
 	var height uint64 = 100
 	oracles, _ := sessionOracles(3, height)
@@ -558,8 +527,9 @@ func TestBootstrapSpan_UnstampedWhileFloorEmpty(t *testing.T) {
 	require.Equal(t, unstamped, unstampedHeartbeats(seenDiffs(session)))
 }
 
-// TestBootstrapSpan_SeedGateSendsWhenCadenceOff starts the same loop the seed
-// gate starts. The quiet-session cadence stays off.
+// Test flow:
+// 1. Start the seed gate with the quiet-session cadence off.
+// 2. Require the opening span to be sent.
 func TestBootstrapSpan_SeedGateSendsWhenCadenceOff(t *testing.T) {
 	var height uint64 = 100
 	oracles, _ := sessionOracles(3, height)
@@ -605,8 +575,9 @@ func TestBootstrapSpan_ExistingFloorStaysStamped(t *testing.T) {
 	require.Zero(t, unstampedHeartbeats(seenDiffs(session)))
 }
 
-// TestBootstrapSpan_BlindHostsDoNotRaiseFloor: an ack with no header carries
-// no height, so applying it leaves F empty.
+// Test flow:
+// 1. Apply acks from hosts that have no header.
+// 2. Require `F` to stay empty.
 func TestBootstrapSpan_BlindHostsDoNotRaiseFloor(t *testing.T) {
 	var height uint64
 	oracles, followers := sessionOracles(3, 0)
@@ -628,8 +599,9 @@ func TestBootstrapSpan_BlindHostsDoNotRaiseFloor(t *testing.T) {
 	}
 }
 
-// TestBootstrapSpan_AckAppliesBeforeTheGatewayMap applies a host ack while the
-// polled map has no row for that height. Chat still waits for the time; the ack does not.
+// Test flow:
+// 1. Apply a host ack while the polled map has no row for its height.
+// 2. Require the ack to apply and chat to wait for the time.
 func TestBootstrapSpan_AckAppliesBeforeTheGatewayMap(t *testing.T) {
 	var height uint64 = 100
 	oracles, _ := sessionOracles(3, height)
@@ -650,8 +622,9 @@ func TestBootstrapSpan_AckAppliesBeforeTheGatewayMap(t *testing.T) {
 	require.False(t, gate.open.Load(), "applying the ack did not wait for the map")
 }
 
-// TestBootstrapSpan_ContradictingAckIsLeftOut leaves an ack out of the log when
-// the polled map already has a different hash at that height.
+// Test flow:
+// 1. Give the polled map a different hash at the acked height.
+// 2. Require the ack to be left out of the log.
 func TestBootstrapSpan_ContradictingAckIsLeftOut(t *testing.T) {
 	var height uint64 = 100
 	oracles, _ := sessionOracles(3, height)
@@ -764,7 +737,6 @@ func TestHeartbeat_SpanDispatchAddressesEverySlot(t *testing.T) {
 	for i := 1; i < slots; i++ {
 		require.Equal(t, 0, countHeartbeatForce(span[i]))
 	}
-	// The span awaited no ack, so one ack-carrying nonce is always owed after it.
 	require.Greater(t, session.Nonce(), base+slots)
 }
 
@@ -804,13 +776,10 @@ func TestHeartbeat_AckInclusionAndSyncVectorPrevTurn(t *testing.T) {
 	require.Equal(t, heightsync.TurnComplete, rec.State,
 		"the turn certifies reachability, which these acks prove")
 
-	// The cadence is satisfied, so the next turn is owed only after Interval.
 	height = 102
 	now = now.Add(heightsync.DefaultHeartbeatConfig().Interval + time.Second)
 	require.NoError(t, session.MaybeHeartbeat(ctx))
 
-	// The second turn is the newest one in the log; heartbeats no longer name a
-	// turn, so the latest diff carrying one is the selector.
 	var hb *types.MsgHeartbeat
 	var hbNonce uint64
 	for _, d := range seenDiffs(session) {
@@ -937,14 +906,9 @@ func TestHeartbeat_WarmKeyAckAppliesWithoutPriorBinding(t *testing.T) {
 	require.Equal(t, heightsync.TurnComplete, rec.State)
 }
 
-// TestHeartbeat_CarriesTheFloorNotTheCourierTip is the producer half of §10.3.1.
-//
-// The user's "own view" is a bag of peer tips it collected from response
-// envelopes; it read no chain itself. Writing that into Diff is what P1 was
-// about — a user-chosen integer sitting where the log keeps logical time — so the
-// only stamp a heartbeat may carry is F, at any distance, and the courier tip
-// stays on the request envelope where the receiving host judges it against its
-// own follower.
+// Test flow:
+// 1. Offer a courier tip far from `F`.
+// 2. Require the heartbeat to stamp `F` (80), not the courier tip (5,000).
 func TestHeartbeat_CarriesTheFloorNotTheCourierTip(t *testing.T) {
 	var height uint64 = 80
 	now := time.Unix(1000, 0).UTC()
@@ -961,7 +925,7 @@ func TestHeartbeat_CarriesTheFloorNotTheCourierTip(t *testing.T) {
 	require.True(t, known)
 	require.Equal(t, uint64(80), floor)
 
-	height = 5_000 // courier tip runs ahead; the hosts, and so F, stay at 80
+	height = 5_000
 	now = now.Add(heightsync.DefaultHeartbeatConfig().Interval + time.Second)
 	require.NoError(t, session.MaybeHeartbeat(context.Background()))
 
@@ -980,13 +944,9 @@ func TestHeartbeat_CarriesTheFloorNotTheCourierTip(t *testing.T) {
 		"the heartbeat stamps F; the courier tip is not a height the log will take")
 }
 
-// TestHeartbeat_UnavailableAcksCompleteTurnCarryingTheFloor separates the two
-// jobs an ack used to do at once. A roster whose followers have died completes
-// the turn: the hosts are reachable and applying the log. What they carry is F —
-// a height already in the log, signed by whoever put it there — while sync_state
-// says plainly that this slot witnessed nothing. So the turn proves reachability
-// and not height (TestTurnComplete_IsNotAHeightCertificate), and the carry moves
-// no logical time: F stays where the last real witness left it.
+// Test flow:
+// 1. Ack from a roster whose followers have died.
+// 2. Require the turn to complete carrying `F`, with `sync_state` saying nothing was witnessed and `F` unchanged.
 func TestHeartbeat_UnavailableAcksCompleteTurnCarryingTheFloor(t *testing.T) {
 	var height uint64 = 100
 	session := setupHeartbeatSession(t, &height)
@@ -1013,8 +973,6 @@ func TestHeartbeat_UnavailableAcksCompleteTurnCarryingTheFloor(t *testing.T) {
 }
 
 func TestHeartbeat_BusySessionWithStampsEmitsNone(t *testing.T) {
-	// Executor-stamped receipts from a quorum of slots are a full height-sync
-	// turnover, so the log plane owes no heartbeat.
 	var height uint64 = 100
 	oracles := make([]blocks.BlockOracle, 3)
 	for i := range oracles {
@@ -1038,12 +996,6 @@ func TestHeartbeat_BusySessionWithStampsEmitsNone(t *testing.T) {
 }
 
 func TestHeartbeat_SustainedInferenceFlowNeverHeartbeats(t *testing.T) {
-	// Same rule over time. BusySessionWithStampsEmitsNone only checks one instant, so it
-	// would still pass if the cadence never fired at all in this fixture. Here
-	// inference keeps flowing while the clock crosses Interval repeatedly: every
-	// crossing is a due check that must find a fresh turnover and emit nothing.
-	// The tail then stops the traffic and asserts a heartbeat *does* appear, which
-	// is what makes the zero above meaningful rather than vacuous.
 	var height uint64 = 100
 	oracles := make([]blocks.BlockOracle, 3)
 	for i := range oracles {
@@ -1059,12 +1011,8 @@ func TestHeartbeat_SustainedInferenceFlowNeverHeartbeats(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Each round turns the cadence over, then lets almost a full Interval pass
-	// before the due check. Over four rounds the clock advances well past several
-	// Intervals, so this is a genuinely time-driven flow and not one instant.
 	gap := heightsync.DefaultHeartbeatInterval - time.Second
 	for round := 0; round < 4; round++ {
-		// Q = 2 of 3 slots, so a turnover needs two distinct executors.
 		for i := 0; i < 2; i++ {
 			_, err := session.SendInference(ctx, params)
 			require.NoError(t, err)
@@ -1079,30 +1027,21 @@ func TestHeartbeat_SustainedInferenceFlowNeverHeartbeats(t *testing.T) {
 	require.GreaterOrEqual(t, session.HeartbeatTurnovers(), 4,
 		"each round's executor stamps must register as a turnover")
 
-	// Traffic stops: the next crossing has nothing to ride and must heartbeat.
 	now = now.Add(heightsync.DefaultHeartbeatInterval + time.Second)
 	require.NoError(t, session.MaybeHeartbeat(ctx))
 	require.NotZero(t, countHeartbeats(seenDiffs(session)),
 		"a silent Interval must still open a turn — otherwise the zeros above prove nothing")
 }
 
-// TestHeartbeat_UserOwnStampIsNotATurnover: a stamp the sequencer composed is
-// not evidence that anyone answered.
-//
-// Since §10.3.1 the sequencer's stamp is F itself, so it is no longer a
-// user-chosen number — but it is still a number the user wrote alone. Nothing
-// about it proves a host is alive, which is the only thing the cadence is for, so
-// the obligation stands and a turn still opens. This is the gap the old
-// block-based h_last check missed: it saw a height move in the log and called the
-// session healthy.
+// Test flow:
+// 1. Put only a sequencer-composed stamp in the log.
+// 2. Require the turn still to open, since nothing proves a host is alive.
 func TestHeartbeat_UserOwnStampIsNotATurnover(t *testing.T) {
 	var height uint64 = 100
 	session := setupHeartbeatSession(t, &height)
 	base := session.Nonce()
 	before := session.HeartbeatTurnovers()
 
-	// The sequencer's own start, stamped with F: the highest height in the log,
-	// signed by nobody but the user.
 	session.observeTurnLocked(types.Diff{Nonce: base + 1, Txs: []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: base + 1, ObservedHeight: 100, ObservedBlockHash: []byte{0xaa},
@@ -1117,8 +1056,6 @@ func TestHeartbeat_UserOwnStampIsNotATurnover(t *testing.T) {
 }
 
 func TestHeartbeat_QuietSessionWaitsOutIntervalBetweenTurns(t *testing.T) {
-	// The cadence is wall clock: a second turn opens because Interval elapsed,
-	// not because a block arrived. Height is held constant throughout.
 	var height uint64 = 100
 	oracles := make([]blocks.BlockOracle, 3)
 	for i := range oracles {
@@ -1217,19 +1154,12 @@ func TestHeartbeatDelayAfterTickPollsWhenDeadlineStaysPast(t *testing.T) {
 		WithHeartbeatConfig(heightsync.HeartbeatConfig{Interval: interval}))
 	t.Cleanup(func() { _ = session.Close() })
 
-	// TurnTimeout already elapsed and nothing opened a new turn. NextWake
-	// reports 1ms. If that was already true before the tick, poll at Interval
-	// instead of spinning. If it became true during the tick, wake at once
-	// so the abandon is not postponed by a full interval.
 	session.heartbeat.OpenTurn(time.Now().Add(-2 * session.heartbeat.Config().TurnTimeout))
 	require.Equal(t, time.Millisecond, session.heartbeatDelayAfterTick(false))
 	require.Equal(t, interval, session.heartbeatDelayAfterTick(true))
 }
 
 func TestHeartbeat_LoopSecondGapStaysInsideOneInterval(t *testing.T) {
-	// The first open is immediate. The bug showed up on the gap after that:
-	// the following ticker fire was not yet due, so the next open waited
-	// another full Interval (2·Interval open-to-open).
 	interval := 200 * time.Millisecond
 	var height uint64 = 100
 	session := setupBlindHeartbeatSession(t, &height,
@@ -1332,11 +1262,9 @@ func TestHeartbeat_LoopStopsOnClose(t *testing.T) {
 	require.Equal(t, nonce, session.Nonce(), "Close must cancel the cadence timer")
 }
 
-// The producer's turn state is a function of the log, not of the clock or of the
-// user's own view. Here the hosts are silenced, so no ack can complete the turn,
-// and the courier tip then runs past D_ack — which used to be the thing that
-// stamped the next span and is now no height the log will take at all (§10.3.1).
-// The turn must stay exactly as the SM holds it: Open, at the same turn_start.
+// Test flow:
+// 1. Silence the hosts and run the courier tip past `D_ack`.
+// 2. Require the turn to stay open at the same `turn_start`.
 func TestHeartbeat_SettleTurnDoesNotFireWhileSMTurnOpen(t *testing.T) {
 	var height uint64 = 100
 	session := setupHeartbeatSession(t, &height)
@@ -1404,16 +1332,15 @@ func stampedConfirmTx(inferenceID, height uint64) *types.DevshardTx {
 	}}}
 }
 
-// A confirm whose HTTP response never came back still discharges the cadence
-// once it lands in the log through a peer's mempool: the executor signature over
-// the stamp is the same round-trip an ack proves.
+// Test flow:
+// 1. Observe two stamped confirms from distinct executors in one diff.
+// 2. Require them to turn the cadence over as stamps and to discharge the heartbeat.
 func TestHeartbeat_LogResidentStampsDischargeCadence(t *testing.T) {
 	var height uint64 = 100
 	session := setupFloorlessHeartbeatSession(t, &height, nil)
 	t.Cleanup(func() { _ = session.Close() })
 	require.Equal(t, 2, session.heartbeat.Quorum())
 
-	// Inferences 1 and 2 belong to different executors under id % len(group).
 	session.observeTurnLocked(types.Diff{Nonce: 1, Txs: []*types.DevshardTx{
 		stampedConfirmTx(1, 100),
 		stampedConfirmTx(2, 100),
@@ -1429,14 +1356,12 @@ func TestHeartbeat_LogResidentStampsNeedDistinctExecutors(t *testing.T) {
 	session := setupFloorlessHeartbeatSession(t, &height, nil)
 	t.Cleanup(func() { _ = session.Close() })
 
-	// 1 and 4 are the same executor, so this is one claim, not Q.
 	session.observeTurnLocked(types.Diff{Nonce: 1, Txs: []*types.DevshardTx{
 		stampedConfirmTx(1, 100),
 		stampedConfirmTx(4, 100),
 	}})
 	require.Zero(t, session.heartbeat.Turnovers())
 
-	// A stamped start is the sequencer's own reading and credits nobody.
 	session.observeTurnLocked(types.Diff{Nonce: 2, Txs: []*types.DevshardTx{
 		{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 			InferenceId: 2, ObservedHeight: 100, ObservedBlockHash: []byte{0xaa},
@@ -1444,7 +1369,6 @@ func TestHeartbeat_LogResidentStampsNeedDistinctExecutors(t *testing.T) {
 	}})
 	require.Zero(t, session.heartbeat.Turnovers())
 
-	// A second executor completes Q.
 	session.observeTurnLocked(types.Diff{Nonce: 3, Txs: []*types.DevshardTx{stampedConfirmTx(2, 100)}})
 	require.Equal(t, 1, session.heartbeat.Turnovers())
 }

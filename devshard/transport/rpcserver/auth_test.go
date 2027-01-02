@@ -29,7 +29,6 @@ import (
 
 const testHostAddress = "host-under-test"
 
-// testEscrowID stands in for the escrow the Echo mount puts on the context.
 const testEscrowID = "escrow-under-test"
 
 func withTestEscrow(h http.Handler) http.Handler {
@@ -85,10 +84,6 @@ func withSession[T any](req *connect.Request[T], token []byte) *connect.Request[
 	return req
 }
 
-// watchAfterRelease opens a Watch once the previous ones have left their
-// slots. Cancelling the client context makes Receive return before the
-// server releases the per-peer Watch slot, so the next Watch can still be
-// "too many concurrent watches".
 func watchAfterRelease(t *testing.T, client rpcpbconnect.PeerAuthServiceClient, token []byte) {
 	t.Helper()
 	require.Eventually(t, func() bool {

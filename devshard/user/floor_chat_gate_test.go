@@ -22,9 +22,6 @@ import (
 	"devshard/types"
 )
 
-// chatGateTimes is the gateway map the chat gate reads via StoredAt
-// (LookupHeaderTimeMs → StampHeaderTime). HeaderTimeMs / AwaitHeaderTimeMs /
-// GetBlockHeader are present so a call from the gate shows up in the counters.
 type chatGateTimes struct {
 	mu            sync.Mutex
 	open          atomic.Bool
@@ -62,7 +59,6 @@ func (g *chatGateTimes) StoredAt(height uint64) (headertime.Record, bool) {
 	} else {
 		return headertime.Record{}, false
 	}
-	// sessionOracles stamp hash is {0xaa}; StampHeaderTime rejects empty row hashes.
 	return headertime.Record{TimeMs: ms, Hash: []byte{0xaa}}, true
 }
 
@@ -311,8 +307,6 @@ func TestFloorChat_StaleFloorSendsSpanThenCopiesFreshFloor(t *testing.T) {
 	require.Equal(t, HeightSeedStatePending, session.HeightSeedStatus().State)
 	base := session.Nonce()
 
-	// The opening span just landed. The next one waits out the interval, then
-	// copies F so the newer tip can raise it.
 	clock.Advance(interval)
 	followers[0].height.Store(200)
 	followers[1].height.Store(200)
@@ -363,9 +357,6 @@ func TestFloorChat_HalfRosterIsBootstrapOnly(t *testing.T) {
 	require.Equal(t, HeightSeedStateOK, session.HeightSeedStatus().State)
 	require.True(t, session.floorGateOpened.Load())
 
-	// The retained-ack count has fallen below half. Bootstrap already opened,
-	// and time(F) is still fresh, so chat stays open. The 30s cutoff does not
-	// turn that drop into missed.
 	session.floorGate.Store(&floorGateSnap{
 		seeded: 0, slots: 3, floor: 100, hash: []byte{0xaa}, interval: interval,
 	})
@@ -642,8 +633,9 @@ func TestBlockAckParticipantCounts_CollapsesSlots(t *testing.T) {
 	require.Equal(t, 1, acked)
 }
 
-// One participant that owns enough slots to pass a slot-half gate still leaves
-// chat closed until half the addresses have a block ack.
+// Test flow:
+// 1. Give one participant enough slots to pass a slot-half gate.
+// 2. Require chat to stay closed until half the addresses have a block ack.
 func TestFloorChat_HalfOfParticipantsNotSlots(t *testing.T) {
 	times := &chatGateTimes{ms: freshChatMs()}
 	times.open.Store(true)
@@ -664,8 +656,6 @@ func TestFloorChat_HalfOfParticipantsNotSlots(t *testing.T) {
 	session.mu.Unlock()
 	require.False(t, ready)
 
-	// One real block ack from the second address is the second participant.
-	// Two of three opens the gate.
 	followers[3].blind.Store(false)
 	require.NoError(t, session.MaybeHeartbeat(ctx))
 	st = session.HeightSeedStatus()

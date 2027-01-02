@@ -667,8 +667,6 @@ func TestAssignedRecoveryFromSnapshotAndJournalTail(t *testing.T) {
 	require.Equal(t, uint64(4), count, "finalization and drain do not add assignments")
 }
 
-// Force the production recovery path to rebuild state from the persisted diff
-// journal, independently of the snapshot path tested above.
 type assignedJournalOnlyStorage struct{ storage.Storage }
 
 func (assignedJournalOnlyStorage) LoadSnapshot(string) (uint64, []byte, error) {

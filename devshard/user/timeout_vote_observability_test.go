@@ -19,9 +19,6 @@ import (
 	"devshard/types"
 )
 
-// stageLog captures logging.Stage output. A collection left holding the queue keeps logging after the
-// assertions run, and log's writer is process-wide, so the buffer is written by goroutines this test
-// does not own and every access has to be guarded.
 type stageLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -33,8 +30,6 @@ func (l *stageLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// forRequest returns only the lines this request emitted. Leaked goroutines from other tests share
-// the same writer, so an unfiltered NotContains would fail on output that was never ours.
 func (l *stageLog) forRequest(requestID string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -98,9 +93,6 @@ func (m *errTimeoutVerifier) VerifyErrorMiss(context.Context, uint64, []types.Di
 	return false, nil, 0, nil, "", m.err
 }
 
-// awaitHolder releases a blocked collection and joins its goroutine during cleanup. Without the join
-// the holder outlives the test and keeps reading VerifyTimeoutSlowLog and friends while the next test
-// writes them, which the race detector reports against whichever test happens to be running.
 func awaitHolder(t *testing.T, release chan struct{}, done <-chan struct{}) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -182,8 +174,6 @@ func TestQueueExpired_LogsInflightSnapshot(t *testing.T) {
 		defer close(holderDone)
 		_, _, _, _ = session.CollectTimeoutVotes(holderCtx, nonce, types.TimeoutReason_TIMEOUT_REASON_EXECUTION, payload, firstVerifiers, nil)
 	}()
-	// The holder must finish before the cleanups above restore the package globals it still reads,
-	// so this is registered after them: cleanups run last-registered-first.
 	awaitHolder(t, releaseFirst, holderDone)
 
 	expectedVerifiers := int32(len(session.group) - 1)
@@ -216,7 +206,6 @@ func TestQueueExpired_LogsInflightSnapshot(t *testing.T) {
 	require.Contains(t, logs, "inflight=1")
 	require.Contains(t, logs, "waiters=0",
 		"the expiring round has already left the queue, so waiters counts only others still behind the holder")
-	// The whole point: the blocked request's own line names the holder it could never see.
 	require.Contains(t, logs, "request=req-holder escrow=escrow-1 nonce=1 reason=execution sent_age_ms=")
 	require.Contains(t, logs, "error_classes=verifier_queue_expired:2")
 	require.NotContains(t, logs, "stage=timeout_vote_sent")

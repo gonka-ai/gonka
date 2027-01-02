@@ -62,8 +62,6 @@ func startConfirmForErrorMiss(t *testing.T, session *Session, hosts []*signing.S
 	return nonce, execIdx
 }
 
-// applyingErrorMissClient applies catch-up diffs then runs the real
-// VerifyErrorMiss checks (same sequence as HandleVerifyErrorMiss).
 type applyingErrorMissClient struct {
 	HostClient
 	host    *host.Host

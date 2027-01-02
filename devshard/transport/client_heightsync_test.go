@@ -47,7 +47,6 @@ func setupClientTestEnvWithHeightSync(t *testing.T) (*HTTPClient, *httptest.Serv
 		ChainID:   "test-chain",
 		BlockHash: []byte{0x01, 0x02},
 	}}
-	// Separate schedulers: host and user must not share one AnchorScheduler instance.
 	hostSched := heightsync.MustNewAnchorSchedulerFromOracle(10, 1, or)
 	clientSched := heightsync.MustNewAnchorSchedulerFromOracle(10, 1, or)
 

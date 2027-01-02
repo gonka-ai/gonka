@@ -2,7 +2,7 @@
 
 The gateway `devshard/cmd/gateway` talks to hosts and to the chain. A rule lives in this tree when a host, a verifier or the chain would reject, pay differently or judge differently if it received a result built another way. Everything else is gateway-local and stays in its gateway: locking, memory ownership, panic recovery, HTTP, logging, metrics, and choices no other party can tell apart, such as a byte layout the chain decodes to the same message.
 
-A protocol change is made here, once. Each package's README says how the gateway uses it. A gateway change that needs a rule to behave differently changes the rule here or argues that it is local and moves it out.
+A protocol change is made here, once. The rules and their edge cases are in [the gateway protocol library](../docs/gateway-protocol-library.md); each package's README says what it owns. A gateway change that needs a rule to behave differently changes the rule here or argues that it is local and moves it out.
 
 ## Layers
 
@@ -17,10 +17,6 @@ A protocol change is made here, once. Each package's README says how the gateway
 
 Forbidden in every package of the tree: `devshard/cmd/...`, `sync`, `sync/atomic`, `net/http`, `os`, `log`, `log/slog`, `devshard/logging`, `devshard/observability`, `github.com/prometheus/...`. The tree holds rules, not runtime: state, transport and observability belong to the gateway that calls it.
 
-## Who may import the tree
+## Boundary
 
-Only `devshard/cmd/gateway/...` and the tree itself. Hosts never link it: `devshardd` and `devshard-host` do not import it, directly or through a gateway package, which `go list -deps ./cmd/devshardd ./cmd/devshard-host | grep gatewayprotocol` shows by printing nothing.
-
-## The guard
-
-`guard_test.go` enforces both directions. Every directory with production Go files has a row in its layer table and a `README.md`, every row has such a directory, and each import is in the row or the standard library and not forbidden. Every production file of the `devshard` module that imports the tree is under one of the allowed importers. The guard does not see a host binary that imports a gateway package; the `go list -deps` check above covers that.
+Only `devshard/cmd/gateway/...` and the tree itself may import it, and a guard test enforces both that and the layer table. See [boundary](../docs/gateway-protocol-library.md#boundary).

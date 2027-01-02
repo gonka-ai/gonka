@@ -99,8 +99,9 @@ func TestSession_ComposeDiff_PersistRetryThenSuccess(t *testing.T) {
 	require.Equal(t, uint64(1), meta.LatestNonce)
 }
 
-// Canceled caller ctx must not abort gateway persist retries (WithoutCancel):
-// s.mu is held across backoff, and durable append must finish.
+// Test flow:
+// 1. Cancel the caller context while a persist is retrying.
+// 2. Require the append to finish, since `s.mu` is held across the backoff.
 func TestSession_ComposeDiff_PersistIgnoresCallerCancel(t *testing.T) {
 	inner := storage.NewMemory()
 	store := &flakyUserAppendStore{Storage: inner}
@@ -142,7 +143,6 @@ func TestSession_ComposeDiff_PersistFirst_FailureLeavesSequencerUnchanged(t *tes
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), meta.LatestNonce)
 
-	// Same session, heal store, re-compose allocates nonce 1 and persists — no reload.
 	store.failsLeft.Store(0)
 	store.calls.Store(0)
 	prepared, err := session.PrepareInference(context.Background(), params)

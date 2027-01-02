@@ -33,7 +33,6 @@ func TestHostConnectionTrackerTLSMultiplexedStreams(t *testing.T) {
 	}
 	defer tr.CloseIdleConnections()
 	c := &http.Client{Transport: tracker.WrapRoundTripper(tr), Timeout: 5 * time.Second}
-	// Establish one TLS/H2 connection before opening simultaneous streams.
 	r, err := c.Get(server.URL)
 	require.NoError(t, err)
 	_, err = io.Copy(io.Discard, r.Body)

@@ -71,11 +71,9 @@ func (s *snapshotRecoveryStressGetDiffsStore) snapshot() []snapshotRecoveryStres
 	return out
 }
 
-// TestStressSnapshotRecoveryBudget verifies that snapshot-backed recovery keeps
-// the replay budget bounded across many active sessions. The current recovery
-// path folds the pre-snapshot journal for height sync, scans the full journal
-// for applied tx keys, and replays the tail. Budget for those known reads,
-// while enforcing the v6 page limit and detecting ignored snapshots.
+// Test flow:
+// 1. Recover many snapshot-backed sessions.
+// 2. Require reads within budget for the floor fold, the applied-key scan and the tail replay, page limits kept and ignored snapshots detected.
 func TestStressSnapshotRecoveryBudget(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping snapshot recovery stress test in short mode")
@@ -123,9 +121,6 @@ func TestStressSnapshotRecoveryBudget(t *testing.T) {
 	prefixCalls, prefixRecords := snapshotRecoveryStressRangeTotals(calls, 1, snapshotNonce)
 	tailCalls, tailRecords := snapshotRecoveryStressRangeTotals(calls, snapshotNonce+1, latestNonce)
 
-	// v6 pages the height-sync fold, tail replay, and applied-key scan. Count
-	// overlapping nonces rather than expecting a single GetDiffs per range;
-	// one scan page can straddle the snapshot boundary.
 	expectedTailRecords := 2 * numSessions * tail
 	maxExpectedBackfillRecords := numSessions * numHosts
 	expectedPrefixRecords := 2 * numSessions * int(snapshotNonce)
@@ -140,8 +135,6 @@ func TestStressSnapshotRecoveryBudget(t *testing.T) {
 			"GetDiffs exceeded the v6 nonce page limit for %s", call.escrowID)
 		require.Equal(t, int(call.to-call.from+1), call.records, "incomplete journal page for %s", call.escrowID)
 	}
-	// Check each session independently so an over-read cannot hide behind
-	// another session's missing reads.
 	for _, fixture := range fixtures {
 		var sessionCalls []snapshotRecoveryStressGetDiffsCall
 		tailStarts := 0

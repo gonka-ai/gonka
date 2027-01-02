@@ -86,10 +86,6 @@ func setupClientTestEnvClock(t *testing.T, header bool) (*HTTPClient, *httptest.
 	cfg := allowRetiredHTTP(DefaultClientConfig())
 	cfg.RoutePrefix = testRoutePrefix
 	client := NewHTTPClient(ts.URL, "escrow-1", userSigner, cfg)
-	// Single-host groups map inference 1 to executor slot 0. Wire the user
-	// client as that peer so /verify-timeout can challenge-receipt itself
-	// (owner is allowed on challenge-receipt). Without this, executorClient
-	// is nil and a refused timeout is accepted.
 	srv.SetPeerClients(map[int]HostPeerClient{0: client})
 	return client, ts, userSigner, group, h, hostSigner
 }
@@ -138,7 +134,6 @@ func TestHTTPClient_Send_RoundTrip(t *testing.T) {
 	require.NotNil(t, resp.Receipt)
 	require.NotEmpty(t, resp.Mempool)
 
-	// Verify mempool contains MsgFinishInference.
 	var hasFinish bool
 	for _, tx := range resp.Mempool {
 		if tx.GetFinishInference() != nil {
@@ -357,7 +352,6 @@ func TestHTTPClient_GetDiffs(t *testing.T) {
 	client, _, userSigner, _, _ := setupClientTestEnv(t)
 	ctx := context.Background()
 
-	// Send an inference to create a stored diff.
 	diff := testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err := client.Send(ctx, host.HostRequest{
 		Diffs: []types.Diff{diff},
@@ -372,15 +366,12 @@ func TestHTTPClient_GetDiffs(t *testing.T) {
 	}, nil, nil)
 	require.NoError(t, err)
 
-	// Fetch diffs.
 	pages := collectDiffPages(t, client, 1, 1)
 	require.Len(t, pages, 1)
 	require.Len(t, pages[0], 1)
 	require.Equal(t, uint64(1), pages[0][0].Nonce)
 }
 
-// diffWindowServer serves GET /diffs for the stored nonces. A window wider
-// than maxNonces gets the byte-budget 400 the real server sends.
 func diffWindowServer(t *testing.T, stored func(uint64) bool, maxNonces uint64) (*HTTPClient, func() [][2]uint64) {
 	t.Helper()
 	var mu sync.Mutex
@@ -491,7 +482,6 @@ func TestHTTPClient_GetDiffPages_CallbackErrorStopsTheWalk(t *testing.T) {
 	require.Len(t, calls(), 1)
 }
 
-// rawDiffsServer answers every GET /diffs with records, whatever was asked.
 func rawDiffsServer(t *testing.T, records []DiffJSON) *HTTPClient {
 	t.Helper()
 	type wire struct {
@@ -587,7 +577,6 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	client, _, userSigner, _, _ := setupClientTestEnv(t)
 	ctx := context.Background()
 
-	// Send an inference to populate mempool with MsgFinishInference.
 	diff := testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err := client.Send(ctx, host.HostRequest{
 		Diffs: []types.Diff{diff},
@@ -602,7 +591,6 @@ func TestHTTPClient_GetMempool(t *testing.T) {
 	}, nil, nil)
 	require.NoError(t, err)
 
-	// Fetch mempool.
 	txs, err := client.GetMempool(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, txs)
@@ -627,12 +615,9 @@ func TestHTTPClientGetMempoolPaginates(t *testing.T) {
 }
 
 func TestParseSSE_PartialResult(t *testing.T) {
-	// Simulate a server that sends devshard_receipt then closes the connection.
-	// parseSSEResponse should return the partial result with receipt alongside the error.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
 	sseData := "data: {\"devshard_receipt\":{\"state_sig\":\"c2ln\",\"state_hash\":\"aGFzaA==\",\"nonce\":1,\"receipt\":\"cmVjZWlwdA==\",\"confirmed_at\":1000}}\n\n"
-	// Use a reader that returns the data then an error (simulating connection drop).
 	r := &truncatedReader{data: []byte(sseData)}
 
 	result, err := client.parseSSEResponse(context.Background(), 0, r, nil, nil)
@@ -643,7 +628,6 @@ func TestParseSSE_PartialResult(t *testing.T) {
 	require.Equal(t, int64(1000), result.ConfirmedAt)
 }
 
-// truncatedReader returns data and then io.ErrUnexpectedEOF.
 type truncatedReader struct {
 	data []byte
 	pos  int
@@ -690,10 +674,8 @@ func TestHTTPClient_Send_SSE(t *testing.T) {
 	require.NotNil(t, resp.Receipt)
 	require.NotEmpty(t, resp.Mempool)
 
-	// StreamCallback should have received inference data lines.
 	require.NotEmpty(t, streamLines, "stream callback should receive inference data")
 
-	// Verify mempool contains MsgFinishInference.
 	var hasFinish bool
 	for _, tx := range resp.Mempool {
 		if tx.GetFinishInference() != nil {
@@ -811,9 +793,6 @@ type failAllWrites struct{ err error }
 func (w failAllWrites) Write([]byte) (int, error) { return 0, w.err }
 
 func TestParseSSE_ReadsMetaAfterErrorAndDone(t *testing.T) {
-	// Host order is receipt, OpenAI error envelope, [DONE], then
-	// devshard_meta with MsgFinishInference. The reader must not stop at
-	// [DONE] or a stream-write error: Finish is the signed miss artifact.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n" + sseMetaWithFinish(t, 1)
 
@@ -825,8 +804,6 @@ func TestParseSSE_ReadsMetaAfterErrorAndDone(t *testing.T) {
 }
 
 func TestParseSSE_ErrorDoneEOFWithoutMetaHasNoFinish(t *testing.T) {
-	// Stream ended after the error envelope with no meta. There is no signed
-	// artifact; the gateway must not treat this as an error-miss.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n"
 
@@ -839,9 +816,6 @@ func TestParseSSE_ErrorDoneEOFWithoutMetaHasNoFinish(t *testing.T) {
 }
 
 func TestParseSSE_CancelledContextKeepsMetaTail(t *testing.T) {
-	// If the attempt context is cancelled as the body closes, a complete
-	// devshard_meta tail is still a successful response. Dropping it would
-	// lose MsgFinishInference and produce no_finish_tx votes.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	body := receiptOnlySSE + engineCoreErrorSSE + "data: [DONE]\n\n" + sseMetaWithFinish(t, 1)
 
@@ -866,11 +840,6 @@ func userHasFinish(txs []*types.DevshardTx, nonce uint64) bool {
 }
 
 func TestParseSSE_CancelledContextReportsCancellation(t *testing.T) {
-	// A cancelled attempt (client disconnect, race resolved, drain) can see the
-	// peer close with a clean EOF after the receipt already arrived. The receipt
-	// sets the terminator, so without a context check this would read as a
-	// successful empty response and be scored against the host. It must instead
-	// surface as the cancellation it is.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -884,9 +853,6 @@ func TestParseSSE_CancelledContextReportsCancellation(t *testing.T) {
 }
 
 func TestParseSSE_ReceiptThenCleanEOFSucceeds(t *testing.T) {
-	// Without cancellation, a receipt-terminated stream that closes cleanly is a
-	// successful completion, even when it carried no content. This guards against
-	// the context check regressing the normal empty-but-complete path.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
 	result, err := client.parseSSEResponse(context.Background(), 0, strings.NewReader(receiptOnlySSE), nil, nil)
@@ -937,21 +903,16 @@ func TestObserveTransportFailure_IgnoresContextCancellation(t *testing.T) {
 
 	const path = "/sessions/escrow-1/chat/completions"
 
-	// Our own cancellation must never quarantine the host, whether it arrives
-	// bare or wrapped.
 	client.observeTransportFailure(path, context.Canceled)
 	client.observeTransportFailure(path, fmt.Errorf("POST %s: %w", path, context.Canceled))
 	require.Empty(t, admission.observed, "cancellation must not be reported as a transport failure")
 
-	// A genuine transport error is still reported.
 	client.observeTransportFailure(path, errors.New("connection refused"))
 	require.Len(t, admission.observed, 1)
 	require.Contains(t, admission.observed[0], "shared-host")
 	require.Contains(t, admission.observed[0], "transport")
 }
 
-// endlessReader serves the same byte forever and records how much it handed out,
-// standing in for a host that opens `data: ` and never sends a newline.
 type endlessReader struct {
 	fill   byte
 	served int
@@ -979,9 +940,6 @@ func TestMaxSSEEventBytes_DefaultCapIsSixteenMebibytes(t *testing.T) {
 }
 
 func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
-	// A selected executor can answer 200 + text/event-stream, start a data line
-	// and then stream forever without a newline, [DONE] or a receipt. The read
-	// must abort at the cap instead of growing for the whole inference deadline.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	client.config.MaxSSEEventBytes = 128 << 10
 
@@ -996,8 +954,6 @@ func TestParseSSE_OversizeEventAbortsNearTheLimit(t *testing.T) {
 }
 
 func TestParseSSE_OversizeAfterReceiptStillFailsTheSend(t *testing.T) {
-	// No silent success: a valid receipt earlier in the stream must not turn an
-	// oversize event into a completed attempt.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 	client.config.MaxSSEEventBytes = 32 << 10
 
@@ -1011,9 +967,6 @@ func TestParseSSE_OversizeAfterReceiptStillFailsTheSend(t *testing.T) {
 }
 
 func TestParseSSE_EventAtTheLimitStillParses(t *testing.T) {
-	// The cap must not clip legitimate traffic: an event sized exactly at the
-	// limit is forwarded whole (spanning many bufio buffer refills) and the
-	// terminator after it is still seen.
 	client := &HTTPClient{config: allowRetiredHTTP(DefaultClientConfig())}
 
 	const prefix = `data: {"choices":[{"delta":{"content":"`
@@ -1039,9 +992,6 @@ func TestParseSSE_EventAtTheLimitStillParses(t *testing.T) {
 }
 
 func TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap(t *testing.T) {
-	// Forced logprobs + top_logprobs: 5 + return_token_ids is the widest chunk
-	// shape the gateway asks for; lock in that it has ample headroom under the
-	// cap so the DoS guard never fires on legitimate traffic.
 	var top []string
 	for i := 0; i < 5; i++ {
 		top = append(top, fmt.Sprintf(`{"token":"candidate_%d","logprob":-%d.2345678901234,"bytes":[99,97,110,100,105,100,97,116,101]}`, i, i+1))
@@ -1088,8 +1038,6 @@ func TestParseSSE_WholeResponseWithLogprobsParsesAsOneEvent(t *testing.T) {
 }
 
 func TestReadBoundedResponseBody_RejectsOversizeInsteadOfTruncating(t *testing.T) {
-	// The legacy non-stream JSON path is the way around the SSE event cap: a host
-	// answering application/json can stream forever into one ReadAll.
 	endless := &endlessReader{fill: 'q'}
 	body, err := readBoundedResponseBody(endless, 4096)
 	require.ErrorIs(t, err, ErrResponseBodyTooLarge)
@@ -1137,15 +1085,13 @@ func TestClassifiersReadConnectApplicationStatus(t *testing.T) {
 	require.False(t, IsUpstreamEscrowNotFound(open))
 }
 
-// newInfiniteDataLineReader opens an SSE data line that never terminates.
 func newInfiniteDataLineReader(filler io.Reader) io.Reader {
 	return io.MultiReader(strings.NewReader("data: "), filler)
 }
 
-// A host may answer application/json despite being asked to stream, and the gateway's force-streaming
-// switch makes that the normal case rather than the legacy one. Without the acknowledgement the
-// attempt looks refused: timeoutKind reads a zero receipt as a refusal, which is the wrong vote
-// against a host that answered.
+// Test flow:
+// 1. Answer a streaming request with `application/json`, which force-streaming makes the normal case.
+// 2. Require the receipt handler to fire, otherwise the attempt is voted as refused against a host that answered.
 func TestHTTPClient_Send_JSONResponseStillDeliversTheReceipt(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

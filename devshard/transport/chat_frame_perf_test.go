@@ -36,7 +36,6 @@ func TestChatFrameVerifier_FrameCopiesSigBuffer(t *testing.T) {
 	})
 	v.Frame(mutableSig, streamBytes, 1, testChunkTime, mutableCounts)
 
-	// Mutate caller-owned buffers before Write/NoteEvent/Close verify the pending sig.
 	for i := range mutableSig {
 		mutableSig[i] = 0xAA
 	}
@@ -72,7 +71,6 @@ func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 			require.NoError(t, e.Flush())
 		}
 		require.NoError(t, e.Close())
-		// Double close must be a safe no-op and never double-pool.
 		require.NoError(t, e.Close())
 		_, err := e.Write([]byte("after-close"))
 		require.ErrorIs(t, err, io.ErrClosedPipe)
@@ -80,7 +78,6 @@ func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 		return gzipConcat(t, chunks)
 	}
 
-	// Stream 1: normal multi-flush stream.
 	parts1 := []string{
 		vllmTokenEvent(1, "alpha"),
 		vllmTokenEvent(2, "beta"),
@@ -89,7 +86,6 @@ func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 	want1 := parts1[0] + parts1[1] + parts1[2]
 	require.Equal(t, want1, runStream(t, parts1))
 
-	// Unwritten Close(): emits nothing and cleanly returns writer to pool.
 	unwrittenEmits := 0
 	eEmpty := NewChatGzipEmitter(func([]byte) error {
 		unwrittenEmits++
@@ -99,7 +95,6 @@ func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 	require.NoError(t, eEmpty.Close())
 	require.Zero(t, unwrittenEmits)
 
-	// Error path: send fails during Flush and Close without poisoning pool.
 	sendBoom := errors.New("stream send failed")
 	eErr := NewChatGzipEmitter(func([]byte) error {
 		return sendBoom
@@ -110,7 +105,6 @@ func TestChatGzipEmitter_PooledWriterIsolation(t *testing.T) {
 	require.ErrorIs(t, eErr.Close(), sendBoom)
 	require.NoError(t, eErr.Close())
 
-	// Stream 2: distinct payload must decompress cleanly with zero contamination.
 	parts2 := []string{
 		vllmTokenEvent(100, "gamma"),
 		vllmTokenEvent(101, "delta-unique-payload"),

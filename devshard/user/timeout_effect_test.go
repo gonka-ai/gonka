@@ -56,7 +56,9 @@ func TestTimeoutTookEffect(t *testing.T) {
 	}
 }
 
-// A caller separates a settled vote from an unposted one by the sentinel, not by the error text.
+// Test flow:
+// 1. Build the settled error for a timeout the diff carried, and for one the diff left without.
+// 2. Require the sentinel only on the unposted one, and the reason text to remain on it.
 func TestTimeoutSettledErrorMarksAnUnpostedVote(t *testing.T) {
 	const nonce = uint64(11)
 

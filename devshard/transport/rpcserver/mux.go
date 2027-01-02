@@ -17,28 +17,17 @@ type muxConfig struct {
 	payload *PayloadHandler
 }
 
-// MuxOption configures optional Connect services on NewMux.
 type MuxOption func(*muxConfig)
 
-// WithGossipService registers GossipService. Without it the path is
-// unimplemented at handshakeGate so Connect never reads the body.
 func WithGossipService(h *GossipHandler) MuxOption {
 	return func(c *muxConfig) { c.gossip = h }
 }
 
-// WithPayloadService registers PayloadService. Requests use the 10 MiB
-// JSON body cap; responses use DefaultRPCPayloadSendMaxBytes (512 MiB).
-// Clients still apply PayloadReadLimit per inference.
 func WithPayloadService(h *PayloadHandler) MuxOption {
 	return func(c *muxConfig) { c.payload = h }
 }
 
-// NewMux serves all transport RPC services. auth is required; nil panics at
-// construction so Attach cannot run on a nil receiver. Unimplemented
-// services still occupy their Connect paths so the public URL shape is
-// stable; handshakeGate answers those as unimplemented before Connect reads
-// the body. Every RPC except Attach is dropped unless
-// X-Devshard-Session names a live host-level handshake.
+// See devshard/docs/rpc-admission.md, "Services and size limits".
 func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) http.Handler {
 	if auth == nil {
 		panic("rpcserver.NewMux: PeerAuthHandler is required")
@@ -68,11 +57,6 @@ func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) h
 		connect.WithCompressMinBytes(transport.MinGzipBodyBytes),
 		connect.WithInterceptors(&sessionInterceptor{auth: auth}, &rateLimitInterceptor{auth: auth}),
 	}
-	// Chat is 10 MiB (prompt + catch-up). The request envelope is gzipped like
-	// every other RPC, bounded by WithGzipReadCap while inflating. Responses
-	// must not use per-frame gzip: chunks are already one application gzip
-	// stream (plan §8.2), so the floor keeps the decompressor registered while
-	// no ChatFrame is ever compressed a second time.
 	chatOpts := []connect.HandlerOption{
 		connect.WithReadMaxBytes(int(transport.DefaultMaxBodySize)),
 		transport.WithGzipReadCap(int(transport.DefaultMaxBodySize)),
@@ -110,11 +94,7 @@ func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) h
 	return handshakeGate(auth, mux, implemented)
 }
 
-// splitSessionService is two SessionService handlers with different
-// WithReadMaxBytes. Connect applies that option per service, not per RPC, so
-// dispute unaries (prompt + catch-up diffs) cannot share the 16 KiB cap of
-// GetSignatures / seed / repair. GetDiffs and GetMempool requests stay 16 KiB
-// (tiny); their responses use DefaultRPCQueryReadMaxBytes (10 MiB) on the client.
+// See devshard/docs/rpc-admission.md, "Services and size limits".
 func splitSessionService(session *SessionHandler, unaryOpts, largeOpts, chatOpts []connect.HandlerOption) (string, http.Handler) {
 	pattern, small := rpcpbconnect.NewSessionServiceHandler(session, unaryOpts...)
 	_, large := rpcpbconnect.NewSessionServiceHandler(session, largeOpts...)
@@ -178,7 +158,6 @@ func sessionUnaryProcedures() []string {
 	}
 }
 
-// AllProcedurePaths is every Connect procedure the peer RPC surface will serve.
 func AllProcedurePaths() []string {
 	return []string{
 		rpcpbconnect.PeerAuthServiceAttachProcedure,

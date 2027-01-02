@@ -12,9 +12,6 @@ import (
 	"devshard/logging"
 )
 
-// SetOneShotHeightSyncRequestMutateHook registers a hook that runs once on the next
-// outbound inference request that carries a non-nil height-sync section (after the
-// optional config HeightSyncRequestMutateHook).
 func (c *HTTPClient) SetOneShotHeightSyncRequestMutateHook(fn func(*heightsync.HeightSyncSection, uint64)) {
 	if c == nil || c.oneShot == nil {
 		return
@@ -24,8 +21,6 @@ func (c *HTTPClient) SetOneShotHeightSyncRequestMutateHook(fn func(*heightsync.H
 	c.oneShot.heightSyncMutate = fn
 }
 
-// takeOneShotHeightSyncMutate returns the pending hook and clears it, so the
-// hook runs once even across clones that share this state.
 func (c *HTTPClient) takeOneShotHeightSyncMutate() func(*heightsync.HeightSyncSection, uint64) {
 	if c == nil || c.oneShot == nil {
 		return nil
@@ -44,8 +39,6 @@ func (c *HTTPClient) updateObservedPeerTip(hs *heightsync.HeightSyncSection) {
 	c.heightSyncPeerTips.RecordOrigin(hs)
 }
 
-// HeightSyncEvidenceFor returns the verified signed origin blob for dispute
-// exculpation (spec §15 / §18.3).
 func (c *HTTPClient) HeightSyncEvidenceFor(originator string, height int64) (blob, sig []byte, ok bool) {
 	if c == nil || c.heightSyncPeerTips == nil {
 		return nil, nil, false
@@ -119,26 +112,20 @@ func (c *HTTPClient) markHeightSyncPropagated(sec *heightsync.HeightSyncSection)
 	c.heightSyncPeerTips.MarkPropagated(c.baseURL, uint64(sec.MainnetHeight))
 }
 
-// HeightSyncAuditRing returns the audit ring when height sync is enabled, or nil.
 func (c *HTTPClient) HeightSyncAuditRing() *heightsync.AuditRing {
 	return c.heightSyncAudit
 }
 
-// HeightSyncPeerTips returns the shared peer-tip cache when height sync is enabled, or nil.
+// See devshard/docs/transport.md, "Courier cache".
 func (c *HTTPClient) HeightSyncPeerTips() *HeightSyncPeerTips {
 	return c.heightSyncPeerTips
 }
 
-// ObservedHeightNow returns the highest fresh mainnet height in the courier
-// peer-tip cache (spec §18.2). The bool is false when height sync is off or no
-// fresh tip exists.
 func (c *HTTPClient) ObservedHeightNow() (uint64, bool) {
 	h, _, ok := c.ObservedStampNow()
 	return h, ok
 }
 
-// ObservedStampNow returns the highest fresh (height, hash) in the courier
-// peer-tip cache. Hash is nil when the tip has no decodable block hash.
 func (c *HTTPClient) ObservedStampNow() (uint64, []byte, bool) {
 	if c == nil || c.heightSyncPeerTips == nil {
 		return 0, nil, false
@@ -154,11 +141,6 @@ func (c *HTTPClient) ObservedStampNow() (uint64, []byte, bool) {
 	return uint64(tip.MainnetHeight), hash, true
 }
 
-// SeedHeightSync calls the optional host cold-start RPC and records the returned
-// Anchor in the peer-tip cache. ok is false when height sync is disabled, the RPC
-// is unavailable (404), or the host omitted the section (oracle miss). One HTTP
-// attempt, bounded by HeightSeedTimeout rather than QueryTimeout: the session
-// seed loop owns 429/503 retry, not doPostRaw.
 func (c *HTTPClient) SeedHeightSync(ctx context.Context) (ok bool, err error) {
 	if c == nil {
 		return false, nil
@@ -421,7 +403,6 @@ func (c *HTTPClient) wrapInferenceRequest(ctx context.Context, req host.HostRequ
 	return body, contentType, nil, nil
 }
 
-// HeightSyncRepair POSTs a signed repair probe (group-member HTTP auth).
 func (c *HTTPClient) HeightSyncRepair(ctx context.Context, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return nil, err

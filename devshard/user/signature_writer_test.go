@@ -12,7 +12,6 @@ import (
 	"devshard/storage"
 )
 
-// stalledSignatureStore holds every AddSignature until released, as a slow disk under the store does.
 type stalledSignatureStore struct {
 	*storage.Memory
 	release chan struct{}
@@ -96,7 +95,7 @@ func TestSession_CloseWritesEveryQueuedSignature(t *testing.T) {
 // Test flow:
 //  1. Open a session whose store holds every signature write, and queue every host's signature at nonce 2.
 //  2. Move every cursor past nonce 2, so its signatures are read back from the store.
-//  3. Check the quorum at nonce 2, releasing the store only once the check is waiting on it.
+//  3. Check the quorum at nonce 2 while the store still holds the writes; if it has not answered within 100ms, release the store and require it to answer after.
 //  4. Assert the check saw the quorum: reading a trimmed nonce waits for the signatures still queued for the store.
 func TestSession_ATrimmedNonceIsReadAfterItsQueuedSignaturesLand(t *testing.T) {
 	store := newStalledSignatureStore()

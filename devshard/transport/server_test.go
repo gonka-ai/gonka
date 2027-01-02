@@ -49,9 +49,6 @@ func (e *serverTestEnv) flooredStartTx(id uint64) *types.DevshardTx {
 	return tx
 }
 
-// registerServer wires srv's handlers onto g using the same auth + rate-limit
-// chain as server/routes.go withSessionAuth. Kept in tests; production wiring
-// uses RegisterLazySessionRoutes.
 func registerServer(g *echo.Group, srv *Server) {
 	withAuth := func(recordChatTerminal bool, handler echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -196,7 +193,6 @@ func (env *serverTestEnv) doGet(t *testing.T, path string) *httptest.ResponseRec
 func TestServer_Inference_ValidAuth(t *testing.T) {
 	env := setupServerEnv(t)
 
-	// Build a valid inference request.
 	diff := testutil.SignDiff(t, env.userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	dj, err := DiffToJSON(diff)
 	require.NoError(t, err)
@@ -219,7 +215,6 @@ func TestServer_Inference_ValidAuth(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
 
-	// Parse SSE events.
 	var receipt DevshardReceiptEvent
 	var meta DevshardMetaEvent
 	lines := strings.Split(rec.Body.String(), "\n")
@@ -245,7 +240,7 @@ func TestServer_Inference_ValidAuth(t *testing.T) {
 
 	require.Equal(t, uint64(1), receipt.Nonce)
 	require.NotNil(t, receipt.StateSig)
-	require.NotNil(t, receipt.Receipt) // single host is always executor
+	require.NotNil(t, receipt.Receipt)
 	require.NotEmpty(t, meta.Mempool)
 }
 
@@ -279,7 +274,6 @@ func TestServer_ChunkedMempoolCapsTailAndSendsFinishFirst(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	// Count the wire tail before the client can apply its own retention limit.
 	var count int
 	var last *DevshardMetaEvent
 	lines := bufio.NewScanner(resp.Body)
@@ -343,7 +337,6 @@ func TestServer_Inference_NotInGroup(t *testing.T) {
 func TestServer_GetDiffs(t *testing.T) {
 	env := setupServerEnv(t)
 
-	// First apply a diff via the inference endpoint.
 	diff := testutil.SignDiff(t, env.userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	dj, err := DiffToJSON(diff)
 	require.NoError(t, err)
@@ -356,7 +349,6 @@ func TestServer_GetDiffs(t *testing.T) {
 	rec := env.doPost(t, "/devshard/v2/sessions/escrow-1/chat/completions", body)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// Now GET diffs.
 	rec = env.doGet(t, "/devshard/v2/sessions/escrow-1/diffs?from=1&to=1")
 	require.Equal(t, http.StatusOK, rec.Code)
 
@@ -413,7 +405,6 @@ func TestServer_GetDiffs_RejectsByteBudget(t *testing.T) {
 func TestServer_GetMempool(t *testing.T) {
 	env := setupServerEnv(t)
 
-	// Apply a diff to populate the mempool with MsgFinishInference.
 	diff := testutil.SignDiff(t, env.userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	dj, err := DiffToJSON(diff)
 	require.NoError(t, err)
@@ -426,7 +417,6 @@ func TestServer_GetMempool(t *testing.T) {
 	rec := env.doPost(t, "/devshard/v2/sessions/escrow-1/chat/completions", body)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// GET mempool.
 	rec = env.doGet(t, "/devshard/v2/sessions/escrow-1/mempool")
 	require.Equal(t, http.StatusOK, rec.Code)
 
@@ -448,7 +438,6 @@ func TestServerMempoolPagingRequiresAuthentication(t *testing.T) {
 func TestServer_RateLimit(t *testing.T) {
 	env := setupServerEnv(t)
 
-	// Re-create server with a tight rate limit.
 	srv, err := NewServer(env.server.host, env.store,
 		env.server.verifier, env.userSigner.Address(),
 		WithRateLimit(RateLimitConfig{RequestsPerSecond: 1, BurstSize: 1}))
@@ -472,18 +461,14 @@ func TestServer_RateLimit(t *testing.T) {
 		return rec.Code
 	}
 
-	// First request should pass (burst=1).
 	code := doReq()
-	// Could be 200 or 400 (bad inference body), but not 429.
 	require.NotEqual(t, http.StatusTooManyRequests, code)
 
-	// Second request should be rate limited.
 	code = doReq()
 	require.Equal(t, http.StatusTooManyRequests, code)
 }
 
 func TestHandleGossipNonce_WarmKey(t *testing.T) {
-	// Set up: host signer at slot 0, warm key for slot 0.
 	hostSigner := testutil.MustGenerateKey(t)
 	warmSigner := testutil.MustGenerateKey(t)
 	userSigner := testutil.MustGenerateKey(t)
@@ -498,12 +483,10 @@ func TestHandleGossipNonce_WarmKey(t *testing.T) {
 	sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000), state.WithWarmKeyResolver(resolver))
 	require.NoError(t, err)
 
-	// Create warm key binding via confirm start.
 	diff1 := testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	_, err = sm.ApplyDiff(diff1)
 	require.NoError(t, err)
 
-	// inference 1 % 1 = 0, executor = slot 0.
 	execSig := testutil.SignExecutorReceipt(t, warmSigner, "escrow-1", 1, testutil.TestPromptHash[:], "llama", 100, testutil.TestMaxTokens)
 	confirmTx := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 1, ExecutorSig: execSig,
@@ -521,7 +504,6 @@ func TestHandleGossipNonce_WarmKey(t *testing.T) {
 		InitialBalance: 100000,
 	}))
 
-	// Rebuild SM from scratch for host (host needs nonce 0 start).
 	sm2, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000), state.WithWarmKeyResolver(resolver))
 	require.NoError(t, err)
 	engine := stub.NewInferenceEngine()
@@ -535,15 +517,12 @@ func TestHandleGossipNonce_WarmKey(t *testing.T) {
 	g := e.Group("/devshard/v2")
 	registerServer(g, srv)
 
-	// Apply diffs through the host to populate storage.
 	_, err = h.HandleRequest(context.Background(), host.HostRequest{Diffs: []types.Diff{diff1, diff2}})
 	require.NoError(t, err)
 
-	// Compute state root for signing.
 	stateRoot, err := h.StateRoot()
 	require.NoError(t, err)
 
-	// Sign state with warm key.
 	sigContent := &types.StateSignatureContent{
 		StateRoot: stateRoot,
 		EscrowId:  "escrow-1",
@@ -554,7 +533,6 @@ func TestHandleGossipNonce_WarmKey(t *testing.T) {
 	warmStateSig, err := warmSigner.Sign(sigData)
 	require.NoError(t, err)
 
-	// Build gossip nonce request.
 	nonceReq := GossipNonceRequest{
 		Nonce:     2,
 		StateHash: stateRoot,
@@ -564,7 +542,6 @@ func TestHandleGossipNonce_WarmKey(t *testing.T) {
 	body, err := json.Marshal(nonceReq)
 	require.NoError(t, err)
 
-	// Sign the HTTP request with warm key (warm key is a group member via bridge).
 	ts := time.Now().Unix()
 	sig, err := SignRequest(warmSigner, "escrow-1", body, ts)
 	require.NoError(t, err)
@@ -605,7 +582,6 @@ func TestServer_StreamingInference(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
 
-	// Parse all SSE events.
 	var hasReceipt, hasMeta, hasInferenceData bool
 	lines := strings.Split(rec.Body.String(), "\n")
 	for _, line := range lines {
@@ -716,8 +692,6 @@ func TestServer_VerifyTimeout_RequestsDisabled(t *testing.T) {
 
 func TestServer_ChallengeReceipt_GroupMemberAllowed(t *testing.T) {
 	env := setupServerEnv(t)
-	// Group members (peer hosts) must be allowed to call ChallengeReceipt
-	// during timeout verification. Empty diffs + no matching inference = 200 with empty receipt.
 	body := []byte(`{"inference_id":999,"diffs":[],"payload":null}`)
 	rec := env.doPostAs(t, "/devshard/v2/sessions/escrow-1/challenge-receipt", body, env.hostSigner)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -786,14 +760,12 @@ func requireRecoveryOnlyFor(t *testing.T, txs []*types.DevshardTx, id uint64) {
 }
 
 func TestServer_NonExecutor_SSE(t *testing.T) {
-	// 3 hosts, request to non-executor.
 	hostSigners := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	userSigner := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hostSigners)
 	config := testutil.DefaultConfig(3)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Host at slot 0. Inference 1 maps to executor slot 1, so host 0 is NOT executor.
 	sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000))
 	require.NoError(t, err)
 	engine := stub.NewInferenceEngine()
@@ -841,7 +813,6 @@ func TestServer_NonExecutor_SSE(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
 
-	// Parse events: should have receipt but no inference data (not executor).
 	var receipt DevshardReceiptEvent
 	var hasInferenceData bool
 	lines := strings.Split(rec.Body.String(), "\n")

@@ -38,8 +38,6 @@ func startPeerRPCServer(t *testing.T, hostAddr string, authCfg rpcserver.PeerAut
 	return startPeerRPCServerObserved(t, hostAddr, authCfg, lookup, nil, opts...)
 }
 
-// startPeerRPCServerObserved records per-procedure wire encodings and the
-// compressed request size in obs when it is non-nil.
 func startPeerRPCServerObserved(t *testing.T, hostAddr string, authCfg rpcserver.PeerAuthConfig, lookup rpcserver.SessionLookup, obs *wireObserver, opts ...rpcserver.MuxOption) (*httptest.Server, *rpcserver.PeerAuthHandler) {
 	t.Helper()
 	return startPeerRPCServerMaybeH2C(t, hostAddr, authCfg, lookup, obs, false, opts...)
@@ -87,7 +85,6 @@ func (b *countingBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// wireObserver is what actually crossed the wire, per procedure.
 type wireObserver struct {
 	mu      sync.Mutex
 	reqEnc  map[string]string
@@ -138,8 +135,6 @@ func (o *wireObserver) requestBytes(procedure string) int {
 	return o.wire[procedure]
 }
 
-// headerEncoding is unary Content-Encoding or the Connect streaming
-// equivalent, whichever the protocol used.
 func headerEncoding(h http.Header) string {
 	if enc := h.Get("Content-Encoding"); enc != "" {
 		return enc
@@ -189,7 +184,6 @@ func waitPeerReady(t *testing.T, pc *transport.PeerConn) []byte {
 	return tok
 }
 
-// directMuxPeer is the Prometheus peer label for DirectMux tests (addr@direct).
 func directMuxPeer(hostAddr string) string {
 	return hostAddr + "@direct"
 }
@@ -248,11 +242,6 @@ func TestPeerConn_ReconnectOnWatchClose(t *testing.T) {
 func TestPeerConn_TokenRefresh(t *testing.T) {
 	hostAddr := devtest.MustGenerateKey(t).Address()
 	peer := devtest.MustGenerateKey(t)
-	// expires_at is unix seconds. A sub-second SessionTTL truncates remaining
-	// TTL to 0 on the client and re-attaches immediately. Keep TTL in whole
-	// seconds so the 75% refresh lands while the first token is still live.
-	// MinTTL is lowered so this 4s session is not rejected by the 30s
-	// production floor; refresh still uses a real timer.
 	srv, auth := startPeerRPCServer(t, hostAddr, rpcserver.PeerAuthConfig{
 		Heartbeat:  50 * time.Millisecond,
 		SessionTTL: 4 * time.Second,
@@ -427,8 +416,6 @@ func TestPeerConn_RefreshAttachTimeoutKeepsWatch(t *testing.T) {
 		if strings.Contains(r.URL.Path, "PeerAuthService/Attach") {
 			n := attachN.Add(1)
 			if n == 2 {
-				// Exceed DefaultAttachTimeout, then 200 — a slow success,
-				// not a RST, so the client error is DeadlineExceeded.
 				time.Sleep(transport.DefaultAttachTimeout + time.Second)
 				if r.Context().Err() != nil {
 					return
@@ -850,8 +837,6 @@ func TestRPCClient_QueriesGzipRequestAndResponse(t *testing.T) {
 		rpcpbconnect.SessionServiceGetDiffsProcedure,
 		rpcpbconnect.SessionServiceGetMempoolProcedure,
 	} {
-		// The request is a nonce range or an empty mempool query, under
-		// MinGzipBodyBytes, so it stays plain. The response is 8 KiB.
 		require.Empty(t, obs.requestEncoding(procedure), procedure)
 		require.Equal(t, "gzip", obs.responseEncoding(procedure), procedure)
 	}
@@ -1116,7 +1101,7 @@ func TestRPCClient_GossipTxsReadMaxBytes(t *testing.T) {
 }
 
 func TestRPCClient_GetPayloadRoundTrip(t *testing.T) {
-	const authz = "dGVzdC1zaWduYXR1cmU=" // base64 header text, not raw ECDSA
+	const authz = "dGVzdC1zaWduYXR1cmU="
 	var sawSig atomic.Value
 	lookup := largeRPCLookup{core: largeRPCCore{}}
 	h := rpcserver.NewPayloadHandler(lookup, func(_ context.Context, _ rpcserver.SessionCore, _ string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {

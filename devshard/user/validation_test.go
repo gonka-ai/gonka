@@ -18,9 +18,6 @@ import (
 	"devshard/types"
 )
 
-// rejectingValidator returns Valid=false. delay simulates ML re-execution
-// time so the first finisher's MsgValidation propagates before slower
-// validators emit (matches production timing).
 type rejectingValidator struct {
 	inflight atomic.Int64
 	calls    atomic.Uint64
@@ -37,8 +34,6 @@ func (v *rejectingValidator) Validate(_ context.Context, _ devshard.ValidateRequ
 	return &devshard.ValidateResult{Valid: false}, nil
 }
 
-// fetchFailureValidator is the in-process stand-in for Validator.Validate after
-// an executor-attributable payload fetch failure (Reason matches production).
 type fetchFailureValidator struct {
 	rejectingValidator
 }
@@ -57,7 +52,6 @@ func (v *fetchFailureValidator) Validate(_ context.Context, _ devshard.ValidateR
 	}, nil
 }
 
-// Fixed keys keep ownSeed deterministic so ShouldValidate is reproducible.
 var validationTestHostKeys = []string{
 	"1111111111111111111111111111111111111111111111111111111111111111",
 	"2222222222222222222222222222222222222222222222222222222222222222",
@@ -98,9 +92,6 @@ func TestSession_Validation_InvalidationConverges(t *testing.T) {
 	}
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Staggered delays: slot 0 finishes first and challenges; others
-	// emit MsgValidationVote when their goroutine wakes after the
-	// challenge has propagated.
 	validators := make([]*rejectingValidator, numHosts)
 	for i := range validators {
 		validators[i] = &rejectingValidator{delay: time.Duration(50+i*100) * time.Millisecond}
@@ -139,8 +130,6 @@ func TestSession_Validation_InvalidationConverges(t *testing.T) {
 		require.NoError(t, err, "inference %d", i)
 	}
 
-	// Keep the round-robin going so challenges reach slower validators
-	// before they wake from Validate.
 	allDrained := func() bool {
 		for _, v := range validators {
 			if v.inflight.Load() != 0 {
@@ -159,8 +148,6 @@ func TestSession_Validation_InvalidationConverges(t *testing.T) {
 		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 	}
 
-	// Snapshot before finalize. Terminal outcomes may already be auto-sealed
-	// out of the live map; ExportAllInferenceRecords includes those snapshots.
 	preFinalize := session.StateMachine().SnapshotState()
 	allRecords := session.StateMachine().ExportAllInferenceRecords()
 	var finished, challenged, invalidated, validated, other int
@@ -201,10 +188,9 @@ func TestSession_Validation_InvalidationConverges(t *testing.T) {
 	require.Equal(t, numInferences, len(session.StateMachine().ExportSealedNonces()))
 }
 
-// TestSession_FetchFailureVerdict_ChallengeThenInvalidate is the in-process
-// property this payload-withholding fix restores: a Valid:false verdict that
-// originated as executor payload unavailability opens Phase B and mandatory
-// votes resolve the inference to Invalidated.
+// Test flow:
+// 1. Withhold the executor payload so the verdict is `Valid:false`.
+// 2. Require Phase B to open and the votes to invalidate the inference.
 func TestSession_FetchFailureVerdict_ChallengeThenInvalidate(t *testing.T) {
 	const numHosts = 3
 	const numInferences = 8
@@ -267,10 +253,6 @@ func TestSession_FetchFailureVerdict_ChallengeThenInvalidate(t *testing.T) {
 		require.NoError(t, err, "inference %d", i)
 	}
 
-	// Validate jobs start asynchronously once a diff delivers Finished, and
-	// Phase B votes only after a later diff delivers the challenge, so "no
-	// Validate in flight" can hold before either has started. Pump diffs
-	// until the property under test is observable instead of sampling once.
 	var challenged, invalidated, numRecords int
 	countStatuses := func() {
 		challenged, invalidated = 0, 0
@@ -325,9 +307,9 @@ func TestSession_FetchFailureVerdict_ChallengeThenInvalidate(t *testing.T) {
 	require.Greater(t, sumHostStatsInvalid(st), uint32(0))
 }
 
-// TestSession_Validation_MultiSlotValidatorCountedOnce verifies that a host
-// owning N slots calls Validate once per inference and is credited with
-// weight N in the state machine.
+// Test flow:
+// 1. Give one validator three of the five slots.
+// 2. Require one Validate call per inference that validator participates in, and at least its slot weight of invalid votes on each invalidated inference.
 func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 	const balance = 10_000_000
 	const numInferences = 30
@@ -340,7 +322,6 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 	}
 	user := testutil.MustSignerFromHex(t, validationTestUserKey)
 
-	// host0=slot0 (weight 1), host1=slots 1..3 (mega, weight 3), host2=slot4 (weight 1).
 	group := testutil.MakeMultiSlotGroup(hosts, []int{1, 3, 1})
 	require.Len(t, group, 5)
 
@@ -358,9 +339,6 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 		validators[i] = &rejectingValidator{delay: time.Duration(50+i*100) * time.Millisecond}
 	}
 
-	// One Host per signer (mega owns 3 slots in a single host instance).
-	// All clients for mega's slots dispatch to the same Host so Validate
-	// runs once per inference, not three times.
 	hostBySigner := make([]*host.Host, len(hosts))
 	for i := range hosts {
 		sm, err := state.NewStateMachine("escrow-multi", config, group, balance, user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-multi", user.Address(), config, group, balance), state.WithHeaderTimes(polledSource(t)))
@@ -422,8 +400,6 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 		require.NoError(t, session.sendDiffRound(ctx, nil, false))
 	}
 
-	// Terminal invalidations are auto-sealed out of the live map before
-	// finalize; ExportAllInferenceRecords includes sealed snapshots.
 	allRecords := session.StateMachine().ExportAllInferenceRecords()
 	megaSlots := []uint32{1, 2, 3}
 
@@ -441,10 +417,6 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 			megaParticipations++
 		}
 
-		// Invalidation requires VotesInvalid > VoteThreshold(2), i.e. >= 3.
-		// host0 + host2 together have weight 1+1 = 2 (mega excluded as
-		// executor). So every Invalidated inference must include mega's
-		// weight 3 in VotesInvalid.
 		if rec.Status == types.StatusInvalidated {
 			invalidated++
 			require.GreaterOrEqual(t, rec.VotesInvalid, uint32(3),
@@ -455,8 +427,6 @@ func TestSession_Validation_MultiSlotValidatorCountedOnce(t *testing.T) {
 
 	require.Greater(t, invalidated, 0, "expected at least one invalidated inference")
 
-	// One physical Validate per inference mega participated in, regardless
-	// of slot count.
 	require.Equal(t, uint64(megaParticipations), validators[1].calls.Load(),
 		"mega should run Validate once per participation, got %d calls for %d participations",
 		validators[1].calls.Load(), megaParticipations)

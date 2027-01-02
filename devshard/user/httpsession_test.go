@@ -38,8 +38,6 @@ func TestNewHTTPSessionOpenStorageFailureStaysFatal(t *testing.T) {
 		RoutePrefix:   "/devshard/dev",
 	})
 
-	// Open errors are environmental (permissions, disk), not proven history
-	// corruption: they must not carry the deactivate-and-skip sentinel.
 	require.Error(t, err)
 	require.ErrorContains(t, err, "open storage")
 	require.False(t, errors.Is(err, ErrLocalStateUnrecoverable))
@@ -182,8 +180,6 @@ func rpcSignaturesConfig() *transport.ClientConfig {
 	return &transport.ClientConfig{RPCEndpoints: transport.ParseRPCEndpoints(transport.EndpointSignatures)}
 }
 
-// hungHostBridge blocks GetHostInfo for one host until gate is closed, and
-// can publish a blank URL for another.
 type hungHostBridge struct {
 	rpcLifecycleBridge
 	hungHost  string
@@ -208,10 +204,10 @@ func shortHostLookupOpenWait(t *testing.T) {
 	t.Cleanup(func() { hostLookupOpenWait = prev })
 }
 
-// Tests that one host's chain error does not stop the escrow from opening.
-//  1. Fail GetHostInfo for one of two hosts and open the session.
-//  2. Send to each host.
-//  3. Expect the healthy host to keep its real client, the failed one to refuse with ErrHostUnresolved and report itself spent, and Close to release the PeerConn.
+// Test flow:
+// 1. Open a session with one healthy host and one whose info lookup fails.
+// 2. Send to the unresolved host.
+// 3. Require the healthy host to keep its real `RPCClient` type, the unresolved one to refuse with `ErrHostUnresolved` and report itself spent, and `Close` to release the `PeerConn`.
 func TestNewHTTPSession_GetHostInfoErrorOpensWithLazyHost(t *testing.T) {
 	const privateKeyHex = "0000000000000000000000000000000000000000000000000000000000000001"
 	hostA := "host-rpc-a"
@@ -265,10 +261,10 @@ func TestNewHTTPSession_HostAbsentFromChainLeavesADeadSlot(t *testing.T) {
 	require.ErrorIs(t, err, ErrHostAbsentFromChain)
 }
 
-// Tests that a slot the chain has no participant for opens like any other unresolved host.
-//  1. Answer GetHostInfo for one of two hosts with ErrParticipantNotFound and open the session.
-//  2. Send to the absent host.
-//  3. Expect the session open, the absent host lazy and reported spent, and its calls refused with ErrHostUnresolved wrapping that sentinel.
+// Test flow:
+// 1. Answer `GetHostInfo` for one host with `ErrParticipantNotFound` and open the session.
+// 2. Send to the absent host.
+// 3. Require it lazy, reported spent and refusing with `ErrHostUnresolved`.
 func TestNewHTTPSession_ParticipantNotFoundOpensWithLazyHost(t *testing.T) {
 	const privateKeyHex = "0000000000000000000000000000000000000000000000000000000000000001"
 	hostA := "host-rpc-missing-a"
@@ -308,10 +304,10 @@ func (b missingParticipantBridge) GetHostInfo(address string) (*bridge.HostInfo,
 	return b.rpcLifecycleBridge.GetHostInfo(address)
 }
 
-// Tests that a hung host lookup holds the open no longer than hostLookupOpenWait and fills in afterwards.
-//  1. Hang GetHostInfo for one host and open the session under a short open wait.
-//  2. Expect the open to return with that host lazy and no PeerConn for it.
-//  3. Release the chain and expect the host to build, register its PeerConn, and release it on Close.
+// Test flow:
+// 1. Hang GetHostInfo for one host and open the session under a short open wait.
+// 2. Expect the open to return with that host lazy and no PeerConn for it.
+// 3. Release the chain and expect the host to build, register its PeerConn, and release it on Close.
 func TestNewHTTPSession_HungHostInfoDoesNotBlockOpen(t *testing.T) {
 	shortHostLookupOpenWait(t)
 	const privateKeyHex = "0000000000000000000000000000000000000000000000000000000000000001"
@@ -356,10 +352,10 @@ func TestNewHTTPSession_HungHostInfoDoesNotBlockOpen(t *testing.T) {
 	require.False(t, transport.PeerConnRegistered(hostB, "dev"))
 }
 
-// Tests that a host publishing a blank URL opens lazy instead of getting a client that dials nothing.
-//  1. Publish "  " as one host's InferenceUrl and open the session.
-//  2. Send to that host.
-//  3. Expect ErrHostUnresolved wrapping transport.ErrPeerURLMissing.
+// Test flow:
+// 1. Publish "  " as one host's InferenceUrl and open the session.
+// 2. Send to that host.
+// 3. Expect ErrHostUnresolved wrapping transport.ErrPeerURLMissing.
 func TestNewHTTPSession_BlankHostURLOpensLazy(t *testing.T) {
 	const privateKeyHex = "0000000000000000000000000000000000000000000000000000000000000001"
 	hostA := "host-rpc-blank-a"

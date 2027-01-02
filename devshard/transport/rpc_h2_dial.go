@@ -22,64 +22,30 @@ import (
 )
 
 const (
-	// envRPCH2Upgrade turns the HTTP/2 probe off. Unset is on: Attach
-	// first tries prior-knowledge HTTP/2 (h2c on an HTTP InferenceUrl, TLS
-	// with PeerRPCALPN on HTTPS) on InferenceUrl's own origin, and drops to
-	// Connect over HTTP/1.1 on the same origin when that origin does not
-	// speak it. "0" / "false" / "no" / "off" stay on HTTP/1.1.
 	envRPCH2Upgrade = "DEVSHARD_RPC_H2_UPGRADE"
 	envRPCH2GRPC    = "DEVSHARD_RPC_GRPC"
 
-	// PeerRPCALPN is the ALPN token a peer offers on an HTTPS InferenceUrl.
-	// The public proxy routes a ClientHello carrying it to the peer-RPC
-	// listener on the same :443, which negotiates the token and speaks
-	// HTTP/2. nginx behind an older wrapping negotiates nothing, so the
-	// probe ends there and the peer uses HTTP/1.1. The token is not "h2":
-	// browsers and the JSON clients offer h2 and must keep landing on nginx.
 	PeerRPCALPN = "gonka-rpc/1"
 
-	// DefaultRPCH2MissTTL is how long an InferenceUrl origin stays on
-	// HTTP/1.1 after its origin did not speak HTTP/2. The next Attach or
-	// session refresh after that probes HTTP/2 again, so a host whose
-	// wrapping was updated in the meantime is picked up without a restart.
 	DefaultRPCH2MissTTL = 30 * time.Minute
 
-	// DefaultRPCH2MissTTLJitter is ± this fraction of DefaultRPCH2MissTTL so
-	// distinct InferenceUrl hosts do not expire on the same tick.
 	DefaultRPCH2MissTTLJitter = 0.10
 
-	// DefaultRPCH2ProbeTimeout bounds dial and TLS for an h2 origin.
-	// The Attach RPC uses DefaultAttachTimeout. A blackhole cannot hold
-	// the handshake. A context deadline on Attach is not an h2 miss.
 	DefaultRPCH2ProbeTimeout = 3 * time.Second
 
-	// DefaultRPCH2IdleConnTimeout matches HTTP/1.1 IdleConnTimeout so a
-	// quiet mux does not last until process exit. versiond's child reverse
-	// proxy copies this as DefaultChildH2IdleConnTimeout.
 	DefaultRPCH2IdleConnTimeout = 120 * time.Second
 
-	// DefaultRPCH2ReadIdleTimeout PINGs if no HTTP/2 frame arrives. Under
-	// WatchStale (90s) so a half-open mux does not wait for three missed
-	// heartbeats. Watch beats still reset the idle timer. versiond's child
-	// reverse proxy copies this as DefaultChildH2ReadIdleTimeout.
 	DefaultRPCH2ReadIdleTimeout = 15 * time.Second
 
-	// DefaultRPCH2PingTimeout is how long a health-check PING may wait.
-	// versiond's child reverse proxy copies this as DefaultChildH2PingTimeout.
 	DefaultRPCH2PingTimeout = 5 * time.Second
 )
 
-// PeerRPCDialSet is the client origin pair. Both are InferenceUrl's own
-// origin: peer RPC shares the public port with the JSON API, and the two
-// sides agree on HTTP/2 or HTTP/1.1 in band. H2URL is empty only when
-// DEVSHARD_RPC_H2_UPGRADE is off.
+// See devshard/docs/peer-connections.md, "Dial set".
 type PeerRPCDialSet struct {
 	InferenceURL string
 	H2URL        string
 }
 
-// Origins returns InferenceURL, plus H2URL when the HTTP/2 probe is on.
-// The client dial set is only these origins — never a child bind.
 func (s PeerRPCDialSet) Origins() []string {
 	out := make([]string, 0, 2)
 	if s.InferenceURL != "" {
@@ -91,8 +57,6 @@ func (s PeerRPCDialSet) Origins() []string {
 	return out
 }
 
-// RPCH2UpgradeEnabled reports whether the HTTP/2 probe is on. Unset is on.
-// "0" / "false" / "no" / "off" stay on Connect over HTTP/1.1.
 func RPCH2UpgradeEnabled(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "0", "false", "no", "off":
@@ -102,8 +66,6 @@ func RPCH2UpgradeEnabled(raw string) bool {
 	}
 }
 
-// RPCH2GRPCEnabled reports whether native gRPC (connect.WithGRPC) is on.
-// Empty / unset stays Connect. HTTP/1.1 fallback never uses gRPC.
 func RPCH2GRPCEnabled(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
@@ -113,14 +75,10 @@ func RPCH2GRPCEnabled(raw string) bool {
 	}
 }
 
-// PeerRPCDialSetFromEnv reads InferenceURL plus the optional upgrade switch.
 func PeerRPCDialSetFromEnv(inferenceURL string) (PeerRPCDialSet, error) {
 	return PeerRPCDialSetFrom(inferenceURL, os.Getenv(envRPCH2Upgrade))
 }
 
-// PeerRPCDialSetFrom builds the origin pair. H2URL is InferenceURL's
-// scheme and host with no path: the same listen, so the same SNI and
-// certificate. Upgrade off leaves H2URL empty.
 func PeerRPCDialSetFrom(inferenceURL, upgrade string) (PeerRPCDialSet, error) {
 	out := PeerRPCDialSet{InferenceURL: strings.TrimSpace(inferenceURL)}
 	if out.InferenceURL == "" {
@@ -137,7 +95,6 @@ func PeerRPCDialSetFrom(inferenceURL, upgrade string) (PeerRPCDialSet, error) {
 	return out, nil
 }
 
-// inferenceOrigin is the base URL's scheme and host, with no path.
 func inferenceOrigin(base string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil {
@@ -158,8 +115,6 @@ func inferenceOrigin(base string) (string, error) {
 	return u.String(), nil
 }
 
-// inferenceHostKey identifies a transport origin, not a hostname or RPC path.
-// Explicit default ports, host case and IPv6 spellings share the same key.
 func inferenceHostKey(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" {
@@ -184,7 +139,6 @@ func inferenceHostKey(raw string) string {
 	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
-// rpcH2ServerName is TLS SNI and certificate verify: InferenceUrl's hostname.
 func rpcH2ServerName(inferenceURL string) string {
 	u, err := url.Parse(strings.TrimSpace(inferenceURL))
 	if err != nil || u == nil {
@@ -193,12 +147,9 @@ func rpcH2ServerName(inferenceURL string) string {
 	return u.Hostname()
 }
 
-// DefaultRPCH2CloseBackoff is the initial delay after ambiguous connection loss.
 const DefaultRPCH2CloseBackoff = 30 * time.Second
 
-// A probe lease serializes discovery per origin. Retain failure history across
-// expiry, but discard it on a successful Attach. Generation checks prevent a
-// late result from overwriting a newer decision.
+// See devshard/docs/peer-connections.md, "What counts as a miss".
 type h2MissEntry struct {
 	until      time.Time
 	backoff    time.Duration
@@ -225,7 +176,6 @@ func newH2MissCache(ttl time.Duration, now func() time.Time) *h2MissCache {
 	return &h2MissCache{entries: make(map[string]h2MissEntry), now: now, ttl: ttl, jitter: jitterRPCH2MissTTL}
 }
 
-// jitterRPCH2MissTTL returns ttl ± 10% so unique hosts do not retry together.
 func jitterRPCH2MissTTL(ttl time.Duration) time.Duration {
 	if ttl <= 0 {
 		return ttl
@@ -258,8 +208,6 @@ func (c *h2MissCache) begin(key string) (uint64, bool) {
 	if e.probing || c.now().Before(e.until) {
 		return 0, false
 	}
-	// Bound retained history even when governance retires origins. Never evict
-	// an active lease. An origin may be rediscovered after idle history eviction.
 	if _, found := c.entries[key]; !found && len(c.entries) >= 4096 {
 		oldestKey := ""
 		var oldest time.Time
@@ -280,7 +228,6 @@ func (c *h2MissCache) begin(key string) (uint64, bool) {
 	return e.generation, true
 }
 
-// Wait for an in-flight discovery rather than moving healthy siblings to H1.
 func (c *h2MissCache) acquire(ctx context.Context, key string) (uint64, bool) {
 	for {
 		if ctx.Err() != nil {
@@ -344,9 +291,6 @@ func (c *h2MissCache) finish(key string, generation uint64, err error) {
 
 var rpch2Miss = newH2MissCache(DefaultRPCH2MissTTL, nil)
 
-// h2MissLog is one Warn per InferenceUrl host per miss TTL. Later misses in
-// that window are Debug. Several PeerConns can miss the same host together;
-// only the first of those is Warn.
 type h2MissLog struct {
 	mu    sync.Mutex
 	until map[string]time.Time
@@ -366,9 +310,6 @@ func newH2MissLog(ttl time.Duration, now func() time.Time) *h2MissLog {
 
 var rpch2MissLog = newH2MissLog(DefaultRPCH2MissTTL, nil)
 
-// first reports whether this key should Warn. An empty key always Warns.
-// The check and the TTL stamp are one critical section, so concurrent
-// misses of the same host produce one Warn.
 func (l *h2MissLog) first(key string) bool {
 	if l == nil || key == "" {
 		return true
@@ -406,8 +347,6 @@ const (
 	h2Closed
 )
 
-// A local Connect error can wrap another Connect error. IsWireError only
-// checks the first one, so preserve wire provenance throughout the chain.
 func hasRPCWireError(err error) bool {
 	for err != nil {
 		if connect.IsWireError(err) {
@@ -418,9 +357,7 @@ func hasRPCWireError(err error) bool {
 	return false
 }
 
-// Application refusals, cancellation and failures common to both transports
-// never change protocol capability. Only specific wire evidence gets a long
-// pin; an ambiguous close gets a short, increasing discovery backoff.
+// See devshard/docs/peer-connections.md, "What counts as a miss".
 func classifyRPCH2Miss(err error) h2MissKind {
 	if err == nil || errors.Is(err, errAttachTTL) || isContextDone(err) || hasRPCWireError(err) {
 		return h2NotMiss
@@ -450,10 +387,6 @@ func classifyRPCH2Miss(err error) h2MissKind {
 	if errors.As(err, &conn) || errors.As(err, &goAway) {
 		return h2Closed
 	}
-	// These transport-generated errors do not prove protocol incompatibility.
-	// "client conn is closed" is the one an H1-only server produces when the
-	// shared mux dies while a request body is still waiting for flow control.
-	// Leaving it unclassified skipped the HTTP/1.1 retry.
 	if strings.HasSuffix(msg, "http2: client conn could not be established") || strings.HasSuffix(msg, "http2: client conn is closed") || strings.HasSuffix(msg, "http2: client connection lost") || strings.HasSuffix(msg, "http2: server sent GOAWAY and closed the connection") {
 		return h2Closed
 	}
@@ -466,9 +399,6 @@ func isContextDone(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// isRPCH2TransportMiss is a dead origin (RST, refuse, not h2c, preface).
-// DeadlineExceeded / Canceled are not transport misses, and neither is a
-// bare EOF: on a live session that is a clean Watch end.
 func isRPCH2TransportMiss(err error) bool {
 	if err == nil || errors.Is(err, errAttachTTL) || isContextDone(err) || hasRPCWireError(err) {
 		return false

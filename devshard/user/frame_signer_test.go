@@ -207,7 +207,6 @@ func TestWarmKeyAuthorized_NegativeCacheIsBounded(t *testing.T) {
 	})
 	coldAddr = coldKeys[0].Address()
 
-	// Seed one positive entry; negative evictions must never evict valid == true.
 	require.True(t, session.warmKeyAuthorized(validWarm.Address(), coldAddr))
 	require.Equal(t, int64(1), warmCalls.Load())
 
@@ -225,7 +224,6 @@ func TestWarmKeyAuthorized_NegativeCacheIsBounded(t *testing.T) {
 	require.NotNil(t, validEntry, "valid warm key entry must never be evicted")
 	require.True(t, validEntry.valid)
 
-	// Valid entry must still be served from cache without another CheckWarmKey call.
 	callsBefore := warmCalls.Load()
 	require.True(t, session.warmKeyAuthorized(validWarm.Address(), coldAddr))
 	require.Equal(t, callsBefore, warmCalls.Load())
@@ -253,25 +251,20 @@ func TestFrameSignerAllowedAny_BoundAndCachedWarmKeysSkipRemoteCheck(t *testing.
 	})
 	coldAddr = coldKeys[0].Address()
 
-	// Bind boundWarm to slot 0 in SM state.
 	session.sm.InjectWarmKeys(map[uint32]string{0: boundWarm.Address()})
 
 	allowedAny := session.frameSignerAllowedAny(0)
 	require.NotNil(t, allowedAny)
 
-	// Pass 1: bound warm key at index 1 skips remote CheckWarmKey for index 0.
 	require.True(t, allowedAny(context.Background(), []string{unrelated.Address(), boundWarm.Address()}))
 	require.Zero(t, warmCalls.Load())
 	session.warmCheckMu.Lock()
 	require.Empty(t, session.warmChecks)
 	session.warmCheckMu.Unlock()
 
-	// First check for unboundWarm resolves via Pass 2 and populates positive cache.
 	require.True(t, allowedAny(context.Background(), []string{unboundWarm.Address()}))
 	require.Equal(t, int64(1), warmCalls.Load())
 
-	// Subsequent 1-sig stream with random candidate[0] and cached valid unboundWarm[1]
-	// must hit Pass 1 without calling CheckWarmKey or caching unrelated.
 	anotherUnrelated := testutil.MustGenerateKey(t)
 	require.True(t, allowedAny(context.Background(), []string{anotherUnrelated.Address(), unboundWarm.Address()}))
 	require.Equal(t, int64(1), warmCalls.Load())
@@ -280,7 +273,6 @@ func TestFrameSignerAllowedAny_BoundAndCachedWarmKeysSkipRemoteCheck(t *testing.
 	session.warmCheckMu.Unlock()
 	require.False(t, cachedUnrelated)
 
-	// Verify SendOnly wires both FrameSignerAllowed and FrameSignerAllowedAny.
 	capture := &captureHostRequestClient{}
 	session.clients[1] = capture
 	prepared, err := session.PrepareInference(context.Background(), defaultParams)
@@ -300,7 +292,6 @@ func TestWarmKeyAuthorized_SweepsExpiredBeforeEvictingFresh(t *testing.T) {
 	})
 	coldAddr := coldKeys[0].Address()
 
-	// Pre-populate 100 expired negative entries, 200 fresh negative entries, and 2 valid entries.
 	now := time.Now()
 	session.warmCheckMu.Lock()
 	for i := 0; i < 100; i++ {
@@ -319,8 +310,6 @@ func TestWarmKeyAuthorized_SweepsExpiredBeforeEvictingFresh(t *testing.T) {
 	session.warmChecks[warmCheckKey{warm: "gonka1valid0002", cold: coldAddr}] = &warmCheckResult{valid: true}
 	session.warmCheckMu.Unlock()
 
-	// Trigger one more negative check: expired entries must be swept first so
-	// all 200 fresh negative entries and both valid entries stay intact.
 	require.False(t, session.warmKeyAuthorized("gonka1trigger", coldAddr))
 
 	session.warmCheckMu.Lock()

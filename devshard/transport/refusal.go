@@ -23,9 +23,7 @@ type refusalBudgetClient interface {
 	RefusalVerifyBudget() time.Duration
 }
 
-// verifyRefusedTimeout fetches the executor tip and challenges with the diffs
-// after that nonce, one page at a time. The verify budget stays at
-// RefusalVerifyBudget even when the peer client allows a longer vote.
+// See devshard/docs/transport.md, "Timeout and error-miss verification".
 func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState, inferenceID uint64, rec *types.InferenceRecord, payload *host.InferencePayload, mempool []*types.DevshardTx, executor host.ExecutorClient, executorAddr string) (bool, error) {
 	var tip host.SessionTip
 	if sh, ok := executor.(host.SessionTip); ok {
@@ -68,15 +66,11 @@ func (j refusalJournal) Pages(ctx context.Context, from, to uint64, next func() 
 		return nil
 	}
 	var pending []storage.DiffSize
-	// capped is set when the read that filled pending hit its row limit, so
-	// stored rows may follow the last one in hand.
 	var capped bool
 	for n := from; n <= to; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// A cursor jump leaves the leftover rows behind this nonce. A hole
-		// leaves the next stored nonce ahead of it, which is reported below.
 		if len(pending) == 0 || pending[0].Nonce < n {
 			var err error
 			pending, err = j.store.DiffSizes(j.escrowID, n, to, host.ChallengePageMaxNonces)
@@ -126,7 +120,6 @@ func (j refusalJournal) Pages(ctx context.Context, from, to uint64, next func() 
 	return nil
 }
 
-// Wires reads [from, to] again for a retried send. A hole is an error.
 func (j refusalJournal) Wires(from, to uint64) ([]types.DiffWire, error) {
 	if from > to {
 		return nil, nil
@@ -134,7 +127,6 @@ func (j refusalJournal) Wires(from, to uint64) ([]types.DiffWire, error) {
 	return j.readRun(from, to, to)
 }
 
-// readRun reads [n, last] and requires every nonce in it. A gap error names to.
 func (j refusalJournal) readRun(n, last, to uint64) ([]types.DiffWire, error) {
 	wires, err := j.store.GetDiffWires(j.escrowID, n, last)
 	if err != nil {
@@ -162,10 +154,6 @@ func (j refusalJournal) readRun(n, last, to uint64) ([]types.DiffWire, error) {
 	return page, nil
 }
 
-// pageHasMore reports whether another challenge page follows last. capped
-// is whether the size read behind sizes hit its row limit; only then can a
-// stored row follow the last one in sizes.
-// A hole is returned without the caller delivering the page it already built.
 func (j refusalJournal) pageHasMore(ctx context.Context, sizes []storage.DiffSize, count int, capped bool, last, to uint64) (bool, error) {
 	if last == to {
 		return false, nil
@@ -196,18 +184,6 @@ func (j refusalJournal) pageHasMore(ctx context.Context, sizes []storage.DiffSiz
 	return true, nil
 }
 
-// executorUnreachable reports that a refusal probe got no usable response.
-// A missing peer session and a 429 are that case: the executor did not
-// answer the probe, so the timeout is accepted without resending the
-// journal. Any other HTTP status, including 404 and 500, means the
-// executor answered. A message-size ResourceExhausted is an answer too.
-// storage_busy is an answer as well, on HTTP 503 and on Connect
-// Unavailable: the executor received the page and applied none of it.
-// rpcRetry still retries that Unavailable for the non-inference budget;
-// once the budget is spent the answer stays answered, so the payload is sent.
-// Plain types.ErrHeaderPending (map lag) is not unreachable: apply no longer
-// returns it for a missing map row. A Connect Unavailable from the peer still
-// counts via the Connect branch below.
 func executorUnreachable(err error) bool {
 	if err == nil {
 		return false

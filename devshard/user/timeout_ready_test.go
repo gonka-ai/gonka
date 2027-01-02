@@ -45,7 +45,6 @@ func TestTimeoutReadySkipsWhatCannotBeVoted(t *testing.T) {
 	unarmedNonce := prepareNonce(t, unarmed)
 	sm := unarmed.StateMachine()
 	st := sm.ExportState()
-	// Unarmed under either clock: no wall anchor, no stamp, no carried time.
 	st.Inferences[unarmedNonce].StartedAt = 0
 	st.Inferences[unarmedNonce].StartedAtHeight = 0
 	st.Inferences[unarmedNonce].StartedAtBlockHash = nil
@@ -158,8 +157,6 @@ func TestACancelledWaitStillVotesOnceTheFloorHasReachedTheMark(t *testing.T) {
 	require.ErrorIs(t, earlyErr, context.Canceled)
 
 	statetest.ArmRefusalDue(t, session.StateMachine(), nonce)
-	// The gateway deadline reads the map at the start height; the armed claim
-	// is height 1, hash 0x01, at HeightClockBlockMs.
 	require.NoError(t, rig.gateway.Seed(1, []byte{0x01}, testutil.HeightClockBlockMs))
 	_, dueReady, dueSkipped, dueErr := session.WaitTimeoutDeadline(ctx, nonce, time.Now())
 	require.True(t, dueReady)

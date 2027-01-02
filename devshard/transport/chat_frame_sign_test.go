@@ -57,9 +57,6 @@ func newRecordingSink(frames *[]sentFrame) *ChatFrameSink {
 
 var testPromptHash = bytes.Repeat([]byte{7}, 32)
 
-// executorStream runs the executor's write pattern through a signing sink:
-// the receipt with FlushNow, n content tokens, [DONE] and meta. A role-only
-// delta is not part of this helper's pattern (see RoleOnlyBindsTheServedHash).
 func executorStream(t *testing.T, schedule *host.ChatFrameSchedule, signer signing.Signer, n int) (string, []sentFrame) {
 	t.Helper()
 	var frames []sentFrame
@@ -83,8 +80,6 @@ func executorStream(t *testing.T, schedule *host.ChatFrameSchedule, signer signi
 	return body.String(), frames
 }
 
-// verifyFrames reads frames the way the gateway does: the verifier sees each
-// frame's signature as it arrives and the decompressed bytes as they inflate.
 func verifyFrames(t *testing.T, frames []sentFrame, allowed func(string) bool) (string, host.ChatFrameCheck) {
 	t.Helper()
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, allowed)
@@ -92,7 +87,7 @@ func verifyFrames(t *testing.T, frames []sentFrame, allowed func(string) bool) (
 	gz, err := gzip.NewReader(r)
 	require.NoError(t, err)
 	var out bytes.Buffer
-	buf := make([]byte, 7) // small reads cross frame boundaries
+	buf := make([]byte, 7)
 	for {
 		n, err := gz.Read(buf)
 		if n > 0 {
@@ -215,8 +210,6 @@ type chunkWant struct {
 	done   bool
 	signed bool
 	count  uint64
-	// absent is the content token that opened the next chunk. A signature
-	// over this chunk does not cover it.
 	absent string
 }
 
@@ -243,8 +236,6 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 			},
 		},
 		{
-			// SignEvery below 11 is raised to 11. Join=2 still packs wire frames;
-			// a signature fires once 11 content tokens are attested.
 			name:   "schedule below the floor signs every eleven tokens",
 			join:   2,
 			every:  1,
@@ -333,7 +324,6 @@ func TestChatFrameSink_JoinEveryXSignEveryN(t *testing.T) {
 //  1. Drive five content tokens with Join 2 and SignEvery 3, which is below the SignEvery floor.
 //  2. Assert the first two joins leave unsigned and the tail signature covers all five tokens and [DONE].
 func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
-	// SignEvery 3 is below the floor, so these five tokens sign only on the tail.
 	key, frames := driveTokens(t, &host.ChatFrameSchedule{Join: 2, SignEvery: 3}, 5, true)
 	chunks := contentChunks(t, frames)
 	require.Len(t, chunks, 3)
@@ -357,8 +347,6 @@ func TestChatFrameSink_SignEveryCoversUnsignedJoins(t *testing.T) {
 	require.Equal(t, uint64(1), check.Signed)
 }
 
-// fakeChunkHold replaces the hold timer and clock. fire runs the timer callback
-// as if it had gone off; advance moves the clock.
 type fakeChunkHold struct {
 	fire    func()
 	arms    int
@@ -432,8 +420,6 @@ func TestChatFrameSink_UnfilledJoinFlushesAtMaxHold(t *testing.T) {
 	require.Greater(t, check.Signed, uint64(0))
 }
 
-// driveUnfilledJoin is the UnfilledJoin stream: a receipt, one token held
-// until the next, a 15s flush of the short Join chunk, then [DONE].
 func driveUnfilledJoin(t *testing.T) (*signing.Secp256k1Signer, []scheduleFrame) {
 	t.Helper()
 	hold := hookChunkHold(t)
@@ -485,8 +471,6 @@ func TestChatFrameSink_TimedFlushCatchesADishonestTail(t *testing.T) {
 
 		_, check := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
 		require.NotEmpty(t, check.Invalid)
-		// The first signature recovers two keys. The tail never picks one, so
-		// Close does not credit that frame — or the earlier one.
 		require.Equal(t, uint64(0), check.Signed)
 	})
 
@@ -509,8 +493,6 @@ func TestChatFrameSink_TimedFlushCatchesADishonestTail(t *testing.T) {
 		require.GreaterOrEqual(t, zero, 0)
 		counts[one], counts[zero] = counts[zero], counts[one]
 		sent[tail].chunkTokenCounts = counts
-		// The counts are inside the preimage, so the lie is what this key signed.
-		// An untouched signature over the true counts is the other subtest.
 		sent[tail].sig = signFrameCounts(t, key, frames, tail, counts)
 
 		_, check := verifyFrames(t, sent, func(addr string) bool { return addr == key.Address() })
@@ -520,8 +502,6 @@ func TestChatFrameSink_TimedFlushCatchesADishonestTail(t *testing.T) {
 	})
 }
 
-// signFrameCounts re-signs one frame's window with counts, leaving earlier
-// signatures and the cumulative token_count as they were.
 func signFrameCounts(t *testing.T, key *signing.Secp256k1Signer, frames []scheduleFrame, at int, counts []uint64) []byte {
 	t.Helper()
 	full := inflateSent(t, sentOnly(frames[:at+1]))
@@ -577,9 +557,10 @@ func TestChatFrameSink_FullJoinFlushesBeforeMaxHold(t *testing.T) {
 	require.Contains(t, full, contentMarker("t5"))
 }
 
-// Test flow: the timer armed for a chunk that already left on Join fires
-// while a younger chunk is open. It must re-arm for the young chunk's own
-// deadline instead of flushing it early, then flush it once that passes.
+// Test flow: the timer armed for a chunk that already left on Join fires while a younger chunk is open. The same timer must re-arm for the young chunk's own deadline instead of flushing it early, then flush it once that passes.
+//  1. Hook the clock and open a Join chunk, then a younger chunk 10s later.
+//  2. Fire the first timer at 15s and assert the younger chunk stays open; fire again at 25s and assert it leaves.
+//  3. Assert the stream created exactly one hold timer.
 func TestChatFrameSink_StaleHoldDoesNotFlushAYoungerChunk(t *testing.T) {
 	hold := hookChunkHold(t)
 	key := testutil.MustGenerateKey(t)
@@ -587,13 +568,13 @@ func TestChatFrameSink_StaleHoldDoesNotFlushAYoungerChunk(t *testing.T) {
 	sink := newScheduleSink(&host.ChatFrameSchedule{Join: 2, SignEvery: 61}, key, &frames)
 
 	require.NoError(t, relaySSELines(contentEvent("t1"), sink))
-	require.NoError(t, relaySSELines(contentEvent("t2"), sink)) // t1 leaves; t2 opens a chunk
+	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
 	hold.advance(10 * time.Second)
 	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
-	require.NoError(t, relaySSELines(contentEvent("t4"), sink)) // t2,t3 leave on Join; t4 opens
+	require.NoError(t, relaySSELines(contentEvent("t4"), sink))
 	before := len(contentChunks(t, frames))
 
-	hold.advance(5 * time.Second) // the t2 chunk's 15s are up, t4's are not
+	hold.advance(5 * time.Second)
 	hold.fire()
 	require.Len(t, contentChunks(t, frames), before, "a stale firing must not flush the younger chunk")
 
@@ -803,7 +784,6 @@ func TestChatFrameSink_MaxHoldAfterSpillDoesNotRestartTheFirstChunk(t *testing.T
 	require.NoError(t, relaySSELines(contentEvent("t2"), sink))
 	require.NoError(t, relaySSELines(contentEvent("t3"), sink))
 	require.Len(t, contentChunks(t, frames), before, "t2 and t3 stay in the Join chunk")
-	// A restarted lookahead would have sent t2 when t3 arrived.
 	require.NotContains(t, inflateSent(t, sentOnly(frames)), contentMarker("t2"))
 
 	require.NoError(t, relaySSELines("data: [DONE]\n\n", sink))
@@ -863,9 +843,6 @@ func TestChatFrameSink_DoneWithoutContentSendsNothing(t *testing.T) {
 	require.Zero(t, signedCount(sentOnly(frames)))
 }
 
-// The executor writes a role line, an error, and [DONE] as separate flushes.
-// The error flush seals its chunk, so [DONE] arrives against an empty buffer.
-// It is forwarded only because that event is in the stream.
 // Test flow:
 //  1. Forward a role line, an error, and [DONE], once as one write and once as separate flushes.
 //  2. Assert [DONE] still leaves after the error chunk, and the served hash matches the processor.
@@ -884,7 +861,6 @@ func TestChatFrameSink_DoneAfterAFlushedErrorIsForwarded(t *testing.T) {
 	}
 }
 
-// An interrupted refusal ends on the error. Close must not add [DONE].
 // Test flow:
 //  1. Forward a role line and an error, then stop without [DONE], once as one write and once as separate flushes.
 //  2. Assert the error text is on the wire, [DONE] is absent, and the served hash matches.
@@ -1007,7 +983,6 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 				sink := newScheduleSink(schedule, key, &frames)
 				if separate {
 					require.NoError(t, relaySSELines(flatErr, sink))
-					// Error must be flushed and signed immediately, before [DONE] arrives.
 					chunks := contentChunks(t, frames)
 					require.Len(t, chunks, 1)
 					require.Contains(t, chunks[0].text, "boom")
@@ -1046,11 +1021,9 @@ func TestChatFrameSink_PreContentErrorIsSignedAndFlatErrorIsTerminal(t *testing.
 	})
 }
 
-// One flush may carry the answer and [DONE] together. Each finished event is
-// scheduled on its own, so [DONE] joins the answer instead of discarding it.
 // Test flow:
-//  1. Write a non-streaming body and a streaming body that each end in [DONE] in one flush.
-//  2. Assert the answer and [DONE] share one signed chunk and the token count matches the content.
+//  1. Write a non-streaming body, then a six-token stream, each ending in [DONE] in one flush, then a lone [DONE] in one flush.
+//  2. Assert the answer and [DONE] share one signed chunk with token_count 1, the six-token stream matches per-event chunking, and a lone [DONE] sends no frame.
 func TestChatFrameSink_OneFlushWithDoneKeepsTheAnswer(t *testing.T) {
 	t.Run("non-streaming body", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
@@ -1139,7 +1112,6 @@ func TestChatFrameSink_LargeEventIsScheduled(t *testing.T) {
 
 		require.NoError(t, relaySSELines(contentEvent("next"), sink))
 		chunks := contentChunks(t, frames)
-		// SignEvery below 11 leaves the first chunk unsigned. The tail signs both tokens.
 		require.Len(t, chunks, 1)
 		require.Contains(t, chunks[0].text, pad)
 		require.NotContains(t, chunks[0].text, contentMarker("next"))
@@ -1322,7 +1294,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 		for _, ev := range events {
 			body.WriteString(ev)
 			signer.add([]byte(ev))
-			signer.endEvent(0) // lie: claim no content tokens
+			signer.endEvent(0)
 		}
 		sig, n, counts, err := signer.sign(0)
 		require.NoError(t, err)
@@ -1341,7 +1313,7 @@ func TestChatFrameSink_LargeLineKeepsTheCount(t *testing.T) {
 }
 
 // Test flow:
-//  1. Write role-only and empty-content events, then [DONE], once through the sink and once through the executor processor.
+//  1. Write role-only and empty-content events, then [DONE], once as separate flushes and once as one write, all through the sink.
 //  2. Assert those events stay on the wire, the signed token count stays 0, and the stream verifies.
 func TestChatFrameSink_EmptyContentStaysOnTheWireWithoutCounting(t *testing.T) {
 	empty := []string{
@@ -1391,8 +1363,8 @@ func TestChatFrameSink_EmptyContentStaysOnTheWireWithoutCounting(t *testing.T) {
 }
 
 // Test flow:
-//  1. Write two content tokens and a finish_reason event, then [DONE], and also a finish_reason with no content.
-//  2. Assert finish_reason waits for [DONE] on the open chunk, and a finish with no content sends nothing.
+//  1. Write two content tokens and a finish_reason event, then [DONE]. Also write a finish_reason with no content, then [DONE].
+//  2. Assert finish_reason stays off the wire until [DONE] joins the open chunk, and a finish with no content is held until [DONE], then signed with token_count 0.
 func TestChatFrameSink_FinishReasonJoinsDone(t *testing.T) {
 	finish := `data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}` + "\n\n"
 	schedule := &host.ChatFrameSchedule{Join: 5, SignEvery: 13}
@@ -1912,7 +1884,7 @@ func TestChatFrameSink_CloseShortCircuitsAfterSendErrAndIsIdempotent(t *testing.
 
 // Test flow:
 //  1. Sign a stream, rebuild ChatFrameEvidence from the signed cleartext, and verify it with the public key.
-//  2. Assert the evidence verifies without the gzip chunk, and a changed token count fails.
+//  2. Assert the evidence verifies without the gzip chunk, and a changed inference ID fails.
 func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
@@ -1954,8 +1926,6 @@ func TestChatFrameEvidence_VerifiesWithoutTheChunk(t *testing.T) {
 	}
 	require.NotNil(t, signed)
 	require.Equal(t, uint64(4), signed.tokenCount)
-	// Four content events + [DONE]: counts are 1,1,1,1,0 when Join groups wire
-	// frames but attestation is per finished event.
 	require.Equal(t, []uint64{1, 1, 1, 1, 0}, signed.chunkTokenCounts)
 
 	full := inflateSent(t, sentOnly(frames))
@@ -2120,15 +2090,12 @@ func TestChatFrameVerifier_RejectsTheSamePrefixSignedTwice(t *testing.T) {
 func TestChatFrameVerifier_RejectsAWrongSizeSignatureBeforeQueueingIt(t *testing.T) {
 	for _, size := range []int{signing.CompactSignatureSize - 1, signing.CompactSignatureSize + 1, 1 << 20} {
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, nil)
-		// Far ahead of the stream, so a queued signature would wait.
 		v.Frame(make([]byte, size), 1<<30, 1, testChunkTime, []uint64{1})
 		require.Contains(t, v.Check().Invalid, "signature is", "size %d", size)
 		require.Empty(t, v.pending, "size %d", size)
 	}
 }
 
-// highSCompact flips S to N-S on a compact R||S signature. Raw Ecrecover still
-// finds keys; RecoverCompactPubKeys and VerifyCompact reject high-S.
 func highSCompact(t *testing.T, sig []byte) []byte {
 	t.Helper()
 	require.Len(t, sig, signing.CompactSignatureSize)
@@ -2155,8 +2122,6 @@ func TestChatFrameVerifier_RejectsHighSFirstSignature(t *testing.T) {
 	require.NoError(t, err)
 	high := highSCompact(t, sig)
 
-	// Confirm raw Ecrecover still recovers keys for high-S while
-	// RecoverCompactPubKeys rejects it directly.
 	hash := sha256.Sum256(signer.signedPreimage)
 	withID := make([]byte, 65)
 	copy(withID, high)
@@ -2217,7 +2182,6 @@ func TestChatFrameVerifier_DetectsChangedBytes(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
 	body, frames := executorStream(t, &host.ChatFrameSchedule{SignEvery: 11}, signer, 23)
 
-	// tok12 sits in the second signed window. The signature at token 11 is untouched.
 	tampered := strings.Replace(body, "tok12", "tok99", 1)
 	require.NotEqual(t, body, tampered)
 	v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == signer.Address() })
@@ -2498,7 +2462,6 @@ func TestScanSSE_ClassifierEdgeCases(t *testing.T) {
 			})
 		}
 
-		// End-to-end sink + verifier must recognize finish_reason and 0 content tokens when logprobs carries NaN.
 		key := testutil.MustGenerateKey(t)
 		var frames []scheduleFrame
 		sink := newScheduleSink(&host.ChatFrameSchedule{Join: 5, SignEvery: 13}, key, &frames)
@@ -2515,9 +2478,6 @@ func TestScanSSE_ClassifierEdgeCases(t *testing.T) {
 	})
 }
 
-// A compact signature recovers to two keys. Asking about the wrong one would
-// send the gateway to the chain about an address nobody holds, and the
-// gateway caches every answer.
 // Test flow:
 //  1. Verify twenty signed streams and record every address the authorization hook is asked about.
 //  2. Assert each stream asks once, about the key that signed.
@@ -2556,8 +2516,6 @@ func TestChatFrameVerifier_DoesNotAskWhileTheStreamIsRead(t *testing.T) {
 	require.NotZero(t, v.Check().Signed)
 }
 
-// A host that predates signed frames sends none. That is not a failure, and
-// the gateway asks no one about it.
 // Test flow:
 //  1. Send a receipt, one token, and [DONE] with no signer, then verify the frames.
 //  2. Assert the check is valid, Signed is 0, and authorization is never asked.
@@ -2711,15 +2669,14 @@ func TestContentTokens_CountsEventsInOneFrame(t *testing.T) {
 
 // Test flow:
 //  1. Sign six content events with per-event counts whose sum is 6 and whose middle counts are wrong.
-//  2. Assert TokenCountMismatch names the first lying event even though the sum matches.
+//  2. Assert TokenCountMismatch is set although the sum matches.
 func TestChatFrameVerifier_DetectsPerEventCountLieWithMatchingSum(t *testing.T) {
 	key := testutil.MustGenerateKey(t)
-	// Six content events. Claim c with sum 6 but middle events wrong.
 	events := []string{
 		contentEvent("a"), contentEvent("b"), contentEvent("c"),
 		contentEvent("d"), contentEvent("e"), contentEvent("f"),
 	}
-	lied := []uint64{1, 1, 0, 2, 1, 1} // sum 6; events 3–4 wrong vs actual 1,1
+	lied := []uint64{1, 1, 0, 2, 1, 1}
 	signer := NewChatFrameSigner(key, "escrow-1", 1, testPromptHash)
 	var stream bytes.Buffer
 	for i, ev := range events {
@@ -2759,7 +2716,7 @@ func TestChatFrameEventCountEvidence_OpensOneMismatchedEvent(t *testing.T) {
 	for i, ev := range events {
 		hashes[i] = types.ChatFrameEventHash(ev)
 	}
-	claimed := []uint64{1, 0, 1} // middle event is content but claimed 0
+	claimed := []uint64{1, 0, 1}
 	ev := ChatFrameEventCountEvidence{
 		PrevContentHash:  seed,
 		EventHashes:      hashes,
@@ -2787,8 +2744,8 @@ func TestChatFrameEventCountEvidence_OpensOneMismatchedEvent(t *testing.T) {
 }
 
 // Test flow:
-//  1. Validate a legal one-event open, then opens with two events, a bad index, and a count list of the wrong length.
-//  2. Assert the legal open passes and each malformed open fails without becoming a count strike.
+//  1. Validate a legal one-event open, then opens with two events, a claimed count of 2, and a short previous content hash.
+//  2. Assert the legal open passes, each malformed open fails its validation error, and the two-event open is not a count strike.
 func TestChatFrameEventCountEvidence_ValidateRejectsMalformedOpens(t *testing.T) {
 	seed := types.ChatFrameSeed("escrow-1", 7, testPromptHash)
 	ev := []byte(contentEvent("a"))
@@ -3087,7 +3044,6 @@ func TestChatFrameVerifier_AcceptsDataMissingSpaceAndRejectsEnvelopeSmuggling(t 
 			})
 		}
 
-		// Protocol envelopes must not classify smuggled error/object/usage/finish_reason fields.
 		smuggledAll := []byte(`data: {"devshard_meta":{},"error":{"message":"smuggled"},"object":"error","usage":{"completion_tokens":1},"choices":[{"finish_reason":"stop","delta":{"content":"smuggled"}}]}` + "\n\n")
 		sc := scanSSE(smuggledAll)
 		require.Equal(t, sseClass{kind: sseProtocol}, sc)
@@ -3097,7 +3053,6 @@ func TestChatFrameVerifier_AcceptsDataMissingSpaceAndRejectsEnvelopeSmuggling(t 
 		require.Equal(t, sseClass{kind: sseProtocol}, scanSSE(escapedReceipt))
 		require.Zero(t, ContentTokens(escapedReceipt))
 
-		// Mentioning devshard_meta inside content text is normal content, not a protocol envelope.
 		normalMention := []byte(`data: {"choices":[{"delta":{"content":"devshard_meta"}}]}` + "\n\n")
 		require.Equal(t, sseContent, classifySSE(normalMention))
 		require.Equal(t, 1, ContentTokens(normalMention))
@@ -3147,10 +3102,6 @@ func errorMissForwardedLines(t *testing.T, done bool) (*completionapi.ExecutorRe
 	return processor, lines
 }
 
-// A normal vLLM stream starts with a role-only delta and no usage. That line
-// is not a content token, but ProcessStreamedResponse still hashes it into
-// the served envelope; the signed sink must forward it or the gateway's
-// received hash never binds.
 // Test flow:
 //  1. Forward a role line, content, finish_reason, and [DONE], once as one write and once as separate flushes.
 //  2. Assert the role line stays on the wire, the served hash matches, and the stream verifies.
@@ -3183,7 +3134,6 @@ func successfulRoleForwardedLines(t *testing.T) (*completionapi.ExecutorResponse
 	processor := completionapi.NewExecutorResponseProcessor("devshard-escrow-1-1", false)
 	processor.SetLogprobsOptimization(nil, true)
 	raw := []string{
-		// Pure role-only: no usage. classifySSE ignores it as a token.
 		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{"role":"assistant"},"logprobs":null}]}`,
 		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{"content":"Hi"},"logprobs":null}]}`,
 		`data: {"id":"seed","object":"chat.completion.chunk","created":1,"model":"stub-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":1}}`,
@@ -3390,7 +3340,6 @@ func TestChatFrameVerifier_CloseWithContextCallsAuthorizedAnyOnce(t *testing.T) 
 	require.Contains(t, gotAddrs, key.Address())
 	require.Equal(t, "marker", gotCtx.Value(ctxKey{}))
 
-	// chatFrameVerifier also succeeds when only FrameSignerAllowedAny is set.
 	vOnlyAny, err := rpcClient.chatFrameVerifier(host.HostRequest{
 		Nonce:                 1,
 		Payload:               &host.InferencePayload{},
@@ -3415,10 +3364,6 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		ev2 := contentEvent("b")
 		done := "data: [DONE]\n\n"
 
-		// Flush event 1 with a trailing stray "\n" so Frame 1's streamBytes
-		// advances 1 byte past event 1; parseSSEResponse holds the lone "\n"
-		// until event 2 finishes, so NoteEvent classifies event 2 before
-		// Frame 1's cursor is reached.
 		_, err := sink.Write([]byte(ev1 + "\n"))
 		require.NoError(t, err)
 		require.NoError(t, sink.FlushNow())
@@ -3531,7 +3476,6 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 		frames := buildMultiSigFrames(t, key)
 
 		cfg := DefaultClientConfig()
-		// Past the signature at token 11, short of the tail.
 		cfg.MaxSSEStreamBytes = 2800
 		v := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool { return addr == key.Address() })
 
@@ -3583,8 +3527,8 @@ func TestChatFrameVerifier_ExactWindowSettlementAndEarlyAbort(t *testing.T) {
 }
 
 // Test flow:
-//  1. Sign a three-event window whose second count is 0, and a later window with the same lie.
-//  2. Assert TokenCountEvent names the lying event in that window.
+//  1. Sign a three-event window whose second count is 0, the same lie with a trailing role-only event, then note a verified count of 9 over per-event counts that agree.
+//  2. Assert TokenCountEvent names event 2 in the first two cases and stays zero in the cumulative-only case.
 func TestChatFrameVerifier_ReportsMismatchedEventIndex(t *testing.T) {
 	t.Run("design doc 3-event window with event 2 lie", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
@@ -3724,7 +3668,6 @@ func TestChatFrameSink_NonContentFlushesBeforeEventWindow(t *testing.T) {
 	require.Empty(t, v.Check().Invalid)
 }
 
-// replaySignedChatFrames feeds sink frames through the gateway read path.
 func replaySignedChatFrames(t *testing.T, frames []sentFrame, allow func(string) bool) host.ChatFrameCheck {
 	t.Helper()
 	srv := startScriptChatServer(t, func(_ context.Context, stream *connect.ServerStream[rpcpb.ChatFrame]) error {

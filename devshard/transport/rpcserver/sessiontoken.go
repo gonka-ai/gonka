@@ -9,21 +9,14 @@ import (
 	"time"
 )
 
+// See devshard/docs/rpc-admission.md, "Attach and session tokens".
 const (
-	// SessionTokenVersion is the first byte of a peer RPC session token.
 	SessionTokenVersion = 1
-	// SessionKeyID selects the HMAC key. Bumping it logs every peer out.
-	SessionKeyID = 1
+	SessionKeyID        = 1
 
 	sessionTokenFieldMax = 128
-	// maxSessionTokenBytes bounds the bearer. It is larger than an attach
-	// nonce because the token carries the peer, host, and version.
 	maxSessionTokenBytes = 512
-	// sessionTokenSkew is how far a verifying child's clock may run ahead
-	// of the issuing child's. Both are children of one host, so this covers
-	// NTP drift between replicas only. Client clock drift is already bounded
-	// at Attach by transport.MaxTimestampDrift and does not extend expiry.
-	sessionTokenSkew = 5 * time.Second
+	sessionTokenSkew     = 5 * time.Second
 )
 
 var (
@@ -31,9 +24,6 @@ var (
 	errSessionExpired = errors.New("session expired")
 )
 
-// issueSessionToken builds a token that any replica with the same key can
-// check. attachedUnix is the earlier of the Attach timestamp and the host
-// clock, so the same past-dated request and TTL produce the same bytes.
 func issueSessionToken(key []byte, keyID byte, host, version, peer string, attachedUnix int64, ttl time.Duration, nonce []byte) ([]byte, time.Time, error) {
 	if len(key) == 0 {
 		return nil, time.Time{}, fmt.Errorf("session token: key is required")
@@ -47,8 +37,7 @@ func issueSessionToken(key []byte, keyID byte, host, version, peer string, attac
 	return append(body, mac...), exp, nil
 }
 
-// openSessionToken checks the tag, then host, version, key id, and expiry.
-// skew is how far the verifier's clock may sit behind the expiry instant.
+// See devshard/docs/rpc-admission.md, "Attach and session tokens".
 func openSessionToken(key []byte, keyID byte, host, version string, token []byte, now time.Time, skew time.Duration) (peer string, exp time.Time, expired bool, err error) {
 	if len(key) == 0 || len(token) < 2+sha256.Size || len(token) > maxSessionTokenBytes {
 		return "", time.Time{}, false, errSessionToken
