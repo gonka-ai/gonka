@@ -136,6 +136,18 @@ CREATE TABLE IF NOT EXISTS inference_validation_obs (
 		Name:       "diffs_header_times",
 		Statements: []string{`ALTER TABLE diffs ADD COLUMN header_times_json TEXT`},
 	},
+	{
+		ID:   10,
+		Name: "own_finishes",
+		Statements: []string{`
+CREATE TABLE IF NOT EXISTS own_finishes (
+    escrow_id    TEXT NOT NULL,
+    inference_id INTEGER NOT NULL,
+    tx_proto     BLOB NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (escrow_id, inference_id)
+)`},
+	},
 }
 
 func MigrateEpochPool(ctx context.Context, db *sql.DB) error {
