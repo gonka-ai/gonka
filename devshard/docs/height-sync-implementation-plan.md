@@ -1,12 +1,11 @@
 # Height-sync implementation plan (v5 / `ak/height-sync-protocol`)
 
 **Spec:** [`proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)  
-**Test catalog (from `devshard-testenv`):** [`height-sync-tests.md`](./height-sync-tests.md)  
+**Scenario catalog (from `devshard-testenv`):** [`height-sync-tests.md`](./height-sync-tests.md)  
 **Params:** [`height-sync-params.md`](./height-sync-params.md)  
 **Related:** [`proposals/CPOC_PROTOCOL.md`](./proposals/CPOC_PROTOCOL.md), [`proposals/finalization.md`](./proposals/finalization.md), [`proposals/VALIDATION_PROTOCOL_PROPOSAL.md`](./proposals/VALIDATION_PROTOCOL_PROPOSAL.md)  
-**PR #1584 review (P0–P4):** [`height-sync-pr-1584-review.md`](./height-sync-pr-1584-review.md)
 
-**Status:** Phases **A**–**D** landed on this branch (dapi HTTP mount lives in `decentralized-api` and is committed separately). Catalog §2–§4 pass (`go test ./heightsync/... ./transport/... ./testenv/scenarios/ -run HeightSync`; held-response tests need `-tags=dev`). Phase C is `citest-height-sync` against this mock-dapi chainoracle (no `heightsyncd`). Phase D unit tests are D1–D8, D10, D11 (D9 is Phase E). The oracle substrate (`devshard/chainoracle/blocks`) and the mock-dapi mount already exist.
+**Status:** Phases **A**–**D** landed on this branch (dapi HTTP mount lives in `decentralized-api` and is committed separately). Catalog §2–§4 pass (`go test ./heightsync/... ./transport/... ./testenv/scenarios/ -run HeightSync`; held-response tests need `-tags=dev`). Phase C is `citest-height-sync` against this mock-dapi chainoracle (no `heightsyncd`). Phase D covers D1–D8, D10, D11 (D9 is Phase E). The oracle substrate (`devshard/chainoracle/blocks`) and the mock-dapi mount already exist.
 
 | Phase | Status | What’s on this branch |
 | ----- | ------ | --------------------- |
@@ -61,7 +60,7 @@ Do **not** copy `devshard/blockoracle/**` or `testenv/cmd/heightsyncd` — repla
 | Piece | State |
 | ----- | ----- |
 | `devshard/chainoracle/blocks` | `BlockOracle` (`Latest` / `At` / `Prove` / `Subscribe`), `Header`+`Commit`, HTTP `/block/latest\|:height\|prove\|stream`, `client`, `verifier` |
-| `devshard/chainoracle/server.Mount` | Blocks + `/versions`; `import_gate_test.go` forbids `heightsync` / `host` / `testenv` imports |
+| `devshard/chainoracle/server.Mount` | Blocks + `/versions`; an import gate forbids `heightsync` / `host` / `testenv` imports |
 | `devshard/chainoracle/params` | Runtime-config snapshot source/server (`common/runtimeconfig.Snapshot`) — the carrier for new chain params (§8.4) |
 | mock-dapi | In-process mock observer, same HTTP contract |
 | `observer.NewTendermint` | **Stub that panics** — production observer not written |
@@ -254,11 +253,7 @@ Receiver rule (backward compatible **inside v5**):
 - If the body parses as `InferenceRequestEnvelope` → use it.
 - Else parse as today's JSON `InferenceRequest` → treat as **Omit** (no section).
 
-Old **clients** talking to v5 hosts: Omit is valid outside sync turns; inside a sync turn the host still **responds** with a signed Anchor (`TestHeightSyncAnchor_E2E_ForcedSyncTurn_HostResponsesAnchorEvenIfUserOmits`). The gateway must be upgraded together with hosts for cadence; a mixed old gateway + new host is Omit-on-request, Anchor-on-response.
-
-### 4.3 Unit tests to bring over
-
-All of `heightsync/*_test.go`, `origin_signing_test.go`, transport envelope/peer-tip tests. Swap fake oracles to `chainoracle/blocks` types. `TestLocalOracleSource_ParityWithBlockOracle` → `…ChainOracle`.
+Old **clients** talking to v5 hosts: Omit is valid outside sync turns; inside a sync turn the host still **responds** with a signed Anchor. The gateway must be upgraded together with hosts for cadence; a mixed old gateway + new host is Omit-on-request, Anchor-on-response.
 
 ---
 
@@ -268,10 +263,10 @@ Landed. Catalog §4 pass on this module:
 
 ```
 go test -count=1 ./heightsync/... ./transport/... ./testenv/scenarios/ -run HeightSync
-go test -tags=dev -count=1 ./testenv/scenarios/ -run '^TestHeightSyncAnchor_E2E_'
+go test -tags=dev -count=1 ./testenv/scenarios/
 ```
 
-Copied `devshard/testenv/scenarios/heightsync_anchor_e2e_*.go` and held-response stubs (`heightsync_session_hold_*.go`, `transport/inference_hold_*.go`).
+Copied the anchor e2e scenarios into `devshard/testenv/scenarios/` and held-response stubs (`heightsync_session_hold_*.go`, `transport/inference_hold_*.go`).
 
 Adaptations:
 
@@ -305,11 +300,11 @@ Makefile target `citest-height-sync` (auto-discovered by `list-citest-targets`):
 
 | ID | Scenario (from catalog §5) | On this branch |
 | -- | -------------------------- | -------------- |
-| A | Cadence logs on real compose | `TestHeightSync_CadenceEmitsAnchor`: mock-dapi `/block/latest` live; first chat is a sync-turn Anchor (`heightsync: emit` `mode=anchor` in compose logs) |
-| B | Lost first response / force turn / cheating trail | Lost-first: `TestHeightSync_LostFirstChunk` (same mock-openai fault as A1, height-sync on). Force/session-start: covered by A (nonce 1). Cheating-trail mutate hooks stay in-process e2e (`testenv/scenarios`, catalog §4) — production binaries have no response-mutate hook |
-| C | Feed stop → Omit / degraded; recover → Anchor | `TestHeightSync_FeedStoppedOmitsThenRecovers`: `docker compose pause mock-dapi` after a live Anchor; next chat is `mode=omit` or `tip_stale_after_ms`; unpause recovers. mock-chain does not serve Comet `/block`, so failover cannot Anchor while mock-dapi is paused (D10 is the unit test for a live chain). |
+| A | Cadence logs on real compose | mock-dapi `/block/latest` live; first chat is a sync-turn Anchor (`heightsync: emit` `mode=anchor` in compose logs) |
+| B | Lost first response / force turn / cheating trail | Lost-first: same mock-openai fault as A1, with height-sync on. Force/session-start: covered by A (nonce 1). Cheating-trail mutate hooks stay in-process e2e (`testenv/scenarios`, catalog §4) — production binaries have no response-mutate hook |
+| C | Feed stop → Omit / degraded; recover → Anchor | `docker compose pause mock-dapi` after a live Anchor; next chat is `mode=omit` or `tip_stale_after_ms`; unpause recovers. mock-chain does not serve Comet `/block`, so failover cannot Anchor while mock-dapi is paused (D10 covers a live chain). |
 
-Also `TestHeightSync_MockDapiBlockLatest` (D6): `/block/latest` advances on the stock mock-dapi, no height-sync env required.
+D6 is also covered in containers: `/block/latest` advances on the stock mock-dapi, no height-sync env required.
 
 `StaleAfter`: keep `MOCKDAPI_STALE_AFTER` ≥ block cadence (catalog already documents this). Client default `StaleAfter` is 10s; mock-dapi block interval is 1s.
 
@@ -374,8 +369,8 @@ Latest():
      is younger than CometMaxAge (20s). Disconnected or stale → skip, do not
      serve a frozen tip.
   2. NodeManager GetBlockHeader(0) — skip immediately while a non-success
-     backoff is running (dummy, not found, or transient: 1m, then 5m, then
-     every 15m). Unimplemented (old dapi) re-probes every 15m so an upgrade
+     backoff is running (dummy, not found, or transient: 1m, then every
+     5m). Unimplemented (old dapi) re-probes every 5m so an upgrade
      is picked up without a process restart. At() honors the same skip
      (not a per-height miss).
   3. Chain gRPC GetLatestBlock — at most once per ChainRefresh (10s); within
@@ -410,23 +405,23 @@ Height-sync calls `oracle.Latest()` for anchors and `oracle.At()` for L6 / claim
 - v5 must not require merkle proofs or commit signatures for Anchor.
 - No `/block/:height/prove`, no `Header.Commit` fill.
 
-### 7.4 Tests
+### 7.4 Scenarios
 
-| ID | Case | Assert |
+| ID | Case | Expected behaviour |
 | -- | ---- | ------ |
 | D1 | Unit: Tendermint observer maps a fixture `ResultBlock` → `Header` **hash-only** | hash equals `Block.Hash()`; `Commit.Signatures` empty |
 | D2 | Unit: direct-chain adapter from stub gRPC + Comet RPC | `Latest().BlockHash` set; `Commit.Signatures` empty; gRPC preferred, RPC on gRPC-down |
 | D3 | Host client: `/block/latest` 200 | uses chainoracle client; Anchor still emits; Comet RPC not touched |
 | D4 | Host client: `/block/latest` 404 (old dapi) then chain ok | capability fallback; scheduler still emits Anchor |
 | D5 | Host client: dapi **and** chain missing | Omit + local oracle unavailable |
-| D6 | citest: current mock-dapi (has `/block/*`) | `TestHeightSync_MockDapiBlockLatest` (Phase C) |
-| D7 | citest or unit: simulated old dapi (no `/block/*`, chain RPC only) | cadence Anchors still flow; Strong never claimed. Container: `TestHeightSync_LegacyDapiChatCompletes` (`MOCK_DAPI_OMIT_BLOCK_ROUTES=1`). |
+| D6 | citest: current mock-dapi (has `/block/*`) | `/block/latest` advances on the stock mock-dapi (Phase C) |
+| D7 | citest or unit: simulated old dapi (no `/block/*`, chain RPC only) | cadence Anchors still flow; Strong never claimed. In containers this runs with `MOCK_DAPI_OMIT_BLOCK_ROUTES=1`. |
 | D8 | `/block/:height/prove` absent or 501 | Anchor path unaffected |
 | D9 | Unit: heartbeat turn (Phase E) on a hash-only direct-chain oracle | turn reaches `complete`; no Strong requested |
 | D10 | **Runtime:** dapi `/block/latest` was 200, then connection refused | next `Latest()` uses direct chain; Anchor still emits; no host restart |
 | D11 | **Runtime:** dapi recovers after probe interval | next `Latest()` is back on chainoracle client; no restart |
 
-Catalogued in [`height-sync-tests.md`](./height-sync-tests.md) **§6** with the `D*` identifiers preserved and planned test names attached. Commit-quorum `Verify` and merkle `Prove` tests belong in F.
+Catalogued in [`height-sync-tests.md`](./height-sync-tests.md) **§6** with the `D*` identifiers preserved. Commit-quorum `Verify` and merkle `Prove` coverage belongs in F.
 
 ---
 
@@ -670,7 +665,7 @@ The user has no chain oracle, so at session open there is no `F` and **no `MsgHe
 
 **Residual: absence must not read as height 0.** Even seeded, the degraded path in step 4 leaves unstamped txs in circulation, so E7 owes an explicit presence rule. `uint64` gives `0` for both "no claim" and a literal zero, L0/L0b would then read a present-then-absent pair as a height regression and hand every verifier a spurious `INVALID(height_regression)`. **Key presence on `observed_block_hash` being non-empty, never on the height being non-zero**, and skip L0/L0b for any leg with no claim. Absence is legal at every floor, which is also the second branch of the §8.7.1 producer rule: a party with no usable oracle omits rather than guesses. Same rule for the record consumers in §8.2.1: `started_at_height == 0` means "no stamp", and the later timeout migration needs a documented wall-clock fallback for those records rather than treating them as height 0.
 
-**Tests:** H34–H38 (catalog §7.1).
+**Covers:** H34–H38 (catalog §7.1).
 
 ### 8.6 Host side — ack, `sync_state`, `peer_seen`
 
@@ -741,7 +736,7 @@ A determinism test asserts that two independently constructed verifiers ingestin
 
 #### 8.7.1 L0: reference heights, the floor `F(m)`, and the producer rule
 
-L0's first shape was a single scalar high-water mark — the highest stamp anywhere in the applied log, compared against every stamp in the next diff, whoever signed it. That is wrong in two independent ways, and the combination was a liveness bug that halted sessions with HTTP 500s: `TestHeightSyncAnchor_E2E_CourierBootstrap`, `…_LateOracleHost_ConfirmedViaCourier`, and `…_CarriesHigherPeerTipAcrossHosts` all failed with `INVALID(height_regression): confirm height 10 < 11`. Because the floor could only rise, the first such rejection bricked the escrow for good, which also made it a cheap denial-of-service: any party able to land one high stamp could stop every host whose follower sat below it.
+L0's first shape was a single scalar high-water mark — the highest stamp anywhere in the applied log, compared against every stamp in the next diff, whoever signed it. That is wrong in two independent ways, and the combination was a liveness bug that halted sessions with HTTP 500s: courier bootstrap, late-oracle-host confirmation via the courier and carrying a higher peer tip across hosts all failed with `INVALID(height_regression): confirm height 10 < 11`. Because the floor could only rise, the first such rejection bricked the escrow for good, which also made it a cheap denial-of-service: any party able to land one high stamp could stop every host whose follower sat below it.
 
 The two errors, and the fix for each:
 
@@ -762,7 +757,7 @@ The two errors, and the fix for each:
 
 Claims are **attributed**, because without an identity a self-signed stamp is indistinguishable from a host's. Every carrier is named in the log itself: `slot_id` on an ack (L2 verifies the signature over it), `executor_slot` on a finish, the executor of record for a confirm, the sequencer for the legs it composes. `state.floorClaimsLocked` builds the attributed claim list; `FloorIndex.Observe` takes the high-water of the host-signed ones.
 
-**Why there is no distance bound (`W_conf` removed).** An earlier revision capped an unaided raise at `W_conf = 256`, required `Q` distinct signers past that, marked a lone far claim `FLOOR_OUT_OF_BAND`, and had producers omit rather than carry a floor more than `W_conf` above their own tip. All four are gone. They were redundant against L5a, which is strictly tighter (`D = 2` versus `256`) and sits where the claim is first-party and refusable. Worse, they inverted under the one attack they were meant to stop: a first host stamps `H = 1` with an honest hash, so `F = 1`; every later honest host is at `10 000`, cannot raise `F` past `1 + W_conf` without corroboration in the same nonce window, and is *also* forbidden from carrying `F` because `1` is far below its tip — the omit branch then silenced the roster for the rest of the session. Removing both bounds makes a lone honest host enough to repair a poisoned floor (`TestFloorIndex_PoisonedLowFloorRecovers`).
+**Why there is no distance bound (`W_conf` removed).** An earlier revision capped an unaided raise at `W_conf = 256`, required `Q` distinct signers past that, marked a lone far claim `FLOOR_OUT_OF_BAND`, and had producers omit rather than carry a floor more than `W_conf` above their own tip. All four are gone. They were redundant against L5a, which is strictly tighter (`D = 2` versus `256`) and sits where the claim is first-party and refusable. Worse, they inverted under the one attack they were meant to stop: a first host stamps `H = 1` with an honest hash, so `F = 1`; every later honest host is at `10 000`, cannot raise `F` past `1 + W_conf` without corroboration in the same nonce window, and is *also* forbidden from carrying `F` because `1` is far below its tip — the omit branch then silenced the roster for the rest of the session. Removing both bounds makes a lone honest host enough to repair a poisoned floor.
 
 **Reorgs.** The floor cannot fall, so a reorg leaves it briefly on a branch the chain abandoned. That resolves itself in three steps, none of which needs a new session:
 
@@ -1079,9 +1074,9 @@ Note that a gateway with **no** fresh height cannot seal anything — it does no
 
 Two interpretation rules, both from §11: a cleared bit means "no fresh claim within `F`", which is **not** an accusation — it can be the observer's own oracle outage. And the matrix is a host self-report, so a `0` where the log shows that host did have a claim is a vector contradiction handled by §11.1, not something this gauge decides.
 
-#### 8.12.6 Tests
+#### 8.12.6 Scenarios
 
-| ID | Case | Asserts |
+| ID | Case | Expected behaviour |
 | -- | ---- | ------- |
 | H39 | Two hosts claim `H`, one claims `H − 5` | `height_spread = 5`; lag `0/0/5` by slot; leader has lag `0` |
 | H40 | One host stops acking | its `host_height` series disappears once past `F`; `host_claim_age_seconds` rises; spread does **not** silently shrink to the live pair (stale claims remain in the spread set) |
@@ -1093,13 +1088,13 @@ Two interpretation rules, both from §11: a cleared bit means "no fresh claim wi
 | H46 | 4-slot roster, slot 2 invisible to slot 0 only | `peer_seen_count{observer=0}=3`; `unseen_total{subject=2}=1`, the others `0` |
 | H47 | Escrow settles | every `devshard_id`-labelled series above is gone (assert by label value, not by a per-series list, so a later addition that misses cleanup fails here) |
 | H48 | Any roster | no series carries both an observer and a subject slot; `peer_seen_count` / `unseen_total` present; matrix readable on `/v1/debug/heightsync` |
-| H49 | Gateway goes quiet toward one slot past `T_idle` | `arming_predicted{slot}=1`; asserted **not** to feed any closing or routing decision (test double sees zero calls, the hard-invariant pattern from the host-ping plan) |
+| H49 | Gateway goes quiet toward one slot past `T_idle` | `arming_predicted{slot}=1`; asserted **not** to feed any closing or routing decision (zero calls reach them, the hard-invariant pattern from the host-ping plan) |
 
-H39–H49 are gateway-package tests over a fabricated session plus a registry gather. H41/H42 also run in the H26/H42c container scenarios (H26 bootstraps `F` with two chats, then a quiet `Interval`; extra chat in that wait is H42c's `discharged_by_inference`). Compose companions for H40/H43 and `/v1/debug/heightsync` live in `testenv/citest/height_sync_test.go` (no Phase F).
+H41/H42 also run in the H26/H42c container scenarios (H26 bootstraps `F` with two chats, then a quiet `Interval`; extra chat in that wait is H42c's `discharged_by_inference`).
 
-### 8.13 Tests for Phase E
+### 8.13 Phase E scenarios
 
-| ID | Case | Asserts | Spec / attack |
+| ID | Case | Expected behaviour | Spec / attack |
 | -- | ---- | ------- | ------------- |
 | H1 | Quiet session, no traffic | heartbeat turn opens within `Interval` of the last turnover | §10.3 |
 | H2 | Busy session with stamps on existing txs | **zero** heartbeats emitted | §10.3, §10.5 |
@@ -1206,7 +1201,7 @@ E0 proto/params          ✅
 3. `heightsync/params.go`: `HeartbeatConfig` / `RepairConfig` with defaults `Interval=3s`, `TurnTimeout=6s`, `T_idle=12s`, `block_time=1s`, `D_ack=10` (derived), and `Validate` (ack window ≥ turnover budget, `T_idle > Interval + TurnTimeout`, two turnovers inside `F`) (§8.4).
 4. Plumb via the existing runtime-config snapshot so host and user see the same numbers.
 
-**Tests:** H25. **Landed.** Bump the protocol version in the same change that first writes new hashed `applyTx` / record fields (**E7** stamps). Heartbeat/ack `applyTx` folds a derived `TurnTracker` and does not change `post_state_root`.
+**Covers:** H25. **Landed.** Bump the protocol version in the same change that first writes new hashed `applyTx` / record fields (**E7** stamps). Heartbeat/ack `applyTx` folds a derived `TurnTracker` and does not change `post_state_root`.
 
 #### E1 — Turn math (pure `heightsync`, no wiring) ✅
 
@@ -1217,7 +1212,7 @@ New files only: `heartbeat.go`, `turn.go`, `syncvector.go`, `syncstate.go`, `pee
 - `EvaluateSyncState` table; until F, report `CATCHING_UP` but do not require Strong.
 - Ack domain `heightsync.ack.v1` (fields 1–7).
 
-**Tests:** H1 (unit), H3, H4, H5, H6, H7, H8, H24, D9 (hash-only oracle → `complete`, no Strong). **Landed.** Cadence defaults: a turnover every `Interval=3s`, `TurnTimeout=6s` of patience per turn, and an ack window that covers the whole 9s budget (`D_ack=10` at 1s blocks).
+**Covers:** H1, H3, H4, H5, H6, H7, H8, H24, D9 (hash-only oracle → `complete`, no Strong). **Landed.** Cadence defaults: a turnover every `Interval=3s`, `TurnTimeout=6s` of patience per turn, and an ack window that covers the whole 9s budget (`D_ack=10` at 1s blocks).
 
 #### E2 — User opens heartbeat turns ✅
 
@@ -1231,7 +1226,7 @@ New files only: `heartbeat.go`, `turn.go`, `syncvector.go`, `syncstate.go`, `pee
 
 Call `Session.MaybeHeartbeat`. The span is composed before any host send so acks are not awaited. Span **dispatch** is concurrent and does not abort remaining slots on one send failure (§10.6). The gateway runtime starts `Session.StartHeartbeatLoop` (immediate tick, then every `Interval`; `Close` cancels). `applyTx` accepts heartbeat/ack; E4 folds them into `TurnTracker` (`h_last` / the newest turn's span-start nonce are derived, not hashed).
 
-**Tests:** H1 / H3 / H4 in-process (`user/heightsync_test.go`); H73–H75 (loop wiring, concurrent span, Close); H88 (`RecoverSession` opens the next turn). **Landed** (step 12 of the post-landing audit closed the production hook and §10.6 dispatch; step 19 retired `turn_seq` in favour of the span-start nonce, which removed the producer counter altogether).
+**Covers:** H1, H3, H4; H73–H75 (loop wiring, concurrent span, Close); H88 (`RecoverSession` opens the next turn). **Landed** (step 12 of the post-landing audit closed the production hook and §10.6 dispatch; step 19 retired `turn_seq` in favour of the span-start nonce, which removed the producer counter altogether).
 
 #### E3 — Host acks into the mempool ✅
 
@@ -1244,7 +1239,7 @@ On inbound heartbeat for this slot (§8.6):
 
 The user `MaybeHeartbeat` flush round picks acks up from the host mempool. Open turns recompute from log-resident stamps and `h_last` only; a live oracle read is never folded into the tracker (step 15). A quiet session degrades past `D_ack` when a later Diff carries a stamp past the window, not when a host's follower runs ahead.
 
-**Tests:** H6/H7 against a live host (`user/heightsync_test.go`); H24 host + in-process; host producer tests in `host/heightsync_test.go`. H33 is E7 (stamped busy session emits no acks). **Landed.**
+**Covers:** H6 and H7 against a live host; H24. H33 is E7 (stamped busy session emits no acks). **Landed.**
 
 #### E4 — Verifier L0–L7 + marks ✅
 
@@ -1260,7 +1255,7 @@ Replay / catch-up / gossip pass `sec=nil` so L4/L5a do not run. Persist L4 blobs
 
 L0's basis is the per-nonce floor `F(m)` from `floor.go`, not a scalar high-water mark, and its scope is **every** Diff-resident height — the log has one height semantics, and first-party readings live in the envelope instead. §8.7.1 has the reasoning and the bugs that shape drove. L0b keeps only the same-executor `confirm ≤ finish` pair.
 
-**Tests:** H9, H10, H11, H12, H13, H13a–h, H14, H15, H16, H30, H32, H110. **Landed.** Two independent verifiers, same `Diff` → byte-identical records.
+**Covers:** H9, H10, H11, H12, H13, H13a–h, H14, H15, H16, H30, H32, H110. **Landed.** Two independent verifiers, same `Diff` → byte-identical records.
 
 #### E5 — Repair probe (no blame) ✅
 
@@ -1268,25 +1263,25 @@ L0's basis is the per-nonce floor `F(m)` from `floor.go`, not a scalar high-wate
 
 Trigger: missing acks after `h_req + D_ack`. Budget: one probe per `(turn, slot)` per prober, `R_max`, stagger, skip if ack landed, stop if close-ready armed. Outcomes `HEIGHT` / `UNREACHABLE` only — **never** `USER_CHEATING`, never a mark, never a broadcast.
 
-**Tests:** H17–H20. **Landed.** Close-ready arming itself is E6; H20 uses an injectable `Armed` stub.
+**Covers:** H17–H20. **Landed.** Close-ready arming itself is E6; H20 uses an injectable `Armed` stub.
 
 #### E6 — Close-ready arming (producer only) ✅
 
 Level-triggered on elapsed time: `now − last_signal_at > T_idle` ⇒ armed; any user contact disarms and keeps `[armed_at, disarmed_at)` in both heights and times (§8.10). `last_signal` advances on user-signed diff, inbound heartbeat, or this host's mempool tx included. Arming needs no tick — `Armed()` re-evaluates on the clock when asked, so a host that stops receiving anything at all still arms. **Emit nothing on the wire.** Finalization vote/commit stays out.
 
-**Tests:** H21–H23. **Landed.**
+**Covers:** H21–H23. **Landed.**
 
 #### E7 — Optional stamps ✅
 
 `observed_height` / `observed_block_hash` on `MsgStartInference`, `MsgConfirmStart`, `MsgFinishInference` (§8.2.1). **Trap:** `MsgConfirmStart` must also land in `ExecutorReceiptContent` or the sequencer can rewrite the executor height. Populate `started_at_height` / `confirmed_at_height` on the record (proto fields 18/19). **Do not** switch `timeout.go` / `stateClockLocked` to heights in E. Unstamped records keep the `v2` root (proto3 zeros omitted).
 
-**Tests:** H2, H28–H31, H33. **Landed.**
+**Covers:** H2, H28–H31, H33. **Landed.**
 
 #### E8 — Observability + container ✅
 
 Metrics/logs from §8.12 (`heightsync: logplane`), plus the four gateway-collected operator views in §8.12.1–§8.12.5: height divergence across hosts, cadence rate + last-N triggers (including heartbeats replaced by inference stamps), anchors per sealed block, and the `peer_seen` matrix. The first three land on the gateway registry and all four on `GET /v1/debug/heightsync` (the registry carries the matrix's per-slot counts); none adds a wire field or a host scrape. Supporting accessors: `HeightSyncPeerTips.PerOriginator`, a cadence event ring on `heightsync.Heartbeat`, and a sealed per-height anchor tally.
 
-**Tests:** H26, H27, H39–H49. **Landed.**
+**Covers:** H26, H27, H39–H49. **Landed.**
 
 - H26: two chats seed `F` (confirm/finish ride the next nonce), then a quiet `Interval`; cadence in logs, turns complete, **zero** probes. Compose seed does not raise `F`; stretching the timeout does not help a floorless session.
 - H27: same floor seed, wait for `heartbeat_opened`, then one host stopped → degraded turns, bounded probes, arm only after `T_idle` of **user** silence.
@@ -1299,7 +1294,7 @@ Metrics/logs from §8.12 (`heightsync: logplane`), plus the four gateway-collect
 
 Pure transport work — no proto change, no version bump, no verifier rule. Landed before E7 so the first heartbeat (and, once stamps exist, the first `MsgStartInference`) can carry a height.
 
-**Tests:** H34–H38. **Landed.** H34 asserts the seeded height on nonce 1's `MsgHeartbeat`; `MsgStartInference` stamps are E7.
+**Covers:** H34–H38. **Landed.** H34 covers the seeded height on nonce 1's `MsgHeartbeat`; `MsgStartInference` stamps are E7.
 
 Stay out of E: Strong / `light_block` / `Prove()`, evidence packets, on-chain dispute, cross-session equivocation, cPoC skip carriers, flipping timeouts onto heights, changing default compose, floor garbage cleanup after L6.
 
@@ -1330,32 +1325,32 @@ Dispute adjudication (deferred here because its canonical half is a Strong proof
 - On-chain `MsgHeightSyncEvidence` + slashing, cross-session equivocation index
 - **Floor garbage cleanup after L6:** a `DEFERRED_FAIL` / Strong mismatch on a pair that became `F` must rewind or freeze the floor without `INVALID`-ing the diff (spec §14 *Garbage cleanup after L6*, attack 24f, H109). Slash of the originator does not restore the clock.
 
-Skip Strong entirely on a legacy hash-only oracle (empty commit) — degrade, never fake. Tests: catalog §8 S1–S12.
+Skip Strong entirely on a legacy hash-only oracle (empty commit) — degrade, never fake. Scenarios: catalog §8, S1–S12.
 
 ---
 
 ## 10. Extension seams — how to extend this protocol later
 
-Every seam below is a place where the next protocol (cPoC, finalization, validation) can add surface **without** touching the receiver pipeline or breaking replay. The last column is the test that must fail if someone extends carelessly.
+Every seam below is a place where the next protocol (cPoC, finalization, validation) can add surface **without** touching the receiver pipeline or breaking replay.
 
-| Seam | Where | How to extend | Invariant | Guard |
-| ---- | ----- | ------------- | --------- | ----- |
-| **New diff-resident tx** | `diff.proto` `DevshardTx` oneof | Claim the next number from the registry in §8.2 and add an `applyTx` case | Numbers are never reused or renumbered; the registry is updated in the same PR | proto-lint / golden descriptor test |
-| **Stamp `observed_height` on an existing tx** | `MsgStartInference` / `MsgConfirmStart` / `MsgFinishInference` | Add the two fields; the turn tracker already accepts any signed stamp as discharging the obligation for its signer's slot | One stamp per message, never a second `*_at_height` field; and the stamp must fall inside the message's **own** signature — mirror it into the signed content when the signature is over a separate content message, as `ExecutorReceiptContent` is (§8.2.1) | H2, H28, H29 + an L4 variant per stamped message |
-| **Replace a wall-clock field with logical time** | `host/timeout.go`, `state/seal.go` `stateClockLocked`, `InferenceRecordProto` | Read the `*_at_height` already on the record; convert the threshold from seconds to blocks; keep both values on the record until no consumer reads the timestamp | A decision that folds into `post_state_root` (auto-seal) may only switch clocks in a version-gated change — never behind a runtime flag, or two hosts compute different roots | H31 + a replay test asserting identical roots across a version boundary |
-| **New `AckStatus` / `SyncState` value** | `syncvector.go`, `syncstate.go` | Append a number; verifiers map unknown values to the **most conservative** existing behaviour (unknown `AckStatus` ⇒ treated as `MISSING`, i.e. inconclusive). An unknown `SyncState` needs no mapping at all: it is a label no decision reads, and counting toward `Q` keys on the ack existing, not on what it says (§8.11) | An unknown enum never creates blame and never inflates a quorum | unit test feeding an out-of-range enum |
-| **New envelope section field** | `inference_envelope.proto` `HeightSyncSection` | Append after field 10. Fields that must be signed go **before** the signature boundary only via a new domain string, never by redefining `CanonicalOriginBytes` | Existing signatures stay verifiable; advisory fields (like field 10) are set **after** signing and must not be trusted | `TestCanonicalOriginBytes_DomainSeparated` + a fixture-signature regression test |
-| **New signing domain** | `heightsync/*_signing.go` | One domain constant per message kind (`heightsync.origin.v1`, `heightsync.ack.v1`, `heightsync.repair.v1`); bump the `.vN` suffix rather than changing an input | Two message kinds never share a domain; a domain's input set is frozen once shipped | round-trip + cross-domain rejection test per domain |
-| **Height readiness** | local oracle (+ optional Strong) | Envelope `(C-quorum)` removed | Per-`V` tip; slash via verifier vote quorum | cPoC C6 |
-| **New oracle producer** | `blocks.BlockOracle` | Implement the interface (mock, dapi mount, direct-chain adapter, future light client) | Producers may return an empty `Commit`; consumers must degrade (Omit / no Strong), never fake | `contract_test.go` in `chainoracle/blocks` runs the same suite against every producer |
-| **New turn reason** | `MsgHeartbeat.reason` | Free-form string, metric label | Reason never changes validation: a turn is a turn | H1 variants per reason |
-| **New `INVALID` reason / result class** | `heightsync/inbound.go`, `logplane.go` | Add the constant + a metric label | Reason strings are stable once shipped (container tests grep logs); a new class must state whether it is pure-`Diff` (deterministic) or oracle-dependent (may defer) | log-label lint + H9 determinism test |
-| **New repair outcome** | `RepairOutcome` | Add a case | No outcome may ever imply prior delivery to the sequencer, or produce a mark / evidence | H16 negative test (asserts no mark on any probe path) |
-| **New arming reason** | `closeready.go` | Only if it is genuinely *user silence* toward this host | `ArmReason` stays silence-only; a missing ack must never arm | H21 + a negative test that a missing ack alone does not arm |
-| **New evidence consumer** | `heightsync/marks.go`, §18 APIs | Read `AttributableMark` + `AuditRing`; do not re-derive verdicts | Consumers read, never mutate, height-sync state | import-gate style test keeping `heightsync` free of consumer imports |
-| **New chain param** | `HeartbeatConfig` / `RepairConfig` via `common/runtimeconfig.Snapshot` | Add a field, a default, and a `Validate` constraint | Every param has a default that works with no chain support, and a constraint test | H25 |
-| **Capability negotiation with dapi** | failover `BlockOracle` wrapper | Probe `/block/*`; 404 stays on direct chain; transport failure retries after the same probe interval as `NewWithQueryFallback` | A missing or down dapi degrades to direct chain; it never fails a session | D4, D5, D8, D10, D11 |
-| **Protocol version gate** | v5 session binding | Wire changes ride the protocol version bump, not presence-sniffing of new fields | A v5 host and a v5-minus-one client agree on Omit-on-request / Anchor-on-response, never on a half-enabled log plane | §4.2 envelope-compat tests |
+| Seam | Where | How to extend | Invariant |
+| ---- | ----- | ------------- | --------- |
+| **New diff-resident tx** | `diff.proto` `DevshardTx` oneof | Claim the next number from the registry in §8.2 and add an `applyTx` case | Numbers are never reused or renumbered; the registry is updated in the same PR |
+| **Stamp `observed_height` on an existing tx** | `MsgStartInference` / `MsgConfirmStart` / `MsgFinishInference` | Add the two fields; the turn tracker already accepts any signed stamp as discharging the obligation for its signer's slot | One stamp per message, never a second `*_at_height` field; and the stamp must fall inside the message's **own** signature — mirror it into the signed content when the signature is over a separate content message, as `ExecutorReceiptContent` is (§8.2.1) |
+| **Replace a wall-clock field with logical time** | `host/timeout.go`, `state/seal.go` `stateClockLocked`, `InferenceRecordProto` | Read the `*_at_height` already on the record; convert the threshold from seconds to blocks; keep both values on the record until no consumer reads the timestamp | A decision that folds into `post_state_root` (auto-seal) may only switch clocks in a version-gated change — never behind a runtime flag, or two hosts compute different roots |
+| **New `AckStatus` / `SyncState` value** | `syncvector.go`, `syncstate.go` | Append a number; verifiers map unknown values to the **most conservative** existing behaviour (unknown `AckStatus` ⇒ treated as `MISSING`, i.e. inconclusive). An unknown `SyncState` needs no mapping at all: it is a label no decision reads, and counting toward `Q` keys on the ack existing, not on what it says (§8.11) | An unknown enum never creates blame and never inflates a quorum |
+| **New envelope section field** | `inference_envelope.proto` `HeightSyncSection` | Append after field 10. Fields that must be signed go **before** the signature boundary only via a new domain string, never by redefining `CanonicalOriginBytes` | Existing signatures stay verifiable; advisory fields (like field 10) are set **after** signing and must not be trusted |
+| **New signing domain** | `heightsync/*_signing.go` | One domain constant per message kind (`heightsync.origin.v1`, `heightsync.ack.v1`, `heightsync.repair.v1`); bump the `.vN` suffix rather than changing an input | Two message kinds never share a domain; a domain's input set is frozen once shipped |
+| **Height readiness** | local oracle (+ optional Strong) | Envelope `(C-quorum)` removed | Per-`V` tip; slash via verifier vote quorum |
+| **New oracle producer** | `blocks.BlockOracle` | Implement the interface (mock, dapi mount, direct-chain adapter, future light client) | Producers may return an empty `Commit`; consumers must degrade (Omit / no Strong), never fake |
+| **New turn reason** | `MsgHeartbeat.reason` | Free-form string, metric label | Reason never changes validation: a turn is a turn |
+| **New `INVALID` reason / result class** | `heightsync/inbound.go`, `logplane.go` | Add the constant + a metric label | Reason strings are stable once shipped (container tests grep logs); a new class must state whether it is pure-`Diff` (deterministic) or oracle-dependent (may defer) |
+| **New repair outcome** | `RepairOutcome` | Add a case | No outcome may ever imply prior delivery to the sequencer, or produce a mark / evidence |
+| **New arming reason** | `closeready.go` | Only if it is genuinely *user silence* toward this host | `ArmReason` stays silence-only; a missing ack must never arm |
+| **New evidence consumer** | `heightsync/marks.go`, §18 APIs | Read `AttributableMark` + `AuditRing`; do not re-derive verdicts | Consumers read, never mutate, height-sync state |
+| **New chain param** | `HeartbeatConfig` / `RepairConfig` via `common/runtimeconfig.Snapshot` | Add a field, a default, and a `Validate` constraint | Every param has a default that works with no chain support, and a constraint test |
+| **Capability negotiation with dapi** | failover `BlockOracle` wrapper | Probe `/block/*`; 404 stays on direct chain; transport failure retries after the same probe interval as `NewWithQueryFallback` | A missing or down dapi degrades to direct chain; it never fails a session |
+| **Protocol version gate** | v5 session binding | Wire changes ride the protocol version bump, not presence-sniffing of new fields | A v5 host and a v5-minus-one client agree on Omit-on-request / Anchor-on-response, never on a half-enabled log plane |
 
 Five rules that apply to all of the above:
 

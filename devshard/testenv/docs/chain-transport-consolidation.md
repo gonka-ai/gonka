@@ -104,8 +104,8 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | ID  | Task                                                                                                        | Owner / PR | Status |
 | --- | ----------------------------------------------------------------------------------------------------------- | ---------- | ------ |
 | C1  | Replace `RESTChainTxClient` with `common/chain/tx` in `escrow_rotator.go`, `gateway.go`                     | PR-3       | ✅      |
-| C2  | Port `chain_tx_rest_mockchain_test.go` → gRPC-only (`TestGRPCChainTxClient_CreateDevshardEscrow_MockChain`) | PR-3       | ✅      |
-| C3  | Delete `chain_tx_rest.go` + `chain_tx_rest_test.go` when C2 + G2 green                                      | PR-4       | ✅      |
+| C2  | Verify the chain tx client gRPC-only against mock-chain                                                     | PR-3       | ✅      |
+| C3  | Delete `chain_tx_rest.go` when C2 + G2 green                                      | PR-4       | ✅      |
 | C4  | Remove `DEVSHARD_TX_QUERY_REST` from gencompose + gateway wiring tests                                      | PR-4       | ✅      |
 
 
@@ -120,7 +120,6 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | D2  | Migrate `gateway.go` `NewRESTBridge` → gRPC bridge                                                                | PR-3       | ✅      |
 | D3  | Migrate `escrow_checker.go`                                                                                       | PR-3       | ✅      |
 | D4  | Phase gate: stop using `ChainREST` for preserved snapshot base URL                                                | PR-3       | ✅      |
-| D5  | Port `bridge/rest_test.go` cases to gRPC bridge tests                                                             | PR-3       | ✅      |
 | D6  | Delete `bridge/rest.go` when unused (keep until deploy/join REST consumers gone)                                  | PR-5       | ⬜      |
 
 
@@ -143,32 +142,27 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 ### Track F — testenv citest scenarios
 
 
-| ID     | Scenario           | Validates                                                                      | Test (planned)                                 | Status |
-| ------ | ------------------ | ------------------------------------------------------------------------------ | ---------------------------------------------- | ------ |
-| **G1** | gRPC escrow create | Gateway creates escrow via gRPC tx only; visible on gRPC query                 | `TestG1_GatewayEscrowCreateGRPC`               | ✅      |
-| **G2** | gRPC escrow read   | Gateway reads escrow via gRPC bridge (no LCD)                                  | `TestG2_GatewayEscrowReadGRPC`                 | ✅      |
-| **G3** | Chat without LCD   | Full chat path with compose **without** `DEVSHARD_CHAIN_REST` / mock REST port | `TestG3_GatewayChatGRPCOnly`                   | ⬜      |
+| ID     | Scenario           | Validates                                                                      | Status |
+| ------ | ------------------ | ------------------------------------------------------------------------------ | ------ |
+| **G1** | gRPC escrow create | Gateway creates escrow via gRPC tx only; visible on gRPC query                 | ✅      |
+| **G2** | gRPC escrow read   | Gateway reads escrow via gRPC bridge (no LCD)                                  | ✅      |
+| **G3** | Chat without LCD   | Full chat path with compose **without** `DEVSHARD_CHAIN_REST` / mock REST port | ⬜      |
 
 
 Detail: `[scenarios.md](./scenarios.md)` § Phase 12 transport scenarios.
 
-**Makefile target (add in PR-4):**
+**Makefile target:** `make citest-grpc-transport`.
 
-```makefile
-citest-grpc-transport:  ## G1–G3 gRPC-only gateway citest
-	TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run 'TestG1_|TestG2_|TestG3_' -count=1 -v -timeout 30m
-```
-
-Fold **G3** into `make citest-stack` once `TestGatewayChat` is gRPC-only.
+Fold **G3** into `make citest-stack` once the gateway chat scenario is gRPC-only.
 
 ---
 
 ## Recommended PR order
 
 ```text
-PR-1  common/chain/tx + unit tests                          (A1–A5)
+PR-1  common/chain/tx                                       (A1–A5)
 PR-2  mock-chain gRPC tx/auth face + devshardd wrapper       (B1–B5, A6)
-PR-3  gateway tx + query migration + unit tests              (C1–C2, D1–D5)
+PR-3  gateway tx + query migration                           (C1–C2, D1–D4)
 PR-4  G1–G3 citest + compose/settings cleanup                (C4, E1–E4, F)
 PR-5  delete REST code + optional mock-chain 3c removal      (C3, D6, E5)
 ```

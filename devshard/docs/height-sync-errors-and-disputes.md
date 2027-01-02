@@ -1,6 +1,6 @@
 # Height-sync log-plane errors and the dispute path
 
-**Spec:** [`proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §10.3.1, §14 (L0–L7), §18 (dispute layer) **Code:** `devshard/heightsync/logplane.go` (errors, `checkL0`–`checkL7`), `devshard/heightsync/marks.go` (`MarkKind`), `devshard/heightsync/prom_logplane.go` (metrics) **Plan:** [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md) §8.7 (L0–L7), H109 **Tests:** [`height-sync-tests.md`](./height-sync-tests.md) H13d, H13f–H13i, H30, H109
+**Spec:** [`proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §10.3.1, §14 (L0–L7), §18 (dispute layer) **Code:** `devshard/heightsync/logplane.go` (errors, `checkL0`–`checkL7`), `devshard/heightsync/marks.go` (`MarkKind`), `devshard/heightsync/prom_logplane.go` (metrics) **Plan:** [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md) §8.7 (L0–L7), H109 **Scenarios:** [`height-sync-tests.md`](./height-sync-tests.md) H13d, H13f–H13i, H30, H109
 
 This page is the index for the five `INVALID` errors declared in `devshard/heightsync/logplane.go` and for the `MARK(height_unbacked)` outcome introduced with the §10.3.1 rule. It states **when** each one fires, **where** it is logged and counted, and **which** of them are meant to become disputes once the dispute layer (spec §18) lands in devshard. The dispute layer is not shipped yet; until it is, the error-level log line and the Prometheus counter are the whole operator signal, and the diff either applies (for a mark) or is rejected (for an `INVALID`).
 
@@ -60,7 +60,7 @@ Four are live log-plane verdicts. The fifth, `ErrStrongRequired`, is a **reserva
 
 ### `ErrAckSigInvalid` — `INVALID(ack_sig_invalid)`
 
-**Fires in:** `checkL2`, when a `MsgHeightAck.host_sig` does not verify over `HeightAckContent` for the key registered at `slot_id`, or when no verifier is configured for a diff that carries acks (fail closed — heartbeat-only diffs may still pass with no verifier).
+**Fires in:** `checkL2`, when a `MsgHeightAck.host_sig` does not verify over `CanonicalAckBytes` for the key registered at `slot_id`, or when no verifier is configured for a diff that carries acks (fail closed — heartbeat-only diffs may still pass with no verifier).
 
 **Logged at:** error level, by the caller, with `check=L2`.
 
@@ -108,7 +108,7 @@ This is not one of the five `INVALID` errors, but it is the new log-plane outcom
 
 **Counted at:** `MarkLog.Append` → `IncMarks("height_unbacked")`; metric `devshard_heightsync_marks_total{kind="height_unbacked"}`. It is **not** in `ObserveLogPlaneReject`'s allowlist, because it is not a rejection.
 
-**Documented at:** spec §10.3.1 (the receiving-verifier table and the "Planned: dispute signal" paragraph); spec §14, L0 row; plan §8.7, L0 row; catalog H13h; PR review [`height-sync-pr-1584-review.md`](./height-sync-pr-1584-review.md) P1.
+**Documented at:** spec §10.3.1 (the receiving-verifier table and the "Planned: dispute signal" paragraph); spec §14, L0 row; plan §8.7, L0 row; catalog H13h; PR #1584 review P1.
 
 **Dispute?** **Yes, planned (⏳ §18).** `height_unbacked` names authored misbehaviour with the signature attached, so it belongs on the same dispute path as L6 `DEFERRED_FAIL` rather than in an operator's log grep. The signal is deliberately deferred until the Strong phase (spec §15) provides the artifact a dispute is judged against. Today the error-level log line is the whole operator signal.
 

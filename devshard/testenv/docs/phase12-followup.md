@@ -43,7 +43,7 @@ make -C devshard/testenv citest-stack           # stack behavior regression
 
 dapi consolidation is **out of scope** for [`chain-transport-consolidation.md`](./chain-transport-consolidation.md).
 
-## Tests (shipped)
+## Verification commands (shipped)
 
 Client extraction:
 

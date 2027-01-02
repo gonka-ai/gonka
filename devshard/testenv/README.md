@@ -50,7 +50,7 @@ Build devshardd with **both** flags so versiond’s protocol check and log prefi
 
 ## Config
 
-Skeleton: [`config/config.yaml`](config/config.yaml).
+Skeleton: `config/config.yaml` (git-ignored).
 
 | Section | Purpose |
 |---------|---------|
@@ -192,7 +192,7 @@ go test ./testenv/... -count=1
 
 ### Stack citest (Docker)
 
-The stack suite covers smoke, routing, runtime updates, gateway behavior, versiond lifecycle, storage migration, validation leases, rolling updates, and router-observed host evacuation. The evacuation scenario verifies SSE continuity, graceful exit, survivor recovery and readiness-gated rejoin. Tests use behavior-oriented names and isolated stacks on dedicated subnets with Docker-assigned localhost ports, so they can run while a dev `make up` stack is active.
+The stack suite covers smoke, routing, runtime updates, gateway behavior, versiond lifecycle, storage migration, validation leases, rolling updates, and router-observed host evacuation. The evacuation scenario verifies SSE continuity, graceful exit, survivor recovery and readiness-gated rejoin. The stacks are isolated on dedicated subnets with Docker-assigned localhost ports, so they can run while a dev `make up` stack is active.
 
 ```bash
 cd devshard/testenv
@@ -214,21 +214,21 @@ make citest-stack \
   TESTENV_VERSIOND_ROUTER_IMAGE=devshard-versiond-router:0.2.15-v5
 ```
 
-Join-parity (HTTP/2, native gRPC, hop rate limits) is a later **proxy overlay** and `citest-peerrpc-parity`. Checklist: [`../docs/grpc-transport-phase6-plan.md`](../docs/grpc-transport-phase6-plan.md).
+Join-parity (HTTP/2, native gRPC, hop rate limits) is a later **proxy overlay** and `citest-peerrpc-parity`.
 
-`TestRouterStickiness` checks that repeated requests to `/<version>/sessions/<id>/…` land on the same versiond upstream.
+Repeated requests to `/<version>/sessions/<id>/…` land on the same versiond upstream.
 
-`TestParamsLongPoll` updates mock-dapi params while `GetRuntimeConfig` is blocked and requires the poll to wake with the new values.
+A `GetRuntimeConfig` long-poll blocked while mock-dapi params are updated wakes with the new values.
 
-`TestEpochSwitch` advances the mock-chain epoch and requires runtime config to report the higher epoch.
+After the mock-chain epoch advances, runtime config reports the higher epoch.
 
-`TestGatewayChat` exercises non-streaming and SSE chat through the full stack.
+Non-streaming and SSE chat work through the full stack.
 
-`TestVersiondStickySessionFailover` stops one versiond and requires affected sessions to fail over on the first upstream connection failure.
+When one versiond stops, affected sessions fail over on the first upstream connection failure.
 
-`TestValidationLeaseRace*` exercises lease exclusivity across a same-key HA pair and a solo executor. `TestVersiondRollingUpdate*` separately checks same-version sha replacement with Postgres overlap and the hybrid stop-then-start fallback.
+Validation leases are exclusive across a same-key HA pair and a solo executor. A same-version sha replacement overlaps old and new children with Postgres, and falls back to stop-then-start in hybrid mode.
 
-`TestVersiondHostEvacuation` stops one versiond while an SSE response is active, requires HAProxy to withdraw it before listener shutdown, verifies survivor recovery through shared Postgres, and admits the host again only after it converges.
+When a versiond is stopped while an SSE response is active, HAProxy withdraws it before listener shutdown, the survivor recovers the session through shared Postgres, and the host is admitted again only after it converges.
 
 **Phase 9 adversarial** (`make citest-adversarial`): A1 lost first SSE chunk, A2 ML 503, A3 stale escrow on chain gRPC, A4 bad warm-key grantees, A5 streamed HTTP 200 SSE error envelope accounted as `MsgErrorMiss` (companion to A2; 3-host stack). Fault hooks: `mock-openai` `/testenv/fault`, mock-chain `/testenv/escrow` + `/testenv/grantees` (via mock-dapi).
 
@@ -242,7 +242,7 @@ TESTENV_PROXY_OVERLAY=1 make gen-compose
 docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d
 ```
 
-There is no dial override: a peer tries prior-knowledge HTTP/2 on its peer's InferenceUrl and drops to Connect over HTTP/1.1 on the same port when that origin does not answer it (`DEVSHARD_RPC_H2_UPGRADE=false` forces HTTP/1.1). `TestPeerRPCOverlayHop` covers both: the HTTP/2 hop, then the same stack with the proxy resetting the preface (`harness.RejectProxyH2`).
+There is no dial override: a peer tries prior-knowledge HTTP/2 on its peer's InferenceUrl and drops to Connect over HTTP/1.1 on the same port when that origin does not answer it (`DEVSHARD_RPC_H2_UPGRADE=false` forces HTTP/1.1). `make citest-peerrpc-overlay` runs both: the HTTP/2 hop, then the same stack with the proxy resetting the preface (`harness.RejectProxyH2`).
 
 ### Phase 10 / T2 observability overlay (optional)
 
@@ -294,8 +294,6 @@ curl -sf http://127.0.0.1:18080/v2/metrics | grep devshardd_request_duration_sec
 
 ```bash
 make citest-observability
-# or: TESTENV_CITEST=1 go test -tags=testenvci ./citest/ \
-#   -run 'TestObservabilitySmoke|TestTraceLogCorrelation|TestJaegerPromtailRegression' -v
 ```
 
 Compose images are reused by default (Makefile runs `citest-images` first). For local gateway-image iteration without a separate `make citest-images`, set `TESTENV_CITEST_BUILD=1` so `docker compose up` passes `--build`.
@@ -317,7 +315,7 @@ Full path: `gateway` → `versiond-router` → `devshardd` → `mock-openai`.
 ```bash
 cd devshard/testenv
 make gen-compose && make build-devshardd
-TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run TestGatewaySingleHostSmoke -count=1 -v
+make test-gateway-smoke
 ```
 
 Quick gateway checks after `make up`:

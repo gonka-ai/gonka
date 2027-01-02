@@ -220,7 +220,6 @@ common/
     snapshot.go             # common Snapshot type + Snapshot↔*gen.RuntimeConfig mapping
     maxwait.go              # clampMaxWait (moved from dapi runtime_config_max_wait.go)
     chain_fetcher.go        # NEW (Phase 2b) — gRPC Params/EpochInfo → Snapshot, built on common/chain
-    server_test.go          # ported backcompat + long-poll cases
     # (client extraction is Phase 12, not here)
 
 devshard/
@@ -284,7 +283,6 @@ devshard/
 | `common/runtimeconfig/snapshot.go` | `Snapshot`, `ApprovedVersion`, `ToProto()` |
 | `common/runtimeconfig/maxwait.go` | `ClampMaxWait`, `DefaultMaxWaitCap` |
 | `common/runtimeconfig/server.go` | `SnapshotSource` / `Notifier` / `EpochSource` ports + `Server.Handle` |
-| `common/runtimeconfig/server_test.go` | long-poll + backcompat unit tests (fake ports) |
 | `decentralized-api/nodemanager/runtime_config_adapter.go` | dapi adapters → common ports |
 | `decentralized-api/nodemanager/server.go` | `GetRuntimeConfig` delegates to `common/runtimeconfig.Server` |
 | `decentralized-api/nodemanager/runtime_config_max_wait.go` | delegates cap/clamp to `common/runtimeconfig` |
@@ -321,7 +319,7 @@ cd decentralized-api && go test ./nodemanager/... -count=1 # ok
 | `devshard/chainoracle/blocks/**` | ported from `blockoracle` (observer, server, client, verifier, standalone) |
 | `devshard/chainoracle/params/` | gRPC `NodeManager` server: `GetRuntimeConfig` long-poll + ML stubs |
 | `devshard/chainoracle/server/` | HTTP mux: blocks SSE + `/versions` |
-| `devshard/chainoracle/import_gate_test.go` | no `testenv` / `host` / `heightsync` imports |
+| `devshard/chainoracle/` import gate | no `testenv` / `host` / `heightsync` imports |
 
 Params `SnapshotFetcher` is injectable (static fetcher for now); Phase 2b wires it to `common/chain` gRPC. Testenv fault routes on `/testenv/*` deferred to Phase 5.
 
@@ -461,7 +459,7 @@ cd devshard && go test ./testenv/mockchain/... -count=1
 
 When store mutates an escrow (seed or `/testenv/*`), emit matching `Tx` event attributes (`escrow_id`, `creator`, `amount`, `epoch_index`, …) so `events.Listener` dispatches to `ChainBridge`.
 
-**Tests:** start mock-chain RPC; wire `events.NewListener`; create escrow in store → handler fires; `NewBlock` advances phase block height.
+**Expected behaviour:** a listener wired with `events.NewListener` to the mock-chain RPC fires its handler when an escrow is created in the store, and `NewBlock` advances phase block height.
 
 **Delivered:**
 
@@ -497,7 +495,7 @@ cd devshard && go test ./testenv/mockchain/... -count=1
 
 Decode protobuf tx body → mutate `store` → emit CometBFT `Tx` event (3b) → visible on gRPC (3a). Gateway REST is the **only** tx path; all **queries** stay on gRPC (`common/chain`).
 
-**Tests:** gateway REST create escrow round-trip; devshardd sees escrow via gRPC + event.
+**Expected behaviour:** a gateway REST create-escrow call round-trips, and devshardd sees the escrow via gRPC and the event.
 
 **Delivered:**
 
@@ -547,7 +545,7 @@ The overlay is **additive**: generated `docker-compose.yml` (prod-shape images) 
 | `.air.mock-chain.toml` (+ `.debug`) | ~85% | ✅ checked in; more services in Phases 5–6 |
 | `DEVELOPMENT-MODE.md` | ~85% | ✅ `gen-compose` → `dev-up`, dlv `:2345` |
 | Makefile `gen-compose`, `dev-*` / `hot-up` | ~85% | ✅ `testenv/Makefile` |
-| `devoverlay_test.go`, `citest/compose_config_test.go` | ~80% | ✅ air contract + `docker compose config` |
+| Dev overlay and compose config checks | ~80% | ✅ air contract + `docker compose config` |
 | `vscode-launch.json` | optional | ✅ mock-chain attach `:2345`; extend in Phases 5–6 |
 
 **Drop from old branch:** `.air.height-sync.*`, `.air.devshardd-testenv` configs (height-sync and in-process `devshardd-testenv` are gone); `height_sync` section in config.
@@ -609,8 +607,7 @@ Hosts `versiond-1..N-1` run live-reload only (no `dlv`) so multi-host scenarios 
 5. ✅ `.air.mock-chain.toml` + `.air.mock-chain.debug.toml`.
 6. ✅ Makefile targets: `gen-compose`, `dev-build`, `dev-up`, `hot-up`, `dev-down`, `dev-clean`, `dev-logs`, `dev-restart-mock-chain`.
 7. ✅ `DEVELOPMENT-MODE.md`.
-8. ✅ Tests: `gencompose/main_test.go` (config → seed → gRPC round-trip), `devoverlay_test.go`, `citest/compose_config_test.go`, `CONFIG_PATH` alias test.
-9. ✅ `vscode-launch.json` — **Attach: mock-chain** on `:2345` (merge into `.vscode/launch.json`).
+8. ✅ `vscode-launch.json` — **Attach: mock-chain** on `:2345` (merge into `.vscode/launch.json`).
 
 **Validated:**
 
@@ -688,7 +685,7 @@ cd devshard && go test ./testenv/mockdapi/... ./testenv/mockopenai/... ./testenv
 
 Protocol slot name (`DEVSHARD_VERSION` / `VERSIOND_FORCE` / `/versions` name) is **`v2`**. Binary log prefix (`DEVSHARD_BINARY_VERSION` / devshardd log lines) is **`0.2.13-v2-r2`**.
 
-**Tests:**
+**Run:**
 
 ```bash
 cd devshard && go test ./testenv/cmd/gencompose/... ./testenv/citest/... ./testenv/keyring/... -count=1
@@ -711,11 +708,11 @@ cd devshard && go test ./testenv/cmd/gencompose/... ./testenv/citest/... ./teste
 3. ✅ `gatewayphase` HTTP stubs on mock-dapi (`/v1/epochs/latest`, `/v1/epochs/current/participants`).
 4. ✅ Docs + `make test-gateway-smoke` runbook.
 
-**Tests:**
+**Run:**
 
 ```bash
 cd devshard && go test ./testenv/gatewayphase/... ./testenv/citest/... -count=1
-TESTENV_GATEWAY_SMOKE=1 go test ./testenv/citest/ -run TestGatewaySingleHostSmoke -count=1
+make -C testenv test-gateway-smoke
 ```
 
 **Exit:** ✅ gateway status + chat completion through router to devshardd; create escrow via `POST /v1/admin/escrows` (smoke test).
@@ -740,17 +737,17 @@ TESTENV_GATEWAY_SMOKE=1 go test ./testenv/citest/ -run TestGatewaySingleHostSmok
    | Gateway chat | gateway → router → devshardd → `mock-openai` `/v1/chat/completions` → 200 (stream + non-stream) | ✅ **DONE** |
    | Versiond failover | router retries the surviving instance | ✅ **DONE** |
 
-   **Epoch switch implementation:** `citest/epoch_switch_test.go` posts `POST /testenv/epoch` `{advance:true}` on mock-dapi; mock-chain `rpcface.AdvanceEpoch` publishes CometBFT `NewBlock` for each height up to `next_poc_start`, commits epoch index+2 with updated `next_poc_start`, and mock-dapi `RefreshRuntimeConfig` wakes `GetRuntimeConfig` long-poll with higher `current_epoch_id`. Included in `make citest-stack` (rebuild `mock-chain` image when epoch admin changes).
+   **Epoch switch implementation:** the scenario posts `POST /testenv/epoch` `{advance:true}` on mock-dapi; mock-chain `rpcface.AdvanceEpoch` publishes CometBFT `NewBlock` for each height up to `next_poc_start`, commits epoch index+2 with updated `next_poc_start`, and mock-dapi `RefreshRuntimeConfig` wakes `GetRuntimeConfig` long-poll with higher `current_epoch_id`. Included in `make citest-stack` (rebuild `mock-chain` image when epoch admin changes).
 
-   **Gateway chat implementation:** `citest/gateway_chat_test.go` boots the standard stack and posts pooled `POST /v1/chat/completions` on gateway for non-stream and SSE stream; asserts HTTP 200, non-empty assistant content with `mock-openai:` prefix, and `data: [DONE]` on the stream path. Uses admin API key (`TESTENV_ADMIN_API_KEY`), waits for gateway runtime + `/{version}/healthz` via router. Helpers in `citest/harness/gateway_chat.go`. Compose/gencompose fixes: mock-chain REST escrow query, router `/devshard/` rewrite, `NODE_RPC_URL`, internal router URL `:8080`. Included in `make citest-stack`.
+   **Gateway chat implementation:** the scenario boots the standard stack and posts pooled `POST /v1/chat/completions` on gateway for non-stream and SSE stream; asserts HTTP 200, non-empty assistant content with `mock-openai:` prefix, and `data: [DONE]` on the stream path. Uses admin API key (`TESTENV_ADMIN_API_KEY`), waits for gateway runtime + `/{version}/healthz` via router. Helpers in `citest/harness/gateway_chat.go`. Compose/gencompose fixes: mock-chain REST escrow query, router `/devshard/` rewrite, `NODE_RPC_URL`, internal router URL `:8080`. Included in `make citest-stack`.
 
-   **Versiond failover implementation:** `citest/versiond_failover_test.go` finds two session ids routed to different versiond upstreams (sticky hash), stops the compose service for one upstream, asserts the pinned session either gets 502/503 (unavailable peer) or re-hashes to the surviving upstream (consistent-hash ring shrink when Docker DNS drops the peer), and the session on the live upstream still routes to the same `X-Upstream-Addr`. Helpers in `citest/harness/router_sticky.go` and `Stack.StopService`. Included in `make citest-stack`.
+   **Versiond failover implementation:** the scenario finds two session ids routed to different versiond upstreams (sticky hash), stops the compose service for one upstream, asserts the pinned session either gets 502/503 (unavailable peer) or re-hashes to the surviving upstream (consistent-hash ring shrink when Docker DNS drops the peer), and the session on the live upstream still routes to the same `X-Upstream-Addr`. Helpers in `citest/harness/router_sticky.go` and `Stack.StopService`. Included in `make citest-stack`.
 
-   **Params long-poll implementation:** `citest/params_longpoll_test.go` boots the standard stack (devshardd long-polling mock-dapi via `NODE_MANAGER_ADDR`), blocks on `GetRuntimeConfig` at the current `params_block_height`, posts `POST /testenv/params` on mock-dapi (proxied to mock-chain admin), asserts the long-poll returns higher height plus updated `max_nonce` / timeouts, then verifies caught-up clients get immediate `unchanged` and stale-height clients receive the patched snapshot — the same `GetRuntimeConfig` lane-C feed devshardd consumes via `NODE_MANAGER_ADDR` while the standard stack is up. Included in `make citest-stack`.
+   **Params long-poll implementation:** the scenario boots the standard stack (devshardd long-polling mock-dapi via `NODE_MANAGER_ADDR`), blocks on `GetRuntimeConfig` at the current `params_block_height`, posts `POST /testenv/params` on mock-dapi (proxied to mock-chain admin), asserts the long-poll returns higher height plus updated `max_nonce` / timeouts, then verifies caught-up clients get immediate `unchanged` and stale-height clients receive the patched snapshot — the same `GetRuntimeConfig` lane-C feed devshardd consumes via `NODE_MANAGER_ADDR` while the standard stack is up. Included in `make citest-stack`.
 
-   **Router stickiness implementation:** `citest/router_stickiness_test.go` hits `/<version>/sessions/<id>/healthz` through versiond-router eight times and asserts identical `X-Upstream-Addr` (nginx `$upstream_addr`); probes additional session ids until a second upstream is observed. Router image exposes the header via `versiond-router/nginx.conf.template`. Included in `make citest-stack`.
+   **Router stickiness implementation:** the scenario hits `/<version>/sessions/<id>/healthz` through versiond-router eight times and asserts identical `X-Upstream-Addr` (nginx `$upstream_addr`); probes additional session ids until a second upstream is observed. Router image exposes the header via `versiond-router/nginx.conf.template`. Included in `make citest-stack`.
 
-   **Stack smoke implementation:** `citest/stack_smoke_test.go` (`//go:build testenvci`) uses `harness.WriteStackConfig` (2× versiond, `mode: multi`, Postgres), `docker compose up --wait`, then polls mock-chain RPC `/health`, mock-dapi `/healthz` + `/v1/epochs/latest`, versiond-router `/healthz`, gateway `/v1/status`, and `docker compose ps` for `versiond-0` + `versiond-1`. Run: `make citest-stack` or `TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run TestStackSmoke`.
+   **Stack smoke implementation:** the scenario (build tag `testenvci`) uses `harness.WriteStackConfig` (2× versiond, `mode: multi`, Postgres), `docker compose up --wait`, then polls mock-chain RPC `/health`, mock-dapi `/healthz` + `/v1/epochs/latest`, versiond-router `/healthz`, gateway `/v1/status`, and `docker compose ps` for `versiond-0` + `versiond-1`. Run: `make citest-stack`.
 
 3. **Drop:** `*HeightSync*`, cheat-anchor, force-anchor, height-sync audit scenarios.
 
@@ -772,13 +769,13 @@ Port the **structure** from `PROTOCOL_TESTING_PROPOSAL.md` only where it applies
 | A2 | ML upstream 5xx | `mock-openai` `http_status=503` → gateway chat HTTP ≥400 | ✅ **DONE** |
 | A3 | Stale escrow | `POST /testenv/escrow` settle → mock-chain gRPC reports `settled=true` | ✅ **DONE** |
 | A4 | Bad warm-key | `POST /testenv/grantees` revoke → warm grantee absent from `GranteesByMessageType` | ✅ **DONE** |
-| A5 | Error-finish miss | `mock-openai` `stream_error_envelope` (HTTP 200 SSE error; companion to A2) → client `hostApplicationError`; executor `Missed++`; no validation job; client refunded; `HostStats.Cost` unchanged | ✅ **DONE** |
+| A5 | Error-finish miss | `mock-openai` `stream_error_envelope` (HTTP 200 SSE error; companion to A2) → client `HostApplicationError`; executor `Missed++`; no validation job; client refunded; `HostStats.Cost` unchanged | ✅ **DONE** |
 
 Helpers: `citest/harness/adversarial.go`. Fault APIs: `POST /testenv/escrow`, `/testenv/grantees` on mock-chain (proxied by mock-dapi); `POST /testenv/fault` on mock-openai.
 
-A5 is specified as step 10 of [`error-finish-miss-protocol-plan.md`](../docs/error-finish-miss-protocol-plan.md). It boots a **3-host** stack (`BootErrorMissAdversarialStack`) so two non-executor verifiers can exceed `VoteThreshold`. Settlement is asserted via live `HostStats.Missed` (what the settlement tx copies), not a chain settlement tx.
+A5 is specified as step 10 of the error-finish miss protocol plan. It boots a **3-host** stack (`BootErrorMissAdversarialStack`) so two non-executor verifiers can exceed `VoteThreshold`. Settlement is asserted via live `HostStats.Missed` (what the settlement tx copies), not a chain settlement tx.
 
-Run: `make citest-adversarial` or `TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run 'TestA1_|TestA2_|TestA3_|TestA4_|TestA5_'`.
+Run: `make citest-adversarial`.
 
 **Exit:** ≥1 multi-host adversarial scenario in Go citest ✅ (A1–A4 on 2× versiond stack; A5 on 3-host stack).
 
@@ -834,7 +831,7 @@ See [`phase12-followup.md`](./phase12-followup.md).
 
 ---
 
-### Phase 13 — Rolling update citest ([`rolling-update.md`](./rolling-update.md))
+### Phase 13 — Rolling update citest ([`rolling-update.md`](../../docs/rolling-update.md))
 
 **Goal:** exercise versiond binary swap (§1.1) and versiond-router host evacuation (§1.8) in the testenv stack — after the rolling-update implementation lands in `versioned/` and devshardd exposes `/ready` + `/drain/status`.
 
@@ -859,9 +856,7 @@ See [`phase12-followup.md`](./phase12-followup.md).
    | **Versiond rolling update** | Same-name sha swap | Long request on old child completes; concurrent new request hits new child; no 404 during swap |
    | **future** | Router host drain | Escrow pinned to `versiond-N`; mark upstream down; in-flight completes; no new traffic to N |
 
-**Tests:** align with `rolling-update.md` §1.9 (versiond unit/e2e + devshardd readiness); Phase 13 adds **stack-level** Go citest on top.
-
-**Exit:** `make citest-stack` includes `TestVersiondRollingUpdate*` (+ router drain when Track B lands); rolling-update semantics are validated before deploy/join.
+**Exit:** `make citest-stack` includes the versiond rolling-update scenarios (+ router drain when Track B lands); rolling-update semantics are validated before deploy/join.
 
 ---
 
@@ -882,14 +877,14 @@ Local validation commands for each layer. ✅ = implemented and passing locally;
 | mock-openai (Phase 5b) ✅ | `go test ./testenv/mockopenai/... -count=1` |
 | mock-chain gRPC face (3a) ✅ | `go test ./devshard/testenv/mockchain/... -count=1` |
 | mock-chain CometBFT RPC / devshardd events (3b) ✅ | `go test ./devshard/testenv/mockchain/rpcface/... -count=1`; `make citest-stack` |
-| mock-chain LCD REST / gateway escrow tx (3c) ✅ | `go test ./devshard/testenv/mockchain/restface/... -count=1`; `TestGatewayChat` |
+| mock-chain LCD REST / gateway escrow tx (3c) ✅ | `go test ./devshard/testenv/mockchain/restface/... -count=1` |
 | stack citest (Phase 8) ✅ | `make citest-stack` |
 | adversarial citest (Phase 9) ✅ | `make citest-adversarial` (A1–A5) |
 | observability smoke (Phase 10) ✅ | `make citest-observability` (O1) |
 | common runtimeconfig client (Phase 12) ✅ | `go test ./common/runtimeconfig/client/... -count=1` |
 | CI unit (Phase 11) ✅ | `make -C devshard ci-testenv-unit` |
 | CI integration (Phase 11) | `workflow_dispatch` → `make -C devshard ci-testenv-integration` |
-| no height-sync regression ✅ | `go test ./devshard/chainoracle/... -run TestNoForbiddenImports` |
+| no height-sync regression ✅ | `go test ./devshard/chainoracle/...` |
 
 ---
 

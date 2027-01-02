@@ -36,7 +36,7 @@ Run one focused test:
 
 ```sh
 DEVSHARD_E2E_DEBUG=1 docker compose -f devshard/docker-compose.e2e.yml run --rm e2e-test \
-  go test ./e2e -run TestE2E_NonStreamingHappyPath -count=1 -v
+  go test ./e2e -run "$SCENARIO_PATTERN" -count=1 -v
 ```
 
 ## Debug Output
@@ -59,20 +59,18 @@ devshard/build/test-results/e2e/junit.xml
 
 CI uploads this report as `devshard-e2e-junit-report` and publishes it as the `Devshard E2E Tests` check.
 
-## Test Files
+## Covered behaviour
 
-- `non_streaming_test.go`: non-streaming OpenAI-style completions, cache behavior, auth, request validation and finalization.
-- `non_streaming_corner_cases_test.go`: non-streaming error and degraded-host behavior.
-- `streaming_test.go`: SSE streaming shape, cache-hit streaming shape, and streaming/non-streaming cache isolation.
-- `recovery_test.go`: SQLite volume restart and persistence scenarios.
-- `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
-- `timeout_test.go`: refused-executor timeout votes, timeout transaction application, recovery, and finalization.
-- `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
-- `runtime_config_test.go`: chain-backed runtime configuration wiring.
-- `containers_test.go`: Docker network/container setup and restart helpers.
-- `gateway_stack_test.go`: `startGatewayEnv`, the entry point every scenario starts its stand with, and the ledger readers the scenarios share.
-- `gateway_*_test.go`: gateway scenarios grouped by subject.
-- `testutil/`: HTTP clients, request helpers, assertions, and env defaults.
+- Non-streaming OpenAI-style completions, cache behavior, auth, request validation and finalization.
+- Non-streaming errors and degraded hosts.
+- SSE streaming shape, cache-hit streaming shape, and cache isolation between streaming and non-streaming requests.
+- Persistence across a restart on a SQLite volume.
+- Signature quorum and signed-nonce gossip convergence.
+- Refused-executor timeout votes, application of the timeout transaction, recovery and finalization.
+- A host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. This holds only if a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
+- Chain-backed runtime configuration wiring.
+
+`startGatewayEnv` is the entry point every scenario starts its stand with; the ledger readers the scenarios share sit beside it. `testutil/` holds HTTP clients, request helpers, assertions and env defaults.
 
 ## Notes
 

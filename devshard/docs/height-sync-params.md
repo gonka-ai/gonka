@@ -3,7 +3,7 @@
 **Spec:** [`proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §20  
 **Code:** `devshard/heightsync/params.go` (`HeartbeatConfig`, `RepairConfig`)  
 **Plan:** [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md) §8.4  
-**Tests:** H25 in [`height-sync-tests.md`](./height-sync-tests.md)
+**Scenarios:** H25 in [`height-sync-tests.md`](./height-sync-tests.md)
 
 These knobs do not change inference traffic. They only govern how a quiet escrow **after the first host-seeded `F`** (spec §10.3.1) keeps proving that participants still agree on mainnet height. A session that has never inferred does not heartbeat; hosts arm on `T_idle`.
 
