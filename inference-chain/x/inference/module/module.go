@@ -1043,11 +1043,12 @@ func (am AppModule) onEndOfPoCValidationStage(ctx context.Context, blockHeight i
 	if _, err := am.keeper.SeedNewWarmKeys(ctx, effectiveEpoch.Index); err != nil {
 		return fmt.Errorf("seed warm keys for epoch %d: %w", upcomingEpoch.Index, err)
 	}
+	// The epoch before the effective one stays until the switch: its hosts can still claim rewards, vote in the bridge and change warm keys.
 	if upcomingEpoch.Index > 3 {
-		outOfDateActiveParticipants := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](upcomingEpoch.Index - 2)
+		outOfDateActiveParticipants := collections.NewPrefixedPairRange[uint64, sdk.AccAddress](upcomingEpoch.Index - 3)
 		err = am.keeper.ActiveParticipantsSet.Clear(ctx, outOfDateActiveParticipants)
 		if err != nil {
-			am.LogWarn("onEndOfPoCValidationStage: Unable to clear old active participants cache", types.EpochGroup, "epochIndex", upcomingEpoch.Index-2, "error", err.Error())
+			am.LogWarn("onEndOfPoCValidationStage: Unable to clear old active participants cache", types.EpochGroup, "epochIndex", upcomingEpoch.Index-3, "error", err.Error())
 		}
 	}
 
