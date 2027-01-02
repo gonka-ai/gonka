@@ -6,6 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
+
+	"common/logging"
+
+	"github.com/productscience/inference/x/inference/types"
 )
 
 // errCorruptHeadMarker means the marker file exists and its JSON does not parse.
@@ -64,9 +70,50 @@ func writeHeadMarkerFile(path string, m headMarker) error {
 		return err
 	}
 	ok = true
-	// The rename is atomic. A lost directory entry degrades to "no marker",
-	// which boot already handles. The store commit stays the durability anchor.
-	return nil
+	// The rename is atomic, but the directory entry is not durable until the
+	// directory is fsynced. A lost entry degrades to "no marker", which boot
+	// restores from the store; the store commit stays the durability anchor.
+	return syncDirectory(dir)
+}
+
+// dirSyncHook fails the directory fsync in tests; nil in production.
+var dirSyncHook func(dir string) error
+
+// dirSyncUnsupported logs the first filesystem that rejects a directory fsync.
+var dirSyncUnsupported sync.Once
+
+// syncDirectory fsyncs dir so a rename's directory entry survives a power
+// loss. A filesystem that rejects directory fsync (EINVAL, ENOTSUP or
+// EOPNOTSUPP) is tolerated: the entry is as durable as that filesystem makes
+// entries. Every other error fails the marker write, which stalls the feed.
+func syncDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return syncFile(d)
+}
+
+// syncFile fsyncs an open directory and applies the errno split. The hook lets
+// a test fail the fsync itself; nil in production.
+func syncFile(d *os.File) error {
+	var err error
+	if dirSyncHook != nil {
+		err = dirSyncHook(d.Name())
+	} else {
+		err = d.Sync()
+	}
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) {
+		dirSyncUnsupported.Do(func() {
+			logging.Warn("host_event_marker: directory fsync unsupported; marker entries follow the filesystem's own durability", types.Config)
+		})
+		return nil
+	}
+	return err
 }
 
 func readHeadMarker(path string) (headMarker, bool, error) {

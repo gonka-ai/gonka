@@ -11,17 +11,21 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"common/logging"
 	"common/nodemanager/gen"
 	"decentralized-api/apiconfig"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/productscience/inference/x/inference/types"
 	"google.golang.org/protobuf/proto"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -29,6 +33,19 @@ import (
 
 // ErrWriterLocked means another process holds this writer's feed lock.
 var ErrWriterLocked = errors.New("host event writer lock is held")
+
+// ErrStoreCorrupt wraps a store error whose code SQLite itself classifies as a
+// corrupt image. The caller recovers by recreating the file, never by retrying.
+var ErrStoreCorrupt = errors.New("host event store is corrupt")
+
+// wrapStoreCorrupt marks errors SQLite classifies as a corrupt image; every
+// other error passes through unchanged.
+func wrapStoreCorrupt(err error) error {
+	if err == nil || !sqliteRecreate(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", ErrStoreCorrupt, err)
+}
 
 // ErrFeedDiverged means the stored generation, next sequence, or emitted height
 // does not match the ring. The height was not written.
@@ -88,6 +105,11 @@ type HostEventStore interface {
 	// FeedHead is Head for readers that only need the sequence and generation.
 	// empty is true when this writer has no rows.
 	FeedHead(ctx context.Context) (seq, generation uint64, empty bool, err error)
+	// Recreate moves a corrupt SQLite image aside and reopens the store at the
+	// same path. The pool and the writer flock stay live, so a failed recreate
+	// keeps serving and the caller retries. Postgres has no file to move and
+	// always errors.
+	Recreate(ctx context.Context) error
 	Reset(ctx context.Context, generation uint64) error
 	Close() error
 }
@@ -102,6 +124,17 @@ type dbStore struct {
 	sqliteLock *os.File
 	reconnect  bool
 	reloads    int
+
+	// path is the SQLite file this store opened; Recreate moves it aside.
+	path string
+	// recreateReopen reopens the SQLite file during Recreate. A test replaces
+	// it to fail the reopen after the rename.
+	recreateReopen func(ctx context.Context, path, writer string) (*dbStore, error)
+	// recreateMu is the recreate barrier: a reader holds the read side for one
+	// read transaction, Recreate holds the write side while it swaps s.db, so
+	// no read runs against s.db during the swap. Writers never take it, so a
+	// read never waits on an append.
+	recreateMu sync.RWMutex
 
 	generation     uint64
 	pruneCalls     int
@@ -203,12 +236,12 @@ func openSQLiteStore(path, writer string) (*dbStore, error) {
 	// Own the writer before opening or recovering the database, including the
 	// fresh-file case where no SQL transaction has acquired a lock yet.
 	path = canonical
-	s, err := openSQLiteFile(path, writer)
+	s, err := openSQLiteFile(context.Background(), path, writer)
 	if err != nil && sqliteRecreate(err) {
-		if mvErr := moveCorruptSQLite(path); mvErr != nil {
+		if _, mvErr := moveCorruptSQLite(path); mvErr != nil {
 			err = fmt.Errorf("%w (moving aside: %v)", err, mvErr)
 		} else {
-			s, err = openSQLiteFile(path, writer)
+			s, err = openSQLiteFile(context.Background(), path, writer)
 		}
 	}
 	if err != nil {
@@ -234,34 +267,188 @@ func sqliteRecreate(err error) bool {
 	}
 }
 
-// moveCorruptSQLite renames the main file aside and removes the WAL sidecars.
-// A new database must not be created next to the old -wal and -shm files.
-func moveCorruptSQLite(path string) error {
-	aside := fmt.Sprintf("%s.bad.%d", path, time.Now().UnixNano())
-	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if err := os.Remove(path + suffix); err != nil && !os.IsNotExist(err) {
+// corruptAsideRetention keeps the newest N move-aside groups; older ones are
+// removed so a persistent fault cannot fill the data directory.
+const corruptAsideRetention = 5
+
+// asideName is the move-aside base name for path; a test replaces it to force
+// a deterministic sidecar rename failure.
+var asideName = func(path string) string {
+	return fmt.Sprintf("%s.bad.%d", path, time.Now().UnixNano())
+}
+
+// moveCorruptSQLite renames the WAL sidecars and then the main file aside and
+// returns the aside name, so a failed reopen can move them back. The main file
+// moves last: a sidecar rename failure restores what moved, so the path never
+// sits half-moved and the old pool never opens an empty store. Each aside file
+// is restricted to the owner, since it is a plaintext copy of the store.
+func moveCorruptSQLite(path string) (string, error) {
+	aside := asideName(path)
+	var moved []string
+	restore := func(err error) error {
+		var restoreErr error
+		for _, suffix := range moved {
+			if renameErr := os.Rename(aside+suffix, path+suffix); renameErr != nil {
+				restoreErr = errors.Join(restoreErr, renameErr)
+			}
+		}
+		if restoreErr == nil {
 			return err
 		}
+		logging.Warn("host_event_store: move-aside restore", types.EventProcessing, "aside", aside, "error", restoreErr)
+		return fmt.Errorf("%w (restoring aside: %v)", err, restoreErr)
 	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Rename(path+suffix, aside+suffix); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", restore(err)
+		}
+		moved = append(moved, suffix)
+		if err := os.Chmod(aside+suffix, 0o600); err != nil {
+			return "", restore(err)
+		}
+	}
+	if err := os.Rename(path, aside); err != nil && !os.IsNotExist(err) {
+		return "", restore(err)
+	}
+	if err := os.Chmod(aside, 0o600); err != nil && !os.IsNotExist(err) {
+		if renameErr := os.Rename(aside, path); renameErr != nil && !os.IsNotExist(renameErr) {
+			err = errors.Join(err, renameErr)
+		}
+		return "", restore(err)
+	}
+	pruneOldCorruptAsides(path, aside)
+	return aside, nil
+}
+
+// pruneOldCorruptAsides removes move-aside groups beyond the newest
+// corruptAsideRetention, so a persistent fault cannot fill the data directory.
+// keep is the in-flight aside: never removed or counted, so a backwards clock step cannot prune it.
+func pruneOldCorruptAsides(path, keep string) {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keepN, keepErr := strconv.ParseInt(strings.TrimPrefix(keep, path+".bad."), 10, 64)
+	nums := make(map[int64]struct{}, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, base+".bad.") {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, base+".bad.")
+		for _, side := range []string{"-wal", "-shm"} {
+			suffix = strings.TrimSuffix(suffix, side)
+		}
+		n, err := strconv.ParseInt(suffix, 10, 64)
+		if err != nil {
+			continue
+		}
+		if keepErr == nil && n == keepN {
+			continue
+		}
+		nums[n] = struct{}{}
+	}
+	if len(nums) <= corruptAsideRetention {
+		return
+	}
+	sorted := make([]int64, 0, len(nums))
+	for n := range nums {
+		sorted = append(sorted, n)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] > sorted[j] })
+	for _, n := range sorted[corruptAsideRetention:] {
+		old := fmt.Sprintf("%s.bad.%d", path, n)
+		_ = os.Remove(old)
+		_ = os.Remove(old + "-wal")
+		_ = os.Remove(old + "-shm")
+	}
+}
+
+// restoreCorruptSQLite moves the aside files back to path after a failed
+// reopen, so the old pool keeps answering against the original name.
+func restoreCorruptSQLite(path, aside string) error {
+	var restoreErr error
+	if err := os.Rename(aside, path); err != nil {
+		restoreErr = errors.Join(restoreErr, err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Rename(aside+suffix, path+suffix); err != nil && !os.IsNotExist(err) {
+			restoreErr = errors.Join(restoreErr, err)
+		}
+	}
+	if restoreErr != nil {
+		logging.Warn("host_event_store: recreate restore", types.EventProcessing, "path", path, "aside", aside, "error", restoreErr)
+	}
+	return restoreErr
+}
+
+// Recreate moves a corrupt SQLite image aside and reopens a fresh store at the
+// same path, under s.mu. The writer flock is held on s.sqliteLock and never
+// released, and the old pool stays live until the replacement is adopted, so a
+// failed rename or reopen leaves this store answering and the caller retries.
+func (s *dbStore) Recreate(ctx context.Context) error {
+	if s.dialect != "sqlite" {
+		return fmt.Errorf("host event store recreate: unsupported for %s", s.dialect)
+	}
+	// A canceled caller must move nothing: check before the barrier and the rename.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The barrier write side drains every read before the swap; s.mu then
+	// excludes the writers while fields are adopted.
+	s.recreateMu.Lock()
+	defer s.recreateMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A cancel while waiting for the barrier must still move nothing.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	aside, err := moveCorruptSQLite(s.path)
+	if err != nil {
+		return err
+	}
+	reopen := s.recreateReopen
+	if reopen == nil {
+		reopen = openSQLiteFile
+	}
+	fresh, err := reopen(ctx, s.path, s.writer)
+	if err != nil {
+		// The old pool still names s.path, so the aside must come back or a
+		// later connection creates an empty database there.
+		if restoreErr := restoreCorruptSQLite(s.path, aside); restoreErr != nil {
+			return fmt.Errorf("%w (restoring aside: %v)", err, restoreErr)
+		}
+		return err
+	}
+	oldConn, oldDB := s.conn, s.db
+	s.conn = fresh.conn
+	s.db = fresh.db
+	if oldConn != nil {
+		closeWriterConn(oldConn)
+	}
+	_ = oldDB.Close()
 	return nil
 }
 
-func openSQLiteFile(path, writer string) (*dbStore, error) {
+func openSQLiteFile(ctx context.Context, path, writer string) (*dbStore, error) {
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(sqliteReaderConns + 1)
 	db.SetMaxIdleConns(sqliteReaderConns)
-	s := &dbStore{dialect: "sqlite", writer: writer, db: db}
-	if err := s.pingAndSchema(context.Background()); err != nil {
+	s := &dbStore{dialect: "sqlite", writer: writer, db: db, path: path}
+	if err := s.pingAndSchema(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := s.ensureConn(context.Background()); err != nil {
+	if err := s.ensureConn(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -368,18 +555,32 @@ func (s *dbStore) dropConn() {
 	}
 	conn := s.conn
 	s.conn = nil
+	closeWriterConn(conn)
+}
+
+// closeWriterConn ends one writer session. Raw's ErrBadConn makes database/sql
+// call the driver Close.
+func closeWriterConn(conn *sql.Conn) {
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 	_ = conn.Close()
 }
 
-// beginRead opens a read-only transaction. Postgres uses REPEATABLE READ so
-// Load and Head see one commit across their feed-row and tail SELECTs.
-func (s *dbStore) beginRead(ctx context.Context) (*sql.Tx, error) {
+// beginRead opens a read-only transaction holding the recreate barrier's read
+// side until the caller releases it, so no read runs against s.db while
+// Recreate swaps it. Postgres uses REPEATABLE READ so Load and Head see one
+// commit across their feed-row and tail SELECTs.
+func (s *dbStore) beginRead(ctx context.Context) (*sql.Tx, func(), error) {
+	s.recreateMu.RLock()
 	opts := &sql.TxOptions{ReadOnly: true}
 	if s.dialect == "postgres" {
 		opts.Isolation = sql.LevelRepeatableRead
 	}
-	return s.db.BeginTx(ctx, opts)
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		s.recreateMu.RUnlock()
+		return nil, nil, err
+	}
+	return tx, s.recreateMu.RUnlock, nil
 }
 
 func (s *dbStore) begin(ctx context.Context) (*sql.Tx, error) {
@@ -594,10 +795,11 @@ func (s *dbStore) eventsForHeight(ctx context.Context, tx *sql.Tx, height int64)
 }
 
 func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.HostEventKind, limit int) ([]apiconfig.HostEvent, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -605,6 +807,16 @@ func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.H
 	}
 	if len(kinds) == 0 || limit <= 0 {
 		return nil, generation, nil
+	}
+	// The RPC bounds the list; this repeat keeps any caller from sizing the
+	// statement by a slice it did not normalize.
+	if len(kinds) > apiconfig.MaxHostEventKinds {
+		return nil, generation, fmt.Errorf("host event store read: %d kinds exceeds the %d supported", len(kinds), apiconfig.MaxHostEventKinds)
+	}
+	for _, kind := range kinds {
+		if !apiconfig.SupportedHostEventKind(kind) {
+			return nil, generation, fmt.Errorf("host event store read: unsupported kind %d", int32(kind))
+		}
 	}
 	args := make([]any, 0, len(kinds)+3)
 	args = append(args, s.writer, afterSeq)
@@ -630,10 +842,11 @@ func (s *dbStore) Read(ctx context.Context, afterSeq uint64, kinds []apiconfig.H
 }
 
 func (s *dbStore) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return 0, true, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -651,10 +864,11 @@ func (s *dbStore) Oldest(ctx context.Context) (uint64, bool, uint64, error) {
 }
 
 func (s *dbStore) ResolveBlock(ctx context.Context, height int64) (uint64, bool, uint64, error) {
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
 		return 0, false, 0, err
 	}
+	defer release()
 	defer tx.Rollback()
 	generation, err := s.feedGeneration(ctx, tx)
 	if err != nil {
@@ -726,10 +940,11 @@ func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {
 	if s.loadErr != nil {
 		return HostEventSnapshot{}, s.loadErr
 	}
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
+	defer release()
 	defer tx.Rollback()
 	snap := HostEventSnapshot{NextSeq: 1, Empty: true}
 	err = tx.QueryRowContext(ctx, s.q(`SELECT generation, next_seq, emitted_height FROM host_event_feed WHERE writer = ?`), s.writer).
@@ -738,22 +953,22 @@ func (s *dbStore) Load(ctx context.Context) (HostEventSnapshot, error) {
 		return snap, nil
 	}
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	if s.betweenRead != nil {
 		s.betweenRead()
 	}
 	if err := tx.QueryRowContext(ctx, s.q(`SELECT COALESCE(MIN(seq), 0) FROM host_events WHERE writer = ?`), s.writer).Scan(&snap.OldestSeq); err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	rows, err := tx.QueryContext(ctx, s.q(`SELECT seq, height, kind, epoch_index, observed_at_unix, payload FROM host_events WHERE writer = ? ORDER BY seq DESC LIMIT ?`), s.writer, hotTailRows)
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	tail, err := scanEvents(rows, hotTailRows)
 	_ = rows.Close()
 	if err != nil {
-		return HostEventSnapshot{}, err
+		return HostEventSnapshot{}, wrapStoreCorrupt(err)
 	}
 	for i, j := 0, len(tail)-1; i < j; i, j = i+1, j-1 {
 		tail[i], tail[j] = tail[j], tail[i]
@@ -774,15 +989,16 @@ func (s *dbStore) Head(ctx context.Context) (StoreHead, error) {
 		<-ctx.Done()
 		return StoreHead{}, ctx.Err()
 	}
-	tx, err := s.beginRead(ctx)
+	tx, release, err := s.beginRead(ctx)
 	if err != nil {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
+	defer release()
 	defer tx.Rollback()
 	head := StoreHead{Empty: true}
 	err = tx.QueryRowContext(ctx, s.q(`SELECT generation FROM host_event_feed WHERE writer = ?`), s.writer).Scan(&head.Generation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
 	if s.betweenRead != nil {
 		s.betweenRead()
@@ -792,7 +1008,7 @@ func (s *dbStore) Head(ctx context.Context) (StoreHead, error) {
 		return head, nil
 	}
 	if err != nil {
-		return StoreHead{}, err
+		return StoreHead{}, wrapStoreCorrupt(err)
 	}
 	head.Empty = false
 	return head, nil

@@ -20,6 +20,32 @@ const (
 	HostEventKindBlock                HostEventKind = 9
 )
 
+// SupportedHostEventKinds lists every kind this dapi emits. GetHostEvents
+// accepts a subscribe list only when every entry is one of these.
+var SupportedHostEventKinds = [...]HostEventKind{
+	HostEventKindEscrowCreated,
+	HostEventKindEscrowSettled,
+	HostEventKindMaintenanceScheduled,
+	HostEventKindMaintenanceCanceled,
+	HostEventKindWarmKeyGranted,
+	HostEventKindWarmKeyRevoked,
+	HostEventKindBlock,
+}
+
+// MaxHostEventKinds is the largest subscribe list GetHostEvents accepts,
+// counted on the deduplicated kind set.
+const MaxHostEventKinds = len(SupportedHostEventKinds)
+
+// SupportedHostEventKind reports whether kind is one this dapi emits.
+func SupportedHostEventKind(kind HostEventKind) bool {
+	for _, supported := range SupportedHostEventKinds {
+		if supported == kind {
+			return true
+		}
+	}
+	return false
+}
+
 // WarmKeyPayload is the warm-key-log body of a HostEvent: one grant or one
 // end of a grant, as the inference module emitted it.
 type WarmKeyPayload struct {

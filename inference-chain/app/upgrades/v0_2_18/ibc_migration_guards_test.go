@@ -154,6 +154,18 @@ var (
 	// Received denomination "!!/07-tendermint-0/uatom": v11 reads the client id
 	// as a hop, and its port "!!" is not a valid identifier.
 	badHopTrace = traceKV{"transfer/channel-7", "!!/07-tendermint-0/uatom"}
+	// Received denomination "ab/pool-1/uatom": "pool-1" has the format of a
+	// client id, but it is too short to be the channel of a hop.
+	shortChannelTrace = traceKV{"transfer/channel-7", "ab/pool-1/uatom"}
+	// Received denomination "foo/07-tendermint-0": v8 stores it as the base,
+	// v11 reads it as a hop and is left with an empty base denomination.
+	clientIDBaseTrace = traceKV{"transfer/channel-7", "foo/07-tendermint-0"}
+	// An ordinary name can have this shape too: "pool-1" has the format of a
+	// client id.
+	ordinaryNameTrace = traceKV{"transfer/channel-7", "lp/pool-1"}
+	// Received denomination "foo/client-1/bar/client-2": v11 reads both pairs as
+	// hops, and again no base is left.
+	twoPairsTrace = traceKV{"transfer/channel-7", "foo/client-1/bar/client-2"}
 )
 
 func TestDecodeLegacyDenomTrace(t *testing.T) {
@@ -162,6 +174,9 @@ func TestDecodeLegacyDenomTrace(t *testing.T) {
 		{"", "ngonka"}, // no path
 		emptyBaseTrace,
 		badHopTrace,
+		shortChannelTrace,
+		clientIDBaseTrace,
+		ordinaryNameTrace,
 	} {
 		path, base, err := decodeLegacyDenomTrace(encodeDenomTrace(c.path, c.base))
 		require.NoErrorf(t, err, "path=%q base=%q", c.path, c.base)
@@ -189,6 +204,8 @@ func TestCheckDenomTraceConverts(t *testing.T) {
 	require.NoError(t, checkDenomTraceConverts("transfer/channel-0", "uatom"))
 	require.NoError(t, checkDenomTraceConverts("transfer/channel-0/transfer/channel-3", "uatom"))
 	require.NoError(t, checkDenomTraceConverts("transfer/channel-0", "gamm/pool/1"))
+	require.NoError(t, checkDenomTraceConverts("transfer/channel-0", "factory/foo/07-tendermint-0"))
+	require.NoError(t, checkDenomTraceConverts("transfer/channel-0", "ab/07-tendermint-0/uatom"))
 	require.NoError(t, checkDenomTraceConverts("", "ngonka"))
 
 	// The migration also panics when a trace converts to another IBC denom.
@@ -197,7 +214,7 @@ func TestCheckDenomTraceConverts(t *testing.T) {
 
 	// For the crafted traces the migration's own predicate fails, and the
 	// guard reports them.
-	for _, c := range []traceKV{emptyBaseTrace, badHopTrace} {
+	for _, c := range []traceKV{emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace, twoPairsTrace} {
 		full := legacyFullDenomPath(c.path, c.base)
 		require.Errorf(t, transfertypes.ExtractDenomFromPath(full).Validate(), "migration must reject %q", full)
 		require.Errorf(t, checkDenomTraceConverts(c.path, c.base), "guard must drop %q", full)
@@ -217,7 +234,7 @@ func TestDropUnconvertibleDenomTraces(t *testing.T) {
 	denomStore := prefix.NewStore(runtime.KVStoreAdapter(svc.OpenKVStore(ctx)), transfertypes.DenomTraceKey)
 
 	good := traceKV{"transfer/channel-0", "uatom"}
-	for _, tr := range []traceKV{good, emptyBaseTrace, badHopTrace} {
+	for _, tr := range []traceKV{good, emptyBaseTrace, badHopTrace, shortChannelTrace, clientIDBaseTrace, ordinaryNameTrace, twoPairsTrace} {
 		denomStore.Set(denomTraceHash(tr.path, tr.base), encodeDenomTrace(tr.path, tr.base))
 	}
 	// A value that does not decode must also be removed: the migration's
@@ -229,6 +246,10 @@ func TestDropUnconvertibleDenomTraces(t *testing.T) {
 	require.True(t, denomStore.Has(denomTraceHash(good.path, good.base)))
 	require.False(t, denomStore.Has(denomTraceHash(emptyBaseTrace.path, emptyBaseTrace.base)))
 	require.False(t, denomStore.Has(denomTraceHash(badHopTrace.path, badHopTrace.base)))
+	require.False(t, denomStore.Has(denomTraceHash(shortChannelTrace.path, shortChannelTrace.base)))
+	require.False(t, denomStore.Has(denomTraceHash(clientIDBaseTrace.path, clientIDBaseTrace.base)))
+	require.False(t, denomStore.Has(denomTraceHash(ordinaryNameTrace.path, ordinaryNameTrace.base)))
+	require.False(t, denomStore.Has(denomTraceHash(twoPairsTrace.path, twoPairsTrace.base)))
 	require.False(t, denomStore.Has(sha256sum("garbage")))
 
 	// Every trace left behind passes the migration's checks.

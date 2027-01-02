@@ -88,14 +88,20 @@ func isUpgradeFlushState(state channeltypes.State) bool {
 // counterparty can store such a trace, because receiving a token records the
 // parsed trace without validating it. A received denomination made only of
 // port/channel pairs (for example "uatom/channel-1") leaves an empty base
-// denomination. In "!!/07-tendermint-0/uatom" v11 reads "!!/07-tendermint-0"
-// as a hop, since it also accepts client ids in hops, and the port "!!" is
-// invalid.
+// denomination. v11 also accepts client ids in hops, which v8 does not, and
+// "pool-1" has the format of a client id. So it finds no base in
+// "foo/07-tendermint-0" or "lp/pool-1", which v8 stored as the base. With a
+// name left after the pair it reads a hop that must be valid. It is not in
+// "!!/07-tendermint-0/uatom" (port) and "ab/pool-1/uatom" (a channel id has at
+// least 8 characters).
 //
 // Removing such a trace lets the upgrade proceed. Vouchers minted for it stay
-// in their accounts, but without a denom record v11 cannot send them over
-// IBC. The pass repeats the migration's checks, so it removes only the traces
-// the migration would panic on; every other trace is left for the migration.
+// in their accounts, but v11 cannot send them over IBC. Keeping a denom record
+// would not change that: MsgTransfer parses the denom path the same way and
+// rejects it. Refusing the upgrade would leave no way forward, because ibc-go
+// v8 never deletes a trace, even after its last voucher is burned. The pass
+// repeats the migration's checks, so it removes only the traces the migration
+// would panic on; every other trace is left for the migration.
 func dropUnconvertibleDenomTraces(ctx sdk.Context, storeService corestore.KVStoreService, logger upgradeLogger) {
 	baseStore := runtime.KVStoreAdapter(storeService.OpenKVStore(ctx))
 	denomStore := prefix.NewStore(baseStore, transfertypes.DenomTraceKey)

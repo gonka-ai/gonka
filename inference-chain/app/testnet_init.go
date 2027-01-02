@@ -7,6 +7,7 @@ import (
 	"cosmossdk.io/math"
 	cmtcrypto "github.com/cometbft/cometbft/crypto"
 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/server"
@@ -41,7 +42,9 @@ func InitInferenceAppForTestnet(app *App, appOpts servertypes.AppOptions) error 
 	}
 	consAddr := sdk.ConsAddress(valAddr.Bytes())
 
-	ctx := app.BaseApp.NewContext(true)
+	// NewContext(true) would write to the CheckTx state, which is dropped at the
+	// next commit. These writes have to reach the multistore itself.
+	ctx := app.BaseApp.NewUncachedContext(true, cmtproto.Header{})
 
 	if err := replaceStakingValidatorSet(ctx, app, pubKey, opAddr); err != nil {
 		return err
