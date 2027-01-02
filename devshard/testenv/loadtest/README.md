@@ -468,6 +468,23 @@ does not represent production recovery or durability behavior. Run it with:
 make -C devshard/testenv loadtest SCENARIO=long-escrow-32rps-30m-no-snapshots
 ```
 
+`stamp-scan-multisession-32rps-30m` is the long soak for the deferred header
+stamp scanner. It offers `32 RPS` for 30 minutes with `max_in_flight: 64` and
+escrow rotation disabled, and spreads requests over four models (`model-a` to
+`model-d`, equal weights). The runner creates one escrow and gateway session per
+model, so four session scanners share one header-time `Source` while the live
+`Inferences` set grows to tens of thousands of records. Diagnostic snapshots
+are disabled to isolate the scanner; CPU profiles cover 0–30s, 10m–10m30s,
+20m–20m30s, and 29m30s–30m, with heap and goroutine profiles at 9m50s, 19m50s,
+and 29m20s, plus contention profiles. Search `profiles/*.cpu.pprof` and
+`profiles/*.mutex.pprof` for `warnDeferredStampTimeMismatches` and compare
+`lock_wait_prepare`, host CPU, RSS/heap, and late-window profiles against the
+single-session `long-escrow-32rps-30m` run. Run from the repository root:
+
+```bash
+make -C devshard/testenv loadtest SCENARIO=stamp-scan-multisession-32rps-30m
+```
+
 `diagnostics.cpu_profiles` defines ordered, non-overlapping `start_after` and
 `duration` windows within the workload (profile durations are whole seconds).
 Profiles are saved under `profiles/`, with capture times and errors in

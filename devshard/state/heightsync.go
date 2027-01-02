@@ -116,7 +116,7 @@ func (sm *StateMachine) applyHeartbeat(msg *types.MsgHeartbeat) error {
 	if sm.state.Phase != types.PhaseActive {
 		return types.ErrSessionFinalizing
 	}
-	return sm.checkObservedStampTimeLocked("heartbeat", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs)
+	return sm.checkObservedStampTimeLocked("heartbeat", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, 0)
 }
 
 // applyHeightAck accepts MsgHeightAck into Diff while Active. Log-plane L0–L7
@@ -142,7 +142,7 @@ func (sm *StateMachine) applyHeightAck(msg *types.MsgHeightAck) error {
 	if !sm.hostSignerAllowedLocked(msg.SlotId, recovered) {
 		return fmt.Errorf("%w: expected %s, got %s", heightsync.ErrAckSigInvalid, expected, recovered)
 	}
-	if err := sm.checkObservedStampTimeLocked("height_ack", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs); err != nil {
+	if err := sm.checkObservedStampTimeLocked("height_ack", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, 0); err != nil {
 		return err
 	}
 	sm.noteAcceptedHostAckLocked(msg)

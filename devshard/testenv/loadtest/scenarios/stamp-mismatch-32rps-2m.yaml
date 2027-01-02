@@ -1,0 +1,84 @@
+schema_version: v1
+scenario: stamp-mismatch-32rps-2m
+seed: 42
+
+topology:
+  versiond_mode: multi
+  storage: per_participant
+  participants: 3
+  chain:
+    escrow_amount: 2000000000000000
+    max_nonce: 1000000
+  hosts:
+    # Testenv-only record stamp offset: every stored confirm time is 1s ahead
+    # of the header map row for the same (height, hash), producing a permanent
+    # accepted stamp-time mismatch on every inference.
+    - id: versiond-0
+      env:
+        DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS: "1000"
+    - id: versiond-1
+      env:
+        DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS: "1000"
+    - id: versiond-2
+      env:
+        DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS: "1000"
+    - id: versiond-3
+      env:
+        DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS: "1000"
+  mock_ml:
+    allocator: round_robin
+    nodes:
+      - name: mock-openai-0
+        profile: fast
+      - name: mock-openai-1
+        profile: fast
+      - name: mock-openai-2
+        profile: fast
+      - name: mock-openai-3
+        profile: fast
+
+workload:
+  max_in_flight: 256
+  duration: 2m
+  report_interval: 10s
+  traffic:
+    type: constant
+    rps: 32
+  request:
+    model: test-model
+    stream: true
+    max_tokens: 64
+    messages:
+      - role: user
+        content: "stamp mismatch load test request"
+
+gateway:
+  redundancy:
+    secondary_wait_after_winner: 30s
+  escrow_rotation:
+    enabled: false
+
+assertions:
+  requests:
+    http_status: 200
+    terminal_outcome: completed
+    error_rate: 0.02
+    dropped_rate: 0.01
+  devshard:
+    no_orphaned_work: true
+    max_ghost_rate: 0.02
+  mock_ml:
+    require_each_node_used: true
+
+drain_timeout: 2m
+
+diagnostics:
+  logs:
+    tail: all
+  disable_periodic_snapshots: true
+  contention_profiles: true
+  cpu_profiles:
+    - start_after: 5s
+      duration: 30s
+    - start_after: 80s
+      duration: 30s
