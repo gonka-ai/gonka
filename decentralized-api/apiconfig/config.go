@@ -254,6 +254,11 @@ func (n InferenceNodeConfig) DeepCopy() InferenceNodeConfig {
 	return result
 }
 
+// sharesEndpoint reports whether both nodes use the same inference or PoC host and port.
+func (n InferenceNodeConfig) sharesEndpoint(other InferenceNodeConfig) bool {
+	return n.Host == other.Host && (n.InferencePort == other.InferencePort || n.PoCPort == other.PoCPort)
+}
+
 type ModelConfig struct {
 	Args          []string       `koanf:"args" json:"args"`
 	ModelOverride *ModelOverride `koanf:"model_override" json:"model_override,omitempty"`

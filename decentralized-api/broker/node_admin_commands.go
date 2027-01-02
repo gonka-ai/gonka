@@ -95,12 +95,16 @@ func (c RegisterNode) Execute(b *Broker) {
 		modelMap[model.Id] = struct{}{}
 	}
 
-	for modelId := range c.Node.Models {
+	// The caller's map can be the one in the saved config, so the filter fills a new map.
+	governanceModels := make(map[string]apiconfig.ModelConfig, len(c.Node.Models))
+	for modelId, config := range c.Node.Models {
 		if _, ok := modelMap[modelId]; !ok {
 			logging.Warn("RegisterNode. Dropping non-governance model", types.Nodes, "node_id", c.Node.Id, "model_id", modelId)
-			delete(c.Node.Models, modelId)
+			continue
 		}
+		governanceModels[modelId] = config
 	}
+	c.Node.Models = governanceModels
 	if len(c.Node.Models) == 0 {
 		err := fmt.Errorf("node %s has no governance-valid models", c.Node.Id)
 		logging.Error("RegisterNode. No valid models after filter", types.Nodes, "node_id", c.Node.Id)

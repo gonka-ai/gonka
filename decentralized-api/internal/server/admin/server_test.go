@@ -76,6 +76,11 @@ func (m *mockInferenceQueryClient) AllPoCV2StoreCommitsForStage(ctx context.Cont
 	return args.Get(0).(*types.QueryAllPoCV2StoreCommitsForStageResponse), args.Error(1)
 }
 
+// HardwareNodes answers the broker's sync, which runs every 60 seconds and would panic in a longer test run without it.
+func (m *mockInferenceQueryClient) HardwareNodes(context.Context, *types.QueryHardwareNodesRequest, ...grpc.CallOption) (*types.QueryHardwareNodesResponse, error) {
+	return nil, errors.New("no hardware nodes in this test")
+}
+
 func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodeclient.MockClientFactory) {
 	// Disable model enforcement in tests
 	os.Setenv("ENFORCED_MODEL_ID", "disabled")
@@ -96,14 +101,20 @@ func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodecl
 	err = configManager.Load()
 	assert.NoError(t, err)
 
+	s, mockClientFactory := newTestServerWithConfig(configManager, "test-model")
+	return s, configManager, mockClientFactory
+}
+
+// newTestServerWithConfig builds a server and a broker over configManager and a chain with these registered models.
+func newTestServerWithConfig(configManager *apiconfig.ConfigManager, registeredModelIDs ...string) (*Server, *mlnodeclient.MockClientFactory) {
 	// 2. Broker Dependencies
 	mockCosmos := &cosmosclient.MockCosmosMessageClient{}
 	mockQueryClient := &mockInferenceQueryClient{}
-	mockQueryClient.On("ModelsAll", mock.Anything, mock.Anything).Return(&types.QueryModelsAllResponse{
-		Model: []types.Model{
-			{Id: "test-model"},
-		},
-	}, nil)
+	registeredModels := make([]types.Model, 0, len(registeredModelIDs))
+	for _, id := range registeredModelIDs {
+		registeredModels = append(registeredModels, types.Model{Id: id})
+	}
+	mockQueryClient.On("ModelsAll", mock.Anything, mock.Anything).Return(&types.QueryModelsAllResponse{Model: registeredModels}, nil)
 	mockCosmos.On("NewInferenceQueryClient").Return(mockQueryClient)
 	bridge := broker.NewBrokerChainBridgeImpl(mockCosmos, "")
 	mockParticipant := &mockParticipantInfo{}
@@ -111,6 +122,7 @@ func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodecl
 
 	mockParticipant.On("GetAddress").Return("test-participant")
 	mockCosmos.On("GetContext").Return(context.Background())
+	mockCosmos.On("GetAccountAddress").Return("gonka1payer")
 
 	// Mock epoch group data for parent group (empty modelId)
 	parentGroupResp := &types.QueryGetEpochGroupDataResponse{
@@ -154,7 +166,7 @@ func setupTestServer(t *testing.T) (*Server, *apiconfig.ConfigManager, *mlnodecl
 	// 5. Server
 	s := NewServer(mockCosmos, nodeBroker, configManager, nil, nil)
 
-	return s, configManager, mockClientFactory
+	return s, mockClientFactory
 }
 
 func TestGetUpgradeStatus(t *testing.T) {
