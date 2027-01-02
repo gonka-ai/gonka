@@ -43,7 +43,7 @@ func eventsOfType(ctx sdk.Context, typ string) []sdk.Event {
 func TestWarmKeyLogGrantReplaceRevoke(t *testing.T) {
 	k, ctx := keepertest.InferenceKeeper(t)
 	granter, grantee := warmKeyTestAddr(1), warmKeyTestAddr(2)
-	expires := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	expires := ctx.BlockTime().Add(time.Hour)
 
 	ctx = ctx.WithBlockHeight(100)
 	first, err := k.RecordWarmKeyGrant(ctx, granter, grantee, &expires)
