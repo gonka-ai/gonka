@@ -149,10 +149,9 @@ type AcquireMLNodeRequest struct {
 	// Escrow that triggered this acquire (optional). Used by dapi to attribute
 	// per-escrow mlnode load for the capacity-fallback divisor.
 	EscrowId string `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
-	// Conversation key (optional). Non-empty: dapi prefers the same mlnode for
-	// the same key so vLLM prefix-cache is reused. Empty: least-busy choice.
+	// Conversation key (optional): a routing hint for the mlnode choice. dapi in this tree does not read it.
 	SessionKey string `protobuf:"bytes,4,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
-	// Chained block hashes of the prompt prefix (optional, at most 512). dapi prefers the node that already served the longest matching prefix.
+	// Chained block hashes of the prompt prefix (optional, at most 512): a routing hint for the mlnode choice. dapi in this tree does not read them.
 	PrefixBlockHashes []uint64 `protobuf:"fixed64,5,rep,packed,name=prefix_block_hashes,json=prefixBlockHashes,proto3" json:"prefix_block_hashes,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -1061,14 +1060,14 @@ func (x *BlockPayload) GetHeader() []byte {
 // (height = revoked_at_height, end = REVOKED / REPLACED). Expiration is
 // expires_at_unix on the grant; the chain does not emit an expiry event.
 type WarmKeyPayload struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Granter       string                 `protobuf:"bytes,1,opt,name=granter,proto3" json:"granter,omitempty"`
-	Grantee       string                 `protobuf:"bytes,2,opt,name=grantee,proto3" json:"grantee,omitempty"`
-	GrantId       uint64                 `protobuf:"varint,3,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
-	Height        int64                  `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Granter string                 `protobuf:"bytes,1,opt,name=granter,proto3" json:"granter,omitempty"`
+	Grantee string                 `protobuf:"bytes,2,opt,name=grantee,proto3" json:"grantee,omitempty"`
+	GrantId uint64                 `protobuf:"varint,3,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
+	Height  int64                  `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
 	// Unix nanoseconds; 0 when the grant has no expiration.
-	ExpiresAtUnix int64                  `protobuf:"varint,5,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
-	End           string                 `protobuf:"bytes,6,opt,name=end,proto3" json:"end,omitempty"`
+	ExpiresAtUnix int64  `protobuf:"varint,5,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
+	End           string `protobuf:"bytes,6,opt,name=end,proto3" json:"end,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

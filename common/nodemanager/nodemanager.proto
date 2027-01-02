@@ -22,10 +22,9 @@ message AcquireMLNodeRequest {
   // Escrow that triggered this acquire (optional). Used by dapi to attribute
   // per-escrow mlnode load for the capacity-fallback divisor.
   string escrow_id               = 3;
-  // Conversation key (optional). Non-empty: dapi prefers the same mlnode for
-  // the same key so vLLM prefix-cache is reused. Empty: least-busy choice.
+  // Conversation key (optional): a routing hint for the mlnode choice. dapi in this tree does not read it.
   string session_key             = 4;
-  // Chained block hashes of the prompt prefix (optional, at most 512). dapi prefers the node that already served the longest matching prefix.
+  // Chained block hashes of the prompt prefix (optional, at most 512): a routing hint for the mlnode choice. dapi in this tree does not read them.
   repeated fixed64 prefix_block_hashes = 5;
 }
 
