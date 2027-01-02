@@ -25,6 +25,7 @@ type Tunables struct {
 	MaxQueuedRequestBytes                  *int64   `json:"max_queued_request_bytes,omitempty"`
 	MinClientReadBytesPerSecond            *int64   `json:"min_client_read_bytes_per_second,omitempty"`
 	WarmNewEscrows                         *bool    `json:"warm_new_escrows,omitempty"`
+	PeerLoadSharingEnabled                 *bool    `json:"peer_load_sharing_enabled,omitempty"`
 	Enabled                                *bool    `json:"enabled,omitempty"`
 	OffMessage                             *string  `json:"off_message,omitempty"`
 	OffRedirectURL                         *string  `json:"off_redirect_url,omitempty"`

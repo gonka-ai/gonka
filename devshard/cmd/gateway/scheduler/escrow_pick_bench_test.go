@@ -54,6 +54,10 @@ type benchWeights struct{ byEscrow map[string]float64 }
 
 func (b *benchWeights) EscrowWeight(escrowID, model string) float64 { return b.byEscrow[escrowID] }
 
+func (b *benchWeights) DiscountedEscrowWeight(escrowID, model string, _ func(string) float64) float64 {
+	return b.byEscrow[escrowID]
+}
+
 func benchScheduler(escrows, models int) (*Scheduler, []string) {
 	return benchSchedulerBlocking(escrows, models, 0)
 }

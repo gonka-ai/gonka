@@ -451,3 +451,35 @@ func TestNarrowingFloorsAtTheCeilingWhenThePoCRateIsBelowThePlainRate(t *testing
 
 	wantWindowRequests(t, limiter, 2, "after the overload")
 }
+
+// Test flow:
+//  1. Weigh a host the limiter tracks and one it never sent to, and widen the tracked one's window with a busy success.
+//  2. Ask both hosts' priced windows, outside PoC and with the preserved ceiling armed.
+//  3. Assert both read the weight's starting size, not the earned window, and the ceiling under PoC, and that asking tracks no host.
+func TestPricedWindowsAreTheWeightsStartingSizeUnderThePoCCeiling(t *testing.T) {
+	limiter := trackedCeilingLimiter(3)
+	weights := map[string]map[string]float64{earnedModel: {ceilingHost: 10_000, "never-sent": 10_000}}
+	limiter.ObserveWeights(weights, PoCPhase{})
+	busyCycle(t, limiter)
+	startingInput, _ := requests(8)
+	if earnedInput, _ := limiter.windowsOf(t, ceilingHost, earnedModel); earnedInput <= startingInput {
+		t.Fatalf("earned input window = %v, want it widened past %v", earnedInput, startingInput)
+	}
+
+	for _, phase := range []struct {
+		poc      PoCPhase
+		requests int
+	}{{PoCPhase{}, 8}, {preservedPhase, 3}} {
+		limiter.ObserveWeights(weights, phase.poc)
+		wantInput, wantOutput := requests(phase.requests)
+		for _, host := range []string{ceilingHost, "never-sent"} {
+			input, output := limiter.PricedWindows(host, earnedModel)
+			if float64(input) != wantInput || float64(output) != wantOutput {
+				t.Errorf("PricedWindows(%s) under %q = (%d, %d), want (%v, %v)", host, phase.poc.Source, input, output, wantInput, wantOutput)
+			}
+		}
+	}
+	if _, tracked := limiter.WindowFor("never-sent", earnedModel); tracked {
+		t.Fatal("asking for a priced window tracked the host")
+	}
+}

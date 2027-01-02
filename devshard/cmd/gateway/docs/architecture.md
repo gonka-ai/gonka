@@ -41,6 +41,7 @@ graph TD
     end
     subgraph plumbing["plumbing"]
         CFG["config"]
+        PEER["peerload"]
         ENV["env"]
         STO["store"]
         MET["metrics"]
@@ -86,7 +87,7 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 
 - `accounting` imports `engine`, `filters`, `scheduler`
 - `api` imports `chain`, `config`, `engine`, `escrow`, `filters`, `internal/logkey`, `internal/safemath`, `internal/strictjson`, `journal`, `limits`, `perf`, `registry`, `scheduler`, `store`, `tokenizer`
-- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `hostrpc`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `warmup`
+- `app` imports `accounting`, `api`, `chain`, `config`, `engine`, `env`, `escrow`, `filters`, `heights`, `hostping`, `hostrpc`, `internal/logkey`, `internal/strictjson`, `journal`, `limits`, `metrics`, `nonces`, `peerload`, `perf`, `registry`, `scheduler`, `shadow`, `store`, `tokenizer`, `warmup`
 - `chain` imports `internal/safemath`, `internal/strictjson`
 - `config` imports `chain`, `env`, `filters`
 - `engine` imports `chain`, `config`, `filters`, `internal/strictjson`, `limits`, `perf`, `scheduler`
@@ -106,8 +107,9 @@ The non-test imports between gateway packages, as `go list -f '{{.ImportPath}} {
 - `journal` imports `accounting`, `chain`, `engine`, `internal/logkey`, `perf`, `scheduler`, `shadow`, `store`
 - `limits` imports `chain`, `config`, `internal/safemath`
 - `liquidity` imports `internal/safemath`
-- `metrics` imports `chain`, `engine`, `limits`, `perf`, `registry`, `store`
+- `metrics` imports `chain`, `engine`, `limits`, `peerload`, `perf`, `registry`, `store`
 - `nonces` imports `accounting`, `chain`, `config`, `engine`, `internal/logkey`, `registry`, `scheduler`
+- `peerload` imports `chain`
 - `perf` imports `config`
 - `registry` imports `chain`, `scheduler`
 - `scheduler` imports `chain`, `config`, `internal/tokensource`, `limits`
@@ -190,4 +192,4 @@ Three places, each with its own guard:
 
 ## What runs in the background
 
-Beyond the request path, the process runs: the chain phase observer, the escrow lifecycle manager (rotation, depletion, settlement), the nonce ledger's sweep, the escrow warmup, the host pings, the runtime-params feed and, when it is on, the height follower. Each is started by the composition root and stopped by it in order — the race's drain barrier right after the HTTP server, before anything it may still need to pay the chain what it owes ([`operations.md`](./operations.md), "Shutdown").
+Beyond the request path, the process runs: the chain phase observer, the escrow lifecycle manager (rotation, depletion, settlement), the nonce ledger's sweep, the escrow warmup, the host pings, the runtime-params feed and, when they are on, the height follower and the peer channel. Each is started by the composition root and stopped by it in order — the race's drain barrier right after the HTTP server, before anything it may still need to pay the chain what it owes ([`operations.md`](./operations.md), "Shutdown").

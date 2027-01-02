@@ -69,6 +69,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 			ReadOnly:   readOnlySessions(records, storageDir, headerTimes),
 			Reader:     grpcChain,
 			Transport:  grpcChain,
+			Registry:   grpcChain,
 			Heights:    feed,
 			Governance: governance,
 			Chain:      chainClient,
@@ -111,6 +112,7 @@ type chainSources struct {
 	ReadOnly       registry.SessionFactory
 	Reader         chain.Reader
 	Transport      chain.Transport
+	Registry       contractRegistry
 	Heights        *heights.Oracle
 	Governance     *runtimeParams
 	Chain          *commonchain.Client

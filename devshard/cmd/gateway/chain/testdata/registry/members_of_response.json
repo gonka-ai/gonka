@@ -1,0 +1,36 @@
+[
+  [
+    "gonka1zyfpx9q4zct3sxg6rvwp68slyqsjygeyjwkehf",
+    [
+      {
+        "instance_id": "gateway-eu-1",
+        "endpoint": "https://gw1.example.org:8443",
+        "spki_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "protocol": 1,
+        "topics": ["load@1", "health_check@2"],
+        "updated_height": 4821377
+      },
+      {
+        "instance_id": "gateway-eu-2",
+        "endpoint": "https://[2001:db8::1]:9443",
+        "spki_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "protocol": 2,
+        "topics": ["load@1"],
+        "updated_height": 4821390
+      }
+    ]
+  ],
+  [
+    "gonka1yg3jgffxyu5zj23t9skjutesxyerxdp48h8gt0",
+    [
+      {
+        "instance_id": "gateway-us-1",
+        "endpoint": "https://gw3.example.org:443",
+        "spki_sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "protocol": 1,
+        "topics": ["load@1"],
+        "updated_height": 4821402
+      }
+    ]
+  ]
+]

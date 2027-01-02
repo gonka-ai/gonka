@@ -57,6 +57,13 @@ func namedOr(named map[string]int64, model string, fallback int64) int64 {
 	return fallback
 }
 
+func (l *ParticipantLimiter) PricedWindows(participant, model string) (inputTokens, outputTokens int64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	windows := l.windowsForLocked(participant, model)
+	return windows.Input.Initial, windows.Output.Initial
+}
+
 // windowsForLocked prices one host's model.
 func (l *ParticipantLimiter) windowsForLocked(participant, model string) ModelWindows {
 	pricing := l.cfg.forModel(model).Pricing
