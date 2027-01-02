@@ -281,3 +281,71 @@ func TestProcessStreamedResponseRewritesADataLineWithoutASpace(t *testing.T) {
 	require.Contains(t, forwarded, `"id":"dummy-id"`)
 	require.Contains(t, forwarded, `"content":"hi"`)
 }
+
+// Test flow:
+//  1. Store streams with whole and compressed logprobs, nulls and escaped token text.
+//  2. Compare the cut bytes with the validator's full projection.
+func TestCutLogprobsMatchesStrip(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		events   []string
+		optimize bool
+	}{
+		{name: "whole", events: answeredStream},
+		{name: "compressed", events: answeredStream, optimize: true},
+		{name: "field positions and escapes", events: []string{
+			`data: {"choices":[{"logprobs":{"content":[{"token":"quote\" slash\\ brace{}"}]},"text":"x"},{"index":1,"logprobs":null}],"only":{"logprobs":{}}}`,
+			DataPrefix + "[DONE]",
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			processed := processStream(t, testCase.events, false, testCase.optimize)
+			want, err := StripForGateway(processed.stored)
+			require.NoError(t, err)
+			got, ok := CutLogprobs(processed.stored)
+			require.True(t, ok)
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+// Test flow:
+//  1. Supply records the cut does not support, most of them behind a frame it can cut.
+//  2. Require the cut to refuse the entire record.
+func TestCutLogprobsRefusesUnexpectedText(t *testing.T) {
+	for _, testCase := range []struct{ name, stored string }{
+		{"single response whose text spells the key", `{"choices":[{"text":"{\"logprobs\":null}"}]}`},
+		{"escaped backslash before key", `{"events":["data: {\"logprobs\":null}","data: {\"name\u005c\"logprobs\":{}}"]}`},
+		{"empty value", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":`},
+		{"number value", `{"events":["data: {\"logprobs\":0,\"usage\":{\"completion_tokens\":7}}"]}`},
+		{"array value", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":[]}"]}`},
+		{"missing value suffix", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":null`},
+		{"invalid value suffix", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":nullx}"]}`},
+		{"unclosed object", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":{{,`},
+		{"bare quote", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":{\"a\":"x\"}}"]}`},
+		{"incomplete outer escape", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":{{,\`},
+		{"unsupported outer escape", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":{\"a\":\u0022x\u0022}}"]}`},
+		{"inner backslash outside string", `{"events":["data: {\"logprobs\":null}","data: {\"logprobs\":{\\n}}"]}`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, ok := CutLogprobs([]byte(testCase.stored))
+			require.False(t, ok)
+			require.Nil(t, got)
+		})
+	}
+}
+
+// Test flow:
+//  1. Put nonstandard and repeated logprobs keys in the same parsed object.
+//  2. Check that the exact members disappear and all other bytes survive.
+func TestCutLogprobsKeepsOtherSpellings(t *testing.T) {
+	stored := []byte(`{"events":["data: {\"id\":\u0022demo\u0022,\"choices\":[{\"text\":\"line\u005cn\",\"logprobs\":null,\"logprobs\" :{},\"log\u0070robs\":{},\"logprobs\":{}}]}","{\"logprobs\":null,\"id\":\"bare\"}"]}`)
+	want := []byte(`{"events":["data: {\"id\":\u0022demo\u0022,\"choices\":[{\"text\":\"line\u005cn\",\"logprobs\" :{},\"log\u0070robs\":{}}]}","{\"id\":\"bare\"}"]}`)
+	_, err := NewCompletionResponseFromLinesFromResponsePayload(stored)
+	require.NoError(t, err)
+	_, err = NewCompletionResponseFromLinesFromResponsePayload(want)
+	require.NoError(t, err)
+	got, ok := CutLogprobs(stored)
+	require.True(t, ok)
+	require.Equal(t, want, got)
+}
