@@ -71,9 +71,7 @@ Required evidence:
   - malformed signed user request that cannot be repaired by later diffs,
   - `sync_vector` claiming `ACKED` at a nonce whose `Diff` entry has no matching `MsgHeightAck` ([`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §11.1). This is a contradiction against the log the user signed, not a probe-derived "dropped ack".
 
-A missing `MsgHeightAck` in `Diff` is **not** `USER_CHEATING` evidence.
-The user↔host hop has no receipt; a later host-signed ack recovered by
-a repair probe does not prove the sequencer ever received one (height-sync §11.3).
+A missing `MsgHeightAck` in `Diff` is **not** `USER_CHEATING` evidence. The user↔host hop has no receipt; a later host-signed ack recovered by a repair probe does not prove the sequencer ever received one (height-sync §11.3).
 
 Each evidence item must include:
 
@@ -108,8 +106,7 @@ Timeout is computed against:
 >
 > **Voting rule.** A host that is **armed** close-ready MAY vote `AGREE` on a `USER_TIMEOUT` `FinalizeInit`; a host that is **not armed** MUST vote `REJECT` — an unarmed host is one the user is still serving, so the timeout claim is false from its view. Arming itself emits nothing (height-sync §12.2), so a partitioned minority that all sees silence still cannot reach `2f + 1`.
 
-Envelope format, proofs, and signatures are defined in:
-[`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) (structured HTTP body: height section + message section; log-plane messages in §10).
+Envelope format, proofs, and signatures are defined in: [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) (structured HTTP body: height section + message section; log-plane messages in §10).
 
 **Note:** Height sync here proves **user liveness failure** for the trigger. It does **not** by itself justify treating aligned mainnet height as a global finalization clock unless that same value is also adopted as **`collector_randomness_beacon`** under **`randomness_source = HEIGHT_SYNC_ALIGNED_HEIGHT`**.
 
