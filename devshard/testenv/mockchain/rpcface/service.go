@@ -29,7 +29,7 @@ type Config struct {
 	BlockSeed          int64
 }
 
-// See ../README.md, "Headers and epochs".
+// See devshard/docs/testenv.md#headers-and-epochs.
 type Service struct {
 	store *store.Store
 	bus   *cmttypes.EventBus

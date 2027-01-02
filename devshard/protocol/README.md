@@ -8,3 +8,4 @@ Integration tests that drive a user session, hosts and state machines together, 
 - Timeout-evidence tests run on hosts built with and without a signature verifier, and on both timeout clocks.
 - The header map the HTTP stack reads records a height the first time the rig's clock sits on it. The refusal window is 60s and the proof window 300s, so a stamp taken at the rig's first instant is already past refusal.
 - The session drops the prefix of diffs every host has applied, so a test that needs the whole journal records the composed diffs itself.
+- The parent timeout-evidence test stays sequential: sibling tests mutate `TimeoutBuffer`.

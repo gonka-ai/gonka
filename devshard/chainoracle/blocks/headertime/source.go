@@ -56,7 +56,7 @@ type entry struct {
 	epoch    uint64
 }
 
-// See README.md, "The map".
+// See devshard/docs/header-time-map.md#the-map.
 type Source struct {
 	filler        Filler
 	fetchTimeout  time.Duration
@@ -147,6 +147,7 @@ func WithBlockInterval(d time.Duration) Option {
 	}
 }
 
+// See devshard/docs/header-time-map.md#retention.
 func WithFloor(fn func() uint64) Option {
 	return func(s *Source) { s.floor = fn }
 }
@@ -214,6 +215,7 @@ func (s *Source) ObserveEpoch(h *blocks.Header, origin Origin, verified bool, ep
 	}
 }
 
+// See devshard/docs/header-time-map.md#watch.
 func (s *Source) Watch(fn func()) (cancel func()) {
 	if s == nil || fn == nil {
 		return func() {}
@@ -249,6 +251,7 @@ func (s *Source) notifyListeners() {
 	}
 }
 
+// See devshard/docs/header-time-map.md#which-read-to-use.
 func (s *Source) StoredAt(height uint64) (Record, bool) {
 	if s == nil || height == 0 {
 		return Record{}, false
@@ -272,6 +275,7 @@ func (s *Source) StoredAt(height uint64) (Record, bool) {
 	}, true
 }
 
+// See devshard/docs/header-time-map.md#which-read-to-use.
 func (s *Source) DecisionAt(height uint64) (Record, bool) {
 	if s == nil || height == 0 {
 		return Record{}, false
@@ -386,6 +390,7 @@ func (s *Source) HostAckHash(height uint64) ([]byte, bool) {
 	return append([]byte(nil), c.hash...), true
 }
 
+// See devshard/docs/header-time-map.md#host-ack-hashes.
 func (s *Source) NoteHostAck(height uint64, hash []byte) {
 	if s == nil || height == 0 || len(hash) == 0 {
 		return
@@ -752,7 +757,7 @@ func (s *Source) ensureFromLocked(height uint64) {
 	s.enqueueBackwardLocked(height)
 }
 
-// See README.md, "Filling".
+// See devshard/docs/header-time-map.md#catch-up-order.
 func (s *Source) noteHeightLocked(height uint64) {
 	if s.runBase == 0 || s.tip == 0 {
 		s.runBase = height
@@ -1098,6 +1103,7 @@ func cacheFromFills(got []Fill, from, to uint64) []cachedHeader {
 	return out
 }
 
+// See devshard/docs/header-time-map.md#catch-up-order.
 func (s *Source) applyCacheLocked(cache []cachedHeader, floor uint64) ([]Row, bool) {
 	pruned := s.pruneFloorLocked(floor)
 	var rows []Row

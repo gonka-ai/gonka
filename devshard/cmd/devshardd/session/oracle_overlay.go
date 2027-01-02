@@ -26,7 +26,7 @@ func parseOracleOverlay(deltaRaw, fabRaw string) (delta int64, fabricate bool) {
 	return delta, fabricate
 }
 
-// See README.md, "Height-sync wiring".
+// See devshard/docs/devshardd-sessions.md#testenv-faults.
 func wrapTestenvOracleOverlay(inner blocks.BlockOracle, delta int64, fabricate bool) blocks.BlockOracle {
 	if inner == nil || (delta == 0 && !fabricate) {
 		return inner

@@ -31,7 +31,7 @@ type ArmedInterval struct {
 	SilentFor      time.Duration
 }
 
-// See README.md, "Close-ready".
+// See devshard/docs/height-sync-implementation.md#close-ready.
 type CloseReady struct {
 	mu sync.Mutex
 

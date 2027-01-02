@@ -13,7 +13,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Repair".
+// See devshard/docs/height-sync-implementation.md#responder-budget.
 const DomainRepair = "heightsync.repair.v1"
 
 const (

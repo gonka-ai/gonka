@@ -27,6 +27,7 @@ const MaxMainnetBlockHashHexChars = MaxObservedBlockHashBytes * 2
 
 const MaxOriginSignatureBytes = 65
 
+// See devshard/docs/height-sync-errors-and-disputes.md#optional-inputs.
 type LogPlaneInput struct {
 	Nonce        uint64
 	Txs          []*types.DevshardTx
@@ -68,6 +69,7 @@ func (r LogPlaneResult) invalid(err error, reason string) LogPlaneResult {
 	return r
 }
 
+// See devshard/docs/height-sync-errors-and-disputes.md#marks-are-bounded-and-counted-once.
 func (r *LogPlaneResult) mark(m AttributableMark) {
 	if !r.admit() {
 		return
@@ -83,7 +85,7 @@ func (r *LogPlaneResult) admit() bool {
 	return true
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#log-plane-checks-edge-cases.
 func CheckDiffLogPlane(ctx context.Context, in LogPlaneInput, st LogPlaneState) LogPlaneResult {
 	st.Cfg = st.Cfg.withDefaults()
 	if st.SlotsNum == 0 {
@@ -181,6 +183,7 @@ func collectLogPlaneTxs(diffNonce uint64, txs []*types.DevshardTx) ([]heartbeatR
 	return hbs, acks
 }
 
+// See devshard/docs/height-sync-errors-and-disputes.md#l1-bounds.
 func checkL1(nonce uint64, hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 	_ = nonce
 	for _, ref := range hbs {
@@ -228,7 +231,7 @@ func PeerSeenByteLenValid(bits []byte, slotsNum uint32) bool {
 	return 8*n >= int(slotsNum) && n <= peerSeenMaxBytes(uint64(slotsNum))
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#l2-accepts-the-identities-settlement-accepts.
 func checkL2(acks []ackRef, st LogPlaneState) error {
 	if st.Verifier == nil {
 		if len(acks) == 0 {
@@ -281,7 +284,7 @@ func checkL3(hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 	return nil
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#l0-above-the-floor-is-a-mark.
 func checkL0(nonce uint64, txs []*types.DevshardTx, st LogPlaneState, out *LogPlaneResult) error {
 	if st.Floor == nil {
 		return nil
@@ -348,6 +351,7 @@ func refLegName(tx *types.DevshardTx) string {
 	return "stamp"
 }
 
+// See devshard/docs/height-sync-errors-and-disputes.md#l0b-compares-one-signer-with-itself.
 func checkL0b(nonce uint64, txs []*types.DevshardTx, st LogPlaneState) error {
 	type infStamps struct {
 		confirm, finish       uint64
@@ -410,6 +414,7 @@ func inferenceStamp(msg any) (uint64, bool) {
 	return s.GetObservedHeight(), true
 }
 
+// See devshard/docs/height-sync-implementation.md#a-turn-is-named-by-its-first-nonce.
 type turnIndex struct {
 	byHeartbeat map[uint64]uint64
 	tracker     *TurnTracker
@@ -507,7 +512,7 @@ func checkL7(hbs []heartbeatRef, acks []ackRef, idx turnIndex, tracker *TurnTrac
 	}
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#l4-ties-both-legs-to-one-producer-rule.
 func checkL4(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex, out *LogPlaneResult) {
 	sec := in.Sec
 	if !IsAnchorSection(sec) {
@@ -645,7 +650,7 @@ func checkL5a(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex
 	}
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#l6-blames-the-author-of-the-pair.
 func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex, out *LogPlaneResult) {
 	if in.Oracle == nil {
 		return

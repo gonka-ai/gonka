@@ -146,6 +146,7 @@ func RejectProxyH2(t *testing.T, s *Stack) {
 	require.NoError(t, os.WriteFile(path, []byte(out), 0o644))
 }
 
+// See devshard/docs/testenv.md#compose-patching.
 func LowerProxyRPCRates(t *testing.T, s *Stack, connRate, attachRate, diffsRate, chatRate int) {
 	lim := rpcProxyTestLimits{ConnRate: connRate, AttachRate: attachRate, DiffsRate: diffsRate, ChatRate: chatRate}
 	t.Helper()

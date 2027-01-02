@@ -24,7 +24,7 @@ type Fetcher interface {
 	At(ctx context.Context, height int64) (*blocks.Header, error)
 }
 
-// See ../../README.md, "Block oracles".
+// See devshard/docs/chainoracle.md.
 type Oracle struct {
 	primary   Fetcher
 	secondary Fetcher

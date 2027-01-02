@@ -15,7 +15,7 @@ const (
 
 var anchorHistogramBounds = []float64{0, 1, 2, 3, 4, 6, 8, 12, 16}
 
-// See README.md, "Anchor tally".
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 type AnchorTally struct {
 	mu     sync.Mutex
 	dAck   uint64
@@ -177,6 +177,7 @@ func (t *AnchorTally) RecordTurnover(height uint64) {
 	t.sealLocked()
 }
 
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 func (t *AnchorTally) ObserveTip(tip uint64) {
 	if t == nil || tip == 0 {
 		return
@@ -220,6 +221,7 @@ func (t *AnchorTally) sealLocked() {
 	}
 }
 
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 func (t *AnchorTally) fastForwardLocked(skipEnd uint64) {
 	if skipEnd <= t.next {
 		return

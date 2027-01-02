@@ -183,6 +183,7 @@ var invalidMockVoteMarkers = []string{
 	"validation_result=invalid",
 }
 
+// See devshard/docs/testenv.md#lease-and-fault-helpers.
 func RequireMockValidationsPassed(t *testing.T, stack *Stack, cfg *config.File) {
 	t.Helper()
 	services := make([]string, 0, len(cfg.Hosts))
@@ -235,6 +236,7 @@ func WarmEscrowOnBothReplicas(t *testing.T, stack *Stack, cfg *config.File, escr
 	}
 }
 
+// See devshard/docs/testenv.md#readiness-and-waiting.
 func WarmEscrowOnHost(t *testing.T, stack *Stack, cfg *config.File, hostID, escrowID string) {
 	t.Helper()
 	require.NotEmpty(t, escrowID)
@@ -266,6 +268,7 @@ func WarmEscrowOnHost(t *testing.T, stack *Stack, cfg *config.File, hostID, escr
 
 const hostDiffProbeCeil uint64 = 10000
 
+// See devshard/docs/testenv.md#readiness-and-waiting.
 func WaitHostDurableNonce(t *testing.T, stack *Stack, cfg *config.File, hostID, escrowID string, want uint64, timeout time.Duration) uint64 {
 	t.Helper()
 	require.NotEmpty(t, escrowID)
@@ -466,7 +469,7 @@ func WaitLeasePendingDrain(t *testing.T, stack *Stack, cfg *config.File, termina
 	return last
 }
 
-// See README.md, "Readiness and waiting".
+// See devshard/docs/testenv.md#lease-and-fault-helpers.
 func WaitLeasePending(t *testing.T, stack *Stack, cfg *config.File, minPending int, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

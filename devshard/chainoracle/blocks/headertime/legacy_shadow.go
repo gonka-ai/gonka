@@ -10,7 +10,7 @@ type LegacyShadow struct {
 	Mismatch bool
 }
 
-// See README.md, "Legacy shadow".
+// See devshard/docs/header-time-map.md#legacy-shadow.
 func CompareLegacyShadow(now, wallAnchor, wallDeadline time.Time, stampMs int64, missing bool) LegacyShadow {
 	if missing || stampMs <= 0 {
 		return LegacyShadow{Cause: "stamp_missing"}

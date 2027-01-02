@@ -36,7 +36,7 @@ type Config struct {
 	ShutdownTimeout time.Duration
 }
 
-// See ../../README.md, "Mock chain".
+// See devshard/docs/chainoracle.md#mock-chain.
 type Service struct {
 	observer *observer.Mock
 	srv      *http.Server
@@ -123,6 +123,7 @@ func (s *Service) Addr() string {
 
 func (s *Service) Observer() *observer.Mock { return s.observer }
 
+// See devshard/docs/chainoracle.md#mock-chain.
 func (s *Service) Run(ctx context.Context) error {
 	obsErr := make(chan error, 1)
 	go func() {

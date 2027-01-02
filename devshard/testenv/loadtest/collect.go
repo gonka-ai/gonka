@@ -507,6 +507,7 @@ type LeaseCount struct {
 
 const leaseCountQuery = "SELECT instance_address, status, count(*) FROM devshard_validation_leases GROUP BY 1, 2 ORDER BY 1, 2"
 
+// See devshard/docs/testenv.md#collecting-samples.
 func queryLeaseCounts(ctx context.Context, dir, project, compose string, cfg *config.File, excluded map[string]string) ([]LeaseCount, error) {
 	services := config.PostgresServices(cfg)
 	if len(services) == 0 {

@@ -97,6 +97,7 @@ func WaitVersiondSessionHealthy(t *testing.T, stack *Stack, cfg *config.File, ep
 	WaitGETOK(t, client, eps.GatewayHTTP+"/v1/status", 3*time.Minute, "gateway /v1/status", stack)
 }
 
+// See devshard/docs/testenv.md#readiness-and-waiting.
 func WaitGatewaySessionSettled(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) GatewaySessionSnapshot {
 	t.Helper()
 	const wait = 90 * time.Second

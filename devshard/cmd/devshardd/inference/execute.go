@@ -41,6 +41,7 @@ func executeInference(
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, fmt.Errorf("modify request body: %w", err))
 	}
+	// See devshard/docs/devshardd-inference.md#execution.
 	if err := checkStopTokenIDs(modified.NewBody, vocabularySize); err != nil {
 		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, err)
 	}
@@ -115,6 +116,7 @@ func processExecutionHTTPResponse(
 	}
 
 	if req.ResponseWriter != nil && !isSSE {
+		// See devshard/docs/devshardd-inference.md#the-stored-bytes-are-the-slim-bytes.
 		relayed := processor.GetForwardedJSONBytes()
 		if relayed == nil {
 			return nil, fmt.Errorf("relay response: the processor produced no forwarded body")
@@ -144,7 +146,7 @@ func processExecutionHTTPResponse(
 	}, nil
 }
 
-// See README.md, "Execution".
+// See devshard/docs/devshardd-inference.md#execution.
 func checkStopTokenIDs(body []byte, vocabularySize func() int) error {
 	var requestMap map[string]interface{}
 	if err := json.Unmarshal(body, &requestMap); err != nil {

@@ -74,6 +74,7 @@ func EvaluateSavedRun(dir string, strictXFail bool, history string) (bool, []str
 	return verdict == nil, notes, writeAssertions(dir, checks, verdict)
 }
 
+// See devshard/docs/testenv.md#verdicts-across-runs.
 func recheckRun(dir string, strictXFail bool, history string) ([]AssertionResult, []string, error) {
 	scenario, err := LoadScenario(filepath.Join(dir, "run.yaml"))
 	if err != nil {

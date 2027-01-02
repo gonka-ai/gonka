@@ -683,6 +683,7 @@ func fixComposePaths(composePath, testenvDir string) error {
 	return os.WriteFile(composePath, []byte(text), 0o644)
 }
 
+// See devshard/docs/testenv.md#generated-compose-and-seed.
 func stripStaticNetworking(compose string) string {
 	lines := strings.Split(compose, "\n")
 	filtered := make([]string, 0, len(lines))
@@ -839,7 +840,7 @@ func scopedGatewayURL(gatewayURL, escrowID string) string {
 	return base + "/devshard/" + id
 }
 
-// See README.md, "Why the checks judge this way".
+// See devshard/docs/testenv.md#verdicts-across-runs.
 func assertRun(scenario Scenario, summary Summary, inputs RunInputs, events []EventRecord) []AssertionResult {
 	checks := make([]AssertionResult, 0, 5)
 	addCheck := func(name, expected, actual, details string, passed bool) {
@@ -1074,6 +1075,7 @@ func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge
 	}
 }
 
+// See devshard/docs/testenv.md#invariant-bounds.
 func judgeOrphans(poll orphanPoll, judge orphanJudge) (TerminalSummary, bool, error) {
 	if poll.Last == nil {
 		switch {
@@ -1519,6 +1521,7 @@ func markKnownBugs(checks []AssertionResult, cases []Case, strict bool) []Assert
 	return marked
 }
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func refuseConcurrentStacks(ctx context.Context, list func(context.Context) ([]string, error)) error {
 	projects, err := list(ctx)
 	if err != nil {

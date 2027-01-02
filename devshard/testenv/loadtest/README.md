@@ -1,12 +1,8 @@
 # DevShard load testing
 
-This directory contains declarative, reproducible load scenarios for the local
-Docker DevShard test environment. A run starts an isolated stack, sends traffic
-through the Gateway, evaluates the assertions declared by the scenario, and
-writes diagnostic artifacts for investigation.
+This directory contains declarative, reproducible load scenarios for the local Docker DevShard test environment. A run starts an isolated stack, sends traffic through the Gateway, evaluates the assertions declared by the scenario, and writes diagnostic artifacts for investigation.
 
-The load framework is intended to exercise DevShard and its lifecycle under
-load. It is not a benchmark of real model quality or production capacity.
+The load framework is intended to exercise DevShard and its lifecycle under load. It is not a benchmark of real model quality or production capacity.
 
 ## Quick start
 
@@ -16,8 +12,7 @@ From the repository root, run the default normal-load scenario:
 make -C devshard/testenv loadtest SCENARIO=normal-load
 ```
 
-The Make target accepts the scenario name without the `.yaml` suffix. It builds
-the testenv DevShard binary and invokes the same runner as the direct command.
+The Make target accepts the scenario name without the `.yaml` suffix. It builds the testenv DevShard binary and invokes the same runner as the direct command.
 
 To run a scenario directly, change to `devshard/testenv`:
 
@@ -27,10 +22,7 @@ go run ./cmd/loadtest \
   -scenario loadtest/scenarios/normal-load.yaml
 ```
 
-Run artifacts are written under
-`devshard/testenv/loadtest/results/<timestamp>/`. Use `-output` to select a
-different directory and `-keep-stack` to leave the Docker stack running for
-post-run inspection.
+Run artifacts are written under `devshard/testenv/loadtest/results/<timestamp>/`. Use `-output` to select a different directory and `-keep-stack` to leave the Docker stack running for post-run inspection.
 
 ## The gateway under test
 
@@ -64,8 +56,7 @@ Its `spend` block compares GNK spent and nonces used. Spend comes from the mock 
 
 ## Catch-up scenario
 
-`catch-up` runs three participants at 16 RPS for five minutes. At 90 seconds
-it freezes `versiond-2` for 60 seconds, then resumes it:
+`catch-up` runs three participants at 16 RPS for five minutes. At 90 seconds it freezes `versiond-2` for 60 seconds, then resumes it:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=catch-up
@@ -83,47 +74,19 @@ workload:
       duration: 60s
 ```
 
-Put this configuration alongside the other topology and workload fields in a
-complete scenario. Three participants create four containers: `versiond-0/1` share one
-identity and database; `versiond-2/3` are independent participants. The target
-must be a generated versiond service and `participants` must be explicit.
+Put this configuration alongside the other topology and workload fields in a complete scenario. Three participants create four containers: `versiond-0/1` share one identity and database; `versiond-2/3` are independent participants. The target must be a generated versiond service and `participants` must be explicit.
 
-The runner uses Compose `pause`/`unpause`, freezing every process in the target
-container while traffic and the mock chain continue. This retains memory,
-connections, and storage; it models a stalled host. Start times are relative to
-the workload start. Pauses must finish within the workload. Faults for one host
-must be ordered and not overlap; different hosts run independently.
+The runner uses Compose `pause`/`unpause`, freezing every process in the target container while traffic and the mock chain continue. This retains memory, connections, and storage; it models a stalled host. Start times are relative to the workload start. Pauses must finish within the workload. Faults for one host must be ordered and not overlap; different hosts run independently.
 
-`host_faults` is an alias for `pause` entries of `workload.events` (see
-[Event timeline](#event-timeline)); entry N becomes event `host_faults-N`.
-Each event produces an `events.<id>.<action>.<target>.applied` assertion
-checking that the action and its revert succeeded. Host catch-up validation is
-separate from fault injection and is not performed here.
+`host_faults` is an alias for `pause` entries of `workload.events` (see [Event timeline](#event-timeline)); entry N becomes event `host_faults-N`. Each event produces an `events.<id>.<action>.<target>.applied` assertion checking that the action and its revert succeeded. Host catch-up validation is separate from fault injection and is not performed here.
 
-`events.json` records planned windows, real start and end timestamps, and
-command failures. Cancellation and error paths run the revert with a separate
-cleanup context, including when `-keep-stack` is set.
+`events.json` records planned windows, real start and end timestamps, and command failures. Cancellation and error paths run the revert with a separate cleanup context, including when `-keep-stack` is set.
 
-Every step logs `stage=applied`, `stage=reverted` or `stage=error step=...`
-when it happens. Docker steps (pause, throttle, kill, restart, tripfile) get
-90 s; mock HTTP steps get 15 s. At the end the runner logs
-`stage=events fired=N/M` and a `stage=not_fired` line per event that never
-applied, and the run fails.
+Every step logs `stage=applied`, `stage=reverted` or `stage=error step=...` when it happens. Docker steps (pause, throttle, kill, restart, tripfile) get 90 s; mock HTTP steps get 15 s. At the end the runner logs `stage=events fired=N/M` and a `stage=not_fired` line per event that never applied, and the run fails.
 
-The trial scenario permits a 5% client error rate to account for requests that
-hit the frozen participant. Adjust this assertion separately from the
-fault schedule when testing stricter availability requirements.
+The trial scenario permits a 5% client error rate to account for requests that hit the frozen participant. Adjust this assertion separately from the fault schedule when testing stricter availability requirements.
 
-The catch-up scenario collects concurrent CPU profiles of gateway and every
-host at 45–75s (baseline), 85–205s (pause and resume), and 240–270s (later
-steady state). The middle profile starts before the 90s pause so the target's
-profiler is already running when it freezes and can capture work immediately
-after unpause at approximately 150s. A frozen process produces no CPU samples;
-its middle profile combines roughly five seconds before pause and fifty-five
-seconds after resume. Other targets remain active throughout that window.
-Compare hot functions and sample proportions across windows; total CPU sample
-counts cover different amounts of active time. The middle window includes
-both the pause and resumed activity rather than isolating catch-up alone.
+The catch-up scenario collects concurrent CPU profiles of gateway and every host at 45–75s (baseline), 85–205s (pause and resume), and 240–270s (later steady state). The middle profile starts before the 90s pause so the target's profiler is already running when it freezes and can capture work immediately after unpause at approximately 150s. A frozen process produces no CPU samples; its middle profile combines roughly five seconds before pause and fifty-five seconds after resume. Other targets remain active throughout that window. Compare hot functions and sample proportions across windows; total CPU sample counts cover different amounts of active time. The middle window includes both the pause and resumed activity rather than isolating catch-up alone.
 
 ## Event timeline
 
@@ -155,43 +118,25 @@ workload:
 | `dapi_challenge` | versiond host | mock-dapi `POST /testenv/challenge {host, on: true}` / `on: false` |
 | `marker` | versiond host | nothing; gives a fault caused by topology or traffic (such as a tight peer budget) a window and a case; `until` required |
 
-Events on one host must not overlap; an `ml_fault` on a node bound to
-a host (`topology.mock_ml.nodes[].host`) counts as that host. `gateway_restart`
-and `epoch_advance` are global and must not overlap each other.
+Events on one host must not overlap; an `ml_fault` on a node bound to a host (`topology.mock_ml.nodes[].host`) counts as that host. `gateway_restart` and `epoch_advance` are global and must not overlap each other.
 
 `events.json` holds one record per event: `id, case, action, target, params, planned_start, planned_end, started_at, ended_at, error`. Times are RFC 3339; `started_at`/`ended_at` are null when the step did not happen. `started_at` is when the apply step began, because the fault takes effect somewhere inside it (a `docker compose kill` of the gateway cuts connections up to two seconds before the command returns); `ended_at` is when the revert step returned.
 
 Checks whose `case` has `known_bug` set are reported as `XFAIL` when they fail and do not fail the run. A passing one is `XPASS` and logged as a warning; `-strict-xfail` makes it fail the run. An XPASS means the bug did not reproduce in that run, not that it is fixed: `timeout-vote-fanout` reproduced in 1 of 3 runs of identical code. Every judged run, live or `-recheck`, adds its XPASS and XFAIL checks to `check-history.json` in the parent of the run directory (or the file `-check-history` names), one record per scenario, check and run start, so judging a run again replaces its record. An XPASS check's details count the runs in a row up to this one that passed (`XPASS 2 runs in a row of the 5 needed to drop the marker`), and say `drop the marker` from 5 on. Keep run directories of one VM under one parent, or point `-check-history` at one file, for the count to span them. The same file keeps every run's `max_pending_age` outcome (see below).
 
-The runner refuses to start while another `loadtest-*` Compose project is
-running.
+The runner refuses to start while another `loadtest-*` Compose project is running.
 
 ## Production-like 15-minute scenario
 
-`prod-like-15m` runs five participants for 15 minutes and injects one
-adversarial case after another, then checks the end-of-run invariants:
+`prod-like-15m` runs five participants for 15 minutes and injects one adversarial case after another, then checks the end-of-run invariants:
 
 ```bash
 make -C devshard/testenv loadtest-prodlike   # same as SCENARIO=prod-like-15m
 ```
 
-It runs from a clean worktree: without `config/config.yaml` the runner starts
-from the `gencompose` defaults. Before `up` it checks that `build/devshardd`
-matches the Docker server arch, because versiond cannot start a child of the
-wrong arch. Each mix model gets its own escrow and gateway runtime
-(`DEVSHARDS_JSON`).
+It runs from a clean worktree: without `config/config.yaml` the runner starts from the `gencompose` defaults. Before `up` it checks that `build/devshardd` matches the Docker server arch, because versiond cannot start a child of the wrong arch. Each mix model gets its own escrow and gateway runtime (`DEVSHARDS_JSON`).
 
-P0 (`versiond-0/1`, the HA pair) and P1 (`versiond-2`) are never faulted and
-are the honest controls. P2 = `versiond-3`, P3 = `versiond-4`, P4 =
-`versiond-5`. Each container has its own `prod-like` mock ML node, so an ML
-fault lands on one participant. Traffic is 1m@8, 1m@16, 8m@16, 2m at the
-peak and 3m@16 rps over `model-a` (70 %, settles) and `model-b` (30 %,
-`settlement_enabled: false`), half streamed and half with logprobs. All
-quarantines are 45 s, so a host is back before its next case. P4 boots with
-`rpc_chats_per_min: 300`: the runner sets `DEVSHARD_RPC_MSGS_PER_MIN` to 300 x
-`transport.RPCWeightChat`, so the budget keeps biting if the Chat weight
-changes. The peak is one knob, `workload.traffic.peak_rps` (default 32), used
-by every stage marked `peak: true`.
+P0 (`versiond-0/1`, the HA pair) and P1 (`versiond-2`) are never faulted and are the honest controls. P2 = `versiond-3`, P3 = `versiond-4`, P4 = `versiond-5`. Each container has its own `prod-like` mock ML node, so an ML fault lands on one participant. Traffic is 1m@8, 1m@16, 8m@16, 2m at the peak and 3m@16 rps over `model-a` (70 %, settles) and `model-b` (30 %, `settlement_enabled: false`), half streamed and half with logprobs. All quarantines are 45 s, so a host is back before its next case. P4 boots with `rpc_chats_per_min: 300`: the runner sets `DEVSHARD_RPC_MSGS_PER_MIN` to 300 x `transport.RPCWeightChat`, so the budget keeps biting if the Chat weight changes. The peak is one knob, `workload.traffic.peak_rps` (default 32), used by every stage marked `peak: true`.
 
 | Window | Host | Fault | What happens |
 | --- | --- | --- | --- |
@@ -210,62 +155,15 @@ by every stage marked `peak: true`.
 | 13:30-14:00 | P4 | `participant-absent-on-chain` | the chain no longer lists the participant |
 | 13:40 | gateway | `gateway-restart-while-participant-absent` | the gateway restarts while P4 is absent (`no-escrow-falsely-marked-missing`) |
 
-The two chain steps share the case `participant-unavailable-then-absent-on-chain`.
-`escrow-rotation-per-model-settlement`, `logprobs-responses-compress`,
-`sqlite-payloads-in-zstd-files`, `session-nonce-within-max-nonce` (the session
-nonce never passes `max_nonce`) and `honest-hosts-get-no-http-5xx` cover the
-whole run. Cases with known bugs on `devshard-0.2.x-v6` are XFAIL:
-`host-under-poc-challenge` (#1823, not in the tip) and
-`session-nonce-within-max-nonce` (`nonce-overrun`, not yet filed).
-`host-over-peer-chat-budget`, `timeout-vote-fanout` and
-`deactivated-escrow-runtime-retired` keep their #1988 marker until a run on
-192318583, which merged #1988, shows XPASS; the fix for
-`gateway-restart-while-participant-absent` is in the tip, so
-`no-escrow-falsely-marked-missing` is a normal check. Five XPASS runs in a row mean the fix
-landed and the marker should go. `logprobs-responses-compress` relies on the
-mock fix of #1987, merged into the tip. prod-like-15m keeps its faults and timing so old
-reports stay comparable, except the execution timeout and the `timeout-vote-fanout` hang (below). Its split scenarios (scenarios/README.md) dropped the
-`deactivated-escrow-runtime-retired` marker after
-`no-runtime-for-deactivated-escrow` passed in every v6 run. prod-like-steady
-gives P4 a budget low enough for `host-over-peer-chat-budget` to fire,
-because 300 never does: P4 serves about 4 Chats a second at 16 rps.
+The two chain steps share the case `participant-unavailable-then-absent-on-chain`. `escrow-rotation-per-model-settlement`, `logprobs-responses-compress`, `sqlite-payloads-in-zstd-files`, `session-nonce-within-max-nonce` (the session nonce never passes `max_nonce`) and `honest-hosts-get-no-http-5xx` cover the whole run. Cases with known bugs on `devshard-0.2.x-v6` are XFAIL: `host-under-poc-challenge` (#1823, not in the tip) and `session-nonce-within-max-nonce` (`nonce-overrun`, not yet filed). `host-over-peer-chat-budget`, `timeout-vote-fanout` and `deactivated-escrow-runtime-retired` keep their #1988 marker until a run on 192318583, which merged #1988, shows XPASS; the fix for `gateway-restart-while-participant-absent` is in the tip, so `no-escrow-falsely-marked-missing` is a normal check. Five XPASS runs in a row mean the fix landed and the marker should go. `logprobs-responses-compress` relies on the mock fix of #1987, merged into the tip. prod-like-15m keeps its faults and timing so old reports stay comparable, except the execution timeout and the `timeout-vote-fanout` hang (below). Its split scenarios (scenarios/README.md) dropped the `deactivated-escrow-runtime-retired` marker after `no-runtime-for-deactivated-escrow` passed in every v6 run. prod-like-steady gives P4 a budget low enough for `host-over-peer-chat-budget` to fire, because 300 never does: P4 serves about 4 Chats a second at 16 rps.
 
-prod-like-15m uses `execution_timeout: 90s`, as the split scenarios do
-(scenarios/README.md, "Execution timeout"). The protocol timeout also cancels a
-live model run (#2003), and the 2048-token class runs 45–63 s, so a 30 s timeout
-cut honest hosts off at their deadline and charged them misses.
-`timeout-vote-fanout` needs the timeout to fire inside its hang, so the hang
-lasts 1m45s: a hung nonce times out 90–95 s after it starts. prod-like-15m pins
-no grace, so its grace is the default 4m10s (5 s + 90 s + 2m5s + 30 s).
+prod-like-15m uses `execution_timeout: 90s`, as the split scenarios do (scenarios/README.md, "Execution timeout"). The protocol timeout also cancels a live model run (#2003), and the 2048-token class runs 45–63 s, so a 30 s timeout cut honest hosts off at their deadline and charged them misses. `timeout-vote-fanout` needs the timeout to fire inside its hang, so the hang lasts 1m45s: a hung nonce times out 90–95 s after it starts. prod-like-15m pins no grace, so its grace is the default 4m10s (5 s + 90 s + 2m5s + 30 s).
 
-P4's budget is set at boot, so `host-over-peer-chat-budget` is a
-`background: true` marker over the whole workload. A background window may
-overlap other events on its host; misses and quarantines inside those events'
-windows count for them, not for the marker, except a quarantine transition whose reason family the marker produced on its own, outside every foreground window of that host: that transition counts for the marker, since the marker's long tail of `http_throttle_quarantine` transitions would otherwise land in whichever fault window it reaches by timing. It is left out of the
-per-event and quiet split of `error-rate-and-latency`, out of
-`recovery-after-fault` and out of the catch-up exclusion of
-`honest-hosts-agree-on-state`. `observe: host_rate_limited` makes
-`faults-fired-and-ml-nodes-bound` require an
-increase of P4's `devshard_request_terminal_total{terminal="no_receipt_interrupted",reason="rate_limited"}`.
-The gateway's own `devshard_peer_rpc_budget_*` waits are not on its
-`/metrics` at the tip (only devshardd serves that registry), so the runner
-keeps those series from the hosts only.
+P4's budget is set at boot, so `host-over-peer-chat-budget` is a `background: true` marker over the whole workload. A background window may overlap other events on its host; misses and quarantines inside those events' windows count for them, not for the marker, except a quarantine transition whose reason family the marker produced on its own, outside every foreground window of that host: that transition counts for the marker, since the marker's long tail of `http_throttle_quarantine` transitions would otherwise land in whichever fault window it reaches by timing. It is left out of the per-event and quiet split of `error-rate-and-latency`, out of `recovery-after-fault` and out of the catch-up exclusion of `honest-hosts-agree-on-state`. `observe: host_rate_limited` makes `faults-fired-and-ml-nodes-bound` require an increase of P4's `devshard_request_terminal_total{terminal="no_receipt_interrupted",reason="rate_limited"}`. The gateway's own `devshard_peer_rpc_budget_*` waits are not on its `/metrics` at the tip (only devshardd serves that registry), so the runner keeps those series from the hosts only.
 
-P3 (`versiond-4`) runs `DEVSHARD_STORAGE_MODE=sqlite`, so its payloads go only
-to zstd files under `/opt/versiond/data/<version>/payloads` (`--data-dir` from
-versiond, plus `payloads`). The other hosts keep payloads in Postgres. After
-drain, `payload-files-are-zstd` tars up to 256 of those files out with `docker compose exec` into
-`payload-sample/versiond-4/` and passes when there are at least 20, each starts
-with the zstd magic `28 b5 2f fd`, the total size is below the decompressed
-size, and each decodes to `{"prompt_payload", "response_payload"}` with a JSON
-prompt. An empty directory fails: the file path never ran. Adding
-`DEVSHARD_PAYLOAD_ZSTD_ENABLED: "false"` to `versiond-4`'s env is the control,
-and `payload-files-are-zstd` must fail.
+P3 (`versiond-4`) runs `DEVSHARD_STORAGE_MODE=sqlite`, so its payloads go only to zstd files under `/opt/versiond/data/<version>/payloads` (`--data-dir` from versiond, plus `payloads`). The other hosts keep payloads in Postgres. After drain, `payload-files-are-zstd` tars up to 256 of those files out with `docker compose exec` into `payload-sample/versiond-4/` and passes when there are at least 20, each starts with the zstd magic `28 b5 2f fd`, the total size is below the decompressed size, and each decodes to `{"prompt_payload", "response_payload"}` with a JSON prompt. An empty directory fails: the file path never ran. Adding `DEVSHARD_PAYLOAD_ZSTD_ENABLED: "false"` to `versiond-4`'s env is the control, and `payload-files-are-zstd` must fail.
 
-sqlite hosts keep no validation leases (the sqlite lease store is a no-op,
-`storage/leases.go`), so `no-skipped-validation-leases` excludes them by name, logs the exclusion and
-lists it in the check's expected value and in the `no-skipped-validation-leases` table.
-The check reads the lease table from every Postgres service of the stack: one `devshard-postgres-<host>` per on-chain participant with `topology.storage: per_participant`, the single `devshard-postgres` otherwise. It does not probe a service whose hosts are all excluded, since a sqlite host's Postgres never gets the lease table; a service shared with an included host is still read. A service it cannot read fails the check as `unavailable` and names the service in the details; the rows from the services it could read are still judged.
+sqlite hosts keep no validation leases (the sqlite lease store is a no-op, `storage/leases.go`), so `no-skipped-validation-leases` excludes them by name, logs the exclusion and lists it in the check's expected value and in the `no-skipped-validation-leases` table. The check reads the lease table from every Postgres service of the stack: one `devshard-postgres-<host>` per on-chain participant with `topology.storage: per_participant`, the single `devshard-postgres` otherwise. It does not probe a service whose hosts are all excluded, since a sqlite host's Postgres never gets the lease table; a service shared with an included host is still read. A service it cannot read fails the check as `unavailable` and names the service in the details; the rows from the services it could read are still judged.
 
 | Invariant | What it checks |
 | --- | --- |
@@ -291,8 +189,7 @@ The `host-public-port-down` event of `faults-host` and `prod-like-15m` writes th
 
 ## Container logs
 
-Heap profiles and goroutine stack dumps can be scheduled independently of CPU
-windows, with offsets measured from workload start:
+Heap profiles and goroutine stack dumps can be scheduled independently of CPU windows, with offsets measured from workload start:
 
 ```yaml
 diagnostics:
@@ -304,23 +201,11 @@ diagnostics:
       targets: [gateway, versiond-2, versiond-1]
 ```
 
-Omitting `targets` captures Gateway and all configured hosts. Each list must
-have distinct increasing offsets within the workload. Hosts use their child's
-private admin listener. A paused container cannot be sampled; errors are saved
-in `profile-snapshots.json` along with actual start/finish times and file paths.
-Each snapshot request has a 60-second deadline and runs independently of other
-scheduled snapshots. Collection errors are diagnostic and do not fail workload
-assertions.
+Omitting `targets` captures Gateway and all configured hosts. Each list must have distinct increasing offsets within the workload. Hosts use their child's private admin listener. A paused container cannot be sampled; errors are saved in `profile-snapshots.json` along with actual start/finish times and file paths. Each snapshot request has a 60-second deadline and runs independently of other scheduled snapshots. Collection errors are diagnostic and do not fail workload assertions.
 
-Heap files in `profiles/` use binary pprof format; goroutine files are text
-stacks (`debug=2`). Heap capture does not force GC or change the allocation
-sampling rate. Use `go tool pprof -sample_index=inuse_space FILE` for retained
-memory, or `-sample_index=alloc_space -base BASELINE FILE` for allocation
-differences. Heap data is sampled and may lag the live memory counters until
-GC. Goroutine dumps reveal active and waiting stacks at the snapshot time.
+Heap files in `profiles/` use binary pprof format; goroutine files are text stacks (`debug=2`). Heap capture does not force GC or change the allocation sampling rate. Use `go tool pprof -sample_index=inuse_space FILE` for retained memory, or `-sample_index=alloc_space -base BASELINE FILE` for allocation differences. Heap data is sampled and may lag the live memory counters until GC. Goroutine dumps reveal active and waiting stacks at the snapshot time.
 
-To collect lock-contention diagnostics together with every CPU window, enable
-the explicit scenario flag:
+To collect lock-contention diagnostics together with every CPU window, enable the explicit scenario flag:
 
 ```yaml
 diagnostics:
@@ -330,19 +215,9 @@ diagnostics:
       duration: 30s
 ```
 
-The flag requires at least one CPU window. At the end of each window the
-runner captures a goroutine dump (`debug=1`) and the cumulative mutex and
-block pprof profiles for the gateway and every configured host. Runtime
-sampling is enabled only for that scenario, so the default (`false` or
-omitted) keeps ordinary performance runs unchanged. Captures are written to
-`profiles/` and indexed by `contention-profiles.json`; collection failures are
-diagnostic artifacts and do not fail workload assertions.
+The flag requires at least one CPU window. At the end of each window the runner captures a goroutine dump (`debug=1`) and the cumulative mutex and block pprof profiles for the gateway and every configured host. Runtime sampling is enabled only for that scenario, so the default (`false` or omitted) keeps ordinary performance runs unchanged. Captures are written to `profiles/` and indexed by `contention-profiles.json`; collection failures are diagnostic artifacts and do not fail workload assertions.
 
-`catch-up` captures heap at 75s (baseline), 152s and 160s (resumed backlog),
-180s (after burst), 225s (after quarantine), and 270s (steady workload). Stacks
-are captured at 152s and 160s. Targets are Gateway, `versiond-2`, and healthy
-`versiond-1`. These offsets assume the configured pause at 90–150s; quarantine
-expiration is error-driven and may shift between runs.
+`catch-up` captures heap at 75s (baseline), 152s and 160s (resumed backlog), 180s (after burst), 225s (after quarantine), and 270s (steady workload). Stacks are captured at 152s and 160s. Targets are Gateway, `versiond-2`, and healthy `versiond-1`. These offsets assume the configured pause at 90–150s; quarantine expiration is error-driven and may shift between runs.
 
 Container log collection is configured separately from CPU profiling:
 
@@ -352,27 +227,17 @@ diagnostics:
     tail: all
 ```
 
-`diagnostics.logs.tail` defaults to `5000` lines **per container**. Set a positive
-integer to choose another limit, or `all` to collect all available container
-logs. The setting applies to `compose-pre-drain.log`, final `compose.log`, and
-log collection on error paths. Logs stream directly to files. `catch-up` uses
-`all` to retain quarantine and recovery events from the beginning of the run.
-Full collection still depends on logs retained by Docker's logging driver.
+`diagnostics.logs.tail` defaults to `5000` lines **per container**. Set a positive integer to choose another limit, or `all` to collect all available container logs. The setting applies to `compose-pre-drain.log`, final `compose.log`, and log collection on error paths. Logs stream directly to files. `catch-up` uses `all` to retain quarantine and recovery events from the beginning of the run. Full collection still depends on logs retained by Docker's logging driver.
 
 ## Miss-rate and catch-up scenario
 
-`missrate-catch-up` pauses `versiond-2` for 30 seconds during a 90-second,
-4 RPS workload. It uses short refusal and execution timeouts so that the
-outage can produce protocol-level miss and timeout outcomes during the run:
+`missrate-catch-up` pauses `versiond-2` for 30 seconds during a 90-second, 4 RPS workload. It uses short refusal and execution timeouts so that the outage can produce protocol-level miss and timeout outcomes during the run:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=missrate-catch-up
 ```
 
-The scenario checks both recovery and accounting results. In addition to the
-client error rate and DevShard orphan/ghost checks, it requires at least one
-protocol miss, at least one applied timeout outcome, and consistent accounting
-cross-checks for the paused participant:
+The scenario checks both recovery and accounting results. In addition to the client error rate and DevShard orphan/ghost checks, it requires at least one protocol miss, at least one applied timeout outcome, and consistent accounting cross-checks for the paused participant:
 
 ```yaml
 protocol:
@@ -394,117 +259,57 @@ assertions:
     require_cross_checks: true
 ```
 
-The runner reads protocol accounting from the DevShard stats endpoint and
-writes `accounting.json` in the result directory. The final summary includes
-assigned nonces, protocol misses, miss rate, applied timeouts, host-missed
-counts, and cross-check errors. CPU, heap, and goroutine profiles cover the
-healthy period, the pause/backlog period, and the recovery period so the
-performance impact of catch-up can be compared with the protocol outcome.
+The runner reads protocol accounting from the DevShard stats endpoint and writes `accounting.json` in the result directory. The final summary includes assigned nonces, protocol misses, miss rate, applied timeouts, host-missed counts, and cross-check errors. CPU, heap, and goroutine profiles cover the healthy period, the pause/backlog period, and the recovery period so the performance impact of catch-up can be compared with the protocol outcome.
 
 ## Memory and CPU comparison
 
-`long-escrow` runs ten minutes at 8 RPS without escrow rotation. Use unique
-synthetic requests for the first comparison; dataset replay can hit the response
-cache and spread traffic across several model escrows.
+`long-escrow` runs ten minutes at 8 RPS without escrow rotation. Use unique synthetic requests for the first comparison; dataset replay can hit the response cache and spread traffic across several model escrows.
 
-`long-escrow-64rps-60m` offers 64 RPS for one hour, keeps the concurrency cap at
-64, and raises both chain and gateway admission nonce limits to 1,000,000. Its target is 230,400 requests;
-generator drops are reported when concurrency is exhausted. Run it with
-`make -C devshard/testenv loadtest SCENARIO=long-escrow-64rps-60m` from the
-repository root. The runner's automatic overall timeout is workload + drain +
-ten minutes, with a minimum of twenty minutes. The direct runner accepts
-`-timeout 80m` to override it.
+`long-escrow-64rps-60m` offers 64 RPS for one hour, keeps the concurrency cap at 64, and raises both chain and gateway admission nonce limits to 1,000,000. Its target is 230,400 requests; generator drops are reported when concurrency is exhausted. Run it with `make -C devshard/testenv loadtest SCENARIO=long-escrow-64rps-60m` from the repository root. The runner's automatic overall timeout is workload + drain + ten minutes, with a minimum of twenty minutes. The direct runner accepts `-timeout 80m` to override it.
 
-`fresh-escrow-64rps-2m` starts an isolated stack with fresh storage, offers
-64 RPS for two minutes, and keeps the concurrency cap at 64. It reports latency
-in ten-second windows and collects concurrent CPU profiles of gateway and every
-host replica during 5–35s and 80–110s of the workload. Capture all replicas so
-the active HA sibling is included. Host profiles use the child's private admin
-listener inside its container; the versiond session proxy does not serve pprof.
-Run from the repository root:
+`fresh-escrow-64rps-2m` starts an isolated stack with fresh storage, offers 64 RPS for two minutes, and keeps the concurrency cap at 64. It reports latency in ten-second windows and collects concurrent CPU profiles of gateway and every host replica during 5–35s and 80–110s of the workload. Capture all replicas so the active HA sibling is included. Host profiles use the child's private admin listener inside its container; the versiond session proxy does not serve pprof. Run from the repository root:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=fresh-escrow-64rps-2m
 ```
 
-`fresh-escrow-16rps-2m` uses the same fresh-stack configuration, concurrency
-cap, ten-second report windows, and CPU profile windows, offering 16 RPS for
-two minutes (1,920 scheduled requests). Use it to compare early degradation
-against the 64 RPS run:
+`fresh-escrow-16rps-2m` uses the same fresh-stack configuration, concurrency cap, ten-second report windows, and CPU profile windows, offering 16 RPS for two minutes (1,920 scheduled requests). Use it to compare early degradation against the 64 RPS run:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=fresh-escrow-16rps-2m
 ```
 
-`fresh-escrow-32rps-2m` offers 32 RPS for two minutes (3,840 scheduled
-requests), using the same configuration and diagnostics as the 16 RPS scenario.
-Run from the repository root:
+`fresh-escrow-32rps-2m` offers 32 RPS for two minutes (3,840 scheduled requests), using the same configuration and diagnostics as the 16 RPS scenario. Run from the repository root:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=fresh-escrow-32rps-2m
 ```
 
-`long-escrow-32rps-30m` starts a fresh isolated stack and offers 32 RPS for
-30 minutes (57,600 scheduled requests), with `max_in_flight: 64` and escrow
-rotation disabled. Both nonce limits remain 1,000,000. Latency is reported in
-one-minute windows; process metrics are sampled every second. CPU profiles of
-gateway and all host replicas cover 0–30s, 10m–10m30s, 20m–20m30s, and
-29m30s–30m. This provides a baseline plus snapshots at approximately 10, 20,
-and 30 minutes while keeping every profile window inside the workload. Drain is
-two minutes; the automatic overall timeout is 42 minutes. Run from the
-repository root:
+`long-escrow-32rps-30m` starts a fresh isolated stack and offers 32 RPS for 30 minutes (57,600 scheduled requests), with `max_in_flight: 64` and escrow rotation disabled. Both nonce limits remain 1,000,000. Latency is reported in one-minute windows; process metrics are sampled every second. CPU profiles of gateway and all host replicas cover 0–30s, 10m–10m30s, 20m–20m30s, and 29m30s–30m. This provides a baseline plus snapshots at approximately 10, 20, and 30 minutes while keeping every profile window inside the workload. Drain is two minutes; the automatic overall timeout is 42 minutes. Run from the repository root:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=long-escrow-32rps-30m
 ```
 
-`long-escrow-32rps-30m-no-snapshots` is the diagnostic A/B variant of the
-30-minute run. It keeps the same `32 RPS` and `max_in_flight: 64`, but disables
-runtime DevShard host snapshots through a test-only switch. Use it only to
-measure whether snapshot preparation contributes to late latency growth; it
-does not represent production recovery or durability behavior. Run it with:
+`long-escrow-32rps-30m-no-snapshots` is the diagnostic A/B variant of the 30-minute run. It keeps the same `32 RPS` and `max_in_flight: 64`, but disables runtime DevShard host snapshots through a test-only switch. Use it only to measure whether snapshot preparation contributes to late latency growth; it does not represent production recovery or durability behavior. Run it with:
 
 ```bash
 make -C devshard/testenv loadtest SCENARIO=long-escrow-32rps-30m-no-snapshots
 ```
 
-`diagnostics.cpu_profiles` defines ordered, non-overlapping `start_after` and
-`duration` windows within the workload (profile durations are whole seconds).
-Profiles are saved under `profiles/`, with capture times and errors in
-`cpu-profiles.json` and console output. Profiling errors are diagnostic and do
-not change workload assertions. CPU sampling introduces some overhead; use
-matching profile windows when comparing runs. To inspect a captured profile:
+`diagnostics.cpu_profiles` defines ordered, non-overlapping `start_after` and `duration` windows within the workload (profile durations are whole seconds). Profiles are saved under `profiles/`, with capture times and errors in `cpu-profiles.json` and console output. Profiling errors are diagnostic and do not change workload assertions. CPU sampling introduces some overhead; use matching profile windows when comparing runs. To inspect a captured profile:
 
 ```bash
 go tool pprof -top <results-directory>/profiles/gateway-window-01.cpu.pprof
 ```
 
-`workload.report_interval` changes the latency window size; its default remains
-one minute. Windows group requests by start time, so they include the eventual
-response latency even when that response arrives after the window ends.
+`workload.report_interval` changes the latency window size; its default remains one minute. Windows group requests by start time, so they include the eventual response latency even when that response arrives after the window ends.
 
 Every scenario collects process metrics and gateway escrow state before load, during load and drain, and once at the end. The default interval is one second; use `-metrics-interval 2s` with the direct runner to change it (minimum 100ms). Sampling rounds do not overlap; slow probes can reduce the achieved frequency. Each sample records its timestamp and phase. Host probes run inside each versiond container and scrape that replica's devshardd, including both HA siblings. Gateway metrics describe the gateway. Container-wide memory is not used in place of process memory.
 
-The console summary includes baseline/final RSS and Go heap, separate
-workload/all-phase sampled peaks, process-lifetime RSS high-water mark from
-Linux `/proc`, CPU seconds, allocated bytes, GC count and pause time, goroutines,
-and escrow nonce/history growth.
-CPU per 1,000 completed client requests includes the collection period through
-drain. PID and Linux process start ticks distinguish restarts; counter deltas never
-cross process lifetimes. The Go heap samples do not force GC and are not a
-post-GC live-heap measurement. RSS high-water mark may include startup; sampled
-peaks may miss short spikes. Missing metrics are reported as unavailable, and
-collection errors are displayed even when workload assertions pass.
+The console summary includes baseline/final RSS and Go heap, separate workload/all-phase sampled peaks, process-lifetime RSS high-water mark from Linux `/proc`, CPU seconds, allocated bytes, GC count and pause time, goroutines, and escrow nonce/history growth. CPU per 1,000 completed client requests includes the collection period through drain. PID and Linux process start ticks distinguish restarts; counter deltas never cross process lifetimes. The Go heap samples do not force GC and are not a post-GC live-heap measurement. RSS high-water mark may include startup; sampled peaks may miss short spikes. Missing metrics are reported as unavailable, and collection errors are displayed even when workload assertions pass.
 
-`metrics.jsonl` contains the time series, process identities, and build-info
-labels where exported. `metrics-summary.json` contains per-process and per-escrow
-aggregates, collection errors, Git revision/dirty status, runner Go version,
-configured versions, and the mounted host binary SHA-256 when readable.
-`summary.json` also includes per-minute p50, p95, p99, completed RPS, failures
-and drops, grouped by request start time.
-Latency includes attempted requests, with generator drops excluded. Gateway
-`diffs_bytes` measures retained serialized payload, not persisted journal size
-or heap usage. All gateway escrow IDs are sampled, including rotated escrows.
+`metrics.jsonl` contains the time series, process identities, and build-info labels where exported. `metrics-summary.json` contains per-process and per-escrow aggregates, collection errors, Git revision/dirty status, runner Go version, configured versions, and the mounted host binary SHA-256 when readable. `summary.json` also includes per-minute p50, p95, p99, completed RPS, failures and drops, grouped by request start time. Latency includes attempted requests, with generator drops excluded. Gateway `diffs_bytes` measures retained serialized payload, not persisted journal size or heap usage. All gateway escrow IDs are sampled, including rotated escrows.
 
 ## Scenario file
 
@@ -571,9 +376,7 @@ drain_timeout: 30s
 
 ### Request mix and per-host settings
 
-`workload.request.mix` draws each request's parameters from weighted choices.
-The draw depends only on `seed` and the request's sequence number, so a rerun
-sends the same mix. Dimensions left out use the fixed `request` fields:
+`workload.request.mix` draws each request's parameters from weighted choices. The draw depends only on `seed` and the request's sequence number, so a rerun sends the same mix. Dimensions left out use the fixed `request` fields:
 
 ```yaml
 workload:
@@ -592,13 +395,7 @@ workload:
       models: [{value: model-a, weight: 70}, {value: model-b, weight: 30}]
 ```
 
-With more than one mix model the runner creates one escrow and epoch group per
-model, as for replay datasets. Streamed responses are classified per request in
-`requests.jsonl` (`stream_outcome`) and counted in `summary.json`
-(`stream_outcomes`): `completed` (content and `[DONE]`), `empty_stream`
-(`[DONE]` without content), `partial` (cut or garbled before `[DONE]`), and
-`error_envelope` (an in-stream error event). Only `completed` counts as a
-successful request.
+With more than one mix model the runner creates one escrow and epoch group per model, as for replay datasets. Streamed responses are classified per request in `requests.jsonl` (`stream_outcome`) and counted in `summary.json` (`stream_outcomes`): `completed` (content and `[DONE]`), `empty_stream` (`[DONE]` without content), `partial` (cut or garbled before `[DONE]`), and `error_envelope` (an in-stream error event). Only `completed` counts as a successful request.
 
 ```yaml
 topology:
@@ -615,21 +412,13 @@ gateway:
       - {model: model-b, settlement_enabled: false}
 ```
 
-`topology.hosts[].env` adds variables to one versiond container or replaces a
-`${VAR:-default}` setting of the same name; a key that collides with a fixed
-setting fails compose generation. `mock_ml.nodes[].host` is passed to mock-dapi
-as `MOCK_ML_NODE_HOSTS` (`node=host` pairs) with `MOCK_DAPI_HOST_ADDRS`
-(`ip=host`). `escrow_rotation.models[]` overrides settlement for one rotated
-model; other models keep the global `settlement_enabled`.
+`topology.hosts[].env` adds variables to one versiond container or replaces a `${VAR:-default}` setting of the same name; a key that collides with a fixed setting fails compose generation. `mock_ml.nodes[].host` is passed to mock-dapi as `MOCK_ML_NODE_HOSTS` (`node=host` pairs) with `MOCK_DAPI_HOST_ADDRS` (`ip=host`). `escrow_rotation.models[]` overrides settlement for one rotated model; other models keep the global `settlement_enabled`.
 
-There is no separate `thresholds` or fail-fast configuration. A run evaluates
-all enabled assertions and prints every result before returning a failure.
-`assertions.requests.error_rate` is the maximum permitted error rate over the requests sent to the gateway. `assertions.requests.dropped_rate` bounds the share of planned requests the generator never sent, dropped at `max_in_flight` or skipped as `generator_behind`; when unset it takes the `error_rate` value. The long-escrow scenarios allow 0.5% with `error_rate: 0`: a stall of a few seconds on the VM fills `max_in_flight` and drops a burst (91 of 57 600 requests, 0.16%, in one 8 s stall of a saved 30 min run), while drops that go on for longer than about 0.5% of the run still fail. A bound on drops confined to one 10 s bucket was not used: whether a burst of a few seconds fits one bucket depends on where it falls on the grid.
+There is no separate `thresholds` or fail-fast configuration. A run evaluates all enabled assertions and prints every result before returning a failure. `assertions.requests.error_rate` is the maximum permitted error rate over the requests sent to the gateway. `assertions.requests.dropped_rate` bounds the share of planned requests the generator never sent, dropped at `max_in_flight` or skipped as `generator_behind`; when unset it takes the `error_rate` value. The long-escrow scenarios allow 0.5% with `error_rate: 0`: a stall of a few seconds on the VM fills `max_in_flight` and drops a burst (91 of 57 600 requests, 0.16%, in one 8 s stall of a saved 30 min run), while drops that go on for longer than about 0.5% of the run still fail. A bound on drops confined to one 10 s bucket was not used: whether a burst of a few seconds fits one bucket depends on where it falls on the grid.
 
 ## Traffic profiles
 
-Traffic is configured inline under `workload.traffic`. If `type` is omitted,
-the runner uses `closed_loop` for compatibility with the original scenarios.
+Traffic is configured inline under `workload.traffic`. If `type` is omitted, the runner uses `closed_loop` for compatibility with the original scenarios.
 
 | Type | Required fields | Behavior |
 | --- | --- | --- |
@@ -671,8 +460,7 @@ For rate-based profiles, each arrival is scheduled from the previous scheduled a
 
 ## Mock ML profiles
 
-Each Mock ML node refers to a YAML file in `profiles/` by its `profile` name.
-The profile controls response timing and failure behavior:
+Each Mock ML node refers to a YAML file in `profiles/` by its `profile` name. The profile controls response timing and failure behavior:
 
 | Profile | Behavior |
 | --- | --- |
@@ -696,14 +484,9 @@ http_status: 503
 hang: false
 ```
 
-`ttft` is applied before the first response chunk. `token_interval` controls
-the delay between later chunks. `workers` and `queue` bound the Mock ML
-capacity. `failure_rate` and `http_status` are used by failure profiles;
-`hang: true` creates a timeout-style node.
+`ttft` is applied before the first response chunk. `token_interval` controls the delay between later chunks. `workers` and `queue` bound the Mock ML capacity. `failure_rate` and `http_status` are used by failure profiles; `hang: true` creates a timeout-style node.
 
-To add a profile, create `profiles/<name>.yaml` with `schema_version: v1`, the
-same value in `profile`, valid duration fields, a positive `workers` value, and
-a non-negative `queue` value. Reference it from a scenario node:
+To add a profile, create `profiles/<name>.yaml` with `schema_version: v1`, the same value in `profile`, valid duration fields, a positive `workers` value, and a non-negative `queue` value. Reference it from a scenario node:
 
 ```yaml
 mock_ml:
@@ -715,8 +498,7 @@ mock_ml:
 
 ## Captured request datasets
 
-The optional `-load-dataset` flag accepts a JSONL capture containing both the
-client request and the expected Mock ML response:
+The optional `-load-dataset` flag accepts a JSONL capture containing both the client request and the expected Mock ML response:
 
 ```bash
 cd devshard/testenv
@@ -725,20 +507,11 @@ go run ./cmd/loadtest \
   -load-dataset loadtest/resources/devshard-load-samples-250-sanitized-final.jsonl
 ```
 
-Each line contains `model`, `stream`, `temperature`, `max_tokens`,
-`messages`, and `response`. The runner loads the complete file into memory,
-selects samples pseudo-randomly with replacement using `seed`, and registers
-every unique captured model before starting the Gateway. There is no separate
-model flag.
+Each line contains `model`, `stream`, `temperature`, `max_tokens`, `messages`, and `response`. The runner loads the complete file into memory, selects samples pseudo-randomly with replacement using `seed`, and registers every unique captured model before starting the Gateway. There is no separate model flag.
 
-Mock ML does not choose an independent response. It looks up the response by
-the selected request fingerprint, so concurrent and speculative requests stay
-associated with the correct fixture. Request selections and fingerprints are
-recorded in `requests.jsonl`; replay hits and misses are included in
-`ml-stats.json` and the terminal summary.
+Mock ML does not choose an independent response. It looks up the response by the selected request fingerprint, so concurrent and speculative requests stay associated with the correct fixture. Request selections and fingerprints are recorded in `requests.jsonl`; replay hits and misses are included in `ml-stats.json` and the terminal summary.
 
-Dataset replay can create one initial escrow per unique model. Keep this in
-mind when interpreting escrow IDs and when designing an escrow-rotation run.
+Dataset replay can create one initial escrow per unique model. Keep this in mind when interpreting escrow IDs and when designing an escrow-rotation run.
 
 ## Gateway and drain settings
 
@@ -752,11 +525,7 @@ gateway:
 drain_timeout: 60s
 ```
 
-`secondary_wait_after_winner` defaults to `10m`. It controls how long the
-Gateway lets speculative losers finish after a winner is selected.
-`drain_timeout` is the load-test deadline for the DevShard orphan check and
-should be long enough for the configured Gateway grace period when cleanup is
-part of the scenario.
+`secondary_wait_after_winner` defaults to `10m`. It controls how long the Gateway lets speculative losers finish after a winner is selected. `drain_timeout` is the load-test deadline for the DevShard orphan check and should be long enough for the configured Gateway grace period when cleanup is part of the scenario.
 
 For escrow rotation, configure the Gateway explicitly:
 
@@ -772,8 +541,7 @@ gateway:
     private_key_env: DEVSHARD_PRIVATE_KEY
 ```
 
-The matching assertion compares the initial escrow IDs with the Gateway's
-`/v1/admin/devshards` state and requires an additional escrow ID:
+The matching assertion compares the initial escrow IDs with the Gateway's `/v1/admin/devshards` state and requires an additional escrow ID:
 
 ```yaml
 assertions:
@@ -781,11 +549,7 @@ assertions:
     require_new_escrow: true
 ```
 
-The assertion only passes if the run creates enough nonce activity to cross the
-chain-derived active nonce limit. Set `topology.chain.max_nonce` low enough for
-the workload to exercise rotation, while keeping enough headroom for protocol
-finalization and settlement. This keeps the test aligned with the same
-`DevshardEscrowParams.max_nonce` that hosts enforce.
+The assertion only passes if the run creates enough nonce activity to cross the chain-derived active nonce limit. Set `topology.chain.max_nonce` low enough for the workload to exercise rotation, while keeping enough headroom for protocol finalization and settlement. This keeps the test aligned with the same `DevshardEscrowParams.max_nonce` that hosts enforce.
 
 When `assertions.devshard.no_orphaned_work` is enabled, the runner polls `/v1/debug/inferences` until every non-ghost record of an active escrow has a terminal status (`finished`, `validated`, `invalidated`, or `timed_out`). With escrow rotation it reads every runtime the gateway lists: an unfinished record of a deactivated escrow counts as `sealed`, because settlement closes it as it stands and `escrow-accounting-reconciles` judges that settlement, including escrows whose model has settlement off. A `challenged` record is the exception when invariants are enabled, and its escrow's state on the mock chain (`/testenv/escrows`, read before each drain poll and again after drain for the verdict) and its model's `settlement_enabled` decide where it lands. While its escrow is deactivated but its settlement is due and not on chain yet, it is judged by age like a record of an active escrow: until the escrow settles, Finalize still folds the hosts' challenge votes in. Once the chain has settled the escrow, or the escrow is parked because its model has settlement off, the record is final: settlement seals a still-challenged nonce as it stands and pays its executor, and a parked escrow gets no further diff (the testenv never sets the gateway's `rotation_previous_epoch_settlement_enabled`, which would settle it later). It then counts as `sealed` and also as `challenged_at_seal`, given per escrow in the check's actual value and in the `challenged_at_seal` block of `run-summary.json`. An escrow the chain read does not list, or a run without that read, keeps the age rule. The gateway deletes a settled escrow's row, so the drain read sees only parked escrows and escrows not settled yet. `challenged_at_seal` is reported, not judged: judging the share of challenges left unresolved at settle needs a read taken after Finalize, before the gateway deletes the escrow's row, or from the gateway ledger's `UnresolvedChallenges`. With invariants enabled, an unfinished record of an active escrow younger than the pending-age bound of `no-nonce-left-pending` counts as `in_flight`: the timeout sweep has not reached it yet. The check fails only on `orphaned` records, those past that bound or with no `started_at_time_ms` anchor to age them by, or, without invariants, any unfinished one at the drain deadline. The DevShard record count does not have to equal the number of client requests: cache hits, speculative attempts, and ghost probes can make those counts different. An empty successful debug snapshot is also considered clean.
 
@@ -806,12 +570,7 @@ Assertions are declared in the scenario and are evaluated after the workload:
 | `escrow_rotation.require_new_escrow` | Requires a new escrow after rotation. |
 | `invariants.enabled` | Runs the end-of-run invariants and writes `invariants.json`. |
 
-With `invariants.enabled`, the runner polls gateway throttle snapshots (5 s),
-pending work (10 s), host `/stats/*` (30 s), and gateway accounting at every
-event boundary. After drain it reads the mock-chain settle txs, the gateway
-devshard list and inferences, the lease table of each Postgres service, and a payload-file
-sample from each `DEVSHARD_STORAGE_MODE=sqlite` host, then evaluates
-each invariant per event window from `events.json`:
+With `invariants.enabled`, the runner polls gateway throttle snapshots (5 s), pending work (10 s), host `/stats/*` (30 s), and gateway accounting at every event boundary. After drain it reads the mock-chain settle txs, the gateway devshard list and inferences, the lease table of each Postgres service, and a payload-file sample from each `DEVSHARD_STORAGE_MODE=sqlite` host, then evaluates each invariant per event window from `events.json`:
 
 ```yaml
 assertions:
@@ -839,8 +598,7 @@ Two bounds in detail:
 
 Event params can set `waive_misses: true` and `max_error_rate`. A `dapi_challenge` event waives misses by default. `faults-fired-and-ml-nodes-bound` checks that each event fired; it never becomes XFAIL, because a fault that did not fire makes the run invalid.
 
-The final report prints each check with its expected value, actual value, and
-diagnostic details. Failed checks are also listed in `assertions.json`.
+The final report prints each check with its expected value, actual value, and diagnostic details. Failed checks are also listed in `assertions.json`.
 
 ### Run report
 
@@ -916,8 +674,7 @@ Reports written before checks, cases and events got descriptive names use short 
 
 ## Artifacts
 
-Each run writes a timestamped directory containing the scenario copy, request
-records, summaries, state snapshots, and logs:
+Each run writes a timestamped directory containing the scenario copy, request records, summaries, state snapshots, and logs:
 
 | Artifact | Contents |
 | --- | --- |
@@ -941,9 +698,7 @@ records, summaries, state snapshots, and logs:
 | `compose.log` | Final container logs captured after the drain check. |
 | `failures/` | Individual failed-request bundles, subject to the runner's artifact cap. |
 
-The two Compose log snapshots are intentional: the pre-drain snapshot shows
-the state at the point where cleanup begins, while the final snapshot shows
-what happened during and after the drain.
+The two Compose log snapshots are intentional: the pre-drain snapshot shows the state at the point where cleanup begins, while the final snapshot shows what happened during and after the drain.
 
 ## Layout
 
@@ -957,14 +712,4 @@ what happened during and after the drain.
 
 ## Why the checks judge this way
 
-- The miss rate comes from protocol misses over newly assigned nonces, never from mock ML HTTP failures. Nonces the gateway committed and never sent (ghosts) are left out of the ghost rate only when the scenario's events explain them for that host: an ejection or cut-off inside a non-background event window plus grace, or a peer-budget throttle inside the window, plus grace, of an event that sets `observe: host_rate_limited`.
-- A gap longer than both three times the median heartbeat period and 10 seconds, and not overlapping a fault injected into that heartbeat's source, means the harness or VM stalled; checks whose every judged window overlaps such a stall, extended by grace, are reported `INVALID`, pass or fail, because they prove nothing about devshard. Background markers (a condition held all run) do not block other events on their host and yield to real fault windows.
-- A fault's revert runs even when apply failed or was cancelled, since a failure can be ambiguous. A throttle restores the limit read before it, and lifting a CPU limit needs the host CPU count, as `--cpus 0` changes nothing.
-- By default, grace is refusal plus execution timeouts plus the gateway's sweep grace and tick, because a stuck nonce is only voted out that long after its window; a scenario's `grace` setting overrides it.
-- Heap growth is fitted over the live heap after GC (the minimum of each time bucket, median over shifted grids), after the chat cache and validation queues are subtracted, and only after a process has served requests for a while; a restarted process is cold again.
-- A known-bug check must pass as `XPASS` several times in a row before the report suggests dropping its marker, and a failure marked fix-on-repeat must fail twice in a window of runs; a fault that never fired invalidates the run instead of turning into `XFAIL`.
-- The lease check cannot see sqlite hosts (their lease store is a no-op), and an unreadable Postgres fails it.
-- The orphan check judges by escrow state: an unsettled or unknown escrow may still fold challenge votes, so a challenged record is judged by age; a sealed or parked one will see no diff again.
-- The process probe reads only `comm`, `stat` and `status` under `/proc`, never a command line or environment.
-- Saved runs are judged again from their artifacts without a stack; the report reads only files the run wrote.
-- The runner refuses a second concurrent stack (memory and skew), checks that the mounted `devshardd` matches the image architecture, picks a `172.31.x.0/24` network subnet from the clock, and enables the v6 peer RPC transport only for its own stack.
+The rules the invariants judge by, and why, are in [testenv constraints](../../docs/testenv.md#load-test-loadtest).

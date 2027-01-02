@@ -1,6 +1,6 @@
 package heightsync
 
-// See README.md, "Anchors and cadence".
+// See devshard/docs/height-sync-implementation.md#sync-turn-windows.
 func ComputeCadenceSwallow(forcedStart, forcedEnd, anchorK, slotsNum uint64) (swallowUntil, swallowFe uint64, ok bool) {
 	if anchorK == 0 || slotsNum == 0 || anchorK < slotsNum {
 		return 0, 0, false

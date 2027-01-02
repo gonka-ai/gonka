@@ -106,6 +106,7 @@ func (g ghostSet) escrow(id string) map[string]bool {
 	return g[id]
 }
 
+// See devshard/docs/testenv.md#burns-stalls-and-attribution.
 func burnExcuse(in InvariantInputs) func(gatewayBurn) bool {
 	c := newInvariantContext(in)
 	return func(burn gatewayBurn) bool {

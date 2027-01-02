@@ -525,7 +525,7 @@ func routingActivationMinReady(cfg *config.File) int {
 	return 1
 }
 
-// See ../../README.md, "Config and compose generation".
+// See devshard/docs/testenv.md#identity-replicas-and-slots.
 func inVersiondPool(cfg *config.File, h config.HostCfg) bool {
 	if cfg == nil {
 		return false

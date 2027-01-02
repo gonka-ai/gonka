@@ -148,7 +148,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 	}, nil
 }
 
-// See README.md, "Identity and version".
+// See devshard/docs/devshardd.md#identity-and-version.
 func validateBinaryLogVersion(envValue, linkBinaryVersion, protocolVersion string) (string, error) {
 	if envValue == "" {
 		if linkBinaryVersion == "" {
@@ -165,6 +165,7 @@ func validateBinaryLogVersion(envValue, linkBinaryVersion, protocolVersion strin
 	return envValue, fmt.Errorf("binary log version %q does not match link stamp %q", envValue, linkBinaryVersion)
 }
 
+// See devshard/docs/devshardd.md#identity-and-version.
 func loadNodeConfigFromEnv() ChainNodeConfig {
 	nodeHost := envOr("NODE_HOST", "node")
 	chainRPC := strings.TrimSpace(os.Getenv("NODE_RPC_URL"))
@@ -183,7 +184,7 @@ func loadNodeConfigFromEnv() ChainNodeConfig {
 	}
 }
 
-// See README.md, "Identity and version".
+// See devshard/docs/devshardd.md#identity-and-version.
 func buildApiAccount(kr keyring.Keyring, nodeConfig ChainNodeConfig) (ApiAccount, error) {
 	if nodeConfig.SignerKeyName == "" {
 		return ApiAccount{}, fmt.Errorf("KEY_NAME is required")

@@ -31,6 +31,7 @@ func NewPeerSeen(slotsNum uint32, freshness time.Duration) *PeerSeen {
 	}
 }
 
+// See devshard/docs/height-sync-implementation.md#peer-seen-bitmap.
 func (p *PeerSeen) MarkFresh(slot uint32, h uint64, at time.Time) {
 	if p == nil || slot >= p.slotsNum {
 		return

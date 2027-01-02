@@ -141,6 +141,7 @@ func parseRuntimeMetrics(body string) (map[string]float64, []map[string]string, 
 
 var domainMetricPrefixes = []string{"devshard_gateway_", "devshard_diff_fork_detected_total", "devshard_request_terminal_total", "devshard_peer_rpc_budget_"}
 
+// See devshard/docs/testenv.md#collecting-samples.
 func parseDomainMetrics(body string) map[string]float64 {
 	parser := expfmt.NewTextParser(model.LegacyValidation)
 	families, err := parser.TextToMetricFamilies(strings.NewReader(body))

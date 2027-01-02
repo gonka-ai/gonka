@@ -15,7 +15,7 @@ type StoredStampTime interface {
 	StoredAt(height uint64) (headertime.Record, bool)
 }
 
-// See README.md, "Stamp time".
+// See devshard/docs/height-sync-implementation.md#stamp-time-never-blocks-or-fetches.
 func ResolveObservedTimeMs(src StoredStampTime, height uint64, stampHash []byte, candidate int64) (int64, error) {
 	if height == 0 || src == nil {
 		return candidate, nil

@@ -26,7 +26,7 @@ const maxAcquireAttempts = 10
 
 const fallbackSlotWait = 100 * time.Millisecond
 
-// See README.md, "Node acquisition and fallback".
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 type Engine struct {
 	validationBudget            *validationBudget
 	sharedCredits               storage.ValidationCreditStore
@@ -72,6 +72,7 @@ func NewEngine(
 	}
 }
 
+// See devshard/docs/devshardd-inference.md#an-earlier-stored-response-wins.
 func (e *Engine) Execute(ctx context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
 	return executeWithRecovery(ctx, req, e.payloadRead, e.phase.EpochID(), func(ctx context.Context) (*devshard.ExecuteResult, error) {
 		result, err := executeInference(ctx, req, e.payloadStore, e.phase.EpochID(), func(ctx context.Context, model string, body []byte) (*http.Response, error) {
@@ -139,6 +140,7 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID string, b
 	return resp, nil
 }
 
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func (e *Engine) doWithLockedNode(
 	ctx context.Context,
 	path observability.Path,
@@ -270,6 +272,7 @@ func (e *Engine) releaseNode(
 	return e.mlClient.Release(spanCtx, acq.LockId, outcome)
 }
 
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func (e *Engine) doWithFallbackNodes(
 	ctx context.Context,
 	path observability.Path,
@@ -404,6 +407,7 @@ func mergeExcluded(a, b map[string]struct{}) map[string]struct{} {
 	return out
 }
 
+// See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
 func shouldFallback(err error) bool {
 	if mlnodeclient.IsUnavailable(err) {
 		return true

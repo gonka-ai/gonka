@@ -35,7 +35,7 @@ type EscrowQueryFaultRequest struct {
 	Absent  bool `json:"absent"`
 }
 
-// See ../README.md, "Admin routes".
+// See devshard/docs/testenv.md#admin-routes-and-store.
 func Mount(g *echo.Group, st *store.Store, advancer EpochAdvancer, escrowPub EscrowPublisher) {
 	if g == nil || st == nil {
 		panic("adminface: nil group or store")

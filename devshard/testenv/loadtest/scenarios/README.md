@@ -39,8 +39,7 @@ Why 6 and not 300: in the v6 run (batch A, 20261014T085518Z) P4 served 2.1 Chats
 
 What each `host-over-peer-chat-budget` check should now show:
 - `faults-fired-and-ml-nodes-bound.host-over-peer-chat-budget.fired`: PASS, because P4's `rate_limited` no-receipt terminal count rises. It has no case, so no marker applies.
-- `misses-only-in-fault-windows.host-over-peer-chat-budget.waived_misses`: no miss is charged to P4 for a Chat it refused before a receipt. XPASS confirms it; XFAIL counts the misses. A refused validation fetch is not P4's miss, but if a peer fails P4 for one, it shows up here too.
-`host-over-peer-chat-budget` keeps its #1988 marker until such a run shows XPASS. prod-like-15m keeps 300 (unchanged), so its `host-over-peer-chat-budget` fires no Chat refusal either.
+- `misses-only-in-fault-windows.host-over-peer-chat-budget.waived_misses`: no miss is charged to P4 for a Chat it refused before a receipt. XPASS confirms it; XFAIL counts the misses. A refused validation fetch is not P4's miss, but if a peer fails P4 for one, it shows up here too. `host-over-peer-chat-budget` keeps its #1988 marker until such a run shows XPASS. prod-like-15m keeps 300 (unchanged), so its `host-over-peer-chat-budget` fires no Chat refusal either.
 
 Good: errors stay at or below 2 % for the run and at or below 0.5 % in the quiet window, latency stays flat across the run, `faults-fired-and-ml-nodes-bound.host-over-peer-chat-budget.fired` passes, and the budget's `misses-only-in-fault-windows` check shows XFAIL, or XPASS if the #1988 fixes cover it.
 

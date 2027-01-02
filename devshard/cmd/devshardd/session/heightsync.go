@@ -31,7 +31,7 @@ const (
 	envHeightSyncProbe = "DEVSHARD_HEIGHTSYNC_PROBE_INTERVAL"
 )
 
-// See README.md, "Height-sync wiring".
+// See devshard/docs/devshardd-sessions.md#height-sync-wiring.
 func (m *HostManager) SetHeightSyncFromEnv(ctx context.Context, chainClient *chain.Client, nm gen.NodeManagerClient) error {
 	if m == nil {
 		return nil
@@ -185,6 +185,7 @@ func (m *HostManager) SetCometConnected(ok bool) {
 	}
 }
 
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) CloseHeightSync() {
 	if m == nil {
 		return

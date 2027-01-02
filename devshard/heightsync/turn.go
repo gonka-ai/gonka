@@ -47,7 +47,7 @@ type SyncTurnRecord struct {
 
 const DefaultTurnRetain uint64 = 64
 
-// See README.md, "Turns and heartbeat".
+// See devshard/docs/height-sync-implementation.md#retention.
 type TurnTracker struct {
 	slotsNum          uint64
 	quorum            int
@@ -195,6 +195,7 @@ func executorInferenceStamp(tx *types.DevshardTx) (uint64, bool) {
 	return 0, false
 }
 
+// See devshard/docs/height-sync-implementation.md#a-turn-is-named-by-its-first-nonce.
 func (t *TurnTracker) turnStartFor(nonce uint64) uint64 {
 	rec := t.turns[t.latestTurnStart]
 	if rec != nil && nonce >= rec.RequestSpan[0] && nonce <= rec.RequestSpan[1] {
@@ -310,7 +311,7 @@ func (t *TurnTracker) prune() {
 	}
 }
 
-// See README.md, "Turns and heartbeat".
+// See devshard/docs/height-sync-implementation.md#ack-window-and-lateness.
 func (t *TurnTracker) windowClosed(rec *SyncTurnRecord, hNow uint64) bool {
 	if rec.HReq == 0 {
 		return false
@@ -327,6 +328,7 @@ func (t *TurnTracker) windowClosed(rec *SyncTurnRecord, hNow uint64) bool {
 	return false
 }
 
+// See devshard/docs/height-sync-implementation.md#completion-is-reachability-and-a-settled-turn-is-final.
 func (t *TurnTracker) countingAcks(rec *SyncTurnRecord) int {
 	n := 0
 	for _, a := range rec.Acks {
@@ -505,6 +507,7 @@ func (t *TurnTracker) MissingAcks(turnStart uint64) []uint32 {
 	return missing
 }
 
+// See devshard/docs/height-sync-implementation.md#trigger.
 func (t *TurnTracker) MissingAcksDue(turnStart, hNow uint64) []uint32 {
 	if t == nil {
 		return nil

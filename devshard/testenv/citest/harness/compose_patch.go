@@ -168,6 +168,7 @@ func PatchComposeEnvKey(t *testing.T, composePath, key, value string) {
 	require.NoError(t, os.WriteFile(composePath, updated, 0o644))
 }
 
+// See devshard/docs/testenv.md#compose-patching.
 func PatchRouterHADeployment(t *testing.T, composePath string, ha bool) {
 	t.Helper()
 	value := `""`
@@ -264,6 +265,7 @@ func mockDapiHTTPOriginFromCompose(body []byte) string {
 	return string(m[1])
 }
 
+// See devshard/docs/testenv.md#compose-patching.
 func EnableHeightSyncCompose(t *testing.T, composePath string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -294,7 +296,7 @@ func EnableLegacyDapiCompose(t *testing.T, composePath string) {
 	)
 }
 
-// See README.md, "Compose patching".
+// See devshard/docs/testenv.md#compose-patching.
 func PatchComposeServiceEnv(t *testing.T, composePath, service, key, value string) string {
 	t.Helper()
 	body, err := os.ReadFile(composePath)

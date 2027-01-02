@@ -31,8 +31,7 @@
 | **mock-chain**                                                   | gRPC `:9090` inference + cmtservice        | LCD `:1317` only (`restface`)                            | ⚠️ tx REST-only |
 
 
-**Template to copy:** `devshard/cmd/devshardd/tx/manager.go` (gRPC `BroadcastTx`, auth `Account`
-query) + `cmd/devshardd/bridge/chain.go` (gRPC escrow/participant queries).
+**Template to copy:** `devshard/cmd/devshardd/tx/manager.go` (gRPC `BroadcastTx`, auth `Account` query) + `cmd/devshardd/bridge/chain.go` (gRPC escrow/participant queries).
 
 ---
 
@@ -174,8 +173,7 @@ PR-4  G1–G3 citest + compose/settings cleanup                (C4, E1–E4, F)
 PR-5  delete REST code + optional mock-chain 3c removal      (C3, D6, E5)
 ```
 
-Each PR must keep the existing stack behavior suite green until PR-4 switches
-gateway chat to gRPC-only.
+Each PR must keep the existing stack behavior suite green until PR-4 switches gateway chat to gRPC-only.
 
 ---
 

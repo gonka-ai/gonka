@@ -12,7 +12,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Origin signatures and freshness".
+// See devshard/docs/height-sync-implementation.md#originator-fields-survive-carry-forward.
 const OriginSignDomain = "heightsync.origin.v1"
 
 var (

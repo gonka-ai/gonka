@@ -15,7 +15,7 @@ import (
 	"devshard/testenv/mockchain/store"
 )
 
-// See ../README.md, "gRPC face".
+// See devshard/docs/testenv.md#grpc-face.
 type InferenceServer struct {
 	inferencetypes.UnimplementedQueryServer
 	store *store.Store

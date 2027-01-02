@@ -19,3 +19,5 @@ With no high-water mark and no floor, a poller started at head asks for events a
 ## Warm keys
 
 Warm-key entries arrive from dapi and from the process Comet socket, which adds two queries to the subscription that already carries blocks. A replacement emits revoke and grant in one transaction, and expiry emits no event and is judged from the grant's expiry time. Applying is idempotent and an ended id stays ended, so the socket's entries are kept even while dapi is the live writer. Expiry attributes are Unix nanoseconds. A new Comet session dialed by the process, or a skipped block height, marks the copy incomplete, and the next read of a granter loads it from chain; the first height seen is not a gap.
+
+In a test, read the copy by the granted ids rather than through `WarmKeyEntry`: for an absent id it falls through to a chain poll, which can hide a grant that arrives while the poll waits.

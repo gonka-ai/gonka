@@ -38,7 +38,7 @@ type Config struct {
 	VersionProvider VersionProvider
 }
 
-// See ../README.md, "HTTP client and server".
+// See devshard/docs/chainoracle.md#http-client-and-server.
 func Mount(g *echo.Group, cfg Config) {
 	if g == nil {
 		panic("chainoracle/server: nil echo group")

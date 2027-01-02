@@ -37,7 +37,7 @@ const (
 	DefaultValidationLeaseTTL      = 32 * time.Minute
 )
 
-// See README.md, "Validation retry".
+// See devshard/docs/devshardd-sessions.md#validation-retry.
 type ValidationRetryLoop struct {
 	leases   staleLeaseStore
 	inner    devshardpkg.ValidationEngine
@@ -95,6 +95,7 @@ func (r *ValidationRetryLoop) retryStaleValidationsOnce(ctx context.Context) {
 	}
 }
 
+// See devshard/docs/devshardd-sessions.md#validation-retry.
 func (r *ValidationRetryLoop) retryStaleValidationsForEscrow(ctx context.Context, escrowID string) {
 	caughtUp := false
 	var models map[string]struct{}

@@ -45,7 +45,7 @@ var lifecyclePhaseTable = map[lifecyclePhase]lifecyclePhaseSpec{
 		},
 	},
 	lifecyclePhaseServing: {
-		// See README.md, "HTTP surface".
+		// See devshard/docs/devshardd.md#http-surface.
 		ready:     true,
 		accepting: true,
 		transitions: map[lifecycleEvent]lifecyclePhase{

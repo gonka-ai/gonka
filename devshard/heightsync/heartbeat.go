@@ -18,7 +18,7 @@ const (
 	ReasonTurnTimeout   HeartbeatReason = "turn_timeout"
 )
 
-// See README.md, "Turns and heartbeat".
+// See devshard/docs/height-sync-implementation.md#what-counts-as-a-turnover.
 type Heartbeat struct {
 	mu sync.Mutex
 
@@ -124,6 +124,7 @@ func (h *Heartbeat) SinceTurnover(now time.Time) time.Duration {
 	return now.Sub(h.lastTurnover)
 }
 
+// See devshard/docs/height-sync-implementation.md#opening-abandoning-and-settling-a-turn.
 func (h *Heartbeat) Due(now time.Time, hNow uint64) (bool, HeartbeatReason) {
 	if h == nil {
 		h = NewHeartbeat(DefaultHeartbeatConfig())
@@ -177,6 +178,7 @@ func (h *Heartbeat) SetTurnoverWake(fn func()) {
 	h.onTurnover = fn
 }
 
+// See devshard/docs/height-sync-implementation.md#producer-wake-up.
 func (h *Heartbeat) NextWake(now time.Time) time.Duration {
 	if h == nil {
 		return DefaultHeartbeatInterval
@@ -269,6 +271,7 @@ func (h *Heartbeat) SettleTurn() {
 	h.claimed = make(map[uint32]struct{})
 }
 
+// See devshard/docs/height-sync-implementation.md#host-stamps-raise-the-floor-sequencer-stamps-never-do.
 func (h *Heartbeat) NoteClaim(slot uint32, at time.Time) (turnover bool) {
 	return h.noteClaim(slot, at, false)
 }

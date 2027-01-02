@@ -46,7 +46,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Binding".
+// See devshard/docs/devshardd-sessions.md#lookups-of-unknown-escrows.
 type HostManager struct {
 	sessionsMutex      sync.RWMutex
 	sessions           map[string]*transport.Server
@@ -109,7 +109,7 @@ type HostManager struct {
 	rpcAuthClosed atomic.Bool
 }
 
-// See README.md, "Failure cache".
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 const (
 	recoverSessionsConcurrency = 8
 	resolutionFailureTTL       = 30 * time.Second
@@ -118,6 +118,7 @@ const (
 	maxResolutionFailures      = 1024
 	resolutionFailureLowWater  = maxResolutionFailures * 3 / 4
 
+	// See devshard/docs/devshardd-sessions.md#settled-check-before-replay.
 	recoveryEscrowCheckTimeout = 5 * time.Second
 	recoveryEscrowCheckBudget  = 30 * time.Second
 )
@@ -145,7 +146,7 @@ type RecoveryProgress struct {
 	Pending        int64 `json:"sessions_pending"`
 }
 
-// See README.md, "Recovery".
+// See devshard/docs/devshardd-sessions.md#demand-priority.
 type recoveryGate struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
@@ -212,6 +213,7 @@ func (g *recoveryGate) firstRemainingRequested(remaining map[string]storage.Acti
 	return "", false
 }
 
+// See devshard/docs/devshardd-sessions.md#demand-priority.
 func (g *recoveryGate) waitTurn(escrowID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -428,6 +430,7 @@ func (m *HostManager) SetBinaryVersion(v string) {
 	m.binaryVersion = strings.TrimSpace(v)
 }
 
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) CloseHosts() {
 	m.sessionsMutex.Lock()
 	sessions := make(map[string]*transport.Server, len(m.sessions))
@@ -457,6 +460,7 @@ func (m *HostManager) SessionServer(escrowID string) (*transport.Server, error) 
 	return m.getOrCreate(escrowID, nil)
 }
 
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) SessionServerExisting(escrowID string) (*transport.Server, error) {
 	if srv, ok := m.existingServer(escrowID); ok {
 		return srv, nil
@@ -483,6 +487,7 @@ func (m *HostManager) SessionServerExisting(escrowID string) (*transport.Server,
 	return srv, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) ReloadStaleSession(escrowID string, stale *transport.Server) (*transport.Server, error) {
 	now := time.Now()
 	if err := m.cachedResolutionFailure(escrowID, now); err != nil {
@@ -517,6 +522,7 @@ func (m *HostManager) evictSession(escrowID string, stale *transport.Server) {
 	observability.DeleteEscrowMetrics(escrowID)
 }
 
+// See devshard/docs/devshardd-sessions.md#lookups-of-unknown-escrows.
 func (m *HostManager) ownerEscrow(escrowID, addr string) (*bridge.EscrowInfo, error) {
 	warmed := m.warmedEscrow(escrowID)
 	switch {
@@ -529,6 +535,7 @@ func (m *HostManager) ownerEscrow(escrowID, addr string) (*bridge.EscrowInfo, er
 	}
 }
 
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) sessionForOwner(escrowID, addr string) (*transport.Server, error) {
 	srv, err := m.SessionServerExisting(escrowID)
 	if err == nil {
@@ -588,6 +595,7 @@ func (m *HostManager) BindOwnerChat(c echo.Context) (*transport.Server, error) {
 	return srv, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) BindGroupPeer(c echo.Context) (*transport.Server, error) {
 	escrowID := c.Param("id")
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
@@ -695,6 +703,7 @@ func (m *HostManager) cachedResolutionFailure(escrowID string, now time.Time) er
 	return cached.err
 }
 
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) cachedCreateBlockingFailure(escrowID string, now time.Time) error {
 	err := m.cachedResolutionFailure(escrowID, now)
 	if errors.Is(err, storage.ErrSessionNotFound) {
@@ -731,6 +740,7 @@ func (m *HostManager) sweepExpiredResolutionFailuresLocked(now time.Time) {
 	}
 }
 
+// See devshard/docs/devshardd-sessions.md#failure-cache.
 func (m *HostManager) evictOldestResolutionFailuresLocked(limit int) {
 	if limit <= 0 || len(m.resolutionFailures) <= limit {
 		return
@@ -759,6 +769,7 @@ func isPermanentResolutionFailure(err error) bool {
 		errors.Is(err, bridge.ErrEscrowSettled)
 }
 
+// See devshard/docs/devshardd-sessions.md#settlement-racing-creation.
 func (m *HostManager) storeSessionIfAbsent(escrowID string, srv *transport.Server) (*transport.Server, error) {
 	installed, settled := m.installSession(escrowID, srv, time.Now())
 	if settled {
@@ -935,7 +946,7 @@ func (m *HostManager) publishRecoveryProgress() {
 	observability.SetSessionRecovery(p.Total, p.Recovered, p.Failed, p.VersionSkipped, p.Pending, p.Complete)
 }
 
-// See README.md, "Recovery".
+// See devshard/docs/devshardd-sessions.md#settled-check-before-replay.
 func (m *HostManager) RecoverSessionsContext(ctx context.Context) error {
 	startedAt := time.Now()
 	active, err := m.store.ListActiveSessions()
@@ -1094,7 +1105,7 @@ func (m *HostManager) recoverAndStoreSession(escrowID string) (*transport.Server
 	return v.(*transport.Server), nil
 }
 
-// See README.md, "Recovery".
+// See devshard/docs/devshardd-sessions.md#snapshot-restore.
 func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server, obsRepair *obsRepairJob, err error) {
 	if err := devshardpkg.ValidateEscrowID(escrowID); err != nil {
 		return nil, nil, err
@@ -1199,6 +1210,7 @@ func (m *HostManager) recoverStoredSession(escrowID string) (_ *transport.Server
 			}
 		}
 
+		// See devshard/docs/devshardd-sessions.md#validation-observability-and-sealed-index.
 		if replayFrom == 1 {
 			obsRepair = &obsRepairJob{
 				from:   1,
@@ -1303,6 +1315,7 @@ func (l hostRPCLookup) SessionForStartProof(id, addr string, decode func() ([]ty
 	return srv, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#route-order.
 func (m *HostManager) Register(g *echo.Group) {
 	g.GET("/stats/shards", m.handleStatsShards)
 	g.GET("/stats/shards/:escrow_id", m.handleStatsShard)
@@ -1379,7 +1392,7 @@ type PayloadAuthInput struct {
 	Signature        string
 }
 
-// See README.md, "Serving payloads".
+// See devshard/docs/devshardd-sessions.md#serving-payloads.
 func (m *HostManager) HandlePayloads(c echo.Context, srv *transport.Server) error {
 	escrowID := srv.Host().EscrowID()
 	ctx := c.Request().Context()
@@ -1787,6 +1800,7 @@ type SessionMemory struct {
 	FattestLive int
 }
 
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) SessionMemoryCounts() SessionMemory {
 	if m == nil {
 		return SessionMemory{}
@@ -1857,6 +1871,7 @@ func (m *HostManager) hostSnapshot(escrowID string) (hostSnap, bool) {
 	return srv.Host(), true
 }
 
+// See devshard/docs/devshardd-sessions.md#snapshot-restore.
 func verifySnapshotRoot(store storage.Storage, sm *state.StateMachine, escrowID string, snapNonce uint64) error {
 	records, err := store.GetDiffs(escrowID, snapNonce, snapNonce)
 	if err != nil {
@@ -1882,7 +1897,7 @@ type obsRepairJob struct {
 	sm       *state.StateMachine
 }
 
-// See README.md, "Recovery".
+// See devshard/docs/devshardd-sessions.md#validation-observability-and-sealed-index.
 func (m *HostManager) startObsRepair(escrowID string, job *obsRepairJob) {
 	if job == nil || m.obsGate == nil {
 		return
@@ -1995,7 +2010,7 @@ func closeTransportServer(srv *transport.Server) {
 	}
 }
 
-// See README.md, "Peer clients".
+// See devshard/docs/devshardd-sessions.md#peer-clients.
 func (m *HostManager) wireHostToHost(srv *transport.Server, escrowID string, group []types.SlotAssignment) {
 	if srv == nil || m.signer == nil || m.bridge == nil {
 		return

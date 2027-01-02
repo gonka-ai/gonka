@@ -2,8 +2,7 @@
 
 This package contains Docker-backed end-to-end tests for `devshard`. The tests run real HTTP between the gateway (`cmd/gateway`) and `devshard-host` containers, use a local mock chain, and include Postgres in the smoke environment.
 
-The Go tests own the service topology through `testcontainers-go`. The
-`docker-compose.e2e.yml` file only starts the Go test runner container.
+The Go tests own the service topology through `testcontainers-go`. The `docker-compose.e2e.yml` file only starts the Go test runner container.
 
 ## Topology
 
@@ -15,8 +14,7 @@ Each test starts an isolated Docker network with:
 - `devshard-host-0..2`: three participant hosts with stub inference.
 - `devshard-gateway`: the OpenAI-compatible HTTP entry point for the test client, served by `cmd/gateway` with the stand's escrow registered through `DEVSHARDS_JSON`. Its own escrow routes live under `/devshard/{id}/v1/...` and are admin-gated. Its image comes from `DEVSHARD_E2E_GATEWAY_IMAGE` and is built by `make -C cmd/gateway image`, which `make e2e-images` calls.
 
-Some recovery tests also attach named Docker volumes to host containers to
-verify SQLite-backed restart behavior.
+Some recovery tests also attach named Docker volumes to host containers to verify SQLite-backed restart behavior.
 
 ## Running Locally
 
@@ -32,9 +30,7 @@ Run only the test suite using already-built images:
 make -C devshard e2e-test
 ```
 
-The runner compiles the test binary once, then runs three shards at the same
-time. Each shard's clock is 25 minutes. The short shard is every test that is
-not listed as a long accounting test or a timeout-protocol test.
+The runner compiles the test binary once, then runs three shards at the same time. Each shard's clock is 25 minutes. The short shard is every test that is not listed as a long accounting test or a timeout-protocol test.
 
 Run one focused test:
 
@@ -61,20 +57,16 @@ The Compose runner uses `gotestsum` and writes one JUnit report:
 devshard/build/test-results/e2e/junit.xml
 ```
 
-CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
-`Devshard E2E Tests` check.
+CI uploads this report as `devshard-e2e-junit-report` and publishes it as the `Devshard E2E Tests` check.
 
 ## Test Files
 
 - `non_streaming_test.go`: non-streaming OpenAI-style completions, cache behavior, auth, request validation and finalization.
-- `non_streaming_corner_cases_test.go`: non-streaming error and degraded-host
-  behavior.
-- `streaming_test.go`: SSE streaming shape, cache-hit streaming shape, and
-  streaming/non-streaming cache isolation.
+- `non_streaming_corner_cases_test.go`: non-streaming error and degraded-host behavior.
+- `streaming_test.go`: SSE streaming shape, cache-hit streaming shape, and streaming/non-streaming cache isolation.
 - `recovery_test.go`: SQLite volume restart and persistence scenarios.
 - `protocol_test.go`: signature quorum and signed-nonce gossip convergence.
-- `timeout_test.go`: refused-executor timeout votes, timeout transaction
-  application, recovery, and finalization.
+- `timeout_test.go`: refused-executor timeout votes, timeout transaction application, recovery, and finalization.
 - `host_storage_loss_test.go`: a host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. It fails until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
 - `runtime_config_test.go`: chain-backed runtime configuration wiring.
 - `containers_test.go`: Docker network/container setup and restart helpers.
@@ -86,14 +78,9 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the
 
 E2E tests require `DEVSHARD_E2E=1`. The Compose runner sets this automatically.
 
-The protocol deadlines a nonce is judged against are the stand's to shorten, on the gateway as well as
-on the hosts: `DEVSHARD_E2E_REFUSAL_TIMEOUT_SECONDS` and `DEVSHARD_E2E_EXECUTION_TIMEOUT_SECONDS` reach
-the gateway's own session through `gatewayEnvOverrides`, alongside `DEVSHARD_E2E=1`. Without them the
-chain's half-hour execution deadline stands, and no scenario that ends in an applied timeout can run.
+The protocol deadlines a nonce is judged against are the stand's to shorten, on the gateway as well as on the hosts: `DEVSHARD_E2E_REFUSAL_TIMEOUT_SECONDS` and `DEVSHARD_E2E_EXECUTION_TIMEOUT_SECONDS` reach the gateway's own session through `gatewayEnvOverrides`, alongside `DEVSHARD_E2E=1`. Without them the chain's half-hour execution deadline stands, and no scenario that ends in an applied timeout can run.
 
-Each test uses a unique Docker network name so stale networks from interrupted
-runs do not break the next run. If Docker state still gets messy, prune stopped
-containers/networks with Docker's standard cleanup tools before rerunning.
+Each test uses a unique Docker network name so stale networks from interrupted runs do not break the next run. If Docker state still gets messy, prune stopped containers/networks with Docker's standard cleanup tools before rerunning.
 
 ## Stand behaviour
 
@@ -103,3 +90,4 @@ containers/networks with Docker's standard cleanup tools before rerunning.
 - Restarting the gateway reassigns published ports. Its `/tmp` storage survives a restart only in a scenario that gives it a named volume (`gatewayVolumeName`); otherwise it is a tmpfs and comes back empty. Waits poll `/metrics`.
 - The nonce ledger is the only account of where money went: one client request can spend several nonces and some nonces belong to no request, so assertions wait for the ledger to classify the nonces they judge. The state-divergence check matches the text of `ErrPostStateRootMismatch` (`state/diagnostic.go`), so a stubbed host error reproduces it verbatim.
 - Scenarios that wait out a protocol deadline take minutes and stay out of the default suite. Finalization retries on 409 (work in flight) and on a 503 whose body says `inference completion pending`.
+- A scenario that positions a request on a chosen slot must turn the warm-up probe off, or the probe can take the nonce it set up.

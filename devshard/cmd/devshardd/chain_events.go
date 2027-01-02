@@ -18,6 +18,7 @@ type chainEventBridge struct {
 	phase    *chain.Phase
 }
 
+// See devshard/docs/devshardd.md#startup-order.
 func bootstrapPhase(ctx context.Context, query chain.InferenceClient, phase *chain.Phase) error {
 	epochResp, err := query.GetCurrentEpoch(ctx, &chaintypes.QueryGetCurrentEpochRequest{})
 	if err != nil {

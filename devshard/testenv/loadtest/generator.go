@@ -229,6 +229,7 @@ type rateClock struct {
 
 const maxCatchUp = time.Second
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func paceArrivals(ctx context.Context, profile TrafficProfile, workload time.Duration, started, deadline time.Time, clock rateClock, send, miss func(slot time.Time)) {
 	slot := started
 	following := func(slot time.Time) time.Time {
@@ -492,6 +493,7 @@ type requestSpec struct {
 	Messages    []Message
 }
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func sampleRequest(scenario Scenario, index uint64) requestSpec {
 	request := scenario.Workload.Request
 	spec := requestSpec{Model: request.Model, Stream: request.Stream, MaxTokens: int64(request.MaxTokens), Messages: request.Messages}

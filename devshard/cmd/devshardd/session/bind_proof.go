@@ -16,7 +16,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Binding".
+// See devshard/docs/devshardd-sessions.md#binding.
 func (m *HostManager) sessionForParticipant(escrowID, addr string) (*transport.Server, error) {
 	srv, err := m.SessionServerExisting(escrowID)
 	if err != nil {

@@ -41,7 +41,7 @@ var errPayloadPeerDenied = errors.New("peer is not a known participant")
 
 var errPayloadEpochClosed = errors.New("escrow epoch is not open for payload")
 
-// See README.md, "Lookups of unknown escrows".
+// See devshard/docs/devshardd-sessions.md#lookups-of-unknown-escrows.
 func (m *HostManager) fetchEscrowForBind(escrowID, peer string) (*bridge.EscrowInfo, error) {
 	info, _, err := m.fetchEscrowTracked(escrowID, peer)
 	return info, err
@@ -122,6 +122,7 @@ func (m *HostManager) loadRosterEscrow(escrowID, peer string) (*bridge.EscrowInf
 	return cloneEscrowInfo(info), chargedAt, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#attach-and-payload-epochs.
 func (m *HostManager) payloadRoster(escrowID, peer string) (*bridge.EscrowInfo, error) {
 	info, chargedAt, err := m.loadRosterEscrow(escrowID, peer)
 	if err != nil {
@@ -142,6 +143,7 @@ func (m *HostManager) payloadRoster(escrowID, peer string) (*bridge.EscrowInfo, 
 	return info, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#attach-and-payload-epochs.
 func (m *HostManager) payloadPeerAllowed(escrowID string, info *bridge.EscrowInfo, peer string) bool {
 	if info == nil || peer == "" {
 		return false
@@ -219,7 +221,7 @@ func (m *HostManager) rosterRetained(epoch uint64) bool {
 	return epoch >= cutoff
 }
 
-// See README.md, "Attach and payload epochs".
+// See devshard/docs/devshardd-sessions.md#attach-and-payload-epochs.
 func (m *HostManager) attachDoorOpen(epoch uint64) bool {
 	return m.payloadEpochOpen(epoch)
 }

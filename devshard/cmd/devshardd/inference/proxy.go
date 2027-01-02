@@ -30,7 +30,7 @@ func NewNoRedirectClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// See README.md, "Proxy".
+// See devshard/docs/devshardd-inference.md#proxy.
 func proxyResponse(
 	resp *http.Response,
 	w http.ResponseWriter,

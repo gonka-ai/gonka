@@ -73,7 +73,7 @@ func overlapsAny(span timeSpan, windows []timeSpan) bool {
 	return false
 }
 
-// See README.md, "Why the checks judge this way".
+// See devshard/docs/testenv.md#burns-stalls-and-attribution.
 func (c *invariantContext) harnessStalls() []harnessStall {
 	workload := timeSpan{From: c.in.Started, To: c.runEnd}
 	injected := map[string][]timeSpan{}

@@ -9,7 +9,7 @@ import (
 	"devshard/state"
 )
 
-// See ../docs/scenarios.md, "Height-sync in-process scenarios".
+// See ../../docs/testenv.md#in-process-scenarios-scenarios.
 func TestMain(m *testing.M) {
 	httpguard.SetAllowPrivate(true)
 	state.SetFixtureProtocolVersion(hsE2EProtocolVersion)

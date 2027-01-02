@@ -53,7 +53,7 @@ func (DevshardEscrowSettledEvent) fromEvent(height int64, ev abci.Event) Devshar
 	}
 }
 
-// See README.md, "Block events".
+// See devshard/docs/devshardd.md#chain-events.
 type NewBlockEvent struct {
 	BlockHeight    int64
 	BlockHash      []byte

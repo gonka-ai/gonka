@@ -16,7 +16,7 @@ func oracleStale(oracle blocks.BlockOracle) bool {
 	return false
 }
 
-// See README.md, "Turns and heartbeat".
+// See devshard/docs/height-sync-implementation.md#sync-state-and-sync-vector.
 func EvaluateSyncState(ctx context.Context, oracle blocks.BlockOracle, hRef uint64, cfg HeartbeatConfig) types.SyncState {
 	cfg = cfg.withDefaults()
 	if oracle == nil {

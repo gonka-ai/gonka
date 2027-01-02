@@ -7,7 +7,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Reference height".
+// See devshard/docs/height-sync-implementation.md#stamp-presence-is-the-block-hash.
 func StampPresent(observedBlockHash []byte) bool {
 	return len(observedBlockHash) > 0
 }
@@ -80,7 +80,7 @@ func ExecutorStamp(tx *types.DevshardTx) (inferenceID, height uint64, ok bool) {
 	return id, h, true
 }
 
-// See README.md, "Reference height".
+// See devshard/docs/height-sync-implementation.md#a-stamp-is-judged-at-the-nonce-that-produced-it.
 func RefProducingNonce(diffNonce uint64, tx *types.DevshardTx) (uint64, bool) {
 	if tx == nil {
 		return 0, false
@@ -105,6 +105,7 @@ func TxStamp(tx *types.DevshardTx) (uint64, bool) {
 	return h, ok
 }
 
+// See devshard/docs/height-sync-implementation.md#host-stamps-raise-the-floor-sequencer-stamps-never-do.
 func SequencerComposed(tx *types.DevshardTx) bool {
 	if tx == nil {
 		return false

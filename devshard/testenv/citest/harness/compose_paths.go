@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// See devshard/docs/testenv.md#stack-lifecycle.
 func fixComposePaths(t *testing.T, composePath, testenvDir string) {
 	t.Helper()
 	repoRoot, err := filepath.Abs(filepath.Join(testenvDir, "..", ".."))

@@ -2,7 +2,7 @@ package heightsync
 
 import "devshard/types"
 
-// See README.md, "Stamp time".
+// See devshard/docs/height-sync-implementation.md#a-host-raise-must-match-the-response-envelope-of-its-hop.
 func FilterHostRaises(floor, envelopeH uint64, envelopePresent bool, ownSlots map[uint32]struct{}, txs []*types.DevshardTx) (kept []*types.DevshardTx, omitted int) {
 	if !envelopePresent || len(txs) == 0 {
 		return txs, 0

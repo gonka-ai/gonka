@@ -43,7 +43,7 @@ const (
 	baselineRouter  = "devshard-versiond-router:devshard-v5"
 )
 
-// See ../docs/scenarios.md, "Stack scenarios".
+// See ../../docs/testenv.md#stack-scenarios-citest.
 func TestPeerRPCLimitsNoProxy(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireImage(t, baselineVersion)

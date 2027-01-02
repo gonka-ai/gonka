@@ -13,11 +13,13 @@ import (
 )
 
 const (
+	// See devshard/docs/devshardd.md#reset-sweep.
 	rehydrateEscrowCheckTimeout = 5 * time.Second
 	rehydrateSweepBudget        = 30 * time.Second
 	rehydrateMinInterval        = time.Minute
 )
 
+// See devshard/docs/devshardd.md#host-event-warm-up.
 type escrowWarmSink struct {
 	bridge    bridge.MainnetBridge
 	store     devshardstorage.Storage
@@ -129,7 +131,7 @@ func (s *escrowWarmSink) OnEscrowSettled(escrowID string) error {
 	return nil
 }
 
-// See README.md, "Host-event warm-up".
+// See devshard/docs/devshardd.md#reset-sweep.
 func (s *escrowWarmSink) RehydrateOpenEscrows() {
 	if s.warmKeys != nil {
 		s.warmKeys.Reset()

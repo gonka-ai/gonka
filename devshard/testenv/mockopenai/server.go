@@ -17,7 +17,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// See README.md, "Faults and delays".
+// See devshard/docs/testenv.md#mock-openai-and-mock-heights.
 type Server struct {
 	echo       *echo.Echo
 	replay     *replay.Dataset

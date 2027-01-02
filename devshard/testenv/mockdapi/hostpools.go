@@ -29,7 +29,7 @@ type HostStats struct {
 	AcquireErrors       uint64            `json:"acquire_errors"`
 }
 
-// See README.md, "ML node pool".
+// See devshard/docs/testenv.md#ml-node-pool.
 type hostPools struct {
 	addrs      map[string]string
 	names      map[string]string
@@ -133,6 +133,7 @@ func (p *hostPools) refresh(ip string) string {
 	return p.resolved[ip]
 }
 
+// See devshard/docs/testenv.md#ml-node-pool.
 func (p *hostPools) scope(host string, req *gen.AcquireMLNodeRequest) (preferred, full *gen.AcquireMLNodeRequest) {
 	if p == nil {
 		return nil, nil

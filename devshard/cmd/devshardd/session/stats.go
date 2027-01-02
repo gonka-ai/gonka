@@ -240,6 +240,7 @@ func (m *HostManager) statsShardDetail(escrowID string, now time.Time) (*statsSh
 	return resp, nil
 }
 
+// See devshard/docs/devshardd-sessions.md#stats.
 func (m *HostManager) lookupBoundVersionActiveSession(escrowID string) (storage.ActiveSession, string, string, error) {
 	meta, err := m.store.GetSessionMeta(escrowID)
 	if err != nil {
@@ -298,7 +299,7 @@ func (m *HostManager) pruneStatsNegativeCacheLocked(now time.Time) {
 	}
 }
 
-// See README.md, "Stats".
+// See devshard/docs/devshardd-sessions.md#stats.
 func (m *HostManager) boundVersionActiveSessions() (uint64, []storage.ActiveSession, error) {
 	active, err := m.store.ListActiveSessions()
 	if err != nil {

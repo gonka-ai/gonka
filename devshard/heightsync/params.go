@@ -29,7 +29,7 @@ const (
 	StampFutureSkew     = 30 * time.Second
 )
 
-// See README.md, "Configuration".
+// See devshard/docs/height-sync-implementation.md#heartbeat-configuration.
 type HeartbeatConfig struct {
 	Interval    time.Duration
 	TurnTimeout time.Duration

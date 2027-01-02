@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+// See devshard/docs/devshardd.md#ha-guard.
 func requireHADeploymentStorage() error {
 	raw := os.Getenv(mode.EnvHADeployment)
 	ha, err := boolvalue.Parse(raw)
@@ -50,13 +51,14 @@ func parseDevshardHAHeader(h http.Header) (bool, error) {
 	return ha, nil
 }
 
-// See README.md, "High availability".
+// See devshard/docs/devshardd.md#ha-guard.
 func haStorageGuard() echo.MiddlewareFunc {
 	storageErr := mode.RequireConfiguredForHA()
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			ha, err := parseDevshardHAHeader(c.Request().Header)
 			if err != nil {
+				// See devshard/docs/devshardd.md#ha-guard.
 				ha = true
 			}
 			if !ha {

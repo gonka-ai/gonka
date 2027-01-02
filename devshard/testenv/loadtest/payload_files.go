@@ -80,6 +80,7 @@ func samplePayloadFiles(ctx context.Context, dir, project, compose, service, ver
 	return scanPayloadDir(dest)
 }
 
+// See devshard/docs/testenv.md#collecting-samples.
 func extractPayloadTar(r io.Reader, dest string) error {
 	tr := tar.NewReader(r)
 	for {

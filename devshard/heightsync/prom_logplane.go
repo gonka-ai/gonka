@@ -7,7 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// See README.md, "Metrics and logs".
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
 	MetricHeartbeatTurnsTotal   = "devshard_heightsync_heartbeat_turns_total"
 	MetricHeartbeatSkippedTotal = "devshard_heightsync_heartbeat_skipped_total"

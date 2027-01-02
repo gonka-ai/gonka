@@ -20,7 +20,7 @@ type validationResultCacheEntry struct {
 	expires time.Time
 }
 
-// See README.md, "Fault attribution".
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 type validationResultCache struct {
 	mu       sync.Mutex
 	cur      map[validationResultCacheKey]validationResultCacheEntry

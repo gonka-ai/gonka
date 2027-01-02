@@ -30,7 +30,7 @@ const (
 	dumpLogsOnExitEnv = "TESTENV_CITEST_DUMP_LOGS"
 )
 
-// See README.md, "Stack lifecycle".
+// See devshard/docs/testenv.md#stack-lifecycle.
 type Stack struct {
 	WorkDir        string
 	TestenvDir     string
@@ -222,6 +222,7 @@ func (s *Stack) UpGateway(t *testing.T) {
 	s.composeUp(t, false, []string{gatewayComposeService})
 }
 
+// See devshard/docs/testenv.md#stack-lifecycle.
 func (s *Stack) upAfterCatalog(t *testing.T, build bool) {
 	t.Helper()
 	s.UpInfra(t, build)
@@ -374,6 +375,7 @@ func (s *Stack) Down(t *testing.T) {
 	}
 }
 
+// See devshard/docs/testenv.md#stack-lifecycle.
 func (s *Stack) StopService(t *testing.T, service string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

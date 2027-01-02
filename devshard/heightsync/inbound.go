@@ -7,7 +7,7 @@ import (
 	"common/chainoracle/blocks"
 )
 
-// See README.md, "Origin signatures and freshness".
+// See devshard/docs/height-sync-implementation.md#a-carried-anchor-expires.
 const DefaultOriginatorFreshness = 120 * time.Second
 
 type AnchorCadenceTag string
@@ -99,6 +99,7 @@ func freshnessOK(hs *HeightSyncSection, now time.Time, freshness time.Duration) 
 	return now.Sub(time.UnixMilli(ts)) <= freshness
 }
 
+// See devshard/docs/height-sync-implementation.md#a-carried-anchor-expires.
 func ClassifyInboundRequestAnchor(hs *HeightSyncSection, p InboundValidateParams) InboundValidation {
 	if !IsAnchorSection(hs) {
 		if NonceInSyncTurn(p.Nonce, p.K, p.Slots, p.Escrow) {

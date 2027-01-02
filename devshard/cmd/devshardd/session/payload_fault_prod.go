@@ -2,9 +2,10 @@
 
 package session
 
-// See README.md, "Height-sync wiring".
+// See devshard/docs/devshardd-sessions.md#testenv-faults.
 const payloadFaultBuildEnabled = false
 
+// See devshard/docs/devshardd-sessions.md#testenv-faults.
 func payloadFaultFromEnv() (status int, validatorAddr string) {
 	return 0, ""
 }

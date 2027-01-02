@@ -59,6 +59,7 @@ type invariantSettings struct {
 	Cases         map[string]string
 }
 
+// See devshard/docs/testenv.md#invariant-bounds.
 func resolveInvariantSettings(s Scenario) invariantSettings {
 	refusal, _ := time.ParseDuration(s.Protocol.RefusalTimeout)
 	execution, _ := time.ParseDuration(s.Protocol.ExecutionTimeout)
@@ -147,7 +148,7 @@ type faultWindow struct {
 	Background  bool
 }
 
-// See README.md, "Why the checks judge this way".
+// See devshard/docs/testenv.md#burns-stalls-and-attribution.
 type invariantContext struct {
 	in           InvariantInputs
 	hostToPart   map[string]string
@@ -782,6 +783,7 @@ func sortedMetrics(samples []MetricsSample) []MetricsSample {
 	return out
 }
 
+// See devshard/docs/testenv.md#invariant-bounds.
 func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("no-nonce-left-pending")
 	var usable []PendingSample
@@ -1684,6 +1686,7 @@ func (c *invariantContext) heapSlope(target string, samples []MetricsSample, que
 	return median(slopes), true, minusCache, note
 }
 
+// See devshard/docs/testenv.md#invariant-bounds.
 func heapFloor(target string, samples []MetricsSample, queues []time.Time, origin time.Time) ([]metricPoint, bool, string) {
 	var heap []metricPoint
 	missing := 0
@@ -2051,6 +2054,7 @@ func (c *invariantContext) addressParticipant(address string) (string, bool) {
 	return "", false
 }
 
+// See devshard/docs/testenv.md#invariant-bounds.
 func evalNoAdmissionDuringPoC(c *invariantContext) ([]AssertionResult, any) {
 	var checks []AssertionResult
 	for _, record := range c.in.Events {

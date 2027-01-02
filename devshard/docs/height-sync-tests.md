@@ -1,19 +1,12 @@
 # Height-sync test scenarios
 
-Authoritative catalog of automated tests that exercise the height-sync
-subsystem. Each row maps a test to **what it proves** and the
-corresponding section of the protocol spec
-([`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)).
+Authoritative catalog of automated tests that exercise the height-sync subsystem. Each row maps a test to **what it proves** and the corresponding section of the protocol spec ([`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)).
 
 Parameter defaults and constraints: [`height-sync-params.md`](./height-sync-params.md).
 
-This file lives under `devshard/docs/` because tests are part of the
-production tree. Development-only design notes may be deleted once
-shipped — the canonical record of "what is expected to work" is **this
-file** plus the protocol spec.
+This file lives under `devshard/docs/` because tests are part of the production tree. Development-only design notes may be deleted once shipped — the canonical record of "what is expected to work" is **this file** plus the protocol spec.
 
-Legend: ✅ implemented · 🚧 in progress · ⏳ planned · ⏸ deferred to a
-later milestone.
+Legend: ✅ implemented · 🚧 in progress · ⏳ planned · ⏸ deferred to a later milestone.
 
 ---
 
@@ -30,12 +23,7 @@ later milestone.
 9. [Coverage matrix per protocol section](#9-coverage-matrix-per-protocol-section)
 10. [Attack-scenario coverage](#10-attack-scenario-coverage)
 
-Sections 6 and 7 are the planned surface of
-[`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md);
-its `D*` and `H*` identifiers are carried verbatim so a landing PR can flip
-a row from ⏳ to ✅ without re-deriving what it proves. Note that the
-plan's implementation phases (A–F) and the container rollout phases in §5
-are different numbering schemes.
+Sections 6 and 7 are the planned surface of [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md); its `D*` and `H*` identifiers are carried verbatim so a landing PR can flip a row from ⏳ to ✅ without re-deriving what it proves. Note that the plan's implementation phases (A–F) and the container rollout phases in §5 are different numbering schemes.
 
 ---
 
@@ -260,12 +248,7 @@ Shared cadence: four hosts, `K = 8`, `slots_num = 4`. Initial sync turn `1..4`, 
 
 ## 5. Container e2e — `citest-height-sync`
 
-On `devshard-testenv` these lived under `testenv/scenarios/container` against
-`heightsyncd`. On this branch they are the Makefile target `citest-height-sync`
-(`TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run '^(TestHeightSync_|TestContainerE2E_HeightSync_)'`),
-against **mock-dapi** `GET /block/latest` (no `heightsyncd`). Default compose
-does not set `DEVSHARD_CHAINORACLE_URL`; the citest harness patches only the
-generated compose file.
+On `devshard-testenv` these lived under `testenv/scenarios/container` against `heightsyncd`. On this branch they are the Makefile target `citest-height-sync` (`TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run '^(TestHeightSync_|TestContainerE2E_HeightSync_)'`), against **mock-dapi** `GET /block/latest` (no `heightsyncd`). Default compose does not set `DEVSHARD_CHAINORACLE_URL`; the citest harness patches only the generated compose file.
 
 | Phase | Status | Tests | What they prove |
 | ----- | ------ | ----- | --------------- |
@@ -282,12 +265,7 @@ generated compose file.
 
 ## 6. Planned: block-oracle sourcing and dapi compatibility (D1–D11)
 
-Plan: [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md)
-§7. Height sync consumes `blocks.BlockOracle` and never special-cases
-CometBFT in the hot path; these tests prove that a v5 host keeps working
-against an **older dapi** (no `/block/*`) and against a **dapi that is
-down**, by failing over to the direct-chain adapter in the shape of
-`common/chain.NewWithQueryFallback`.
+Plan: [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md) §7. Height sync consumes `blocks.BlockOracle` and never special-cases CometBFT in the hot path; these tests prove that a v5 host keeps working against an **older dapi** (no `/block/*`) and against a **dapi that is down**, by failing over to the direct-chain adapter in the shape of `common/chain.NewWithQueryFallback`.
 
 | ID | Test (planned name) | Package | What it will prove |
 | -- | ------------------- | ------- | ------------------ |
@@ -307,15 +285,9 @@ down**, by failing over to the direct-chain adapter in the shape of
 
 ## 7. Planned: log plane — heartbeat, stamps, peer sync, arming, gateway observability (H1–H108)
 
-Spec: [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)
-§10–§12, §14 log-plane checks, §17 `(C-turn)`.
-Plan: [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md)
-§8.
+Spec: [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §10–§12, §14 log-plane checks, §17 `(C-turn)`. Plan: [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.md) §8.
 
-This is the plane that survives replay: `observed_height` inside
-`DiffContent`, signed by the user on `MsgHeartbeat` and by a host on
-`MsgHeightAck` / stamped inference txs. Nothing here slashes — Phase E
-produces **marks**, adjudication lands with Strong.
+This is the plane that survives replay: `observed_height` inside `DiffContent`, signed by the user on `MsgHeartbeat` and by a host on `MsgHeightAck` / stamped inference txs. Nothing here slashes — Phase E produces **marks**, adjudication lands with Strong.
 
 ### 7.1 Cadence, turn record, `(C-turn)`
 
@@ -370,9 +342,7 @@ produces **marks**, adjudication lands with Strong.
 
 ### 7.2 Verifier checks — L0–L7 and evaluation tiers
 
-The tier split (§14) is itself under test: only pure-`Diff` checks may
-invalidate a diff, cross-plane checks record marks, and an oracle check
-may defer.
+The tier split (§14) is itself under test: only pure-`Diff` checks may invalidate a diff, cross-plane checks record marks, and an oracle check may defer.
 
 | ID | Test (planned name) | Package | What it will prove |
 | -- | ------------------- | ------- | ------------------ |
@@ -412,9 +382,7 @@ may defer.
 
 ### 7.3 Stamps on existing txs, signature coverage, evidence retention
 
-The trap these pin down: a stamp must sit inside the signature of its own
-producer (§10.5.1), which is automatic for `proposer_sig` and **not**
-automatic for `executor_sig`.
+The trap these pin down: a stamp must sit inside the signature of its own producer (§10.5.1), which is automatic for `proposer_sig` and **not** automatic for `executor_sig`.
 
 | ID | Test (planned name) | Package | What it will prove |
 | -- | ------------------- | ------- | ------------------ |
@@ -461,11 +429,7 @@ automatic for `executor_sig`.
 
 ### 7.7 Gateway chain follower (spec §6, attack 27)
 
-The gateway is a courier. `DEVSHARD_GATEWAY_CHAIN_ORACLE` (default
-**off**) may start a Comet/failover follower as `HeightSyncLogOracle`
-only. It MUST NOT feed `Decide`, skip the seed, or become an
-originator. See [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)
-§6 and [`hung-seed-terminal-miss.md`](./proposals/hung-seed-terminal-miss.md).
+The gateway is a courier. `DEVSHARD_GATEWAY_CHAIN_ORACLE` (default **off**) may start a Comet/failover follower as `HeightSyncLogOracle` only. It MUST NOT feed `Decide`, skip the seed, or become an originator. See [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §6 and [`hung-seed-terminal-miss.md`](./proposals/hung-seed-terminal-miss.md).
 
 | ID | Test (planned name) | Package | What it will prove |
 | -- | ------------------- | ------- | ------------------ |
@@ -478,12 +442,9 @@ originator. See [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PRO
 
 ## 8. Planned: Strong mode (LightBlock + VerifyCommit)
 
-Spec: [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md)
-§"Strong mode" and §"Confirmation API".
+Spec: [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md) §"Strong mode" and §"Confirmation API".
 
-Strong mode adds `LightBlock`-equivalent proofs (validator-quorum
-binding), the `|Δ| > D` escalation rule, and the `(C-strong)` /
-`(C-hybrid)` confirmation rules.
+Strong mode adds `LightBlock`-equivalent proofs (validator-quorum binding), the `|Δ| > D` escalation rule, and the `(C-strong)` / `(C-hybrid)` confirmation rules.
 
 ### Unit (planned)
 
@@ -628,20 +589,9 @@ Files (planned): `heightsync_strong_e2e_test.go`. Suite prefix: `TestHeightSyncS
 
 ## Maintenance notes
 
-- When a new test lands, add a row to the appropriate section above
-  with a one-line "what it proves". A `(✅ added in PR #...)` suffix is
-  optional.
-- When a planned test (⏳) lands, flip its status to ✅ and keep the
-  row in place — the catalog is the historical record.
-- When a test is removed, leave a `Removed in PR #...` strikethrough
-  for one milestone, then drop it.
-- Protocol-level "what does this mean" lives in
-  [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md); do
-  not duplicate spec text here.
-- Planned rows in §6 and §7 keep the plan's `D*` / `H*` identifiers. When
-  one lands, flip ⏳ to ✅ and replace the planned name with the real test
-  name; keep the identifier so the plan and the catalog stay joinable.
-- A new log-plane check needs a row in §7.2 **and** a statement of its
-  tier (pure `Diff`, same-exchange edge, or deferrable oracle). A check
-  that can invalidate a diff without frozen inputs is a bug, and H13a /
-  H13c are the regression guards for it.
+- When a new test lands, add a row to the appropriate section above with a one-line "what it proves". A `(✅ added in PR #...)` suffix is optional.
+- When a planned test (⏳) lands, flip its status to ✅ and keep the row in place — the catalog is the historical record.
+- When a test is removed, leave a `Removed in PR #...` strikethrough for one milestone, then drop it.
+- Protocol-level "what does this mean" lives in [`HEIGHT_SYNC_PROTOCOL_PROPOSAL.md`](./proposals/HEIGHT_SYNC_PROTOCOL_PROPOSAL.md); do not duplicate spec text here.
+- Planned rows in §6 and §7 keep the plan's `D*` / `H*` identifiers. When one lands, flip ⏳ to ✅ and replace the planned name with the real test name; keep the identifier so the plan and the catalog stay joinable.
+- A new log-plane check needs a row in §7.2 **and** a statement of its tier (pure `Diff`, same-exchange edge, or deferrable oracle). A check that can invalidate a diff without frozen inputs is a bug, and H13a / H13c are the regression guards for it.

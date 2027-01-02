@@ -638,14 +638,7 @@ func (c HeartbeatConfig) Validate(freshness time.Duration) error
 
 `D_ack` covers the producer's whole turnover budget (`Interval + TurnTimeout`) because that is what a turn's acks actually span: the heartbeats are composed together at one height, but each ack is stamped when its host is reached, so their heights climb across the span. The shipped constant of one block was shorter than that at every block time we ship, which flagged honest acks `late`, degraded turns in steady state, and fired repair probes against nobody's fault. Deriving the window from `slots_num` instead was refused for the reason step 1 refused it for `D`: a tolerance must not be coupled to a topology number.
 
-`Validate` is called on every overlay inside `HeartbeatConfigFromSnapshot`. An
-invalid combination is clamped to compiled defaults and counted
-(`OverlayClampCount`, `devshard_heightsync_overlay_clamped_total`) rather than
-shipped. Evaluation knobs (`AckDeadlineBlocks`, `DeltaBlocks`, `BlockTime`)
-stay compiled so two hosts on different long-poll snapshots cannot
-compute different `Late` flags for the same log; only scheduling knobs overlay.
-`devshardd` and the gateway wire `SessionParams().Heartbeat` / `.Repair` at
-session construction (step 5 of the review findings).
+`Validate` is called on every overlay inside `HeartbeatConfigFromSnapshot`. An invalid combination is clamped to compiled defaults and counted (`OverlayClampCount`, `devshard_heightsync_overlay_clamped_total`) rather than shipped. Evaluation knobs (`AckDeadlineBlocks`, `DeltaBlocks`, `BlockTime`) stay compiled so two hosts on different long-poll snapshots cannot compute different `Late` flags for the same log; only scheduling knobs overlay. `devshardd` and the gateway wire `SessionParams().Heartbeat` / `.Repair` at session construction (step 5 of the review findings).
 
 ### 8.5 User side — obligation, dispatch, vector
 
@@ -653,16 +646,9 @@ The user is the only party that appends to `Diff`, so all of §10.3 lives in `us
 
 1. **Track the last turnover** = the instant `Q` distinct host-signed height claims last landed, held in `heightsync.Heartbeat`. A claim is a `MsgHeightAck` or an executor-stamped response (E7). Cadence asks whether the roster is *answering*, so `sync_state` is not consulted — an `ORACLE_UNAVAILABLE` ack that carries the floor is a round-trip like any other, matching `TurnTracker`'s rule for `Q` (§8.11). What does not count is a stampless message: absence is legal but it is not a claim. The user's own stamp on `MsgStartInference` is **not** a claim either — it is self-signed and proves nothing about what any host saw. `TurnTracker.LastCompletedHeight()` is still `h_last` for record purposes; it is no longer the cadence input.
 2. **Due check** on a timer (`Interval` or finer) / each outbound round: `Heartbeat.Due(now, hNow)`. Due when no turnover landed within `Interval`, or when an open turn has sat past `TurnTimeout`. `hNow == 0` skips (rule 5).
-3. **Open the turn**: dispatch `slots_num` consecutive nonces, each carrying `MsgHeartbeat` plus an Anchor section, **without awaiting any ack** (§10.6). Then keep composing ack-carrying diffs until the turn turns over — one round is always owed since the span awaited nothing, and further rounds follow acks actually arriving, bounded by `slots_num + 1`. Because `executor(n) = hosts[n mod slots_num]`, any consecutive span of `slots_num` nonces addresses every slot exactly once — no nonce alignment logic is needed.
-3a. **Give up on a stalled turn** after `TurnTimeout`, or as soon as the log settles it as `degraded`. Otherwise one unreachable slot leaves a turn open forever and silences the cadence for the rest of the session. Abandoning is a producer-side decision only: the `SyncTurnRecord` still degrades from the log, on logged heights.
+3. **Open the turn**: dispatch `slots_num` consecutive nonces, each carrying `MsgHeartbeat` plus an Anchor section, **without awaiting any ack** (§10.6). Then keep composing ack-carrying diffs until the turn turns over — one round is always owed since the span awaited nothing, and further rounds follow acks actually arriving, bounded by `slots_num + 1`. Because `executor(n) = hosts[n mod slots_num]`, any consecutive span of `slots_num` nonces addresses every slot exactly once — no nonce alignment logic is needed. 3a. **Give up on a stalled turn** after `TurnTimeout`, or as soon as the log settles it as `degraded`. Otherwise one unreachable slot leaves a turn open forever and silences the cadence for the rest of the session. Abandoning is a producer-side decision only: the `SyncTurnRecord` still degrades from the log, on logged heights.
 4. **First nonce also carries `MsgForceHeightSyncTurn{reason:"heartbeat"}`** so the existing forced-turn enforcement (§14 step 2) covers the whole span with no new receiver rules.
-5. **Height source**: `F`, after the first host-signed inference stamp
-   (spec §10.3.1). The user has no protocol oracle. **Do not** open a
-   heartbeat turn before that init — there is nothing honest to put in
-   `MsgHeartbeat.observed_height`. After init, every heartbeat stamp **is
-   `F`**. Session-open seed (§8.5.1) warms the envelope cache for the first
-   inference only; it does not set `F` and does not start the loop. Until
-   init, hosts arm if the silence persists (`T_idle`).
+5. **Height source**: `F`, after the first host-signed inference stamp (spec §10.3.1). The user has no protocol oracle. **Do not** open a heartbeat turn before that init — there is nothing honest to put in `MsgHeartbeat.observed_height`. After init, every heartbeat stamp **is `F`**. Session-open seed (§8.5.1) warms the envelope cache for the first inference only; it does not set `F` and does not start the loop. Until init, hosts arm if the silence persists (`T_idle`).
 6. **Ack inclusion**: acks arriving in host responses / mempool are appended to the next composed diff by `composeDiffLocked`, in arrival order, possibly several per diff. Late acks are included and tagged `late`.
 7. **`sync_vector` composition**: for the diff being composed at nonce `t + j`, report **the preceding turn**, one entry per slot, from what the user held when it composed that diff. Never report the in-flight turn — by construction it cannot be known yet.
 8. **Honesty is enforced only against the log**: `ACKED(j,h,n)` must match an ack actually at `Diff[n]`. Choosing `MISSING` where the truth is "I dropped it" is not detectable and must not be modelled as if it were (§11.1).
@@ -671,16 +657,9 @@ Optional stamps (§10.5, RECOMMENDED): add `observed_height` / `observed_block_h
 
 #### 8.5.1 Session-open height seed (E9)
 
-The user has no chain oracle, so at session open there is no `F` and
-**no `MsgHeartbeat` is allowed** (spec §10.3.1). The first **inference**
-still needs an envelope tip on the request leg; that is all this seed
-does. The host-signed confirm/finish of that inference raise `F`; those
-receipts are queued (`confirmStartOnReceipt`) and land on the **next**
-nonce, so a compose session needs a second chat before `F` exists.
-Heartbeats start after that, with `observed_height = F`.
+The user has no chain oracle, so at session open there is no `F` and **no `MsgHeartbeat` is allowed** (spec §10.3.1). The first **inference** still needs an envelope tip on the request leg; that is all this seed does. The host-signed confirm/finish of that inference raise `F`; those receipts are queued (`confirmStartOnReceipt`) and land on the **next** nonce, so a compose session needs a second chat before `F` exists. Heartbeats start after that, with `observed_height = F`.
 
-**Rule: the user may seed an envelope cache before its first outbound
-inference. That seed is not `F` and MUST NOT start a heartbeat.**
+**Rule: the user may seed an envelope cache before its first outbound inference. That seed is not `F` and MUST NOT start a heartbeat.**
 
 1. **Carrier is the seed RPC, not a heartbeat span.** `POST /sessions/:id/height-sync` (§18.5, `SeedHeightSync`, already shipped in Phase A and currently unused outside tests). It **cannot** be a `MsgHeartbeat` span: `observed_height` is REQUIRED on the heartbeat pair (§10.5) and there is nothing to put in it yet. Seed first, heartbeat later — the ordering is forced, not stylistic.
 2. **Fan out across the roster. Half the Anchors is success.** One concurrent call per unique seed target. `SeedHeightSync` returns when at least half of those targets have returned an Anchor (`seeded*2 >= slots`): one slot still requires that one Anchor, two slots succeed on one, three require two. In-flight calls past that half are canceled. A background sweep then anchors the slots the quorum went without and records them in `HeightSyncPeerTips`; the session does not wait for it. Nonce 1 carries a tip from the half that answered. A higher tip on a host outside that half is visible only after the sweep has ingested it.
@@ -709,10 +688,7 @@ On an inbound envelope whose diff contains a `MsgHeartbeat` addressed to this ho
 | no new block within `StaleAfter`, cached tip present | `ORACLE_STALE` | degraded Anchor peer; still counts toward `Q` |
 | `Latest()` fails or no cached tip | `ORACLE_UNAVAILABLE` | ack is still REQUIRED and **counts** toward `Q`: it carries `F(m)` from the log the host already applies (§8.11). It contributes no Anchor |
 
-   Until `D` exists (F), `CATCHING_UP` is derived from the same delta with `D` defaulted from `HeartbeatConfig`; the value is reported, only the Strong escalation is deferred.
-3. `peer_seen` = bitmap of slots for which this host holds a height claim fresh within `F`, from **`Diff` and from repair probes** (§11.2). Maintained by `PeerSeen`; bit *j* expires when its tip ages past `F`.
-4. Place the ack in the mempool via `Mempool.AddTx` — the same path that carries `MsgConfirmStart` / `MsgRevealSeed`. Inclusion is the user's job; non-inclusion is visible locally through `RemoveIncluded` / `host/staleness.go` and is **not** evidence against the user (§11.3).
-5. An ack is REQUIRED even when the oracle is unusable. Silence is strictly worse for the roster than a transparent `ORACLE_UNAVAILABLE`.
+   Until `D` exists (F), `CATCHING_UP` is derived from the same delta with `D` defaulted from `HeartbeatConfig`; the value is reported, only the Strong escalation is deferred. 3. `peer_seen` = bitmap of slots for which this host holds a height claim fresh within `F`, from **`Diff` and from repair probes** (§11.2). Maintained by `PeerSeen`; bit *j* expires when its tip ages past `F`. 4. Place the ack in the mempool via `Mempool.AddTx` — the same path that carries `MsgConfirmStart` / `MsgRevealSeed`. Inclusion is the user's job; non-inclusion is visible locally through `RemoveIncluded` / `host/staleness.go` and is **not** evidence against the user (§11.3). 5. An ack is REQUIRED even when the oracle is unusable. Silence is strictly worse for the roster than a transparent `ORACLE_UNAVAILABLE`.
 
 **`MsgHeightAck` is emitted only in answer to a heartbeat**, never as a general stamp on host responses. It is structurally bound to a turn (`ref_nonce`, enforced by L3) and it is the only host tx that carries `sync_state` + `peer_seen`. Where the host is already signing a tx for that exchange, the height rides that tx instead:
 
@@ -1437,9 +1413,7 @@ Blockers 1, 3 and 4 all resolve the same way: the section survives, and the achi
 7. Direct-chain fallback: old dapi (D4, D7) **and** dapi-down at runtime (D10, D11). Reuse `chain.NewWithQueryFallback`.
 8. ✅ **E0:** Agree the oneof registry (10/11 here, 12/13 cPoC); land protos + `HeartbeatConfig` params; H25 (§8.2, §8.4, §8.15).
 9. ✅ **E1:** Pure turn tracker / obligation / ack signing (no wiring); H1 unit, H3–H8, H24, D9.
-10. ✅ **E2:** User heartbeat dispatch (`MaybeHeartbeat`); H1/H3/H4 in-process (§8.5).
-10b. ✅ **E3:** Host ack into mempool (§8.6).
-10c. ✅ **E9:** Session-open height seed so nonce 1 stamps (§8.5.1); H34–H38. Transport-only; no version bump. Must precede E7.
+10. ✅ **E2:** User heartbeat dispatch (`MaybeHeartbeat`); H1/H3/H4 in-process (§8.5). 10b. ✅ **E3:** Host ack into mempool (§8.6). 10c. ✅ **E9:** Session-open height seed so nonce 1 stamps (§8.5.1); H34–H38. Transport-only; no version bump. Must precede E7.
 11. ✅ **E4:** L0–L7 in `ValidateDiff` (L4 / L5a at the transport edge) + marks; H9–H16, H13a–h, H32.
 12. ✅ **E5:** Repair probe + budgets; H17–H20.
 13. ✅ **E6:** Close-ready arming + `CloseReadyView`; H21–H23.

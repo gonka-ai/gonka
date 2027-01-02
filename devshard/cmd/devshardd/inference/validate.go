@@ -87,7 +87,7 @@ func resolveExecutorPubKeys(ctx context.Context, recorder PayloadAuthClient, exe
 	return pubkeys, nil
 }
 
-// See README.md, "Payload fetch".
+// See devshard/docs/devshardd-inference.md#payload-fetch.
 func fetchPayloadsFromExecutor(
 	ctx context.Context,
 	br bridge.MainnetBridge,
@@ -189,6 +189,7 @@ func verifyFetchedPayloadHashes(req devshardpkg.ValidateRequest, promptPayload, 
 
 const payloadFetchAttempts = 2
 
+// See devshard/docs/devshardd-inference.md#payload-fetch.
 const payloadFetchTimeout = 30 * time.Second
 
 var payloadFetchHeaderTimeout = 10 * time.Second
@@ -252,11 +253,12 @@ func (t ttfbRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 var errPayloadRPCUnavailable = errors.New("payload is served over Connect; the HTTP payload route is retired")
 
+// See devshard/docs/devshardd-inference.md#rate-limits-are-not-verdicts.
 var ErrPayloadRateLimited = errors.New("payload fetch rate limited")
 
 var errPayloadRateLimitRetried = errors.New("still rate limited after retry")
 
-// See README.md, "Fault attribution".
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func classifyPayloadFetchError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -287,7 +289,7 @@ var (
 	doorRefusalRetryGap     = 250 * time.Millisecond
 )
 
-// See README.md, "Payload fetch".
+// See devshard/docs/devshardd-inference.md#refused-attach-door.
 func fetchPastRefusedDoor(ctx context.Context, br bridge.MainnetBridge, rpc *transport.RPCClient, escrowID string, fetch func(context.Context) (*commonvalidation.PayloadResponse, error)) (*commonvalidation.PayloadResponse, error) {
 	deadline := time.Now().Add(payloadFetchHeaderTimeout)
 	seen, refused := rpc.DoorRefusals(), rpc.DoorRefused()
@@ -498,6 +500,7 @@ func payloadRPCFetchDone(err error) bool {
 	return transport.IsRetryableNonInference(err)
 }
 
+// See devshard/docs/devshardd-inference.md#rate-limits-are-not-verdicts.
 func fetchPayloadsWithRateLimitRetry(ctx context.Context, req devshardpkg.ValidateRequest, fetch func(context.Context) (*commonvalidation.PayloadResponse, error)) (*commonvalidation.PayloadResponse, error) {
 	resp, err := fetch(ctx)
 	if !errors.Is(err, ErrPayloadRateLimited) {

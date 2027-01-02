@@ -7,7 +7,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-// See README.md, "Metrics and logs".
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
 	MetricOutboundAnchorsTotal  = "devshard_heightsync_outbound_anchors_total"
 	MetricInboundAnchorsTotal   = "devshard_heightsync_inbound_anchors_total"

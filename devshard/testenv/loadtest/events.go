@@ -462,6 +462,7 @@ func logEventError(event plannedEvent, step string, began time.Time, err error) 
 	log.Printf("loadtest: event=%s action=%s target=%s stage=error step=%s took=%s error=%q", event.ID, event.Action, event.Target, step, time.Since(began).Round(time.Millisecond), err.Error())
 }
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func executeEvent(ctx context.Context, started time.Time, event plannedEvent, ops eventOps, mocks mockControl) (record EventRecord) {
 	record = EventRecord{
 		ID: event.ID, Case: event.Case, Action: event.Action, Target: event.Target, Params: event.Params,
@@ -532,6 +533,7 @@ func withCommandTimeout(ctx context.Context, timeout time.Duration, step eventSt
 	return step(commandCtx)
 }
 
+// See devshard/docs/testenv.md#traffic-and-events.
 func runEventLanes(ctx context.Context, started time.Time, events []plannedEvent, nodeHosts map[string]string, ops eventOps, mocks mockControl) []EventRecord {
 	records := make([]EventRecord, len(events))
 	lanes := map[string][]int{}

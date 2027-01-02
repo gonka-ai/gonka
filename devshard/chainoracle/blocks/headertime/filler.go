@@ -56,6 +56,7 @@ func (f oracleFiller) FillBatch(ctx context.Context, from, to int64) ([]Fill, er
 	if from <= 0 || to < from {
 		return nil, nil
 	}
+	// See devshard/docs/header-time-map.md#the-fillers-deadline.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultBatchTimeout)
 	defer cancel()
 	var out []Fill

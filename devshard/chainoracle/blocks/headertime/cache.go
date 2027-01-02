@@ -28,7 +28,7 @@ type Row struct {
 
 const SQLiteFileName = "headertime.sqlite"
 
-// See README.md, "Filling".
+// See devshard/docs/header-time-map.md#persistence.
 func OpenCache(ctx context.Context, sqlitePath string) (Cache, error) {
 	if ctx == nil {
 		ctx = context.Background()

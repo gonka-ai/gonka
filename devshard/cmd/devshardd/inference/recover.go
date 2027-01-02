@@ -18,7 +18,7 @@ import (
 	"github.com/productscience/inference/x/inference/types"
 )
 
-// See README.md, "Execution".
+// See devshard/docs/devshardd-inference.md#an-earlier-stored-response-wins.
 func recoverStoredExecution(
 	ctx context.Context,
 	req devshardpkg.ExecuteRequest,

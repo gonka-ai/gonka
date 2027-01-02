@@ -88,7 +88,7 @@ func VerifyRequestLegMark(verifier signing.Verifier, m AttributableMark) (string
 	return addr, nil
 }
 
-// See README.md, "Marks".
+// See devshard/docs/height-sync-errors-and-disputes.md#marks-are-bounded-and-counted-once.
 type MarkLog struct {
 	mu    sync.Mutex
 	cap   int

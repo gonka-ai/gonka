@@ -6,7 +6,7 @@ import (
 	chainbridge "devshard/cmd/devshardd/bridge"
 )
 
-// See ../README.md, "Dispute transactions".
+// See devshard/docs/devshardd.md#dispute-transactions.
 type disputeSubmitter struct {
 	mgr *Manager
 }

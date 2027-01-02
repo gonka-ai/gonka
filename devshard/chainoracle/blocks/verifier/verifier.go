@@ -67,7 +67,7 @@ type Verifier struct {
 
 func New(set *ValidatorSet) *Verifier { return &Verifier{set: set} }
 
-// See ../../README.md, "Verification".
+// See devshard/docs/chainoracle.md#verification.
 func (v *Verifier) Verify(h *blocks.Header, lastHeight int64) error {
 	if h == nil {
 		return errors.New("verify: nil header")

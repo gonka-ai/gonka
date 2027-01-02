@@ -64,7 +64,7 @@ func defaultUnaryClient() *http.Client {
 	}
 }
 
-// See ../../README.md, "HTTP client and server".
+// See devshard/docs/chainoracle.md#http-client-and-server.
 func NewLookup(cfg HTTPConfig) (*Lookup, error) {
 	if cfg.BaseURL == "" {
 		return nil, fmt.Errorf("blockoracle/client: empty base url")

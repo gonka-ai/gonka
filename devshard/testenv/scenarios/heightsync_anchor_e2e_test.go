@@ -65,7 +65,7 @@ func registerHeightSyncServer(g *echo.Group, srv *transport.Server) {
 	g.GET("/sessions/:id/signatures", srv.HandleGetSignatures)
 }
 
-// See ../docs/scenarios.md, "Height-sync in-process scenarios".
+// See ../../docs/testenv.md#in-process-scenarios-scenarios.
 func seedHTTPSession(t *testing.T, sess *user.Session) {
 	t.Helper()
 	require.NotNil(t, sess)

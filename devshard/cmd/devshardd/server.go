@@ -18,7 +18,7 @@ import (
 	"devshard/storage"
 )
 
-// See README.md, "HTTP surface".
+// See devshard/docs/devshardd.md#http-surface.
 func buildServer(lifecycle *lifecycleState) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
@@ -36,6 +36,7 @@ func buildServer(lifecycle *lifecycleState) *echo.Echo {
 	e.GET("/healthz", func(c echo.Context) error {
 		return c.String(http.StatusOK, "ok")
 	})
+	// See devshard/docs/devshardd.md#http-surface.
 	e.GET("/clock", echo.WrapHandler(wrapClockHandler(probe.Handler(nil), clockFaultActive)))
 
 	devshardserver.EnableH2C(e)
@@ -56,6 +57,7 @@ func buildAdminServer(
 	e.HidePort = true
 	e.Use(middleware.Recover())
 
+	// See devshard/docs/devshardd.md#http-surface.
 	e.GET("/ready", func(c echo.Context) error {
 		status := lifecycle.Status()
 		storeReady := storageReady == nil || storageReady()
@@ -72,6 +74,7 @@ func buildAdminServer(
 		lifecycle.StartDrain()
 		return c.JSON(http.StatusOK, lifecycle.Status())
 	})
+	// See devshard/docs/devshardd.md#http-surface.
 	e.POST("/rpc/release", func(c echo.Context) error {
 		if releasePeer != nil {
 			releasePeer()

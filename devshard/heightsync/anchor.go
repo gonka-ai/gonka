@@ -22,7 +22,7 @@ var (
 	ErrInvalidConfig   = errors.New("heightsync: invalid scheduler config (K < SlotsNum)")
 )
 
-// See README.md, "Origin signatures and freshness".
+// See devshard/docs/height-sync-implementation.md#originator-fields-survive-carry-forward.
 type HeightSyncSection struct {
 	ChainID               string `json:"chain_id,omitempty"`
 	ProofType             string `json:"proof_type,omitempty"`
@@ -51,7 +51,7 @@ type LazyPropagator interface {
 	ShouldPropagateTo(recipient string, h uint64) bool
 }
 
-// See README.md, "Anchors and cadence".
+// See devshard/docs/height-sync-implementation.md#sync-turn-windows.
 type AnchorScheduler struct {
 	mu       sync.Mutex
 	k        uint64
@@ -116,6 +116,7 @@ func MustNewAnchorSchedulerFromOracle(k, slots uint64, oracle blocks.BlockOracle
 	return MustNewAnchorScheduler(k, slots, NewLocalOracleSource(oracle))
 }
 
+// See devshard/docs/height-sync-implementation.md#omission-oracle-miss-and-error.
 func (s *AnchorScheduler) Decide(ctx context.Context, h DecideHints) (*HeightSyncSection, error, bool) {
 	s.mu.Lock()
 	k, slots := s.k, s.slotsNum

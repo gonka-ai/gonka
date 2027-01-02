@@ -32,7 +32,7 @@ import (
 
 const grpcTracerName = "mock-dapi.nodemanager"
 
-// See README.md, "Block feed and headers".
+// See devshard/docs/testenv.md#block-feed-and-headers.
 type Service struct {
 	cfg            Config
 	paramsSrc      *params.CachedSource

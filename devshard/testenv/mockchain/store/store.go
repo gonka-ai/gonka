@@ -17,7 +17,7 @@ type EpochGroupKey struct {
 	ModelID    string
 }
 
-// See ../README.md, "Store".
+// See devshard/docs/testenv.md#admin-routes-and-store.
 type Store struct {
 	mu sync.RWMutex
 

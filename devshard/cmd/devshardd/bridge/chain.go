@@ -31,6 +31,7 @@ type ChainBridge struct {
 	warmKeys *bridge.WarmKeyLogCopy
 }
 
+// See devshard/docs/devshardd.md#warm-keys.
 const HostWarmKeyRefresh = 10 * time.Minute
 
 var (
@@ -169,12 +170,12 @@ func (b *ChainBridge) modelSnapshot(ctx context.Context, epochID uint64, modelID
 	return resp.EpochGroupData.ModelSnapshot, nil
 }
 
-// See README.md, "Warm keys".
+// See devshard/docs/devshardd.md#warm-keys.
 func (b *ChainBridge) VerifyWarmKey(warmAddress, validatorAddress string) (bool, error) {
 	return bridge.IsWarmKeyLive(b.warmKeys, validatorAddress, warmAddress, time.Now())
 }
 
-// See README.md, "Warm keys".
+// See devshard/docs/devshardd.md#warm-keys.
 func (b *ChainBridge) ConsensusWarmKey(warmAddress, validatorAddress string) (bool, error) {
 	if b == nil || b.warmKeys == nil {
 		return false, fmt.Errorf("warm-key log: copy is nil")

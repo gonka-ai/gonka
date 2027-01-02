@@ -30,7 +30,7 @@ type MockConfig struct {
 	InitialHeight      int64
 }
 
-// See ../../README.md, "Mock chain".
+// See devshard/docs/chainoracle.md#mock-chain.
 type Mock struct {
 	cfg          MockConfig
 	totalPower   int64
@@ -401,6 +401,7 @@ func (m *Mock) snapshotFromLocked(fromHeight int64) []*blocks.Header {
 	return replay
 }
 
+// See devshard/docs/chainoracle.md#mock-chain.
 func (m *Mock) catchUpAndGoLive(ctx context.Context, id int, lastSent int64) bool {
 	for {
 		select {
@@ -468,6 +469,7 @@ func trySendHeader(ctx context.Context, ch chan *blocks.Header, h *blocks.Header
 	}
 }
 
+// See devshard/docs/chainoracle.md#mock-chain.
 func (m *Mock) finishSub(id int, sub *subscription) {
 	m.mu.Lock()
 	delete(m.subs, id)

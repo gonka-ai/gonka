@@ -9,7 +9,7 @@ import (
 
 const defaultAuditRingCapacity = 1024
 
-// See README.md, "Origin signatures and freshness".
+// See devshard/docs/height-sync-implementation.md#receiver-classification-and-audit.
 type AttestationTrust string
 
 const (

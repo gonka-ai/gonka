@@ -13,7 +13,7 @@ type EscrowCacheStore interface {
 	GetEscrowCache(escrowID string) (*storage.EscrowCacheInfo, error)
 }
 
-// See README.md, "Escrow cache fallback".
+// See devshard/docs/devshardd.md#escrow-cache-fallback.
 type CachingEscrowBridge struct {
 	bridge.MainnetBridge
 	store EscrowCacheStore
@@ -80,6 +80,7 @@ func (b *CachingEscrowBridge) clock() time.Time {
 	return b.now()
 }
 
+// See devshard/docs/devshardd.md#escrow-cache-fallback.
 func EscrowCacheFromInfo(e *bridge.EscrowInfo) storage.EscrowCacheInfo {
 	return storage.EscrowCacheInfo{
 		EscrowID:                  e.EscrowID,
@@ -104,6 +105,7 @@ func EscrowCacheFromInfo(e *bridge.EscrowInfo) storage.EscrowCacheInfo {
 	}
 }
 
+// See devshard/docs/devshardd.md#escrow-cache-fallback.
 func EscrowInfoFromCache(c *storage.EscrowCacheInfo) *bridge.EscrowInfo {
 	return &bridge.EscrowInfo{
 		EscrowID:                  c.EscrowID,

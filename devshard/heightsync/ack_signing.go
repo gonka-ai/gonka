@@ -78,7 +78,7 @@ func VerifyAck(verifier signing.Verifier, ack *types.MsgHeightAck, slotKey strin
 	return VerifyAckAllowed(verifier, ack, signing.Exact(ack.SlotId, slotKey))
 }
 
-// See README.md, "Log-plane checks".
+// See devshard/docs/height-sync-errors-and-disputes.md#l2-accepts-the-identities-settlement-accepts.
 func VerifyAckAllowed(verifier signing.Verifier, ack *types.MsgHeightAck, actors signing.SlotActors) error {
 	recovered, err := RecoverAckSigner(verifier, ack)
 	if err != nil {

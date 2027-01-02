@@ -8,7 +8,7 @@ import (
 	commrc "common/runtimeconfig"
 )
 
-// See ../README.md, "Chain parameters".
+// See devshard/docs/chainoracle.md#chain-parameters.
 type CachedSource struct {
 	mu        sync.Mutex
 	fetcher   SnapshotFetcher

@@ -24,7 +24,7 @@ const (
 	newBlockQuery         = "tm.event='NewBlock'"
 )
 
-// See README.md, "Subscriptions".
+// See devshard/docs/devshardd.md#chain-events.
 type subscription struct {
 	query    string
 	parse    func(ctypes.ResultEvent) (any, bool)
@@ -106,6 +106,7 @@ func (l *Listener) OnWarmKeyTx(h func(context.Context, ctypes.ResultEvent)) {
 	}
 }
 
+// See devshard/docs/devshardd.md#chain-events.
 func (l *Listener) ListenWarmKeys(p *hostevents.Poller) {
 	if l == nil || p == nil {
 		return
@@ -173,6 +174,7 @@ type eventSubscriber interface {
 	Subscribe(ctx context.Context, subscriber, query string, outCapacity ...int) (<-chan ctypes.ResultEvent, error)
 }
 
+// See devshard/docs/devshardd.md#chain-events.
 func (l *Listener) subscribeOrder() []subscription {
 	block := -1
 	var required, warm []subscription

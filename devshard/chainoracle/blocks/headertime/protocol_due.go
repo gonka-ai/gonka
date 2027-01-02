@@ -28,7 +28,7 @@ type ClockDueInput struct {
 	LegacyZeroIsEpoch      bool
 }
 
-// See README.md, "Active clock".
+// See devshard/docs/header-time-map.md#active-clock.
 func Due(in ClockDueInput) (deadline time.Time, kind string, armed bool) {
 	kind = in.Reason
 	if kind != KindExecution {

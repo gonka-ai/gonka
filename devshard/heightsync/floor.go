@@ -7,10 +7,10 @@ import (
 	"sort"
 )
 
-// See README.md, "Floor".
+// See devshard/docs/height-sync-implementation.md#a-pruned-floor-is-unknown-not-higher.
 const DefaultFloorWindow = 4096
 
-// See README.md, "Floor".
+// See devshard/docs/height-sync-implementation.md#seal-and-drain-read-a-floor-that-has-settled.
 const SealDrainFloorLagBlocks uint64 = 4
 
 const SequencerSigner = ^uint32(0)
@@ -56,7 +56,7 @@ type FloorTimeMismatch struct {
 	Got    int64
 }
 
-// See README.md, "Floor".
+// See devshard/docs/height-sync-implementation.md#where-a-raise-is-judged.
 type FloorIndex struct {
 	entries    []floorEntry
 	cfg        FloorConfig
@@ -72,6 +72,7 @@ func NewFloorIndexWith(cfg FloorConfig) *FloorIndex {
 	return &FloorIndex{cfg: cfg.withDefaults()}
 }
 
+// See devshard/docs/height-sync-implementation.md#folding-one-diff-into-the-floor.
 func (f *FloorIndex) Observe(diffNonce uint64, claims []FloorClaim) {
 	if f == nil || len(claims) == 0 {
 		return
@@ -120,6 +121,7 @@ func (f *FloorIndex) Observe(diffNonce uint64, claims []FloorClaim) {
 	}
 }
 
+// See devshard/docs/height-sync-implementation.md#floor-time-is-first-non-zero-wins.
 func (f *FloorIndex) noteFloorTime(c FloorClaim) {
 	if f == nil || c.TimeMs <= 0 {
 		return
@@ -162,6 +164,7 @@ func (f *FloorIndex) tip() (uint64, []byte, uint32) {
 	return e.height, e.hash, e.author
 }
 
+// See devshard/docs/height-sync-implementation.md#folding-one-diff-into-the-floor.
 func (f *FloorIndex) appendEntry(e floorEntry) {
 	e.hash = append([]byte(nil), e.hash...)
 	if n := len(f.entries); n > 0 && e.nonce <= f.entries[n-1].nonce {
@@ -177,6 +180,7 @@ func (f *FloorIndex) appendEntry(e floorEntry) {
 	}
 }
 
+// See devshard/docs/height-sync-implementation.md#a-pruned-floor-is-unknown-not-higher.
 func (f *FloorIndex) AsOf(m uint64) (height uint64, hash []byte, known bool) {
 	p, known := f.PointAsOf(m)
 	return p.Height, p.Hash, known

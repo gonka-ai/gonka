@@ -21,7 +21,7 @@ const headerBackfillLimit = 2048
 
 const headerBackfillBudget = 30 * time.Second
 
-// See ../devshardd/README.md, "Devshard-host".
+// See devshard/docs/devshardd.md#devshard-host.
 func chainOracleFromEnv(ctx context.Context) (blocks.BlockOracle, state.HeaderTimeSource) {
 	rpc := strings.TrimSpace(os.Getenv("NODE_RPC_URL"))
 	if rpc == "" {

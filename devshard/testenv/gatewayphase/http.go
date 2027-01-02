@@ -94,7 +94,7 @@ func withDefaults(cfg Config) Config {
 	return cfg
 }
 
-// See ../mockdapi/README.md, "Gateway public API stubs".
+// See devshard/docs/testenv.md#tracing-and-gateway-stubs.
 func Mount(g *echo.Group, mounted Config) {
 	if g == nil {
 		return

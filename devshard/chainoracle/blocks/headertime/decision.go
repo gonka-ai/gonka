@@ -52,7 +52,7 @@ type Decision struct {
 	Delta   time.Duration
 }
 
-// See README.md, "Timeout decision".
+// See devshard/docs/header-time-map.md#timeout-decision.
 func Decide(now time.Time, stampTimeMs int64, missing bool, interval, waited time.Duration, caller Caller) Decision {
 	if missing {
 		if caller == CallerVerifier {

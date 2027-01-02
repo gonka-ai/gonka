@@ -4,6 +4,7 @@ import (
 	"time"
 )
 
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 type blockOracleStaleDiagnostics interface {
 	StaleDetails() (stale bool, lastRecvAgeMs int64, latestHeight int64, neverReceived bool)
 }

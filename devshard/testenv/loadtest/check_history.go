@@ -40,6 +40,7 @@ func defaultCheckHistory(dir string) string {
 	return filepath.Join(filepath.Dir(dir), checkHistoryFile)
 }
 
+// See devshard/docs/testenv.md#verdicts-across-runs.
 func recordCheckHistory(path string, key historyKey, run string, started time.Time, checks []AssertionResult) ([]AssertionResult, error) {
 	history := checkHistory{Checks: map[string][]historyRun{}}
 	body, err := os.ReadFile(path)

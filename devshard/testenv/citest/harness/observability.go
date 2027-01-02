@@ -56,7 +56,7 @@ func ObservabilityEndpointsFor(profile ObsProfile) ObservabilityEndpoints {
 	}
 }
 
-// See README.md, "Observability".
+// See devshard/docs/testenv.md#observability-profile.
 func (s *Stack) PrepareObservabilityOverlay(t *testing.T, cfg *config.File) {
 	t.Helper()
 	s.Observability = true

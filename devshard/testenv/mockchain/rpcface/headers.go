@@ -53,6 +53,7 @@ func blockIDOf(header *cmttypes.Header) cmttypes.BlockID {
 	return cmttypes.BlockID{Hash: hash, PartSetHeader: cmttypes.PartSetHeader{Total: 1, Hash: tmhash.Sum(hash)}}
 }
 
+// See devshard/docs/testenv.md#headers-and-epochs.
 func (c *chainHeaders) headerAt(height int64) *cmttypes.Header {
 	c.mu.Lock()
 	defer c.mu.Unlock()

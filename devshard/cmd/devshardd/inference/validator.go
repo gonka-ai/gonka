@@ -214,6 +214,7 @@ func (v *Validator) ClosePayloadClients() {
 	}
 }
 
+// See devshard/docs/devshardd-inference.md#leases.
 func (v *Validator) sweepPayloadRPCsLocked(epochID uint64) {
 	current := epochID
 	if v.phase != nil {
@@ -269,6 +270,7 @@ func (v *Validator) payloadRPC(executorURL, executorAddr, escrowID string, epoch
 
 const executorPayloadUnavailableReason = "executor_payload_unavailable"
 
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func resolveValidationEpoch(phase *chain.Phase, reqEpoch uint64) uint64 {
 	if reqEpoch != 0 {
 		return reqEpoch
@@ -278,7 +280,7 @@ func resolveValidationEpoch(phase *chain.Phase, reqEpoch uint64) uint64 {
 
 const maxVerdictCauseBytes = 512
 
-// See README.md, "Fault attribution".
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func executorFaultVerdict(ctx context.Context, phase *chain.Phase, req devshardpkg.ValidateRequest, epochID uint64, err error, enabled bool) *devshardpkg.ValidateResult {
 	if !enabled || err == nil || ctx.Err() != nil {
 		return nil
@@ -396,7 +398,7 @@ func (v *Validator) executeMLRequest(ctx context.Context, model, escrowID string
 
 var _ devshardpkg.ValidationEngine = (*Validator)(nil)
 
-// See README.md, "Leases".
+// See devshard/docs/devshardd-inference.md#leases.
 type LeaseValidator struct {
 	validator devshardpkg.ValidationEngine
 	phase     *chain.Phase
@@ -474,6 +476,7 @@ func (c *LeaseValidator) Validate(ctx context.Context, req devshardpkg.ValidateR
 	return result, nil
 }
 
+// See devshard/docs/devshardd-inference.md#leases.
 func (c *LeaseValidator) describeConflict(ctx context.Context, escrowID string, inferenceID, epochID uint64) error {
 	conflict := &devshardpkg.LeaseConflict{}
 	info, found, err := c.leases.DescribeLease(ctx, escrowID, inferenceID, epochID)
@@ -494,6 +497,7 @@ func (c *LeaseValidator) describeConflict(ctx context.Context, escrowID string, 
 	return conflict
 }
 
+// See devshard/docs/devshardd-inference.md#leases.
 func (c *LeaseValidator) AllowValidationSubmit(ctx context.Context, escrowID string, inferenceID uint64) error {
 	_, err := c.ensureLeaseStillValid(ctx, escrowID, inferenceID)
 	return err

@@ -1,6 +1,6 @@
 package heightsync
 
-// See README.md, "Turns and heartbeat".
+// See devshard/docs/height-sync-implementation.md#completion-is-reachability-and-a-settled-turn-is-final.
 func QuorumForRoster(rosterSize int) int {
 	if rosterSize <= 0 {
 		return 0

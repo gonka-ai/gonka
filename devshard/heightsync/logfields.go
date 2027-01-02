@@ -1,6 +1,6 @@
 package heightsync
 
-// See README.md, "Metrics and logs".
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
 	LogFieldSubsystem           = "subsystem"
 	LogFieldDirection           = "direction"

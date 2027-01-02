@@ -84,6 +84,7 @@ type ExchangeOverlap struct {
 	Agreed      uint64 `json:"agreed"`
 }
 
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 type OperatorView struct {
 	DevshardID           string               `json:"devshard_id"`
 	Now                  time.Time            `json:"now"`

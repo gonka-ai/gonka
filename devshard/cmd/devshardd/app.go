@@ -84,7 +84,7 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 		return nil, fmt.Errorf("create data dir %s: %w", cfg.DataDir, err)
 	}
 
-	// Sets the dial-time SSRF guard before anything can dial out. See README.md, "Startup".
+	// Sets the dial-time SSRF guard before anything can dial out. See devshard/docs/devshardd.md#startup-order.
 	httpguard.SetAllowPrivate(cfg.AllowPrivateAddresses)
 	if cfg.AllowPrivateAddresses {
 		slog.Warn("SSRF guard disabled: dials to private/internal addresses are allowed",
@@ -126,7 +126,7 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 	var admin *echo.Echo
 	if cfg.AdminAddr != "" {
 		admin = buildAdminServer(lifecycle, manager.StorageReady, manager.StorageProof, manager.RecoveryProgressSnapshot, func() {
-			// See README.md, "Shutdown".
+			// See devshard/docs/devshardd.md#http-surface.
 			host.StopValidationEnqueue()
 			transport.ReleaseOutboundPeerConns()
 			manager.ClosePeerRPC()
@@ -357,10 +357,11 @@ func buildHostManager(
 	closers.Add(manager.CloseHeightSync)
 	chainBridge.OnSettlementFinalizedHandler(manager.HandleSettlementFinalized)
 
+	// See devshard/docs/devshardd.md#shutdown-order.
 	closers.Add(manager.CloseHosts)
 	closers.Add(manager.ClosePeerRPC)
 
-	// See README.md, "Startup".
+	// See devshard/docs/devshardd.md#startup-order.
 	applyEpoch := func(newEpoch uint64, pruneAsync, evict bool) {
 		phase.SetEpoch(newEpoch)
 		store.ObserveEpoch(newEpoch)
@@ -397,7 +398,9 @@ func buildHostManager(
 	poller, startPoller := startHostEventsWarm(ctx, cfg, chainBridge, hostInfoCached, mlClient, store, manager.HandleSettlementFinalized, instanceAddr, manager.HeaderTimes(), manager.SetHostEventPoller, closers)
 	chainRuntime.chainEvents.ListenWarmKeys(poller)
 
+	// See devshard/docs/devshardd.md#startup-order.
 	closers.Add(manager.StartRecovery(ctx))
+	// See devshard/docs/devshardd.md#shutdown-order.
 	closers.Add(manager.WaitRecoveryRepairs)
 
 	validationRetry := session.NewValidationRetryLoop(store, validator, manager, phase, leaseOwner)
@@ -427,7 +430,7 @@ func buildHostManager(
 	return manager, nil
 }
 
-// See README.md, "Startup".
+// See devshard/docs/devshardd.md#startup-order.
 func startHostEventsWarm(
 	ctx context.Context,
 	cfg runtimeConfig,

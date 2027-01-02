@@ -29,7 +29,7 @@ func (f *FloorIndex) ToProto() *types.FloorIndexProto {
 
 var ErrFloorBlobInvalid = errors.New("height-sync floor blob invalid")
 
-// See README.md, "Floor".
+// See devshard/docs/height-sync-implementation.md#a-restored-floor-is-validated-before-use.
 func FloorIndexFromProto(cfg FloorConfig, p *types.FloorIndexProto) (*FloorIndex, error) {
 	if p == nil {
 		return nil, nil

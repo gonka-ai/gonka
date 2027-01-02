@@ -100,7 +100,7 @@ func registerLiveness(e *echo.Echo, version string) {
 	}
 }
 
-// See ../devshardd/README.md, "Devshard-host".
+// See devshard/docs/devshardd.md#devshard-host.
 func registerServer(g *echo.Group, srv *transport.Server, gsp *gossip.Gossip, escrowID, hostAddress string, stubInferenceHTTPStatus int, stubInferenceHTTPMessage string) {
 	core := e2eSessionCore{
 		Server:      srv,
@@ -447,6 +447,7 @@ func recoverHostState(store storage.Storage, sm *state.StateMachine, escrowID st
 		if err != nil {
 			return fmt.Errorf("unmarshal snapshot nonce %d: %w", snapNonce, err)
 		}
+		// See devshard/docs/devshardd.md#devshard-host.
 		floor, floorErr := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, floorProto)
 		if floorErr != nil {
 			log.Printf("recover_host escrow=%s snapshot_nonce=%d floor_blob_rejected=%v (rebuilding from diffs)",

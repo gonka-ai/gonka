@@ -16,7 +16,7 @@ const HistoryWindow = 100
 
 var errNoHeader = errors.New("blockoracle/tipcache: no header yet")
 
-// See ../../README.md, "Tip cache".
+// See devshard/docs/chainoracle.md#tip-cache.
 type Cache struct {
 	staleAfter time.Duration
 

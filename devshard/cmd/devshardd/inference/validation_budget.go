@@ -24,7 +24,7 @@ const defaultValidationCreditTTL = 60 * time.Minute
 
 const defaultValidationCreditHold = 2 * time.Minute
 
-// See README.md, "Validation credits".
+// See devshard/docs/devshardd-inference.md#validation-credits.
 type validationBudget struct {
 	mu      sync.Mutex
 	ttl     time.Duration
@@ -178,6 +178,7 @@ func (e *Engine) sharedCreditHold() time.Duration {
 	return defaultValidationCreditHold
 }
 
+// See devshard/docs/devshardd-inference.md#validation-credits.
 func (e *Engine) reserveValidationCredit(ctx context.Context, path observability.Path, model string) (*validationCredit, error) {
 	if path != observability.PathValidate {
 		return nil, nil

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// See devshard/docs/chainoracle.md#nodemanager-backoff.
 const (
 	CometMaxAge            = 20 * time.Second
 	ChainRefresh           = 10 * time.Second
@@ -30,7 +31,7 @@ var nmBackoffSchedule = []time.Duration{
 	NMUnimplementedReprobe,
 }
 
-// See ../../README.md, "Failover order".
+// See devshard/docs/chainoracle.md#order-of-sources-for-latest.
 type Oracle struct {
 	tip   blocks.BlockOracle
 	nm    blocks.BlockOracle
@@ -633,6 +634,7 @@ func (o *Oracle) noteLatest(h *blocks.Header, ok bool) {
 	o.mu.Unlock()
 }
 
+// See devshard/docs/chainoracle.md#staleness-and-debug.
 func (o *Oracle) StaleDetails() (stale bool, lastRecvAgeMs int64, latestHeight int64, neverReceived bool) {
 	if o == nil {
 		return true, 0, 0, true

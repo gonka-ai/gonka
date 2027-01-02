@@ -13,7 +13,7 @@ import (
 	"devshard/profiling"
 )
 
-// See README.md, "Identity and version".
+// See devshard/docs/devshardd.md#identity-and-version.
 var Version = "dev"
 
 var BinaryVersion = "dev-log"

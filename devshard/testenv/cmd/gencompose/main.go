@@ -14,7 +14,7 @@ import (
 	"devshard/types"
 )
 
-// See ../../README.md, "Config and compose generation".
+// See devshard/docs/testenv.md#generated-compose-and-seed.
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "input config YAML (created if missing)")
 	outPath := flag.String("out", "docker-compose.yml", "output docker-compose file")
@@ -102,6 +102,7 @@ func fillConfig(cfg *config.File) error {
 	return nil
 }
 
+// See devshard/docs/testenv.md#identity-replicas-and-slots.
 func stampKeyNames(cfg *config.File) {
 	if cfg == nil {
 		return
@@ -184,6 +185,7 @@ func generateWarmGrantee(cfg *config.File) error {
 	return nil
 }
 
+// See devshard/docs/testenv.md#identity-replicas-and-slots.
 func assignSlots(cfg *config.File) {
 	for i := range cfg.Hosts {
 		cfg.Hosts[i].SlotIDs = nil
@@ -386,6 +388,7 @@ func isPlaceholderKey(s string) bool {
 	return strings.HasPrefix(up, "TODO") || strings.HasPrefix(up, "CHANGEME")
 }
 
+// See devshard/docs/testenv.md#generated-compose-and-seed.
 func materializeKeyrings(cfg *config.File, baseDir string) error {
 	if err := keymaterial.MaterializeHosts(baseDir, cfg); err != nil {
 		return err

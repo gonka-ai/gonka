@@ -24,7 +24,7 @@ type turnSlot struct {
 	slot uint32
 }
 
-// See README.md, "Repair".
+// See devshard/docs/height-sync-implementation.md#prober-budget.
 type RepairBudget struct {
 	mu sync.Mutex
 
@@ -292,6 +292,7 @@ func (b *RepairBudget) ProbedCount() int {
 	return len(b.probed)
 }
 
+// See devshard/docs/height-sync-implementation.md#responder-budget.
 type RepairResponderBudget struct {
 	mu sync.Mutex
 
