@@ -46,7 +46,7 @@ func penalizePerInferenceScaled32(rateBasisPoints, validatorSlotCount, totalSlot
 	return uint64ProbabilityScale32(rateBasisPoints*validatorSlotCount, 10000*totalSlotsMinusExecutor)
 }
 
-// See README.md, "Validation obligations".
+// See docs/state-machine.md, "Validation obligations".
 func ShouldValidate(seed int64, inferenceID uint64, validatorSlotCount, executorSlotCount, totalSlots, rateBasisPoints uint32) bool {
 	if totalSlots <= executorSlotCount {
 		return false

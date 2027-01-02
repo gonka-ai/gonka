@@ -14,7 +14,7 @@ import (
 
 var deterministicMarshal = proto.MarshalOptions{Deterministic: true}
 
-// See README.md, "State root".
+// See docs/state-root.md, "Root layout".
 func ComputeStateRoot(
 	balance uint64,
 	hostStats map[uint32]*types.HostStats,
@@ -213,6 +213,7 @@ func computeInferencesHash(inferences map[uint64]*types.InferenceRecord) ([]byte
 	return append([]byte(nil), enc[:]...), nil
 }
 
+// See docs/state-root.md, "What an inference entry contains".
 func marshalInferenceEntry(id uint64, r *types.InferenceRecord) ([]byte, error) {
 	data, err := deterministicMarshal.Marshal(&types.InferenceRecordProto{
 		InferenceId:          id,

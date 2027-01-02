@@ -6,6 +6,8 @@ The protocol vocabulary shared by the gateway and the hosts: session configurati
 
 A group is a list of slot assignments. Slot identifiers must be the compact indices `0..len(group)-1`, because bitmaps are indexed by slot and the transport and user code index the group slice by slot identifier. A group is non-empty and holds at most `MaxGroupSize` (128) slots, which is the width of `Bitmap128`. Setting or testing a bit outside that range does nothing.
 
+`Bitmap128` is a value type (two `uint64` words), so a plain copy is a deep copy. A slice or pointer field would break that.
+
 ## Session configuration
 
 Both the user and every host derive the session configuration from the same escrow snapshot through one function, so that a configuration mismatch cannot split the state root. A zero escrow field means "use the compiled default", which keeps escrows created without a snapshot on the old behaviour. Fields that the defaults already fill are then normalised once, when the session is created. How the values travel from chain parameters to the session is in [params-dataflow.md](../docs/params-dataflow.md).
@@ -15,6 +17,8 @@ Both the user and every host derive the session configuration from the same escr
 - The execution timeout (32 minutes) is also how long the chain still settles an inference, so work held longer cannot be paid for and callers bound their own waits by it.
 - The refusal proof window (5 minutes) is how long past its refusal deadline a pending inference waits for the executor to answer a verifier's refusal check. After it, verifiers vote from the evidence they hold.
 - The timeout clock is either the legacy wall clock of the start and confirm times or the stamped header time. The escrow fixes the choice when the session binds.
+
+`SessionConfigWithPrice` is the older form of `SessionConfigFromEscrow` with only `TokenPrice` set; new callers pass `EscrowSessionFields`.
 
 ## Chat-frame schedule
 
@@ -36,11 +40,15 @@ A new protobuf message has to be classified as signed or unsigned in the preimag
 
 The byte cap on a peer message is not enough: an empty transaction is 2 bytes on the wire and about 80 bytes decoded, so the byte cap alone admits about forty times its size in heap. Transactions and the repeated entries inside them (timeout votes, error-miss votes, heartbeat sync vectors) are therefore counted from the encoding, before anything is decoded, and summed over all diffs or mempool entries of one message. The defaults fit a full challenge page and scale with the number of diffs. A single vote or sync-vector list holds one entry per slot, so one longer than the group limit is refused, including a list split over repeated fields that protobuf would merge.
 
-A diff's transaction blob can also be checked for framing without building the transactions. A known field with the wrong wire type is skipped the way protobuf unmarshalling skips it, and nesting deeper than a transaction needs fails the check.
+A diff's transaction blob can also be checked for framing without building the transactions. A known field with the wrong wire type is skipped the way protobuf unmarshalling skips it, and nesting deeper than a transaction needs fails the check. An empty blob is valid. `txEntryFields` names fields by number, not by descriptor, because package variables initialise before the generated file descriptors.
 
 ## Diffs and records
 
 A diff is what the user creates and signs: a nonce and a list of transactions, each exactly one type. The user signature covers the hash of the serialised nonce and transactions. The stored record adds metadata computed on apply, including the warm-key bindings first seen at that nonce. The legacy header-time journal on a record is decode-only: storage never writes it and apply ignores it.
+
+`DecodeDiffWire` takes the nonce from `DiffWire.Nonce`, ignoring any nonce inside `Txs`, and copies the signature and root, so the wire value can be dropped afterwards.
+
+`TxHash` is the first 8 bytes of SHA-256 over the marshalled transaction: a deduplication key, not a unique identity.
 
 ## Protocol version
 
@@ -51,6 +59,8 @@ Each session carries the protocol tag stamped at creation, which is also written
 - per-slot assigned counts are filled only from v7.
 
 A session replayed from a store must use the version it was written under, or the state roots diverge at the first diff. Test fixtures can pin a version for this reason; a production binary never does. A challenger copies the protocol version from the first start it finds in the diffs.
+
+Two functions read the tag from diffs. `StartProtocolVersion` returns the first non-empty `protocol_version` without verifying any signature: it is a hint, which challengers copy onto `ChallengeReceiptRequest`. `GatewayStartVersion` verifies the creator signature on every diff, requires at least one `MsgStartInference`, and fails on a missing or conflicting version.
 
 ## Escrow state and snapshots
 

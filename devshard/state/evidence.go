@@ -19,7 +19,7 @@ func EvidenceSequence(rec *types.InferenceRecord, confirm, tx *types.DevshardTx)
 	return []*types.DevshardTx{tx}
 }
 
-// See README.md, "Evidence checks".
+// See docs/state-machine.md, "Judging challenge evidence".
 func (sm *StateMachine) CheckEvidence(rec *types.InferenceRecord, txs ...*types.DevshardTx) error {
 	return sm.checkEvidence(rec, txs, true)
 }

@@ -9,7 +9,7 @@ import (
 
 var ErrOutOfOrder = errors.New("migrate: step IDs must be strictly increasing")
 
-// See ../README.md, "Migrations".
+// See docs/storage.md, "Migrations".
 type Step struct {
 	ID         int
 	Name       string

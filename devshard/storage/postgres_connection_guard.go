@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// See README.md, "Postgres backend".
+// See docs/storage.md, "Postgres backend".
 type postgresConnectionGuard struct {
 	key       int32
 	armed     atomic.Bool

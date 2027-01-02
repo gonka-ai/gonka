@@ -16,7 +16,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Applying and persisting diffs".
+// See docs/host-diff-writer.md, "One writer per host".
 type diffWriter struct {
 	mu      sync.Mutex
 	queue   []*diffWaiter
@@ -314,6 +314,7 @@ func (h *Host) applyChunkLocked(ctx context.Context, run []types.Diff, applied m
 	return nil
 }
 
+// See docs/host.md, "Validation observability".
 func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase) {
 	h.mempool.RemoveIncluded(diff.Txs)
 	for _, tx := range diff.Txs {
@@ -331,6 +332,7 @@ func (h *Host) afterCommitLocked(diff types.Diff, phaseBefore types.SessionPhase
 	h.maybeSaveSnapshotLocked(diff.Nonce, shouldSnapshot, settledNow)
 }
 
+// See docs/host-diff-writer.md, "Cancellation and deadlines".
 func batchContext(ws []*diffWaiter) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var latest time.Time

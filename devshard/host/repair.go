@@ -73,7 +73,7 @@ func (h *Host) PeerSeenHeight(slot uint32) uint64 {
 	return h.peerSeen.Height(slot)
 }
 
-// See README.md, "Height-sync duties".
+// See docs/host.md, "Height-sync duties".
 func (h *Host) MaybeRepair(ctx context.Context) {
 	if h == nil || h.repairBudget == nil {
 		return

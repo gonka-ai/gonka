@@ -50,7 +50,7 @@ func (e *DiffGapError) Error() string {
 	return fmt.Sprintf("missing nonce %d, next stored nonce is %d", e.Expected, e.Next)
 }
 
-// See README.md, "Reading diffs".
+// See docs/storage.md, "Reading diffs".
 func ReadDiffPages(store DiffReader, escrowID string, from, to uint64, fn func([]types.DiffRecord) error) error {
 	for n := from; n <= to; {
 		sizes, err := store.DiffSizes(escrowID, n, to, DiffPageMaxNonces)

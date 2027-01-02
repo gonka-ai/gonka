@@ -18,6 +18,7 @@ func (sm *StateMachine) withResolvedDecision(nonce uint64, _ []*types.DevshardTx
 	return fn()
 }
 
+// See docs/height-floor.md, "Carried time, not the header map".
 func (sm *StateMachine) waitFloorTimeIfMissing(uint64) error {
 	return nil
 }

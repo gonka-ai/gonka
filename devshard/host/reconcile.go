@@ -44,7 +44,7 @@ func (h *Host) CatchUpFromStore(ctx context.Context) error {
 	return h.applyDurablePagesLocked(ctx, current+1, meta.LatestNonce, "catch-up", "reconcile_catch_up", 0)
 }
 
-// See README.md, "Applying and persisting diffs".
+// See docs/host-diff-writer.md, "Gaps and stale replicas".
 func (h *Host) applyDurablePagesLocked(ctx context.Context, from, to uint64, errLabel, logEvent string, incoming uint64) error {
 	if from > to {
 		return nil

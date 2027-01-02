@@ -25,3 +25,5 @@ Every 60 seconds, a host whose highest seen nonce is past its last applied one, 
 - Diffs arrive one nonce window at a time, in ascending order, at most eight windows per tick. The resume point is saved, so the next tick continues. An empty window advances it; a failed page leaves it at the first nonce that was not applied.
 - Each applied page is published (signatures recorded and gossiped) before the next one is fetched.
 - Reaching the end of an attempt counts as activity, so the same gap is retried only after the recovery delay.
+
+`NonceStatus` returns clones of the stored hash and signature, so a caller cannot change the record through them. `Stop` may be called more than once and without a prior `Start`.

@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// See README.md, "State root".
+// See docs/state-root.md, "Live set".
 const liveSetDST = "devshard-live-set-v1-ristretto255_XMD:SHA-512_R255MAP_RO_"
 
 func frameEntry(entry []byte) []byte {

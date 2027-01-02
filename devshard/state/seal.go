@@ -215,6 +215,7 @@ func (sm *StateMachine) rootComponentsLocked() (rootComponents, error) {
 	}, nil
 }
 
+// See docs/state-root.md, "Live set".
 func (sm *StateMachine) liveInferencesHashLocked() ([]byte, error) {
 	live := sm.state.Inferences
 	entries := sm.committedEntries
@@ -303,6 +304,7 @@ func (sm *StateMachine) ExportCommittedEntries() map[uint64][]byte {
 	return cloneCommittedInferenceEntries(sm.committedEntries)
 }
 
+// See docs/state-root.md, "Live set".
 func (sm *StateMachine) RestoreCommittedEntries(entries map[uint64][]byte) error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -562,7 +564,7 @@ func (sm *StateMachine) logAutoSealDiagnosticLocked(
 	logging.Info("auto-seal evaluation", args...)
 }
 
-// See docs/inference-lifecycle.md, "4. Seal triggers — when an inference leaves live RAM".
+// See docs/state-root.md, "Sealing".
 func (sm *StateMachine) autoSealLocked(side string, sealNonce uint64) ([]uint64, StateClockWindow, error) {
 	if len(sm.state.Inferences) == 0 {
 		return nil, StateClockWindow{}, nil
@@ -689,7 +691,7 @@ func (sm *StateMachine) SealInference(id uint64) error {
 	return sm.upsertInferenceObsLocked(id, sealedNonce, rec)
 }
 
-// See README.md, "Observability".
+// See docs/state-root.md, "The sealed-inference index".
 func (sm *StateMachine) LookupSealedInference(id uint64) (types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -774,6 +776,7 @@ func (sm *StateMachine) InferenceSealed(id uint64) bool {
 	return ok
 }
 
+// See docs/state-root.md, "The sealed-inference index".
 func (sm *StateMachine) FillSealedInferenceIndexGaps() (int, error) {
 	sm.mu.RLock()
 	store := sm.inferenceStore
@@ -844,6 +847,7 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromDiffs(store storage.Stora
 	return writeFoldedSealedIndex(store, escrowID, sealedNonces, live, folded)
 }
 
+// See docs/state-root.md, "The sealed-inference index".
 func (sm *StateMachine) RebuildSealedInferenceIndexFromRange(store storage.Storage, from, to uint64) error {
 	if store == nil {
 		store = sm.inferenceStore
@@ -912,6 +916,7 @@ func (sm *StateMachine) foldInferenceRecordsFromDiffs(group []types.SlotAssignme
 	return out
 }
 
+// See docs/state-root.md, "The sealed-inference index".
 func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, price uint64, threshold uint32, records []types.DiffRecord, out map[uint64]*types.InferenceRecord) {
 	if len(group) == 0 || out == nil {
 		return
@@ -1076,6 +1081,7 @@ func (sm *StateMachine) persistLiveInferenceObsLocked(id uint64, rec *types.Infe
 	return sm.upsertInferenceObsLocked(id, sealNonce, rec)
 }
 
+// See docs/state-root.md, "The sealed-inference index".
 func (sm *StateMachine) persistLiveInferenceObsBestEffortLocked(id uint64, rec *types.InferenceRecord) {
 	if err := sm.persistLiveInferenceObsLocked(id, rec); err != nil {
 		logging.Warn("failed to persist live inference obs; continuing (best-effort, recovery rebuilds from diffs)",

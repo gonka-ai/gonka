@@ -14,7 +14,7 @@ type MempoolEntry struct {
 	ProposedAt uint64
 }
 
-// See README.md, "Mempool and recovery gossip".
+// See docs/host.md, "Mempool and recovery gossip".
 type Mempool struct {
 	mu      sync.Mutex
 	entries map[uint64]MempoolEntry
@@ -116,6 +116,7 @@ func (m *Mempool) HasFinish(inferenceID uint64) bool {
 	return false
 }
 
+// See docs/host.md, "Executor receipt".
 func (m *Mempool) QueuedConfirmStart(inferenceID uint64) *types.MsgConfirmStart {
 	if m == nil {
 		return nil

@@ -16,7 +16,7 @@ import (
 
 const challengeClaimAttempts = 8
 
-// See README.md, "Challenge claims".
+// See docs/host-diff-writer.md, "Challenge claims".
 type nonceClaim struct {
 	from, to uint64
 	done     chan struct{}
@@ -25,6 +25,7 @@ type nonceClaim struct {
 	ended    bool
 }
 
+// See docs/host.md, "Executor receipt".
 func (h *Host) ChallengeReceiptWire(ctx context.Context, inferenceID uint64, payload *InferencePayload, wires []types.DiffWire, predecoded []types.Diff) ([]byte, int64, error) {
 	receipt, confirmedAt, job, err := h.challengeReceiptLocked(ctx, inferenceID, payload, wires, predecoded)
 	if err != nil || job == nil {
@@ -86,6 +87,7 @@ func (h *Host) challengeReceiptLocked(ctx context.Context, inferenceID uint64, p
 	return sig, confirmedAt, job, nil
 }
 
+// See docs/host-diff-writer.md, "Challenge claims".
 func (h *Host) applyClaimedDiffsLocked(ctx context.Context, wires []types.DiffWire, predecoded []types.Diff) ([]types.Diff, error) {
 	if ctx == nil {
 		ctx = context.Background()

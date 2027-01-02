@@ -13,7 +13,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Partitioning and routing".
+// See docs/storage.md, "One backend per escrow".
 type HybridStorage struct {
 	sqlite   Storage
 	pg       Storage
@@ -277,7 +277,7 @@ func (h *HybridStorage) ensurePGBoundLocked() error {
 	return nil
 }
 
-// See README.md, "Postgres-bound marker".
+// See docs/storage.md, "The `.pg-bound` marker".
 func (h *HybridStorage) maybeClearPGBoundLocked(reason string, attrs ...any) {
 	pg := h.postgresBackend()
 	if pg == nil || h.storeDir == "" || !h.pgBoundSet || pgHasSessions(pg) {

@@ -7,7 +7,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Finalization and settlement".
+// See docs/state-machine.md, "Verifying a settlement".
 type SettlementPayload struct {
 	EscrowID                    string
 	StateRootAndProtocolVersion string

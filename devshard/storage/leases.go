@@ -37,7 +37,7 @@ func (o LeaseOwner) owns(addr, instanceID string) bool {
 	return o.InstanceID != "" && o.Address == addr && o.InstanceID == instanceID
 }
 
-// See README.md, "Validation leases".
+// See docs/storage.md, "Validation leases".
 type LeaseStore interface {
 	Acquire(ctx context.Context, escrowID string, inferenceID, epochID uint64, owner LeaseOwner) (bool, error)
 	DescribeLease(ctx context.Context, escrowID string, inferenceID, epochID uint64) (LeaseInfo, bool, error)

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// See README.md, "Escrow cache".
+// See docs/storage.md, "Escrow cache".
 const EscrowCacheMaxAge = time.Hour
 
 func stampEscrowCache(info EscrowCacheInfo) EscrowCacheInfo {

@@ -10,7 +10,7 @@ import (
 
 var ErrValidationObsRebuildBusy = errors.New("validation obs rebuild already running")
 
-// See README.md, "Validation observability".
+// See docs/storage.md, "Rebuilding".
 func RunValidationObsRebuild(store Storage, escrowID string, rebuild func() error) error {
 	if store == nil {
 		return fmt.Errorf("validation obs rebuild: nil store")

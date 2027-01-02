@@ -20,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// See docs/storage.md, "SQLite backend".
 type SQLite struct {
 	baseDir string
 	metaDB  *sql.DB

@@ -6,6 +6,7 @@ import (
 	"devshard/types"
 )
 
+// See docs/host.md, "Withholding the state signature".
 type StalenessChecker struct {
 	mempool *Mempool
 	grace   uint64

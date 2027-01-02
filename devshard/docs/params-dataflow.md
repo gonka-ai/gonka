@@ -63,8 +63,7 @@ If `GetEscrow` falls back to `escrow_cache`, bind copies that row’s `model_id`
 
 `SessionConfig` carries the lane A `RefusalTimeout` / `ExecutionTimeout` (compiled defaults only when the escrow row has zeros) for host timeout verification and `/status` display; live proxy inference uses the lane C provider when configured.
 
-**Protocol version** (`StateRootAndProtocolVersion`) equals the session bind tag:
-`approved_versions.name` for versiond routes, or `v1` for `/v1/devshard`. See [upgrade.md](./upgrade.md).
+**Protocol version** (`StateRootAndProtocolVersion`) equals the session bind tag: `approved_versions.name` for versiond routes, or `v1` for `/v1/devshard`. See [upgrade.md](./upgrade.md).
 
 ### Still per-escrow / per-address chain queries (not on long-poll)
 
@@ -80,11 +79,7 @@ If `GetEscrow` falls back to `escrow_cache`, bind copies that row’s `model_id`
 
 ### Chain settlement only (not on `RuntimeConfig`)
 
-`DevshardEscrowParams.apply_sampled_pass_count` is consumed at
-`MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write
-`false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it.
-Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams`
-(full params replace — keep every existing escrow field):
+`DevshardEscrowParams.apply_sampled_pass_count` is consumed at `MsgSettleDevshardEscrow`. It is **off** by default (genesis and v0.2.16 write `false`) and ignored for **DERIVED** names. Devshardd / dapi do not load it. Governance can turn it **on** for **SAMPLED** names with `MsgUpdateParams` (full params replace — keep every existing escrow field):
 
 ```json
 "devshard_escrow_params": {

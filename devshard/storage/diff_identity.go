@@ -10,7 +10,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Writing diffs".
+// See docs/storage.md, "Writing diffs".
 var ErrDiffFork = errors.New("diff fork: conflicting payload at same nonce")
 
 func checkDiffReplayIdentity(escrowID string, want, have types.DiffRecord) error {

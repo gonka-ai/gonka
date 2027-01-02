@@ -53,7 +53,7 @@ func tokenCost(a, b, price uint64) (uint64, error) {
 	return cost, nil
 }
 
-// See README.md, "Transaction rules".
+// See docs/state-machine.md, "Start".
 const MinReservationTokens = 1
 
 func ReservedCost(inputLength, maxTokens, tokenPrice uint64) (uint64, error) {
@@ -87,7 +87,7 @@ func copyInferences(src map[uint64]*types.InferenceRecord) map[uint64]*types.Inf
 
 type WarmKeyResolver func(warmAddr, coldAddr string) (bool, error)
 
-// See README.md, "Determinism".
+// See docs/state-machine.md, "Apply must be deterministic".
 type StateMachine struct {
 	mu                 sync.RWMutex
 	state              *types.EscrowState
@@ -360,7 +360,7 @@ func NewStateMachine(
 	return sm, nil
 }
 
-// See README.md, "Applying a diff".
+// See docs/state-machine.md, "Rejecting a diff".
 func (sm *StateMachine) ApplyDiff(diff types.Diff) ([]byte, error) {
 	if err := sm.verifyDiffUserSig(diff); err != nil {
 		return nil, err
@@ -374,7 +374,7 @@ func (sm *StateMachine) ApplyDiff(diff types.Diff) ([]byte, error) {
 	return root, err
 }
 
-// See README.md, "Persist-first".
+// See docs/state-machine.md, "Persist-first".
 func (sm *StateMachine) ValidateDiff(diff types.Diff) (*ValidatedDiff, error) {
 	if err := sm.verifyDiffUserSig(diff); err != nil {
 		return nil, err
@@ -468,6 +468,7 @@ func (sm *StateMachine) ApplyLocalPersisted(nonce uint64, txs []*types.DevshardT
 	return sm.ApplyLocalPersistedRecord(types.DiffRecord{Diff: types.Diff{Nonce: nonce, Txs: txs}})
 }
 
+// See docs/state-machine.md, "Replaying a stored diff".
 func (sm *StateMachine) ApplyLocalPersistedRecord(rec types.DiffRecord) ([]byte, error) {
 	var root []byte
 	err := sm.withResolvedDecision(rec.Nonce, rec.Txs, true, func() error {
@@ -537,6 +538,7 @@ func (sm *StateMachine) previewLocalBestEffort(nonce uint64, txs []*types.Devsha
 	return &ValidatedDiff{Root: root, WarmAfter: warmAfter, Applied: applied, Deferred: sm.takeDeferredLocked(), nonce: nonce, journal: j, obs: obs, marks: marks}, nil
 }
 
+// See docs/state-machine.md, "Persist-first".
 func (sm *StateMachine) CommitValidated(vd *ValidatedDiff) bool {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -600,13 +602,14 @@ func heightSyncTraffic(tx *types.DevshardTx) bool {
 	return tx != nil && (tx.GetHeartbeat() != nil || tx.GetHeightAck() != nil)
 }
 
-// See README.md, "Persist-first".
+// See docs/state-machine.md, "Composing a diff".
 func (sm *StateMachine) localBestEffortLocked(nonce uint64, txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
 	root, applied, j, err := sm.localBestEffortJournaled(nonce, txs, nil)
 	sm.publishOwedIfTouchedLocked(j)
 	return root, applied, err
 }
 
+// See docs/state-machine.md, "Composing a diff".
 func (sm *StateMachine) localBestEffortJournaled(nonce uint64, txs []*types.DevshardTx, budget *pendingApplyBudget) ([]byte, []*types.DevshardTx, *mutationJournal, error) {
 	sm.deferred = nil
 	expectedNonce := sm.state.LatestNonce + 1
@@ -981,6 +984,7 @@ func (sm *StateMachine) Config() types.SessionConfig {
 	return sm.state.Config
 }
 
+// See docs/state-machine.md, "Locking and hot-path reads".
 func (sm *StateMachine) SnapshotState() types.EscrowState {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -1200,6 +1204,7 @@ func (sm *StateMachine) applyTx(tx *types.DevshardTx, diffNonce uint64) error {
 	}
 }
 
+// See docs/state-machine.md, "Start".
 func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNonce uint64) error {
 	if sm.state.Phase != types.PhaseActive {
 		return types.ErrSessionFinalizing
@@ -1332,6 +1337,7 @@ func (sm *StateMachine) confirmAnchorLocked(msg *types.MsgConfirmStart, diffNonc
 	return sm.floorPointLocked(diffNonce)
 }
 
+// See docs/state-machine.md, "Confirm".
 func (sm *StateMachine) checkReceiptLocked(rec *types.InferenceRecord, msg *types.MsgConfirmStart, allowed func(uint32, string) bool) error {
 	if err := checkStartStamp(rec, msg.ObservedHeight, msg.ObservedBlockHash); err != nil {
 		return err
@@ -1553,6 +1559,7 @@ func (sm *StateMachine) checkFinishLocked(rec *types.InferenceRecord, msg *types
 	return min(actualCost, rec.ReservedCost), nil
 }
 
+// See docs/state-machine.md, "Validation and validation votes".
 func (sm *StateMachine) applyValidation(msg *types.MsgValidation) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1727,6 +1734,7 @@ func (sm *StateMachine) applyValidationVote(msg *types.MsgValidationVote) error 
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// See docs/state-machine.md, "Timeout".
 func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1796,6 +1804,7 @@ func (sm *StateMachine) applyTimeout(msg *types.MsgTimeoutInference) error {
 	return sm.updateCommittedEntryLocked(msg.InferenceId, rec)
 }
 
+// See docs/state-machine.md, "Finish and error miss".
 func (sm *StateMachine) applyErrorMiss(msg *types.MsgErrorMiss) error {
 	rec, ok := sm.inferenceForWriteLocked(msg.InferenceId)
 	if !ok {
@@ -1913,7 +1922,7 @@ func (sm *StateMachine) liveTimeoutDueAtDrainLocked(rec *types.InferenceRecord, 
 	return remaining == 0, nil
 }
 
-// See README.md, "Finalization and settlement".
+// See docs/state-machine.md, "A record still pending or started at the drain".
 func (sm *StateMachine) settleLiveRecordLocked(rec *types.InferenceRecord, timeoutDue bool) {
 	switch rec.Status {
 	case types.StatusStarted, types.StatusPending:
@@ -1961,6 +1970,7 @@ func (sm *StateMachine) VerifyFinishProposerSig(msg *types.MsgFinishInference) e
 	return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expected, recovered)
 }
 
+// See docs/state-machine.md, "Judging challenge evidence".
 func (sm *StateMachine) RejectFinishProposerSigLocal(msg *types.MsgFinishInference) error {
 	recovered, err := sm.recoveredProposerAddress(msg)
 	if err != nil {
@@ -2019,7 +2029,7 @@ func (sm *StateMachine) verifyProposerSig(msgWithoutSig proto.Message, sig []byt
 	return fmt.Errorf("%w: expected %s, got %s", types.ErrInvalidProposerSig, expectedAddress, recovered)
 }
 
-// See README.md, "Who may sign".
+// See docs/state-machine.md, "Who may sign for a slot".
 func (sm *StateMachine) hostSignerCachedLocked(slotID uint32, recovered string) bool {
 	return signing.SlotActors{
 		SlotKeys: sm.slotToAddress,

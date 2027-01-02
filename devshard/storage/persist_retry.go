@@ -22,6 +22,7 @@ func AppendDiffWithRetry(ctx context.Context, store Storage, escrowID string, re
 	return AppendDiffWithRetryUnlocked(ctx, store, escrowID, rec, nil, nil)
 }
 
+// See docs/storage.md, "Retrying a batch".
 func AppendDiffWithRetryUnlocked(ctx context.Context, store Storage, escrowID string, rec types.DiffRecord, lock, unlock func()) error {
 	if store == nil {
 		return fmt.Errorf("AppendDiffWithRetry: nil store")

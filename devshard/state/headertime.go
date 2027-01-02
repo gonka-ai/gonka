@@ -78,6 +78,7 @@ type storedHeaderReader interface {
 	StoredAt(height uint64) (headertime.Record, bool)
 }
 
+// See docs/state-machine.md, "Locking and hot-path reads".
 func (sm *StateMachine) storedHeadersLocked() (storedHeaderReader, bool) {
 	if sm == nil {
 		return nil, false

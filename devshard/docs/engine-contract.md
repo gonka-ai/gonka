@@ -20,11 +20,13 @@ An engine that records completions must be asked before a validation is submitte
 
 ## Lease conflicts
 
-A refused acquire means only that some row was in the way: this instance's own residue from before a restart, a sibling's row, or a completed row kept to block a duplicate submit. The conflict report describes the row, but is read after the failed acquire and may be out of date. A skipped status holds the inference back; the other fields are diagnostic. It records whether the row was already gone, in which case a retry need not wait out the cooldown. Ownership is the participant address plus the process instance identifier; the hostname is not consulted and an empty identifier matches nothing. The lease rules themselves are in [storage/README.md](../storage/README.md#validation-leases).
+A refused acquire means only that some row was in the way: this instance's own residue from before a restart, a sibling's row, or a completed row kept to block a duplicate submit. The conflict report describes the row, but is read after the failed acquire and may be out of date. A skipped status holds the inference back; the other fields are diagnostic. It records whether the row was already gone, in which case a retry need not wait out the cooldown. Ownership is the participant address plus the process instance identifier; the hostname is not consulted and an empty identifier matches nothing. The lease rules themselves are in [storage.md](./storage.md#validation-leases).
 
 ## Chain limits and availability
 
 The maximum nonce comes from the chain's escrow parameters and is read on each new diff, to enforce it and to reserve headroom for finalization. The host hot path reads availability from a process-local snapshot (`AvailabilityTracker` in `availability.go`), and a host without one treats devshard as enabled.
+
+`AvailabilityTracker` is a process-local snapshot read on the host's hot path. Standalone `devshardd` is meant to receive this state from a devshard-owned mainnet params provider, not from dapi-specific wiring.
 
 ## Routes
 

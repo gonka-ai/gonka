@@ -9,6 +9,7 @@ import (
 	"devshard/types"
 )
 
+// See docs/state-machine.md, "Validation obligations".
 func validateAssignedSnapshot(st *types.EscrowState) error {
 	exact := devshardversion.UsesAssignedCount(st.StateRootAndProtocolVersion)
 	if !exact {

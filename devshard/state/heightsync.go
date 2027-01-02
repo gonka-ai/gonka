@@ -100,7 +100,7 @@ func applyForceHeightSyncTurnTo(st *types.EscrowState, msg *types.MsgForceHeight
 	return nil
 }
 
-// See README.md, "Log plane and forced turns".
+// See docs/height-floor.md, "Log plane and forced turns".
 func (sm *StateMachine) applyHeartbeat(msg *types.MsgHeartbeat) error {
 	if msg == nil {
 		return types.ErrEmptyTx
@@ -111,6 +111,7 @@ func (sm *StateMachine) applyHeartbeat(msg *types.MsgHeartbeat) error {
 	return sm.checkObservedStampTimeLocked("heartbeat", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs)
 }
 
+// See docs/height-floor.md, "Log plane and forced turns".
 func (sm *StateMachine) applyHeightAck(msg *types.MsgHeightAck) error {
 	if msg == nil {
 		return types.ErrEmptyTx
@@ -229,6 +230,7 @@ func (sm *StateMachine) HeightSyncFloorReady() bool {
 	return sm.floorReady
 }
 
+// See docs/height-floor.md, "Restore".
 func (sm *StateMachine) ExportHeightSyncFloor() *types.FloorIndexProto {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -310,7 +312,7 @@ func (r heightSyncRestore) installLocked(sm *StateMachine) error {
 	return r.err
 }
 
-// See README.md, "Restore".
+// See docs/height-floor.md, "Restore".
 func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heightsync.HeartbeatConfig, snapFloor *heightsync.FloorIndex) heightSyncRestore {
 	savedLast := st.HeightSyncLastCompletedHeight
 	savedStart := st.HeightSyncLatestTurnStart
@@ -380,6 +382,7 @@ func foldHeightSync(store storage.DiffReader, st *types.EscrowState, hbCfg heigh
 	return restore(cloned, true, nil)
 }
 
+// See docs/height-floor.md, "The floor".
 func floorClaims(st *types.EscrowState, txs []*types.DevshardTx) []heightsync.FloorClaim {
 	claims := make([]heightsync.FloorClaim, 0, len(txs))
 	for _, tx := range txs {

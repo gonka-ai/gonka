@@ -14,7 +14,7 @@ const (
 	CatchUpChunkSize          = 200
 )
 
-// See README.md, "Challenge claims".
+// See docs/host-diff-writer.md, "Challenge pages".
 func PackChallengePage(sizes []storage.DiffSize) int {
 	total := 0
 	for i, s := range sizes {

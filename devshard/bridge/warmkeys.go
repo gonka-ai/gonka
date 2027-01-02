@@ -267,6 +267,7 @@ func (c *WarmKeyLogCopy) HasUnendedGrant(cold, warm string) (bool, error) {
 	return false, nil
 }
 
+// See docs/signature-verification.md, "The warm-key log copy".
 func ApplyWarmKeyCheck(b MainnetBridge) func(warmAddress, validatorAddress string) (bool, error) {
 	type consensusWarmKey interface {
 		ConsensusWarmKey(warmAddress, validatorAddress string) (bool, error)

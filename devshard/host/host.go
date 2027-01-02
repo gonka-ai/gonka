@@ -25,6 +25,7 @@ import (
 	"devshard/types"
 )
 
+// See docs/host.md, "Executor receipt".
 var receiptMarshal = proto.MarshalOptions{Deterministic: true}
 
 const finishGossipGraceRotations uint64 = 2
@@ -135,7 +136,7 @@ type disappearedFinishObs struct {
 	currentAt    int64
 }
 
-// See README.md, "Handling a request".
+// See docs/host.md, "Handling a request".
 type Host struct {
 	mu                 sync.Mutex
 	writer             diffWriter
@@ -471,6 +472,7 @@ func (h *Host) InferenceMempoolTxs(inferenceID uint64, limit int) []*types.Devsh
 	return h.mempool.inferenceTxs(inferenceID, limit)
 }
 
+// See docs/host.md, "Mempool and recovery gossip".
 func (h *Host) AddTx(tx *types.DevshardTx) {
 	if tx == nil {
 		return
@@ -560,6 +562,7 @@ func (h *Host) IsWarmKeyAddress(addr string) bool {
 
 func (h *Host) Signer() signing.Signer { return h.signer }
 
+// See docs/host.md, "Signatures and finalization".
 func (h *Host) SlotActors() signing.SlotActors {
 	authz := make(map[[2]string]bool, 2)
 	return signing.SlotActors{
@@ -735,6 +738,7 @@ func (h *Host) currentAvailability() devshard.AvailabilityStatus {
 	return h.availability.CurrentAvailability()
 }
 
+// See docs/host.md, "Nonce limit".
 func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
 	currentNonce := h.sm.LatestNonce()
 	if diff.Nonce <= currentNonce {
@@ -770,6 +774,7 @@ func (h *Host) chainMaxNonce() uint32 {
 	return h.maxNonce.MaxNonce()
 }
 
+// See docs/host-diff-writer.md, "Gaps and stale replicas".
 func (h *Host) maybeSaveSnapshotLocked(nonce uint64, shouldSnapshot, settledNow bool) {
 	if h.store == nil || nonce == 0 || !shouldSnapshot {
 		return
@@ -909,7 +914,7 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 
 var errConfirmAwaitingHeader = errors.New("confirm awaiting a block header")
 
-// See README.md, "Executor receipt".
+// See docs/host.md, "Executor receipt".
 func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord, hdr *blocks.Header, hdrErr error) (*types.MsgConfirmStart, error) {
 	if queued := h.mempool.QueuedConfirmStart(inferenceID); queued != nil {
 		return queued, nil
@@ -975,6 +980,7 @@ func (h *Host) findDiff(diffs []types.Diff, nonce uint64) *types.Diff {
 	return nil
 }
 
+// See docs/host.md, "Authorization comes from applied state".
 func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Header, hdrErr error, startedHere bool) ([]byte, int64, *devshard.ExecuteRequest, []byte, receiptOutcome, error) {
 	outcome := receiptOutcome{reason: observability.ReasonNotExecutor}
 	if req.Payload == nil {
@@ -1083,6 +1089,7 @@ func appliedNonce(diffs []types.Diff, nonce uint64) bool {
 	return false
 }
 
+// See docs/host.md, "A repeated request".
 func replayableStatus(status types.InferenceStatus, finishQueued bool) bool {
 	switch status {
 	case types.StatusFinished, types.StatusChallenged, types.StatusValidated, types.StatusInvalidated:
@@ -1144,6 +1151,7 @@ func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 	}()
 }
 
+// See docs/host.md, "The run is detached from the request".
 func (h *Host) ExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
 }
@@ -1166,7 +1174,7 @@ func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Unlock()
 }
 
-// See README.md, "Execution".
+// See docs/host.md, "Execution".
 func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
 	inferenceID := job.InferenceID
 	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
@@ -1277,7 +1285,7 @@ const (
 	validationFlowChallenged     validationFlow = "challenged"
 )
 
-// See README.md, "Validation".
+// See docs/host.md, "What is queued".
 func (h *Host) collectValidationJobs() []validateJob {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue
@@ -1395,6 +1403,7 @@ func (h *Host) validationIsClosed() bool {
 
 var validationEnqueueStopped atomic.Bool
 
+// See docs/host.md, "Shutdown and rolling update".
 func StopValidationEnqueue() {
 	validationEnqueueStopped.Store(true)
 }
@@ -1475,6 +1484,7 @@ func (h *Host) hasMempoolValidationOrVote(infID uint64) bool {
 	return false
 }
 
+// See docs/host.md, "Leases and cooldown".
 func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	defer func() {
 		h.mu.Lock()
@@ -1796,7 +1806,7 @@ func validationResultLabel(valid bool) string {
 	return "invalid"
 }
 
-// See README.md, "Signatures and finalization".
+// See docs/host.md, "Signatures and finalization".
 func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSlot uint32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1948,6 +1958,7 @@ func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 	return h.signer.Sign(data)
 }
 
+// See docs/host.md, "Payload must cover the reservation".
 func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64) error {
 	return VerifyPayloadForSession(p, promptHash, model, inputLength, maxTokens, "")
 }

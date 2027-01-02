@@ -14,6 +14,8 @@ After the pause, each loaded escrow is locked only long enough to read `len` of 
 
 Byte totals come from `runtime/metrics`, which sums counters the runtime already keeps and does not stop the world; bytes still in a processor's cache may be missing. The field names follow the `MemStats` names the log already used. The heap top is a sample of about one allocation per 512 KiB, ranked by allocating stack, so in-use bytes are estimates and a stack of small objects can be missing. The per-process counts are map lengths only. Serving a scrape returns the latest stored snapshot and never takes a new one. Refused-timeout request bodies are counted per snapshot interval and cleared when read; one in flight can be split across two intervals.
 
+An inventory must encode as a JSON object, because `Snapshot.MarshalJSON` merges it into the top level of the snapshot. In a request window `min` stays 0 until the first record; a body is never zero bytes, so 0 means nothing was recorded.
+
 ## Log lines
 
 Both lines are info level.

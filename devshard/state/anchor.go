@@ -29,6 +29,7 @@ func (sm *StateMachine) floorPointLocked(m uint64) (heightsync.FloorPoint, error
 	return p, nil
 }
 
+// See docs/height-floor.md, "Stamp on a start and a confirm".
 func (sm *StateMachine) checkFloorStampLocked(leg string, m, height uint64, hash []byte) (heightsync.FloorPoint, error) {
 	p, err := sm.floorPointLocked(m)
 	if err != nil {
@@ -57,6 +58,7 @@ func StartStamp(rec *types.InferenceRecord) (uint64, []byte) {
 	return rec.StartedAtHeight, append([]byte(nil), rec.StartedAtBlockHash...)
 }
 
+// See docs/height-floor.md, "Stamp on a start and a confirm".
 func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte) error {
 	want, wantHash := StartStamp(rec)
 	present := heightsync.StampPresent(hash)
@@ -78,6 +80,7 @@ func checkStartStamp(rec *types.InferenceRecord, height uint64, hash []byte) err
 	return fmt.Errorf("%w: confirm stamp %d, start floor %d", types.ErrStampNotFloor, height, want)
 }
 
+// See docs/height-floor.md, "Carried time, not the header map".
 func (sm *StateMachine) floorTimeMsLocked(p heightsync.FloorPoint) (int64, error) {
 	if p.Height == 0 {
 		return 0, nil
@@ -109,7 +112,7 @@ func (sm *StateMachine) warnFloorTimeAgainstMapLocked(p heightsync.FloorPoint) {
 	sm.emitStampTimeMismatchLocked("floor", p.Height, p.Hash, p.TimeMs, row.TimeMs)
 }
 
-// See README.md, "Height floor and clocks".
+// See docs/height-floor.md, "The three clocks".
 func (sm *StateMachine) settledFloorPointLocked(nonce uint64) (heightsync.FloorPoint, error) {
 	if !sm.floorReady {
 		return heightsync.FloorPoint{}, types.ErrFloorNotRestored
@@ -151,6 +154,7 @@ func (sm *StateMachine) HeightAckHashDisagrees(ack *types.MsgHeightAck) error {
 	return sm.ackHashMismatchLocked(ack)
 }
 
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) ackHashMismatchLocked(ack *types.MsgHeightAck) error {
 	if sm == nil || ack == nil || ack.ObservedHeight == 0 || !heightsync.StampPresent(ack.ObservedBlockHash) {
 		return nil
@@ -273,6 +277,7 @@ func (sm *StateMachine) timeoutWindowCarriedLocked(rec *types.InferenceRecord, r
 	return sm.timeoutWindowChooseLocked(rec, reason, true)
 }
 
+// See docs/height-floor.md, "The three clocks".
 func (sm *StateMachine) timeoutWindowChooseLocked(rec *types.InferenceRecord, reason types.TimeoutReason, carriedOnly bool) (anchorMs, windowMs int64, err error) {
 	if err = sm.checkTimeoutReasonLocked(rec, reason); err != nil {
 		return 0, 0, err

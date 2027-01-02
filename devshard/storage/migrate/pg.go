@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 `
 
+// See docs/storage.md, "Migrations".
 func ApplyPG(ctx context.Context, pool *pgxpool.Pool, steps []Step) error {
 	if err := validateSteps(steps); err != nil {
 		return err

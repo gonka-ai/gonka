@@ -10,7 +10,7 @@ import (
 
 const maxQueuedObsOps = 8192
 
-// See README.md, "Validation observability".
+// See docs/storage.md, "Rebuilding while serving".
 type ObsRepairGate struct {
 	Storage
 
@@ -134,6 +134,7 @@ func (g *ObsRepairGate) InsertSealedInference(escrowID string, row InferenceRow)
 	return g.Storage.InsertSealedInference(escrowID, row)
 }
 
+// See docs/storage.md, "Rebuilding while serving".
 func (g *ObsRepairGate) BulkInsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -175,6 +176,7 @@ func (q *obsQueue) push(op obsOp) {
 	q.ops = append(q.ops, op)
 }
 
+// See docs/storage.md, "Rebuilding while serving".
 func (g *ObsRepairGate) RepairValidationObs(escrowID string, rebuild func(Storage) error) error {
 	if err := g.open(escrowID); err != nil {
 		return err

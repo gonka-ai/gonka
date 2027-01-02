@@ -10,7 +10,7 @@ const coldCatchUpAttempts = 2
 
 const coldWalkLongNonces = 256
 
-// See docs/host-timeout-verification.md, "Refused".
+// See docs/host-timeout-verification.md, "Cold walks".
 type ColdWalks struct {
 	mu    sync.Mutex
 	execs map[string]*coldWalkExec
@@ -154,6 +154,7 @@ func (g *ColdWalks) Bind(key string, nonce uint64) {
 	g.mu.Unlock()
 }
 
+// See docs/host-timeout-verification.md, "Cold walks".
 func (g *ColdWalks) Finish(key string, requestCanceled bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

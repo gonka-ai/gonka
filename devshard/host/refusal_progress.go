@@ -72,7 +72,7 @@ func localSendError(err error) error {
 	return nil
 }
 
-// See docs/host-timeout-verification.md, "Refused".
+// See docs/host-timeout-verification.md, "Progressive walk".
 func VerifyRefusedProgress(
 	ctx context.Context,
 	st types.EscrowState,

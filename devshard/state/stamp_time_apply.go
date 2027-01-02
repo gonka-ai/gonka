@@ -16,6 +16,7 @@ const hostRaiseRejectedMsg = "host stamp raises the floor too far past the polle
 
 const stampTimeRaiseDeferredMsg = "host stamp time is more than 45s ahead of the floor; strong check deferred"
 
+// See docs/height-floor.md, "Checks that apply makes on a stamp".
 func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, hash []byte, observedTimeMs int64) error {
 	if height == 0 {
 		return nil
@@ -38,6 +39,7 @@ type latestHeaderClock interface {
 	LatestStored() (height uint64, timeMs int64, ok bool)
 }
 
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height uint64, carried int64) error {
 	if sm == nil || carried <= 0 {
 		return nil
@@ -83,7 +85,7 @@ func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height 
 		types.ErrStampTimeBeforeChain, leg, height, carried, latestH, latestMs)
 }
 
-// See README.md, "Composing checks on host stamps".
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) error {
 	if sm == nil {
 		return nil

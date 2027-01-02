@@ -27,7 +27,7 @@ const (
 	DefaultPersistMaxDelay = time.Second
 )
 
-// See README.md, "Writing diffs".
+// See docs/storage.md, "Retrying a batch".
 type DiffBatchWriter interface {
 	AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error
 }

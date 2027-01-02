@@ -1,4 +1,4 @@
-// See ../README.md, "Test Postgres".
+// See docs/storage.md, "Test Postgres".
 package pgtest
 
 import (

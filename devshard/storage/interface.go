@@ -26,7 +26,7 @@ var ErrEscrowCacheNotFound = errors.New("escrow cache not found")
 
 var ErrStorageIndexRebuilding = errors.New("devshard postgres session index is rebuilding")
 
-// See README.md, "Partitioning and routing".
+// See docs/storage.md, "Partitioning and routing".
 type Storage interface {
 	CreateSession(params CreateSessionParams) error
 	MarkSettled(escrowID string) error

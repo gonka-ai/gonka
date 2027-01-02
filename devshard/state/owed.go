@@ -59,6 +59,7 @@ func (sm *StateMachine) publishOwedIfTouchedLocked(j *mutationJournal) {
 	}
 }
 
+// See docs/state-machine.md, "Validation obligations".
 func (sm *StateMachine) rebuildOwedLocked() {
 	if sm.owedPredicate == nil {
 		sm.owed = nil

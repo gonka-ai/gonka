@@ -13,7 +13,7 @@ import (
 
 const rootInputInferenceCap = 8
 
-// See README.md, "State root".
+// See docs/state-root.md, "Reporting a root mismatch".
 type RootInputs struct {
 	Nonce            uint64 `json:"nonce"`
 	LatestNonce      uint64 `json:"latest_nonce"`

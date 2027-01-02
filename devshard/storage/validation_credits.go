@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// See README.md, "Validation credits".
+// See docs/storage.md, "Validation credits".
 type ValidationCreditStore interface {
 	EarnValidationCredit(ctx context.Context, participant, model string, ttl time.Duration) error
 	ValidationCreditAvailable(ctx context.Context, participant, model string) (bool, error)

@@ -9,3 +9,5 @@ Test sessions bind the same tag everywhere: the pinned fixture version when one 
 ## Fixture values
 
 The test prompt is exactly 100 bytes and declares the test token reservation, so it passes the host's workload checks with the default start values. The seal grace used by tests is tiny, so that seal scenarios never wait on the production default.
+
+`TestResponseHash` and `TestServedHash` are SHA-256 digests because apply rejects any other length on a finish. In `internal/statetest`, the floor observation must carry `TimeMs`, or `TimeoutDue` never arms for a row with no header-map entry.

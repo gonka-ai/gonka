@@ -164,7 +164,7 @@ func (h *Host) receiptWantsOracleLocked(req HostRequest) bool {
 	return h.slotIDs[executorSlot]
 }
 
-// See README.md, "Height-sync duties".
+// See docs/host.md, "Height-sync duties".
 func (h *Host) buildHeightAckLocked(item heartbeatTarget, hdr *blocks.Header, hdrErr error, now time.Time) *types.MsgHeightAck {
 	st := heightsync.EvaluateSyncStateFromHeader(h.oracle, hdr, hdrErr, item.hb.ObservedHeight, h.heartbeatCfg)
 	var height uint64
@@ -201,6 +201,7 @@ func (h *Host) buildHeightAckLocked(item heartbeatTarget, hdr *blocks.Header, hd
 	}
 }
 
+// See docs/host.md, "Height-sync duties".
 func (h *Host) referenceStamp(producingNonce, height uint64, hash []byte) (uint64, []byte) {
 	if !h.sm.HeightSyncFloorReady() {
 		return 0, nil

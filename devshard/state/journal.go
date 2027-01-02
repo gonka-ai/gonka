@@ -9,7 +9,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Applying a diff".
+// See docs/state-machine.md, "Writing state inside an apply".
 type mutationJournal struct {
 	pre, post journalScalars
 
@@ -262,6 +262,7 @@ func (sm *StateMachine) ensureOwedMapLocked(slots map[uint64]journalSlot[struct{
 	}
 }
 
+// See docs/state-machine.md, "Writing state inside an apply".
 func (sm *StateMachine) inferenceForWriteLocked(id uint64) (*types.InferenceRecord, bool) {
 	rec, ok := sm.state.Inferences[id]
 	if !ok {

@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// See README.md, "Postgres backend".
+// See docs/storage.md, "Postgres backend".
 type Postgres struct {
 	pool            *pgxpool.Pool
 	connectionGuard *postgresConnectionGuard
@@ -651,6 +651,7 @@ func (s *Postgres) Close() error {
 	return nil
 }
 
+// See docs/storage.md, "Postgres backend".
 func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64) error {
 	s.mu.RLock()
 	_, ok := s.knownEpochs[epochID]
@@ -1570,6 +1571,7 @@ const postgresInsertSealedInferencesSQL = `INSERT INTO devshard_sealed_inference
 			sealed_started_at = EXCLUDED.sealed_started_at,
 			sealed_confirmed_at = EXCLUDED.sealed_confirmed_at`
 
+// See docs/storage.md, "Sealed inferences".
 func (s *Postgres) InsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -1873,6 +1875,7 @@ func (s *Postgres) ValidationObsRebuildPending(escrowID string) (bool, error) {
 
 const pgValidationObsRebuildLockNamespace int32 = 0x4f425352
 
+// See docs/storage.md, "Rebuilding".
 func (s *Postgres) LockValidationObsRebuild(escrowID string) (func(), bool, error) {
 	epochID, err := s.lookupEpoch(escrowID)
 	if err != nil {

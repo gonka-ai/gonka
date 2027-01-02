@@ -31,7 +31,7 @@ type rangePruner interface {
 	pruneBefore(cutoff uint64) error
 }
 
-// See README.md, "Retention".
+// See docs/storage.md, "Retention".
 type ManagedStorage struct {
 	inner  Storage
 	retain uint64

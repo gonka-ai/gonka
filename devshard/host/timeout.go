@@ -136,6 +136,7 @@ type SessionTip interface {
 	SessionHead(ctx context.Context) (nonce uint64, stateRoot []byte, err error)
 }
 
+// See docs/host-timeout-verification.md, "Paging".
 type RefusalJournal interface {
 	Anchor(nonce uint64, root []byte) (bool, error)
 	Pages(ctx context.Context, from, to uint64, next func() uint64, fn func(page []types.DiffWire, more bool) (send func(context.Context) error, err error)) error
@@ -220,6 +221,7 @@ func VerifiedRecoveryTxsFor(ev EvidenceVerifier, st types.EscrowState, inference
 	return out
 }
 
+// See docs/host-timeout-verification.md, "Refused".
 func VerifyRefusedTimeout(
 	ctx context.Context,
 	st types.EscrowState,

@@ -10,7 +10,7 @@ import (
 	"devshard/storage/migrate"
 )
 
-// See README.md, "Migrations".
+// See docs/storage.md, "Migrations".
 var postgresMigrationSteps = []migrate.Step{
 	{
 		ID:   1,

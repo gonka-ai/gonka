@@ -26,6 +26,7 @@ type diffBatchAppender interface {
 	AppendDiffs(escrowID string, diffs []types.DiffRecord) error
 }
 
+// See docs/storage.md, "Migrations".
 func MigrateSQLiteSessions(src *SQLite, dest Storage) (int, error) {
 	if src == nil {
 		return 0, fmt.Errorf("migrate sqlite sessions: src is nil")

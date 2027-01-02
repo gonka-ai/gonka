@@ -26,4 +26,4 @@ The chain's warm-key log copy lives in this package. Its rules are in [signature
 
 ## gRPC bridge
 
-The gateway builds this bridge from its chain client and so inherits that client's CometBFT RPC query fallback. A constructor from a URL dials gRPC only; it exists for tests, where a silent fallback would hide the failure under test.
+The gateway builds this bridge from its chain client and so inherits that client's CometBFT RPC query fallback. A constructor from a URL dials gRPC only; it exists for tests, where a silent fallback would hide the failure under test. The caller must not close that connection while the bridge is in use.
