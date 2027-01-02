@@ -1,6 +1,7 @@
 package filters
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -933,4 +934,49 @@ func assertValidateMessagesRejects(t *testing.T, body, wantMessage string) {
 	if err == nil || err.Error() != wantMessage {
 		t.Errorf("validateMessages() error = %v, want %q", err, wantMessage)
 	}
+}
+
+func toolCallsBody(calls, replies int) string {
+	var b strings.Builder
+	b.WriteString(`{"messages":[{"role":"user","content":"q"},{"role":"assistant","content":null,"tool_calls":[`)
+	for i := 0; i < calls; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"id":"c%d","type":"function","function":{"name":"f","arguments":"{}"}}`, i)
+	}
+	b.WriteString(`]}`)
+	for i := 0; i < replies; i++ {
+		fmt.Fprintf(&b, `,{"role":"tool","tool_call_id":"c%d","content":"r"}`, i)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+// Test flow: 64 calls answered by 64 replies pass; a 65th call or a 65th consecutive reply is rejected.
+func TestValidateMessagesBoundsToolCallsAndToolRuns(t *testing.T) {
+	if err := validateMessages(parseTestDocument(t, toolCallsBody(messageToolCallsMaxEntries, toolRunMaxEntries))); err != nil {
+		t.Fatalf("validateMessages(64 calls, 64 replies) = %v, want nil", err)
+	}
+	assertValidateMessagesRejects(t, toolCallsBody(messageToolCallsMaxEntries+1, 1), "messages[1].tool_calls exceeds 64 entries")
+
+	var b strings.Builder
+	b.WriteString(`{"messages":[{"role":"user","content":"q"}`)
+	for a := 0; a < 2; a++ {
+		b.WriteString(`,{"role":"assistant","content":null,"tool_calls":[`)
+		for i := 0; i < 40; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"id":"c%d_%d","type":"function","function":{"name":"f"}}`, a, i)
+		}
+		b.WriteString(`]}`)
+	}
+	for a := 0; a < 2; a++ {
+		for i := 0; i < 40; i++ {
+			fmt.Fprintf(&b, `,{"role":"tool","tool_call_id":"c%d_%d","content":"r"}`, a, i)
+		}
+	}
+	b.WriteString(`]}`)
+	assertValidateMessagesRejects(t, b.String(), "messages[67]: more than 64 consecutive tool messages")
 }
