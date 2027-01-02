@@ -16,7 +16,7 @@ const (
 	maxAdvertisedPeerMessagesPerMin uint32 = 1_000_000
 )
 
-// See README.md, "Rate limits and traffic statistics".
+// See devshard/docs/transport.md, "Rate limits and traffic statistics".
 type peerRPCBudget struct {
 	mu     sync.Mutex
 	bucket *peerBucket

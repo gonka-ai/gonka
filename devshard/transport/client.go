@@ -63,7 +63,7 @@ func getTransport(baseURL string) *http.Transport {
 		return t.(*http.Transport)
 	}
 	fallbackAddress := transportAddress(baseURL)
-	// SSRF guard: baseURL is a participant-controlled peer URL. See README.md, "Routes and clients".
+	// SSRF guard: baseURL is a participant-controlled peer URL. See devshard/docs/transport.md, "Dialing".
 	dialer := httpguard.NewDialer()
 	t := &http.Transport{
 		MaxIdleConnsPerHost: 4,
@@ -87,6 +87,7 @@ func transportAddress(baseURL string) string {
 	return strings.TrimSpace(baseURL)
 }
 
+// See devshard/docs/transport-streams.md, "Line and stream caps".
 const DefaultMaxSSEEventBytes = MaxJSONResponseBytes
 
 const DefaultMaxSSEStreamBytes int64 = 256 << 20
@@ -100,6 +101,7 @@ const (
 	sseLineLogBytes    = 256
 )
 
+// See devshard/docs/transport-streams.md, "Line and stream caps".
 type sseStreamLogs struct {
 	unexpectedLine   bool
 	receipt          bool
@@ -109,7 +111,8 @@ type sseStreamLogs struct {
 
 const DefaultHeightSeedTimeout = 5 * time.Second
 
-// ClientConfig: see README.md, "Client failure classes".
+// ClientConfig: see devshard/docs/transport.md, "Grading a failure".
+// See devshard/docs/transport.md, "Admission controller".
 type ClientConfig struct {
 	InferenceTimeout  time.Duration
 	GossipTimeout     time.Duration
@@ -155,6 +158,7 @@ const MaxJSONResponseBytes = 16 << 20
 
 var ErrResponseBodyTooLarge = errors.New("response body exceeds size limit")
 
+// See devshard/docs/transport-streams.md, "A JSON answer to a streaming request".
 func readBoundedResponseBody(body io.Reader, max int64) ([]byte, error) {
 	if body == nil {
 		return nil, nil
@@ -262,6 +266,7 @@ func DefaultClientConfig() ClientConfig {
 	}
 }
 
+// See devshard/docs/transport.md, "Routes and clients".
 type HTTPClient struct {
 	baseURL     string
 	routePrefix string
@@ -335,11 +340,12 @@ func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs ...Clie
 	return hc
 }
 
-// See README.md, "Routes and clients".
+// See devshard/docs/transport.md, "Dialing".
 func noFollowRedirects(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// See devshard/docs/transport.md, "Client clones".
 func (c *HTTPClient) cloneSharing() *HTTPClient {
 	cp := &HTTPClient{
 		baseURL:             c.baseURL,
@@ -406,6 +412,7 @@ func (c *HTTPClient) timestampHeader() string {
 	return HeaderTimestamp
 }
 
+// See devshard/docs/peer-connections.md, "Clones with another signer".
 func (c *HTTPClient) cloneWithSigner(signer signing.Signer, timeout time.Duration) *HTTPClient {
 	cfg := c.config
 	cfg.Admission = nil
@@ -420,6 +427,7 @@ func (c *HTTPClient) post(ctx context.Context, path string, timeout time.Duratio
 	return c.postJSON(ctx, path, timeout, req, resp, false)
 }
 
+// See devshard/docs/transport.md, "Retries over HTTP".
 func (c *HTTPClient) postOnce(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
 	return c.postJSON(ctx, path, timeout, req, resp, true)
 }
@@ -536,7 +544,9 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 	return response, nil
 }
 
-// See README.md, "Inference streams".
+// See devshard/docs/transport-streams.md, "The SSE reader".
+// See devshard/docs/transport-streams.md, "The tail after [DONE]".
+// See devshard/docs/transport-streams.md, "How a stream ends".
 func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r io.Reader, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	br := bufio.NewReaderSize(r, sseReaderBufferSize)
 	maxLine := c.maxSSEEventBytes()
@@ -632,6 +642,7 @@ func (c *HTTPClient) maxSSEStreamBytes() int64 {
 	return DefaultMaxSSEStreamBytes
 }
 
+// See devshard/docs/transport-streams.md, "Line and stream caps".
 func readBoundedSSELine(br *bufio.Reader, max int) ([]byte, error) {
 	if max <= 0 {
 		max = DefaultMaxSSEEventBytes
@@ -1142,6 +1153,7 @@ func (c *HTTPClient) GetDiffs(ctx context.Context, from, to uint64) ([]types.Dif
 	return diffs, nil
 }
 
+// See devshard/docs/transport-streams.md, "Diff pages".
 func (c *HTTPClient) GetDiffPages(ctx context.Context, fromNonce, toNonce uint64, fn func([]types.Diff) error) error {
 	for from := fromNonce; from <= toNonce; {
 		hi := diffPageEnd(from, toNonce, storage.DiffPageMaxNonces)
@@ -1202,7 +1214,7 @@ func checkDiffPageTxsBytes(n, total int) error {
 	return nil
 }
 
-// See README.md, "Sizes and decode budgets".
+// See devshard/docs/transport-streams.md, "Decoding within budget".
 func checkDiffPageTxs(n int, txs func(i int) []byte) error {
 	if n <= 1 {
 		return nil
@@ -1370,6 +1382,7 @@ func (c *HTTPClient) postRawAttempt(ctx context.Context, path string, body []byt
 	}
 	req.Header.Set(c.signatureHeader(), hex.EncodeToString(sig))
 	req.Header.Set(c.timestampHeader(), strconv.FormatInt(ts, 10))
+	// See devshard/docs/transport.md, "Routes and clients".
 	observability.InjectOutboundHeaders(ctx, req.Header)
 
 	resp, err := c.http.Do(req)
@@ -1510,6 +1523,7 @@ func (c *HTTPClient) getAttempt(ctx context.Context, url string, observe bool, m
 			req.Header.Set(c.timestampHeader(), strconv.FormatInt(ts, 10))
 		}
 	}
+	// See devshard/docs/transport.md, "Routes and clients".
 	observability.InjectOutboundHeaders(ctx, req.Header)
 
 	resp, err := c.http.Do(req)

@@ -15,7 +15,7 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Retention and recovery".
+// See devshard/docs/user-catch-up-and-recovery.md, "Unrecoverable state".
 var ErrLocalStateUnrecoverable = errors.New("local session state unrecoverable")
 
 func validateDiffRange(records []types.DiffRecord, from, to uint64) error {
@@ -44,7 +44,7 @@ func unrecoverableRange(scope string, from, to uint64, err error) error {
 
 const snapshotInterval = 500
 
-// See README.md, "Retention and recovery".
+// See devshard/docs/user-catch-up-and-recovery.md, "Snapshots".
 type sessionSnapshot struct {
 	State            *types.EscrowState     `json:"state"`
 	HostSyncNonce    map[int]uint64         `json:"host_sync_nonce,omitempty"`
@@ -91,7 +91,8 @@ func minHostSyncNonce(cursor map[int]uint64, groupSize int) uint64 {
 	return minNonce
 }
 
-// See README.md, "Retention and recovery".
+// See devshard/docs/user-catch-up-and-recovery.md, "Recovery".
+// See devshard/docs/user-catch-up-and-recovery.md, "Restoring a snapshot".
 func RecoverSession(
 	store storage.Storage,
 	signer signing.Signer,
@@ -394,6 +395,7 @@ func noteAppliedTxsLocked(sess *Session, txs []*types.DevshardTx) {
 	}
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "What else is rebuilt".
 func restoreHeartbeatProducer(sess *Session, sm *state.StateMachine) {
 	if sess == nil || sm == nil {
 		return

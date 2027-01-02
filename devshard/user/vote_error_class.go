@@ -9,7 +9,7 @@ import (
 	"devshard/transport"
 )
 
-// See README.md, "Timeouts".
+// See devshard/docs/user-timeouts.md, "Failure classes".
 const (
 	VoteErrorVersionUnsupported = "verifier_version_unsupported"
 	VoteErrorEscrowMissing      = "verifier_escrow_missing"
@@ -23,6 +23,7 @@ var errVerifierQueueExpired = errors.New("verifier queue wait expired")
 
 var errVoteNotSent = errors.New("vote not sent")
 
+// See devshard/docs/user-timeouts.md, "Failure classes".
 func classifyVoteError(err error) string {
 	switch {
 	case errors.Is(err, errVerifierQueueExpired):

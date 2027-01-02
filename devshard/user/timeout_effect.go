@@ -6,6 +6,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/user-timeouts.md, "Outcomes a caller must distinguish".
 func (s *Session) timeoutTookEffect(diff types.Diff, nonce uint64) bool {
 	if HasMsgTimeout(diff.Txs, nonce) {
 		return true

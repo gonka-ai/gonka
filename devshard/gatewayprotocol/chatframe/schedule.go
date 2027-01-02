@@ -6,6 +6,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Chat frame schedule".
 func Schedule(join, signEvery uint32) host.ChatFrameSchedule {
 	join, signEvery = types.NormalizeChatFrameSchedule(join, signEvery)
 	return host.ChatFrameSchedule{Join: join, SignEvery: signEvery}

@@ -5,6 +5,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Timeout vote payload".
 const UnknownDispatchStart int64 = 0
 
 func Payload(lookUpRecord func(nonce uint64) (types.InferenceRecord, bool), nonce uint64, prompt []byte, startedAt int64) *host.InferencePayload {

@@ -12,6 +12,7 @@ func FinishTx(replyFinishTx []byte, nonce uint64, queued FinishSource) []byte {
 	return queued.FinishTxFor(nonce)
 }
 
+// See devshard/docs/gateway-protocol-library.md, "Miss claim or timeout vote".
 func ClaimsMiss(finishTx []byte) bool {
 	return len(finishTx) > 0
 }

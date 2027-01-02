@@ -56,7 +56,7 @@ var ErrHostNonceAhead = errors.New("host nonce ahead of session")
 
 var ErrLocalRootUnavailable = errors.New("local post-state root unavailable")
 
-// See README.md, "Verifier queue".
+// See devshard/docs/user-timeouts.md, "Verifier queue".
 var MaxConcurrentVerifierRPCs = 32
 
 var VerifierQueueWaitTimeout = 120 * time.Second
@@ -79,6 +79,7 @@ type nonceOutcome struct {
 var (
 	ErrNonceFinishedWhileWaiting = errors.New("nonce finished while waiting for the timeout deadline")
 
+	// See devshard/docs/user-timeouts.md, "Outcomes a caller must distinguish".
 	ErrTimeoutNotApplied = errors.New("timeout was not applied")
 
 	ErrPreparedAfterCommit = errors.New("nonce committed but its request was not prepared")
@@ -148,6 +149,7 @@ type SignatureFetcher interface {
 	GetSignatures(ctx context.Context, nonce uint64) (map[uint32][]byte, error)
 }
 
+// See devshard/docs/user-session.md, "In-process client".
 type InProcessClient struct {
 	Host *host.Host
 }
@@ -217,7 +219,7 @@ type cachedSignatureSigner struct {
 	address   string
 }
 
-// See README.md, "Locks and published state".
+// See devshard/docs/user-session.md, "Locks and published state".
 type Session struct {
 	mu              sync.Mutex
 	warmCheckMu     sync.Mutex
@@ -374,6 +376,7 @@ func WithStorage(s storage.Storage) SessionOption {
 	return func(sess *Session) { sess.store = s }
 }
 
+// See devshard/docs/height-sync-session.md, "Wiring".
 func WithHeightSyncCadence(k, slots uint64) SessionOption {
 	return func(sess *Session) {
 		sess.heightSyncK = k
@@ -537,6 +540,7 @@ func NewSession(
 	return sess, nil
 }
 
+// See devshard/docs/user-timeouts.md, "The timeout sink".
 func WithTimeoutSink(sink TimeoutSink) SessionOption {
 	return func(s *Session) { s.timeoutSink = sink }
 }
@@ -597,7 +601,7 @@ func (s *Session) diffsForHost(hostIdx int) ([]types.Diff, error) {
 	return s.diffRangeLocked(s.hostSyncNonce[hostIdx]+1, s.nonce)
 }
 
-// See README.md, "Catch-up".
+// See devshard/docs/user-catch-up-and-recovery.md, "What a request carries".
 func (s *Session) inlineCatchUpLocked(hostIdx int, target uint64) (diffs []types.Diff, ok bool, err error) {
 	if s.hostSyncNonce[hostIdx] >= target {
 		if diffs, err = s.diffRangeLocked(target, target); err != nil {
@@ -714,7 +718,7 @@ func (s *Session) appendRetainedLocked(out []types.Diff, from, to uint64) []type
 	return out
 }
 
-// See README.md, "Retention and recovery".
+// See devshard/docs/user-catch-up-and-recovery.md, "Retention".
 func (s *Session) dropDiffPrefixLocked() {
 	if s.nonce%nonceOutcomeRetention == 0 {
 		s.dropSealedOutcomesLocked()
@@ -914,6 +918,7 @@ func (s *Session) verifiedSignatures(nonce uint64) (map[uint32][]byte, error) {
 	return valid, nil
 }
 
+// See devshard/docs/user-session.md, "Diagnostics and other entry points".
 func (s *Session) validateCatchUp(diffs []types.Diff, targetNonce uint64, hostIdx int) {
 	if len(diffs) == 0 {
 		logging.Error("catch_up_empty",
@@ -1021,6 +1026,7 @@ func (s *Session) expectedStateRootLocked(nonce uint64) ([]byte, error) {
 	return root, nil
 }
 
+// See devshard/docs/user-session.md, "What a response proves".
 func (s *Session) processResponse(hostIdx int, resp *host.HostResponse, inferenceNonce uint64) error {
 	var syncCap uint64
 	if resp != nil && len(resp.StateHash) == 0 {
@@ -1148,9 +1154,10 @@ type HostBinding struct {
 	ValidatorAddr  string
 }
 
+// See devshard/docs/user-session.md, "The chooser runs under s.mu".
 type ParamsForHost func(b HostBinding) (params InferenceParams, probe bool, persistCtx context.Context, err error)
 
-// See README.md, "Composing and persisting diffs".
+// See devshard/docs/user-session.md, "Composing and persisting diffs".
 func (s *Session) composeDiffLocked(ctx context.Context, extraTxs []*types.DevshardTx) (types.Diff, int, error) {
 	return s.composeDiffLockedInclude(ctx, extraTxs, nil, 0, false)
 }
@@ -1376,7 +1383,7 @@ func (s *Session) pinPendingFinish(inferenceID uint64) {
 	s.pinnedFinishIDs[inferenceID]++
 }
 
-// See README.md, "Pending transactions".
+// See devshard/docs/user-session.md, "Pinned finishes".
 func (s *Session) PinPendingFinish(inferenceID uint64) {
 	s.pinPendingFinish(inferenceID)
 }
@@ -1548,6 +1555,7 @@ func (s *Session) nowLocked() time.Time {
 	return s.clock()
 }
 
+// See devshard/docs/user-session.md, "Height claims from the log".
 func (s *Session) noteResponseClaimLocked(hostIdx int, resp *host.HostResponse) {
 	if s.heartbeat == nil || resp == nil {
 		return
@@ -1601,6 +1609,7 @@ func (s *Session) maybeSaveSnapshotLocked() {
 	}()
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "Snapshots".
 func (s *Session) FlushSnapshot() error {
 	if s.store == nil {
 		return nil
@@ -1644,7 +1653,7 @@ func (s *Session) PrepareInference(ctx context.Context, params InferenceParams) 
 	})
 }
 
-// See README.md, "Locks and published state".
+// See devshard/docs/user-session.md, "The chooser runs under s.mu".
 func (s *Session) PrepareInferenceFn(chooser ParamsForHost) (*PreparedInference, error) {
 	if chooser == nil {
 		return nil, fmt.Errorf("PrepareInferenceFn: chooser is nil")
@@ -1800,6 +1809,7 @@ func (s *Session) CatchUpBeforeSend(ctx context.Context, p *PreparedInference) e
 	return nil
 }
 
+// See devshard/docs/user-session.md, "Sending and responses".
 func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.Writer, receiptHandler func()) (*host.HostResponse, error) {
 	s.mu.Lock()
 	if s.finalizeInFlight.Load() {
@@ -1847,7 +1857,7 @@ func (s *Session) SendOnly(ctx context.Context, p *PreparedInference, stream io.
 	return resp, err
 }
 
-// See README.md, "Sending and responses".
+// See devshard/docs/user-session.md, "Receipts".
 func (s *Session) confirmStartOnReceipt(inferenceNonce uint64, resp *host.HostResponse) bool {
 	if resp == nil || len(resp.Receipt) == 0 {
 		return false
@@ -2345,7 +2355,7 @@ func (s *Session) SyncHosts(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// See README.md, "Signatures and finalize".
+// See devshard/docs/user-session.md, "Signatures and finalize".
 func (s *Session) Finalize(ctx context.Context) error {
 	if !s.finalizeInFlight.CompareAndSwap(false, true) {
 		return fmt.Errorf("finalize already in progress")
@@ -2454,6 +2464,7 @@ func (s *Session) signDiff(nonce uint64, txs []*types.DevshardTx, postStateRoot 
 	return types.Diff{Nonce: nonce, Txs: txs, UserSig: sig, PostStateRoot: postStateRoot}, nil
 }
 
+// See devshard/docs/user-session.md, "Dedup".
 func devshardTxKey(tx *types.DevshardTx) string {
 	if tx == nil {
 		return ""
@@ -2558,7 +2569,7 @@ func hostTxInferenceID(tx *types.DevshardTx) (uint64, bool) {
 	}
 }
 
-// See README.md, "Pending transactions".
+// See devshard/docs/user-session.md, "What may be queued".
 func (s *Session) rejectUnverifiedHostTx(tx *types.DevshardTx) error {
 	inferenceID, scoped := hostTxInferenceID(tx)
 	if !scoped {
@@ -2621,6 +2632,7 @@ func (s *Session) finishProbesLocked(mempool []*types.DevshardTx) []finishProbe 
 	return out
 }
 
+// See devshard/docs/user-session.md, "When a finish closes a nonce".
 func (s *Session) markFinishedLocked(probes []finishProbe) {
 	for _, p := range probes {
 		outcome, tracked := s.nonceStates[p.id]
@@ -2967,6 +2979,7 @@ func (s *Session) forgetHostState(hostIdx int, err error) {
 	s.RewindHostCatchUp(hostIdx, "host lost the escrow")
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "Lost host state and full-roster sync".
 func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2987,7 +3000,7 @@ func (s *Session) RewindHostCatchUp(hostIdx int, cause string) bool {
 	return true
 }
 
-// See README.md, "Admission-free paths".
+// See devshard/docs/user-session.md, "Admission-free paths".
 func (s *Session) getFinalizeClients() (clients []HostClient, release func()) {
 	clients = make([]HostClient, len(s.clients))
 	copies := make([]HostClient, 0, len(s.clients))
@@ -3049,6 +3062,7 @@ func (s *Session) frameSignerAllowed(hostIdx int) func(string) bool {
 	}
 }
 
+// See devshard/docs/user-session.md, "Chat frame signers".
 func (s *Session) frameSignerAllowedAny(hostIdx int) func(context.Context, []string) bool {
 	if hostIdx < 0 || hostIdx >= len(s.group) {
 		return nil
@@ -3374,7 +3388,7 @@ func (s *Session) fetchSignature(ctx context.Context, hostIdx int, nonce uint64,
 	return false
 }
 
-// See README.md, "Signatures and finalize".
+// See devshard/docs/user-session.md, "Signatures and finalize".
 func (s *Session) CollectSignatures(ctx context.Context, nonce uint64) (weight, threshold, total uint32) {
 	total = s.sm.TotalSlots()
 	threshold = s.sm.QuorumThreshold()
@@ -3655,7 +3669,7 @@ const DefaultQuietSettleDelay = 5 * time.Minute
 
 const TestQuietSettleDelay = 5 * time.Second
 
-// See README.md, "Quiet settle".
+// See devshard/docs/user-session.md, "Quiet settle".
 func (s *Session) ArmQuietSettle() {
 	if s == nil {
 		return
@@ -3990,6 +4004,7 @@ func (s *Session) queuedConfirm(nonce uint64) bool {
 	return s.pendingConfirmLocked(nonce) != nil
 }
 
+// See devshard/docs/user-timeouts.md, "Waiting and voting".
 func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTime time.Time) (reason types.TimeoutReason, ready bool, skipped TimeoutResult, err error) {
 	for {
 		reasonLabel, deadline := s.TimeoutDeadline(nonce, sendTime)
@@ -4073,7 +4088,7 @@ func (s *Session) WaitTimeoutDeadline(ctx context.Context, nonce uint64, sendTim
 	}
 }
 
-// See README.md, "Timeouts".
+// See devshard/docs/user-timeouts.md, "Waiting and voting".
 func (s *Session) VoteTimeout(ctx context.Context, nonce uint64, sendTime time.Time, payload *host.InferencePayload, reason types.TimeoutReason) (result TimeoutResult, needsWait bool, err error) {
 	hostID := s.timeoutHostLabel(nonce)
 	logFields := func(extra ...any) []any {
@@ -4223,6 +4238,7 @@ func (s *Session) timeoutHostLabel(nonce uint64) string {
 	return s.HostLabel(int(nonce % uint64(len(s.group))))
 }
 
+// See devshard/docs/user-timeouts.md, "Recovery transactions".
 func recoveryTxsForReason(reason types.TimeoutReason, recovery []*types.DevshardTx) []*types.DevshardTx {
 	var out []*types.DevshardTx
 	for _, tx := range recovery {
@@ -4295,7 +4311,7 @@ func (s *Session) timeoutDeadlineLocked(nonce uint64, sendTime time.Time) (strin
 	return label, deadline, legacyShadowSnap{}
 }
 
-// See README.md, "Deadlines".
+// See devshard/docs/user-timeouts.md, "Legacy mode".
 func (s *Session) legacyTimeoutDeadlineLocked(nonce uint64, sendTime time.Time, cfg types.SessionConfig) (string, time.Time, legacyShadowSnap) {
 	rec, _ := s.sm.GetInference(nonce)
 	now := time.Now()
@@ -4419,6 +4435,7 @@ func (s *Session) legacyShadowSnapLocked(nonce uint64, kind string, anchor time.
 	return snap
 }
 
+// See devshard/docs/user-timeouts.md, "Shadow comparison".
 func (s *Session) observeLegacyClockShadow(snap legacyShadowSnap) {
 	if !snap.compare {
 		return
@@ -4488,6 +4505,7 @@ func (s *Session) refusalDeadlineLocked(nonce uint64, sendTime time.Time, rec ty
 	return deadline
 }
 
+// See devshard/docs/user-timeouts.md, "Header mode".
 func (s *Session) executionDeadlineLocked(nonce uint64, rec types.InferenceRecord, outcome *nonceOutcome, now time.Time) time.Time {
 	interval := timeoutInterval(s.sm.Config().ExecutionTimeout)
 	confirmedMs, ok := s.confirmedHeightTimeLocked(rec)
@@ -4687,6 +4705,7 @@ func deadlineNotReached(_ string, deadline time.Time) bool {
 	return time.Now().Before(deadline)
 }
 
+// See devshard/docs/user-timeouts.md, "Unarmed timeouts".
 func (s *Session) timeoutUnarmed(nonce uint64) bool {
 	rec, ok := s.sm.GetInference(nonce)
 	if !ok {
@@ -4965,6 +4984,7 @@ func logVoteRPC(ctx context.Context, logFields func(string, ...any) []any, verif
 	)
 }
 
+// See devshard/docs/user-timeouts.md, "Collecting votes".
 func (s *Session) CollectTimeoutVotes(
 	ctx context.Context,
 	inferenceID uint64,

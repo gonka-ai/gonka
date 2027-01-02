@@ -11,7 +11,7 @@ const (
 	catchUpRefusalMaxBackoff   = 30 * time.Second
 )
 
-// See README.md, "Catch-up".
+// See devshard/docs/user-catch-up-and-recovery.md, "Unreachable hosts and refusals".
 type catchUpRefusal struct {
 	mu      sync.Mutex
 	refused error

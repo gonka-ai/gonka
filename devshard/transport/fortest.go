@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
+// See devshard/docs/transport.md, "Test and testenv hooks".
 func ResetRPCH2ClientPoolForTest() {
 	rpch2Clients.reset()
 }

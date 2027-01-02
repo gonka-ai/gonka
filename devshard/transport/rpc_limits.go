@@ -33,7 +33,7 @@ const (
 
 const UnlimitedRPCLimit uint32 = math.MaxUint32
 
-// See README.md, "Rate limits and traffic statistics".
+// See devshard/docs/transport.md, "Rate limits and traffic statistics".
 type ChannelLimitConfig struct {
 	Disabled          bool
 	MessagesPerMin    uint32

@@ -391,6 +391,7 @@ const (
 	floorRefreshStale
 )
 
+// See devshard/docs/height-sync-session.md, "The floor chat gate".
 func (s *Session) floorChatEvalLocked() (ready bool, refresh floorRefresh) {
 	if s.sm == nil || len(s.group) == 0 {
 		return false, floorRefreshNone

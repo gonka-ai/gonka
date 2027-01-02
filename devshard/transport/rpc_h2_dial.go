@@ -40,7 +40,7 @@ const (
 	DefaultRPCH2PingTimeout = 5 * time.Second
 )
 
-// See README.md, "HTTP/2 upgrade".
+// See devshard/docs/peer-connections.md, "Dial set".
 type PeerRPCDialSet struct {
 	InferenceURL string
 	H2URL        string
@@ -149,7 +149,7 @@ func rpcH2ServerName(inferenceURL string) string {
 
 const DefaultRPCH2CloseBackoff = 30 * time.Second
 
-// See README.md, "HTTP/2 upgrade".
+// See devshard/docs/peer-connections.md, "What counts as a miss".
 type h2MissEntry struct {
 	until      time.Time
 	backoff    time.Duration
@@ -357,6 +357,7 @@ func hasRPCWireError(err error) bool {
 	return false
 }
 
+// See devshard/docs/peer-connections.md, "What counts as a miss".
 func classifyRPCH2Miss(err error) h2MissKind {
 	if err == nil || errors.Is(err, errAttachTTL) || isContextDone(err) || hasRPCWireError(err) {
 		return h2NotMiss

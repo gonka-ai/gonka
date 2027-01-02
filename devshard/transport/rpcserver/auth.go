@@ -22,7 +22,7 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// maxAttachRecvBytes caps the body of the unauthenticated Attach before ECDSA. See README.md, "Admission order".
+// maxAttachRecvBytes caps the body of the unauthenticated Attach before ECDSA. See devshard/docs/rpc-admission.md, "Admission order".
 const (
 	defaultSessionTTL        = 2 * time.Minute
 	defaultHeartbeat         = 30 * time.Second
@@ -50,7 +50,7 @@ const (
 
 type AllowPeer func(ctx context.Context, address string) (bool, error)
 
-// See README.md, "Attach and session tokens".
+// See devshard/docs/rpc-admission.md, "Attach and session tokens".
 type PeerAuthConfig struct {
 	SessionTTL        time.Duration
 	Heartbeat         time.Duration
@@ -232,7 +232,7 @@ func (h *PeerAuthHandler) attach(ctx context.Context, req *connect.Request[rpcpb
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unsupported protocol_version"))
 	}
 
-	// See README.md, "Attach budgets".
+	// See devshard/docs/rpc-admission.md, "Attach budgets".
 	tokenPeer, tokenLive, tokenExpired := h.sessionHeaderToken(req.Header())
 	onHostURL := EscrowIDFromContext(ctx) == transport.HostRPCEscrowID
 	if onHostURL && !tokenLive {
@@ -497,6 +497,7 @@ func retryAfterSeconds(d time.Duration) int {
 	return sec
 }
 
+// See devshard/docs/rpc-admission.md, "Shutdown and statistics".
 func (h *PeerAuthHandler) Close() {
 	h.closeOnce.Do(func() {
 		h.closed.Store(true)

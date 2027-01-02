@@ -40,6 +40,7 @@ const (
 
 const DefaultAttachTimeout = 5 * time.Second
 
+// See devshard/docs/peer-connections.md, "Calls before a token exists".
 var ErrPeerNotReady = errors.New("peer rpc session not ready")
 
 var ErrPeerPayloadUnanswered = fmt.Errorf("%w: payload session unanswered", ErrPeerNotReady)
@@ -97,6 +98,7 @@ func (c PeerConnConfig) childID() string {
 	return c.HostAddress + "@" + c.version()
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func PeerChildID(hostAddress, routePrefix string) string {
 	hostAddress = strings.TrimSpace(hostAddress)
 	if hostAddress == "" {
@@ -112,6 +114,7 @@ func (c PeerConnConfig) signerAddress() string {
 	return c.Signer.Address()
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (c PeerConnConfig) registryKey() string {
 	return c.childID() + "|" + c.signerAddress()
 }
@@ -157,7 +160,8 @@ func (c PeerConnConfig) jitter(d time.Duration) time.Duration {
 	return half + time.Duration(rand.Int64N(int64(span)+1))
 }
 
-// See README.md, "Peer connections".
+// See devshard/docs/peer-connections.md, "Identity and sharing".
+// See devshard/docs/peer-connections.md, "Starting and doors".
 type PeerConn struct {
 	cfg           PeerConnConfig
 	http          *http.Client
@@ -222,6 +226,7 @@ func stateName(s int32) string {
 	}
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func NewPeerConn(cfg PeerConnConfig) *PeerConn {
 	if cfg.MaxConns <= 0 {
 		cfg.MaxConns = DefaultRPCMaxConnsPerPeer
@@ -414,6 +419,7 @@ func WithPayloadFetchCancel(parent context.Context) (context.Context, context.Ca
 	}
 }
 
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func ReleaseOutboundPeerConns() {
 	signalPeerRelease()
 	cancelInflightPayloadFetches()
@@ -439,6 +445,7 @@ var testPeerConnBeforeInsert func()
 
 var testWatchRecvExit func(*PeerConn)
 
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 	if outboundPeerReleased.Load() {
 		pc := NewPeerConn(cfg)
@@ -476,6 +483,7 @@ func acquirePeerConn(cfg PeerConnConfig) *PeerConn {
 	return fresh
 }
 
+// See devshard/docs/peer-connections.md, "Starting and doors".
 func (p *PeerConn) Start() {
 	if p == nil {
 		return
@@ -483,6 +491,7 @@ func (p *PeerConn) Start() {
 	p.startOnce.Do(func() { go p.loop() })
 }
 
+// See devshard/docs/peer-connections.md, "The attach loop and its waits".
 func (p *PeerConn) loop() {
 	defer close(p.done)
 	backoff := time.Duration(0)
@@ -647,6 +656,8 @@ func (p *PeerConn) doorWaiter() <-chan struct{} {
 	return p.doorCh
 }
 
+// See devshard/docs/peer-connections.md, "Token refresh".
+// See devshard/docs/peer-connections.md, "Watch".
 func (p *PeerConn) serveWatch(tok []byte, exp time.Time) (bool, error) {
 	refreshBackoff := time.Duration(0)
 	var reopenBackoff atomic.Int64
@@ -900,6 +911,7 @@ func (p *PeerConn) attach() ([]byte, time.Time, error) {
 	}
 }
 
+// See devshard/docs/peer-connections.md, "Probe lease and budgets".
 func (p *PeerConn) refreshLive(ctx context.Context) ([]byte, time.Time, error) {
 	msg, err := p.newAttachRequest()
 	if err != nil {
@@ -1084,6 +1096,7 @@ func (p *PeerConn) minTTL() time.Duration {
 	return minAttachTTL
 }
 
+// See devshard/docs/peer-connections.md, "Token refresh".
 func (p *PeerConn) attachExpiry(expiresAt int64) (time.Time, error) {
 	now := p.cfg.now()
 	if expiresAt == 0 {
@@ -1097,6 +1110,7 @@ func (p *PeerConn) attachExpiry(expiresAt int64) (time.Time, error) {
 	return exp, nil
 }
 
+// See devshard/docs/peer-connections.md, "Watch".
 func (p *PeerConn) watch(ctx context.Context, token []byte, onBeat func()) error {
 	if !p.acquireStream() {
 		return errWatchStreamCap
@@ -1242,6 +1256,7 @@ func (p *PeerConn) tokenUnexpired() bool {
 	return !p.cfg.now().After(time.Unix(exp, 0))
 }
 
+// See devshard/docs/peer-connections.md, "Token refresh".
 func (p *PeerConn) liveSession() bool {
 	return p != nil && p.state.Load() == stateReady && p.tokenPresent()
 }
@@ -1257,6 +1272,7 @@ func (p *PeerConn) metricPeer() string {
 	return p.cfg.childID()
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (p *PeerConn) connID() string {
 	return fmt.Sprintf("%p", p)
 }
@@ -1352,6 +1368,7 @@ func (p *PeerConn) incReattach(reason string) {
 	RecordPeerReconnect(p.metricPeer(), reason)
 }
 
+// See devshard/docs/peer-connections.md, "Close, release and retirement".
 func (p *PeerConn) Close() {
 	if p == nil {
 		return
@@ -1400,6 +1417,7 @@ func (p *PeerConn) dropRetired() {
 	p.wakeWaiters()
 }
 
+// See devshard/docs/peer-connections.md, "Identity and sharing".
 func (p *PeerConn) Release() {
 	if p == nil {
 		return
@@ -1426,6 +1444,7 @@ func watchReopen(err error) bool {
 	return strings.Contains(err.Error(), "host shutting down")
 }
 
+// See devshard/docs/peer-connections.md, "Token refresh".
 func hostRenewalLost(err error) bool {
 	if err == nil {
 		return false
@@ -1485,6 +1504,7 @@ func (t *poolWatchRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	return resp, nil
 }
 
+// See devshard/docs/peer-connections.md, "Watch".
 type countedBody struct {
 	io.ReadCloser
 	inflight *atomic.Int32

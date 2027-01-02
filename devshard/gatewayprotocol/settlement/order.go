@@ -7,6 +7,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Settlement root and list order".
 func HostStatsBySlot(perSlot map[uint32]*types.HostStats) []HostStat {
 	stats := make([]HostStat, 0, len(perSlot))
 	for _, slotID := range slices.Sorted(maps.Keys(perSlot)) {

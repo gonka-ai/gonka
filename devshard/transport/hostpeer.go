@@ -9,6 +9,7 @@ import (
 	"devshard/signing"
 )
 
+// See devshard/docs/peer-connections.md, "Which calls go over Connect".
 type HostPeerClient interface {
 	host.ExecutorClient
 	HeightSyncRepair(ctx context.Context, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error)

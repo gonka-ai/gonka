@@ -348,7 +348,7 @@ func (s *Server) logOutboundHeightSync(sec *heightsync.HeightSyncSection, nonce 
 	)
 }
 
-// See README.md, "Height sync at the transport".
+// See devshard/docs/transport.md, "Client hooks and server edge".
 func (s *Server) recordForceRequestAnchorMissingIfApplicable(peerID string, nonce uint64, hs *heightsync.HeightSyncSection, source string) {
 	if s.heightSync == nil {
 		return

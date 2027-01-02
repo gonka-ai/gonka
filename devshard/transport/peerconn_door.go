@@ -48,7 +48,8 @@ func (p *PeerConn) addDoor(id string) {
 	}
 }
 
-// See README.md, "Peer connections".
+// See devshard/docs/peer-connections.md, "Starting and doors".
+// See devshard/docs/peer-connections.md, "Calls before a token exists".
 func (p *PeerConn) preferDoor(id string) {
 	if p == nil || !validAttachDoorID(id) {
 		return
@@ -123,6 +124,7 @@ func (p *PeerConn) doorRefusals(id string) uint64 {
 	return p.refusals[id]
 }
 
+// See devshard/docs/peer-connections.md, "Starting and doors".
 func (p *PeerConn) reviveDoor(id string) {
 	if p == nil || !validAttachDoorID(id) {
 		return

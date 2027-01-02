@@ -25,6 +25,7 @@ const (
 	EndpointPayload          = "payload"
 )
 
+// See devshard/docs/peer-connections.md, "Connection health and limits".
 const DefaultRPCMaxConnsPerPeer = int(DefaultRPCMaxStreams)
 
 const DefaultRPCMaxIdleConnsPerPeer = 128
@@ -214,6 +215,7 @@ func RPCMaxConnsPerPeerFromEnv() int {
 	return n
 }
 
+// See devshard/docs/peer-connections.md, "Which calls go over Connect".
 func SelectTransport(httpClient *HTTPClient, hostAddress string, endpoints EndpointSet, extra *ClientConfig) any {
 	warnUnwiredRPCEndpoints(endpoints)
 	if httpClient == nil || !endpoints.NeedsAttach() {

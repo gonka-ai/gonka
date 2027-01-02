@@ -16,7 +16,7 @@ var ErrHostUnresolved = errors.New("host client unresolved")
 
 const unresolvedHostChatWait = time.Second
 
-// See README.md, "Opening a session".
+// See devshard/docs/user-session.md, "Opening a session".
 type lazyHostClient struct {
 	lazy *transport.Lazy[HostClient]
 	view bool

@@ -25,7 +25,7 @@ var (
 
 var errCatchUpClosed = errors.New("session closed")
 
-// See README.md, "Catch-up".
+// See devshard/docs/user-catch-up-and-recovery.md, "Catch-up".
 func (s *Session) catchUpForSend(ctx context.Context, hostIdx int, target uint64) ([]types.Diff, error) {
 	return s.catchUpForSendWith(ctx, hostIdx, target, nil)
 }
@@ -81,6 +81,7 @@ func (s *Session) awaitHostCatchUp(ctx context.Context, hostIdx int, through uin
 	}
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "Unreachable hosts and refusals".
 func (s *Session) hostCatchUpFault(hostIdx int) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -136,6 +137,7 @@ type hostCatchUpRun struct {
 	err     error
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "Shared background runs".
 func (s *Session) startHostCatchUp(hostIdx int, through uint64) *hostCatchUpRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -211,6 +213,7 @@ func (s *Session) OtherHostReady(hostIdx int) bool {
 	return false
 }
 
+// See devshard/docs/user-catch-up-and-recovery.md, "Chunks, retries and cursor".
 func (s *Session) sendCatchUpChunk(ctx context.Context, hostIdx int, client HostClient, chunk []types.Diff) (*host.HostResponse, error) {
 	chunkNonce := chunk[len(chunk)-1].Nonce
 	delay := catchUpChunkRetryBase

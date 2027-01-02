@@ -23,7 +23,7 @@ type DiffLimits struct {
 	types.DecodeLimits
 }
 
-// See README.md, "Sizes and decode budgets".
+// See devshard/docs/transport-streams.md, "Size caps".
 var (
 	PageLimits    = DiffLimits{Diffs: MaxDecodedDiffs, DecodeLimits: types.PageDecodeLimits}
 	CatchUpLimits = DiffLimits{
@@ -113,6 +113,7 @@ func CheckTxsJSONBody(body []byte) error {
 
 var diffTxsField = (&rpcpb.Diff{}).ProtoReflect().Descriptor().Fields().ByName("txs").Number()
 
+// See devshard/docs/transport-streams.md, "Decoding within budget".
 func CheckDiffsPayload(b []byte, lim DiffLimits, diffsField protowire.Number, txFields ...protowire.Number) error {
 	diffs := 0
 	count := types.TxCount{Limits: lim.DecodeLimits}

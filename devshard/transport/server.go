@@ -35,7 +35,7 @@ import (
 	"devshard/types"
 )
 
-// DefaultMaxBodySize: see README.md, "Sizes and decode budgets".
+// DefaultMaxBodySize: see devshard/docs/transport-streams.md, "Size caps".
 const (
 	contextKeySender = "devshard_sender"
 
@@ -43,6 +43,7 @@ const (
 )
 
 const (
+	// See devshard/docs/transport-streams.md, "Size caps".
 	DefaultRPCReadMaxBytes = 16 << 10
 
 	DefaultRPCQueryReadMaxBytes = 10 << 20
@@ -323,7 +324,7 @@ func (s *Server) IsGroupMember(addr string) bool {
 	return s.isGroupMember(addr)
 }
 
-// See README.md, "Signatures and authentication".
+// See devshard/docs/transport.md, "Signatures and authentication".
 func (s *Server) AuthMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if c.Request().Method == http.MethodGet {
@@ -563,6 +564,7 @@ func (s *Server) RateLimitMiddleware(recordChatTerminal bool) echo.MiddlewareFun
 	return rateLimitMiddleware(s.rateLimit, recordChatTerminal)
 }
 
+// See devshard/docs/transport.md, "Serving peer requests".
 func (s *Server) SetPeerClients(peers map[int]HostPeerClient) {
 	s.peers.setClients(peers)
 	if s.host != nil {
@@ -610,6 +612,7 @@ func (s *Server) HandleVerifyTimeout(c echo.Context) (err error) {
 	return writeJSON(c, http.StatusOK, resp)
 }
 
+// See devshard/docs/transport.md, "Timeout and error-miss verification".
 func (s *Server) ServeVerifyTimeout(ctx context.Context, req VerifyTimeoutRequest) (*VerifyTimeoutResponse, error) {
 	if !s.host.CompletionRequestsEnabled() {
 		logging.Debug("ServeVerifyTimeout: devshard_requests_enabled=false", "subsystem", "server")

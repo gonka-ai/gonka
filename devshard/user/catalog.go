@@ -12,7 +12,7 @@ import (
 
 const catalogWaitTick = time.Second
 
-// SSRF guard: the probed URL is host-controlled. See README.md, "Admission-free paths".
+// SSRF guard: the probed URL is host-controlled. See devshard/docs/user-session.md, "Admission-free paths".
 var catalogProbeClient = newCatalogProbeClient()
 
 func newCatalogProbeClient() *http.Client {
@@ -25,7 +25,8 @@ type catalogHealthzSource interface {
 	CatalogHealthzURL() string
 }
 
-// See README.md, "Admission-free paths".
+// See devshard/docs/user-session.md, "Admission-free paths".
+// See devshard/docs/user-session.md, "Diagnostics and other entry points".
 func (s *Session) WaitRouterCatalog(ctx context.Context) error {
 	if s == nil {
 		return nil

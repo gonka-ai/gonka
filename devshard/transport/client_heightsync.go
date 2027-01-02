@@ -116,6 +116,7 @@ func (c *HTTPClient) HeightSyncAuditRing() *heightsync.AuditRing {
 	return c.heightSyncAudit
 }
 
+// See devshard/docs/transport.md, "Courier cache".
 func (c *HTTPClient) HeightSyncPeerTips() *HeightSyncPeerTips {
 	return c.heightSyncPeerTips
 }

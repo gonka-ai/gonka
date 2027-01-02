@@ -11,7 +11,7 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// See README.md, "Streams and Chats".
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 type chatGate struct {
 	auth *PeerAuthHandler
 	peer string
@@ -70,6 +70,7 @@ func chatEnvelopeRead(ctx context.Context) {
 	}
 }
 
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 func admitChat(ctx context.Context) (release func(), err error) {
 	g := chatGateFromContext(ctx)
 	if g == nil || g.auth == nil {

@@ -5,6 +5,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Settlement root and list order".
 func Root(payload state.SettlementPayload) ([]byte, error) {
 	hostStatsHash, err := state.ComputeHostStatsHash(payload.HostStats)
 	if err != nil {

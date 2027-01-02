@@ -16,7 +16,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// See README.md, "HTTP/2 upgrade".
+// See devshard/docs/peer-connections.md, "HTTP/2 upgrade".
 type originSwitchTransport struct {
 	h1       http.RoundTripper
 	h2       http.RoundTripper

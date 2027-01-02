@@ -10,6 +10,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/transport-streams.md, "Size caps".
 const MaxHostRequestBytes = types.PeerRequestWireLimit
 
 const envelopeBytes = 2 << 10

@@ -15,7 +15,7 @@ const (
 	MaxTimestampDrift = 30
 )
 
-// See README.md, "Signatures and authentication".
+// See devshard/docs/transport.md, "Signatures and authentication".
 func signatureMessage(escrowID string, body []byte, ts int64) []byte {
 	var tsBuf [8]byte
 	binary.BigEndian.PutUint64(tsBuf[:], uint64(ts))
@@ -27,6 +27,7 @@ func signatureMessage(escrowID string, body []byte, ts int64) []byte {
 	return h.Sum(nil)
 }
 
+// See devshard/docs/transport.md, "Signatures and authentication".
 func SignRequest(signer signing.Signer, escrowID string, body []byte, ts int64) ([]byte, error) {
 	msg := signatureMessage(escrowID, body, ts)
 	return signer.Sign(msg)

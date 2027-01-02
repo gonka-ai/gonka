@@ -9,7 +9,7 @@ import (
 	"devshard/host"
 )
 
-// See README.md, "Serving peer requests".
+// See devshard/docs/transport.md, "Serving peer requests".
 const (
 	peerLookupWait  = DefaultLazyWait
 	peerLookupRetry = DefaultLazyRetry

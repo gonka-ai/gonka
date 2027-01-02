@@ -172,6 +172,7 @@ func (s *Session) resolveAppliedCompletionsLocked(txs []*types.DevshardTx) {
 	}
 }
 
+// See devshard/docs/user-session.md, "Signatures and finalize".
 func (s *Session) guardCompletion(ctx context.Context) error {
 	s.mu.Lock()
 	store, active, durabilityErr := s.completionStore, s.activeInferenceSends, s.completionDurabilityErr

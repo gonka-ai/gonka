@@ -6,6 +6,7 @@ import (
 	"devshard/user"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Probe budget".
 const MaxTokens = uint64(state.MinReservationTokens)
 
 func Params(model string, startedAt int64, prompt []byte) user.InferenceParams {

@@ -88,6 +88,7 @@ func mapRepairHTTP(err error) error {
 	}
 }
 
+// See devshard/docs/transport.md, "Height sync at the transport".
 func (s *Server) RepairProbe(ctx context.Context, targetSlot uint32, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error) {
 	pc, err := s.peerClient(ctx, int(targetSlot))
 	if err != nil {

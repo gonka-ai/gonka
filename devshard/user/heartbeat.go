@@ -43,6 +43,7 @@ func (s *Session) MaybeHeartbeat(ctx context.Context) error {
 	return err
 }
 
+// See devshard/docs/height-sync-session.md, "Heartbeat turns".
 func (s *Session) StartHeartbeatLoop() {
 	if s == nil {
 		return
@@ -386,6 +387,7 @@ func (s *Session) composeBootstrapOnly() ([]composedDiff, error) {
 	return s.composeBootstrapSpanLocked(s.nowLocked())
 }
 
+// See devshard/docs/height-sync-session.md, "The opening span".
 func (s *Session) composeBootstrapSpanLocked(now time.Time) ([]composedDiff, error) {
 	if !s.bootstrapSentAt.IsZero() && now.Before(s.bootstrapSentAt.Add(s.heartbeatIntervalLocked())) {
 		return nil, nil

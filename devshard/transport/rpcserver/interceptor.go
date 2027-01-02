@@ -67,7 +67,7 @@ func isImplementedRPC(implemented map[string]struct{}, path string) bool {
 	return ok
 }
 
-// See README.md, "Admission order".
+// See devshard/docs/rpc-admission.md, "Admission order".
 func handshakeGate(auth *PeerAuthHandler, next http.Handler, implemented map[string]struct{}) http.Handler {
 	ew := connect.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"common/completionapi"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "Error stream evidence".
 func DataLines(events []byte) []string {
 	if len(events) == 0 {
 		return nil

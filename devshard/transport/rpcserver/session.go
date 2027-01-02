@@ -25,7 +25,7 @@ type SessionCore interface {
 	AllowsSender(address string) bool
 }
 
-// See README.md, "Binding a session".
+// See devshard/docs/rpc-admission.md, "Binding a session".
 type SessionLookup interface {
 	SessionServerExisting(escrowID string) (SessionCore, error)
 	SessionForParticipant(escrowID, addr string) (SessionCore, error)
@@ -586,6 +586,7 @@ func mapCoreError(err error) error {
 	return connect.NewError(connect.CodeInternal, err)
 }
 
+// See devshard/docs/rpc-admission.md, "Session errors".
 func MapSessionError(err error) error {
 	return mapAllowError(err)
 }

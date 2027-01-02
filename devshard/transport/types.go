@@ -126,7 +126,7 @@ func marshalDiffWireTxs(d types.Diff) ([]byte, error) {
 	return txsBytes, nil
 }
 
-// See README.md, "Sizes and decode budgets".
+// See devshard/docs/transport-streams.md, "Stored wires and challenge pages".
 func DiffWireTxs(nonce uint64, stored []byte) []byte {
 	out := make([]byte, 0, 1+protowire.SizeVarint(nonce)+len(stored))
 	out = protowire.AppendTag(out, 1, protowire.VarintType)

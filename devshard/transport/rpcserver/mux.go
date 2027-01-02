@@ -27,7 +27,7 @@ func WithPayloadService(h *PayloadHandler) MuxOption {
 	return func(c *muxConfig) { c.payload = h }
 }
 
-// See README.md, "Services and size limits".
+// See devshard/docs/rpc-admission.md, "Services and size limits".
 func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) http.Handler {
 	if auth == nil {
 		panic("rpcserver.NewMux: PeerAuthHandler is required")
@@ -94,7 +94,7 @@ func NewMux(auth *PeerAuthHandler, session *SessionHandler, opts ...MuxOption) h
 	return handshakeGate(auth, mux, implemented)
 }
 
-// See README.md, "Services and size limits".
+// See devshard/docs/rpc-admission.md, "Services and size limits".
 func splitSessionService(session *SessionHandler, unaryOpts, largeOpts, chatOpts []connect.HandlerOption) (string, http.Handler) {
 	pattern, small := rpcpbconnect.NewSessionServiceHandler(session, unaryOpts...)
 	_, large := rpcpbconnect.NewSessionServiceHandler(session, largeOpts...)

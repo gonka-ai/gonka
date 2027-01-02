@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// See README.md, "Attach and session tokens".
+// See devshard/docs/rpc-admission.md, "Attach and session tokens".
 const (
 	SessionTokenVersion = 1
 	SessionKeyID        = 1
@@ -37,6 +37,7 @@ func issueSessionToken(key []byte, keyID byte, host, version, peer string, attac
 	return append(body, mac...), exp, nil
 }
 
+// See devshard/docs/rpc-admission.md, "Attach and session tokens".
 func openSessionToken(key []byte, keyID byte, host, version string, token []byte, now time.Time, skew time.Duration) (peer string, exp time.Time, expired bool, err error) {
 	if len(key) == 0 || len(token) < 2+sha256.Size || len(token) > maxSessionTokenBytes {
 		return "", time.Time{}, false, errSessionToken

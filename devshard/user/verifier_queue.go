@@ -23,7 +23,7 @@ type verifierSlotState struct {
 	waiters  int
 }
 
-// See README.md, "Verifier queue".
+// See devshard/docs/user-timeouts.md, "Verifier queue".
 type verifierHostQueue struct {
 	mu    sync.Mutex
 	slots map[string]*verifierSlotState
@@ -33,6 +33,7 @@ func newVerifierHostQueue() *verifierHostQueue {
 	return &verifierHostQueue{slots: make(map[string]*verifierSlotState)}
 }
 
+// See devshard/docs/user-timeouts.md, "Verifier queue".
 var SharedVerifierQueue = newVerifierHostQueue()
 
 func (q *verifierHostQueue) state(addr string) *verifierSlotState {

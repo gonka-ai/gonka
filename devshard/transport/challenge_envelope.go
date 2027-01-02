@@ -22,7 +22,8 @@ import (
 
 var errChallengeEnvelopeSent = errors.New("challenge envelope already encoded")
 
-// See README.md, "Sizes and decode budgets".
+// See devshard/docs/transport-streams.md, "Decoding within budget".
+// See devshard/docs/transport-streams.md, "Stored wires and challenge pages".
 type challengeBody struct {
 	inferenceID uint64
 	payload     []byte

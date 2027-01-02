@@ -22,6 +22,7 @@ func quorum(slotCount int) int {
 }
 
 // ChooseSignatures: see README.md, "What it owns".
+// See devshard/docs/gateway-protocol-library.md, "Choosing signatures".
 func ChooseSignatures(source SignatureSource, nonce uint64, slotCount int) (Signatures, error) {
 	checked, shortfall := source.SettlementSignatures(nonce)
 	if shortfall == nil {

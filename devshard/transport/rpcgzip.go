@@ -49,7 +49,7 @@ func gzipReadCapConstructors(maxBytes int) (func() connect.Decompressor, func() 
 		func() connect.Compressor { return gzip.NewWriter(io.Discard) }
 }
 
-// See README.md, "Sizes and decode budgets".
+// See devshard/docs/transport-streams.md, "Size caps".
 func WithGzipReadCap(maxBytes int) connect.HandlerOption {
 	dec, comp := gzipReadCapConstructors(maxBytes)
 	return connect.WithCompression(gzipEncoding, dec, comp)

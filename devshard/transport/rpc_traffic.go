@@ -171,7 +171,7 @@ type minuteKeyBudget struct {
 	minutes map[int64]map[string]struct{}
 }
 
-// See README.md, "Rate limits and traffic statistics".
+// See devshard/docs/transport.md, "Rate limits and traffic statistics".
 type RPCTraffic struct {
 	now  func() time.Time
 	warn func(ctx context.Context, minute int64, host RPCStatsHost)

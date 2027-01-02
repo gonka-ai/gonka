@@ -57,7 +57,7 @@ func (c *RPCClient) Send(ctx context.Context, req host.HostRequest, stream io.Wr
 	return nil, last
 }
 
-// See README.md, "Retries and refusals".
+// See devshard/docs/transport.md, "Retries over Connect".
 type chatAttemptEffects struct {
 	frames  int
 	wrote   int64
@@ -217,6 +217,7 @@ func (c *RPCClient) observeConnect(path string, err error) {
 	}
 }
 
+// See devshard/docs/transport-streams.md, "Chat over Connect".
 const (
 	maxZeroProgressChatFrames       = 64
 	maxEmptyChatFrames              = 64

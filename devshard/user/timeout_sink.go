@@ -7,6 +7,7 @@ import (
 
 const unknownChainMaxNonce uint32 = 0
 
+// See devshard/docs/user-timeouts.md, "The timeout sink".
 type TimeoutSink interface {
 	Open(escrowID string)
 	FloorMoved(escrowID string, floorMs int64)

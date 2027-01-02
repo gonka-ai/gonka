@@ -17,13 +17,13 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Retries and refusals".
+// See devshard/docs/transport.md, "Retries over HTTP".
 const (
 	nonInferenceRetryBudget  = 5 * time.Second
 	nonInferenceRetryInitial = 50 * time.Millisecond
 )
 
-// See README.md, "Host error headers".
+// See devshard/docs/transport.md, "Grading a failure".
 func SkipCatalogQuarantine(path string, statusCode int, routerError string) bool {
 	if isInferencePath(path) {
 		return false

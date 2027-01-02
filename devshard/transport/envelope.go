@@ -27,7 +27,7 @@ type UnwrappedInferenceResponse struct {
 	WholeBodyJSON bool
 }
 
-// See README.md, "Inference streams".
+// See devshard/docs/transport-streams.md, "The chat wire body".
 func MarshalWrappedInferenceRequest(schemaVersion int, hs *heightsync.HeightSyncSection, req InferenceRequest) ([]byte, error) {
 	req, prompt := detachChatPrompt(req)
 	inner, err := json.Marshal(req)
@@ -121,6 +121,7 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 	}, nil
 }
 
+// See devshard/docs/transport-streams.md, "The chat wire body".
 func marshalChatBody(hs *heightsync.HeightSyncSection, ir InferenceRequest) (body []byte, contentType string, err error) {
 	promptLen := 0
 	if ir.Payload != nil {

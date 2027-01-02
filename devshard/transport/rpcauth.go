@@ -46,7 +46,7 @@ func VerifyEnvelope(verifier signing.Verifier, env *rpcpb.SignedEnvelope, now in
 	return VerifyRequest(verifier, env.EscrowId, env.Payload, env.Signature, env.Timestamp, now)
 }
 
-// See README.md, "Signatures and authentication".
+// See devshard/docs/transport.md, "Signatures and authentication".
 func AttachSignatureMessage(hostAddress string, ts int64, peerAddress string, attachNonce []byte, protocolVersion string, channelBinding []byte) []byte {
 	h := sha256.New()
 	h.Write([]byte(AttachDomain))

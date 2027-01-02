@@ -13,7 +13,8 @@ import (
 
 var ErrMempoolCountLimit = txListLimit()
 
-// See README.md, "Inference streams".
+// See devshard/docs/transport-streams.md, "A JSON answer to a streaming request".
+// See devshard/docs/transport-streams.md, "Decoding within budget".
 const maxSSEMempoolEntries = 4096
 
 type sseMempoolRetention struct {

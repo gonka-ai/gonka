@@ -33,6 +33,7 @@ type FileSignature struct {
 	Signature string `json:"signature"`
 }
 
+// See devshard/docs/gateway-protocol-library.md, "Settlement message and file".
 func NewFile(message Message) File {
 	hostStats := make([]FileHostStat, 0, len(message.HostStats))
 	for _, hostStat := range message.HostStats {

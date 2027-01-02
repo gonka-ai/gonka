@@ -17,7 +17,7 @@ var (
 	ErrLazyTimeout = errors.New("lazy client build timed out")
 )
 
-// See README.md, "Serving peer requests".
+// See devshard/docs/transport.md, "Serving peer requests".
 type Lazy[T any] struct {
 	build   func() (T, error)
 	release func(T)

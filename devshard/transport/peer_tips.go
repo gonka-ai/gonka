@@ -21,7 +21,7 @@ type originTipEntry struct {
 	storedAt time.Time
 }
 
-// See README.md, "Height sync at the transport".
+// See devshard/docs/transport.md, "Courier cache".
 type HeightSyncPeerTips struct {
 	mu sync.Mutex
 

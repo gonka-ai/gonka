@@ -6,6 +6,7 @@ import (
 	"common/completionapi"
 )
 
+// See devshard/docs/gateway-protocol-library.md, "The claim payload".
 func Payload(lines []string) ([]byte, error) {
 	return json.Marshal(completionapi.SerializedStreamedResponse{Events: lines})
 }

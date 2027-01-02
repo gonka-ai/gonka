@@ -1,6 +1,7 @@
 // Package settlement holds the settle message the gateway posts, the slot order of its lists, the signatures it posts and the settlement root. See README.md.
 package settlement
 
+// See devshard/docs/gateway-protocol-library.md, "Settlement message and file".
 type Message struct {
 	EscrowID       uint64
 	StateRoot      []byte

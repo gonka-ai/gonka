@@ -333,7 +333,7 @@ func NewHTTPSession(cfg HTTPSessionConfig) (*Session, *state.StateMachine, error
 
 var hostLookupOpenWait = transport.DefaultLazyWait
 
-// See README.md, "Opening a session".
+// See devshard/docs/user-session.md, "Opening a session".
 func openHostClients(escrowID string, group []types.SlotAssignment, build func(addr string) (HostClient, error)) (map[string]HostClient, error) {
 	lazies := make(map[string]*transport.Lazy[HostClient], len(group))
 	for _, slot := range group {

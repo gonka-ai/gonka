@@ -17,7 +17,7 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// See README.md, "Streams and Chats".
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 const (
 	channelLimiterIdleFor    = time.Minute
 	channelLimiterEvictBatch = 32
@@ -368,6 +368,7 @@ func (l *channelLimiter) releaseStream(peer, procedure string) {
 	l.streams[peer] = n
 }
 
+// See devshard/docs/rpc-admission.md, "Weight and unknown peers".
 func (l *channelLimiter) take(mu *sync.Mutex, buckets map[string]*tokenBucket, key string, rate, burst float64, now time.Time, cost float64, unlimited bool) (bool, time.Duration) {
 	if unlimited {
 		return true, 0

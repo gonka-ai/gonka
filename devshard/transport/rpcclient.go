@@ -23,7 +23,8 @@ import (
 	"devshard/types"
 )
 
-// See README.md, "Routes and clients".
+// See devshard/docs/transport.md, "Routes and clients".
+// See devshard/docs/peer-connections.md, "Which calls go over Connect".
 type RPCClient struct {
 	*HTTPClient
 	conn                               *PeerConn
@@ -128,6 +129,7 @@ func (c *RPCClient) WaitReady(ctx context.Context) error {
 	}
 }
 
+// See devshard/docs/peer-connections.md, "Starting and doors".
 func (c *RPCClient) DoorRefused() bool {
 	if c == nil || c.conn == nil || c.HTTPClient == nil {
 		return false
@@ -291,6 +293,7 @@ func (c *RPCClient) waitReadyForRetry(ctx context.Context) error {
 
 const maxUnauthenticatedRPCRetries = 1
 
+// See devshard/docs/transport.md, "Retries over Connect".
 func isRetryableRPC(err error, unauthRetries *int) bool {
 	if IsRetryableNonInference(err) {
 		return true
@@ -900,6 +903,7 @@ var rpcPayloadReadBuckets = [rpcPayloadReadBucketCount]int{
 	DefaultRPCPayloadSendMaxBytes,
 }
 
+// See devshard/docs/transport-streams.md, "Size caps".
 func payloadReadBucketIndex(maxBytes int64) int {
 	need := int(validation.PayloadReadLimit(maxBytes))
 	for i, n := range rpcPayloadReadBuckets {
@@ -926,6 +930,7 @@ func errPayloadDecodedTooLarge(n, limit int64) error {
 		fmt.Errorf("payload decoded size %d is larger than configured max %d", n, limit))
 }
 
+// See devshard/docs/peer-connections.md, "Which calls go over Connect".
 func (c *RPCClient) payloadClient(maxBytes int64) (rpcpbconnect.PayloadServiceClient, error) {
 	if c == nil {
 		return nil, fmt.Errorf("no peer connection")
@@ -955,6 +960,7 @@ func (c *RPCClient) payloadClient(maxBytes int64) (rpcpbconnect.PayloadServiceCl
 	return client, nil
 }
 
+// See devshard/docs/transport-streams.md, "Size caps".
 func (c *RPCClient) GetPayload(ctx context.Context, req *rpcpb.GetPayloadRequest, maxBytes int64) (*rpcpb.GetPayloadResponse, error) {
 	if !c.Uses(EndpointPayload) {
 		return nil, fmt.Errorf("get payload: rpc endpoint not opted in")

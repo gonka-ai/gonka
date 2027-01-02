@@ -23,7 +23,7 @@ type refusalBudgetClient interface {
 	RefusalVerifyBudget() time.Duration
 }
 
-// See README.md, "Timeout and error-miss verification".
+// See devshard/docs/transport.md, "Timeout and error-miss verification".
 func (s *Server) verifyRefusedTimeout(ctx context.Context, st types.EscrowState, inferenceID uint64, rec *types.InferenceRecord, payload *host.InferencePayload, mempool []*types.DevshardTx, executor host.ExecutorClient, executorAddr string) (bool, error) {
 	var tip host.SessionTip
 	if sh, ok := executor.(host.SessionTip); ok {

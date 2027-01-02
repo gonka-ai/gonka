@@ -91,7 +91,7 @@ func (h *PeerAuthHandler) originAttachLimit() (burst, perSec float64, maxIn int,
 		false
 }
 
-// See README.md, "Attach budgets".
+// See devshard/docs/rpc-admission.md, "Attach budgets".
 func (h *PeerAuthHandler) acquireAttachVerify(header http.Header) (func(), error) {
 	release := func() {}
 	pBurst, pPerSec, pIn, unlimited := h.attachLimit()

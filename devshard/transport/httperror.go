@@ -31,6 +31,7 @@ const HTTPSessionRetiredMessage = "peer HTTP session route retired; use Connect 
 
 var ErrHTTPSessionRetired = errors.New(HTTPSessionRetiredMessage)
 
+// See devshard/docs/transport.md, "Grading a failure".
 func HTTPError(c echo.Context, code int, devshardCode, message string) error {
 	if devshardCode != "" {
 		c.Response().Header().Set(HeaderDevshardError, devshardCode)

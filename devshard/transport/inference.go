@@ -36,6 +36,7 @@ type InferenceCall struct {
 	Op            *observability.Operation
 }
 
+// See devshard/docs/transport.md, "Serving peer requests".
 func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	if call.Sink == nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "missing inference sink")
