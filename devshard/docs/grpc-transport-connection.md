@@ -76,7 +76,7 @@ The registry key has no URL. A client built for another URL of the same host, ve
 
 A host resolves a peer's URL from the chain, through a one-minute cache, and uses the URL in `escrow_cache` only when the query fails or returns none; a cached URL used because the query failed is logged as `devshard peer url served from escrow_cache (live fetch failed)`. A session keeps the client it has already built for a slot.
 
-The attach loop does not start at registry insert. `SelectTransport` / `acquirePeerConn` only takes a ref. `NewRPCClient` registers that client's escrow as an **attach door**, then `Start`s so the first Attach already has a real id. The last `RPCClient.Close` drops that door and `Release`s the `PeerConn`. `_` (`HostRPCEscrowID`) is never a door. A clone or an admission-free copy of a client holds the door too and must be closed; a repair probe closes its clone when the probe ends.
+The attach loop does not start at registry insert. `SelectTransport` / `acquirePeerConn` only takes a ref. `NewRPCClient` registers that client's escrow as an **attach door**, then `Start`s so the first Attach already has a real id. The last `RPCClient.Close` drops that door and `Release`s the `PeerConn`. `_` (`HostRPCEscrowID`) is never a door.
 
 The token is keyed to **peer identity**, not to a TCP socket — HTTP/1.1 may open several pooled connections and they all carry the same token.
 
@@ -93,7 +93,7 @@ First Attach, and any later Attach whose URL is a real escrow id, only succeed i
 
 If that door escrow is not open locally, Attach still admits a creator or slot member after a chain roster check — it does **not** CreateSession / bind a version. A stranger probing a cold id does not get a token. Signature, host address, timestamp, and nonce checks still run first. `escrow_not_found` / `escrow_settled` (`failed_precondition`) is a **dead door**, not a host-down: the client keeps the `PeerConn` and retries another bound escrow inside `DefaultAttachTimeout`.
 
-The client tries the door a caller last asked for (`WaitReady` or `ReviveDoor`), then the newest escrow (the highest id): an older one is likelier to be gone, and behind `versiond` each `escrow_not_found` spends one of two misses per minute and address. A refusal about one escrow that does not close its door (for example a version conflict, `chain_unavailable`, the host's own `escrow_lookup_limited`) moves the same `Attach` pass on to the next door, and the next pass starts at the newest again. If the pass then fails and one of those refusals was `escrow_lookup_limited`, it ends with that refusal, so the 429 wait below still applies. When no usable door is left, it reopens the newest still-bound door refused with `escrow_not_found`, since the host's chain node may only have lagged; an `escrow_settled` door is not reopened this way. It reopens one minute after that door's last refusal and then doubles the wait after each reopening, up to 16 minutes, because every connection from one address shares the miss budget; a successful `Attach` or a new escrow door brings it back to one minute.
+Door choice, refusals about one escrow and the reopening of a refused door are described in [peer connections](./peer-connections.md#starting-and-doors).
 
 Renewal is a new Attach with a **new** `attach_nonce`, not a TTL refresh of the old one:
 

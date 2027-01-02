@@ -20,7 +20,7 @@ A registry-backed connection starts from the first `NewRPCClient`, after `addDoo
 
 A door the host answers as settled or unknown goes to `deadDoors`, and `killDoor` moves on to the next one. A settled door is not reopened by the attach loop; a door answered `escrow_not_found` can be, because that answer may only mean the host's chain node lags (see below). `ReviveDoor` puts the caller's escrow back, settled or not. `DoorRefused` reports the host's claim that this escrow is closed, and `DoorRefusals` counts those answers and is not reset by a revival, so a reader cannot be fooled by another caller reviving the door. When no door is left the loop clears the token, waits for one to appear and does not call `Attach`.
 
-The attach loop takes the door a caller last asked for, else the newest escrow: older doors are likelier to be gone, and each refusal of a gone one spends the host's small per-address miss budget. Escrow ids are canonical decimals of the chain's counter, so the longer id, else the lexically greater one, is newer.
+The attach loop takes the door a caller last asked for (`WaitReady` or `ReviveDoor`), else the newest escrow: older doors are likelier to be gone, and each refusal of a gone one spends the host's small per-address miss budget. Escrow ids are canonical decimals of the chain's counter, so the longer id, else the lexically greater one, is newer.
 
 A refusal about one escrow that does not kill its door skips that door for the rest of the `Attach` pass: any other `FailedPrecondition` except "host shutting down" (a child on its way out, which says nothing about one escrow), `PermissionDenied`, `NotFound`, `chain_unavailable`, and an exhausted escrow lookup budget, because a door the host already loaded needs no lookup. A pass that fails after an exhausted lookup budget returns that refusal, so the loop still waits out the 429 (see "The attach loop and its waits").
 
@@ -86,7 +86,7 @@ Connect applies `WithReadMaxBytes` per client, not per call. The client keeps se
 
 ## Clones with another signer
 
-`RPCClient.cloneWithSigner` keeps the `PeerConn`, token and endpoint set and replaces the `HTTPClient` with a copy that has the new signer, no admission controller and the given timeout for queries and gossip. `signEnvelope` then signs with the new key, and the host rejects an address other than the one that attached (`PermissionDenied`, "envelope signer does not match handshake"). `RepairProbe` clones to the host's own signer, which works only because `SetPeerClients` stores host-signed clients. Do not `Attach` as the clone's signer: that would create a second `PeerConn`.
+`RPCClient.cloneWithSigner` keeps the `PeerConn`, token and endpoint set and replaces the `HTTPClient` with a copy that has the new signer, no admission controller and the given timeout for queries and gossip. `signEnvelope` then signs with the new key, and the host rejects an address other than the one that attached (`PermissionDenied`, "envelope signer does not match handshake"). `RepairProbe` clones to the host's own signer, which works only because `SetPeerClients` stores host-signed clients. Do not `Attach` as the clone's signer: that would create a second `PeerConn`. A clone, like the copy `WithoutAdmission` returns, holds its escrow's door too and must be closed; a repair probe closes its clone when the probe ends.
 
 ## HTTP/2 upgrade
 
