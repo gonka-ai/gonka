@@ -2,7 +2,7 @@
 
 **Motivation.** Decentralized API (dapi) already subscribes to chain events and keeps governance params in memory (`ConfigManager`). Devshard processes should not run their own periodic `QueryParams` / epoch polls. Instead, **dapi** is the single source of truth: its event listener refreshes params when blocks arrive, and **devshardd** pulls a snapshot over gRPC with **long-polling** so updates arrive as soon as dapi sees a param or epoch change—not on a fixed 30s (or 60s) timer.
 
-See also: [session-config-flow-plan.md](./session-config-flow-plan.md) (implementation phases), [upgrade.md](./upgrade.md) (version naming and versiond flow), [params-provider-adaptive-plan.md](./params-provider-adaptive-plan.md) (adaptive gRPC ↔ chain supervisor — implemented).
+See also: [upgrade.md](./upgrade.md) (version naming and versiond flow).
 
 ---
 
@@ -222,8 +222,6 @@ There is **no** separate metrics endpoint for active source in v1; use logs or `
 | dapi restarted / temporarily down | Failover to chain within ~stale window; returns to long-poll when dapi answers probes again |
 | Force chain-only debugging | `DEVSHARDD_PARAMS_SOURCE=chain` |
 | Mis-set `DEVSHARDD_PARAMS_SOURCE=grpc` | Same as default; deprecation warning only |
-
-Implementation details: [params-provider-adaptive-plan.md](./params-provider-adaptive-plan.md).
 
 ---
 

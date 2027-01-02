@@ -19,16 +19,13 @@ import (
 	"devshard/types"
 )
 
-// gatedBatchStore records every AppendDiffBatch and, while gate is set, holds
-// each call until the gate closes, like a pool with no free connection.
 type gatedBatchStore struct {
 	*storage.Memory
 	mu      sync.Mutex
 	batches [][2]uint64
 	gate    chan struct{}
 	entered chan struct{}
-	// before runs inside the call, ahead of the write.
-	before func(ctx context.Context) error
+	before  func(ctx context.Context) error
 }
 
 func (s *gatedBatchStore) AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error {
@@ -66,7 +63,7 @@ func (s *gatedBatchStore) calls() [][2]uint64 {
 type writerFixture struct {
 	host  *Host
 	store *gatedBatchStore
-	diffs []types.Diff // diffs[i] has nonce i+1
+	diffs []types.Diff
 }
 
 func newWriterFixture(t *testing.T, n int) *writerFixture {
@@ -235,8 +232,6 @@ func TestHost_SharedBatchReportsEachNonceOnce(t *testing.T) {
 	}
 }
 
-// highS returns the other valid encoding of a secp256k1 signature: s becomes
-// N-s and the recovery id flips. It recovers the same address.
 func highS(t *testing.T, sig []byte) []byte {
 	t.Helper()
 	require.Len(t, sig, 65)
@@ -281,8 +276,6 @@ func TestHost_RelayedDiffQueuedFirstDoesNotFailTheCreatorsRequest(t *testing.T) 
 			}()
 			<-f.store.entered
 
-			// The relay either queues behind the held batch or is refused
-			// before it can take a slot.
 			relayDone := make(chan struct{})
 			go func() {
 				defer close(relayDone)
@@ -359,8 +352,6 @@ func TestHost_CanceledQueuedRequestWritesNothing(t *testing.T) {
 	require.Equal(t, uint64(10), f.storedLatest(t))
 }
 
-// A request whose batch is already being written completes the write but,
-// once its client is gone, returns no receipt. The resend is a no-op write.
 func TestHost_CancelDuringWriteCommitsButReturnsNoReceipt(t *testing.T) {
 	f := newWriterFixture(t, 10)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -15,9 +15,6 @@ import (
 	"devshard/types"
 )
 
-// blockingRecordObsStore blocks every RecordValidationsAppliedOnce on a channel
-// so a test can hold an obs write "in flight" and observe that HandleRequest
-// does not wait on it.
 type blockingRecordObsStore struct {
 	*storage.Memory
 	entered chan struct{}
@@ -33,8 +30,6 @@ func (b *blockingRecordObsStore) RecordValidationsAppliedOnce(escrowID string, e
 	return b.Memory.RecordValidationsAppliedOnce(escrowID, entries)
 }
 
-// setupObsHost builds a host backed by store with a 3-member group. The signer
-// is slot 0, so it can author slot-0 validations.
 func setupObsHost(t *testing.T, store storage.Storage) (*Host, *signing.Secp256k1Signer, []*signing.Secp256k1Signer) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{
@@ -64,8 +59,6 @@ func setupObsHost(t *testing.T, store storage.Storage) (*Host, *signing.Secp256k
 	return h, user, hosts
 }
 
-// driveToValidation drives inference 1 through start/confirm/finish and returns
-// the validation tx (slot 0) plus the next nonce to apply it at.
 func driveToValidation(t *testing.T, h *Host, user *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer) (*types.DevshardTx, uint64) {
 	t.Helper()
 	const inferenceID = uint64(1)
@@ -103,9 +96,6 @@ func driveToValidation(t *testing.T, h *Host, user *signing.Secp256k1Signer, hos
 	return valTx, 4
 }
 
-// TestHost_ValidationObs_HandleRequestDoesNotBlockOnSlowStore proves the normal
-// async path does not couple HandleRequest to the obs write: a blocked store
-// write must not delay the validation diff's HandleRequest.
 func TestHost_ValidationObs_HandleRequestDoesNotBlockOnSlowStore(t *testing.T) {
 	store := &blockingRecordObsStore{
 		Memory:  storage.NewMemory(),
@@ -131,7 +121,6 @@ func TestHost_ValidationObs_HandleRequestDoesNotBlockOnSlowStore(t *testing.T) {
 		t.Fatal("HandleRequest blocked on a slow obs store write")
 	}
 
-	// The async writer should have entered the (blocked) store call.
 	select {
 	case <-store.entered:
 	case <-time.After(2 * time.Second):
@@ -139,15 +128,11 @@ func TestHost_ValidationObs_HandleRequestDoesNotBlockOnSlowStore(t *testing.T) {
 	}
 }
 
-// TestHost_ValidationObs_DropsWhenSaturated proves that once the in-flight cap
-// is reached the obs batch is dropped (not written synchronously under h.mu):
-// HandleRequest returns promptly and no row is recorded.
 func TestHost_ValidationObs_DropsWhenSaturated(t *testing.T) {
 	store := storage.NewMemory()
 	h, user, hosts := setupObsHost(t, store)
 	valTx, nonce := driveToValidation(t, h, user, hosts)
 
-	// Saturate the async writer budget so the next record hits the drop branch.
 	h.validationObsInFlight.Store(validationObsInFlightCap)
 
 	valDiff := testutil.SignDiff(t, user, "escrow-1", nonce, []*types.DevshardTx{valTx})
@@ -163,8 +148,6 @@ func TestHost_ValidationObs_DropsWhenSaturated(t *testing.T) {
 		t.Fatal("HandleRequest blocked under obs saturation instead of dropping")
 	}
 
-	// Dropped: in-flight counter returns to the cap (Add(1) then Add(-1)), and no
-	// obs row is written for slot 0.
 	require.Equal(t, int32(validationObsInFlightCap), h.validationObsInFlight.Load())
 	require.Equal(t, uint32(0), obsCompletedForSlot(t, store, "escrow-1", 0))
 }

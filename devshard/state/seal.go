@@ -14,9 +14,6 @@ import (
 	"devshard/types"
 )
 
-// stateClockWindowFactor sets how many recent live inferences the seal
-// diagnostic scans for min/max confirm times, as a multiple of the group size
-// N. The seal clock itself is the carried time four blocks behind F, not this window.
 const stateClockWindowFactor = 3
 
 func autoSealInterval(cfg types.SessionConfig) uint64 {
@@ -38,10 +35,6 @@ func shouldAutoSealAtNonce(interval uint64, nonce uint64) bool {
 	return nonce%interval == 0
 }
 
-// FinishedClockRequiredSeconds is the Finished (Trigger C) clock-gate
-// threshold in seconds, compared against confirm block times in ms.
-// ExecutionTimeout is the session inference timeout anchored at ConfirmStart;
-// adding it leaves InferenceSealGraceSeconds after the latest legal Finish.
 func FinishedClockRequiredSeconds(graceSeconds, executionTimeout int64) int64 {
 	if graceSeconds < 0 {
 		graceSeconds = 0
@@ -55,19 +48,14 @@ func FinishedClockRequiredSeconds(graceSeconds, executionTimeout int64) int64 {
 	return graceSeconds + executionTimeout
 }
 
-// AutoSealEveryNNonces returns the compiled default auto-seal sweep interval.
 func AutoSealEveryNNonces() uint64 {
 	return uint64(types.DefaultAutoSealEveryNNonces)
 }
 
-// ShouldAutoSealAtNonce reports whether autoSealLocked runs at nonce using the
-// compiled default interval.
 func ShouldAutoSealAtNonce(nonce uint64) bool {
 	return shouldAutoSealAtNonce(AutoSealEveryNNonces(), nonce)
 }
 
-// NextAutoSealNonce returns the smallest nonce >= after+1 that triggers auto-seal
-// using the compiled default interval.
 func NextAutoSealNonce(after uint64) uint64 {
 	return nextAutoSealNonceAtInterval(AutoSealEveryNNonces(), after)
 }
@@ -140,9 +128,6 @@ func (sm *StateMachine) subLiveEntryLocked(entry []byte) {
 	subLivePoint(&sm.liveEntrySum, entry)
 }
 
-// applyCommittedMapDiffLocked folds only the ids whose stored bytes differ.
-// Identical blobs are left out of the sum, so a snapshot refresh of an
-// unchanged record cannot cancel it.
 func (sm *StateMachine) applyCommittedMapDiffLocked(prev, next map[uint64][]byte) {
 	for id, oldEntry := range prev {
 		newEntry, ok := next[id]
@@ -176,8 +161,6 @@ func (sm *StateMachine) rebuildCommittedEntriesLocked() {
 		}
 		next[id] = entry
 	}
-	// Rebuild is the recovery path: the total is the walk of the new map,
-	// including when a previous total no longer matches the blobs.
 	sm.liveEntrySum = sumLivePointsFromEntries(next)
 	sm.committedEntries = next
 	sm.rebuildOwedLocked()
@@ -198,8 +181,6 @@ func (sm *StateMachine) hydrateCommittedInferenceLocked(id uint64) (*types.Infer
 	return rec, nil
 }
 
-// rootComponents is one pass over the values that enter the state root.
-// The mismatch diagnostic reuses these bytes instead of hashing the live set again.
 type rootComponents struct {
 	hostStatsHash  []byte
 	inferencesHash []byte
@@ -234,16 +215,6 @@ func (sm *StateMachine) rootComponentsLocked() (rootComponents, error) {
 	}, nil
 }
 
-// liveInferencesHashLocked returns the 32-byte encoding of the running point
-// sum. The point is maintained when the map changes, so this hashes no
-// records: it encodes the sum once.
-//
-// Membership of the two maps is checked cheaply on the hot path: equal
-// lengths, and when an apply journal is open, matching presence and bytes
-// for every id that apply touched. Untouched ids stay equal only when the
-// sets were equal at the start of the apply. A full key-set walk is
-// auditLiveCommittedLocked, run before a restored blob is installed and
-// from tests. An edit made outside an apply is not re-scanned on the next root.
 func (sm *StateMachine) liveInferencesHashLocked() ([]byte, error) {
 	live := sm.state.Inferences
 	entries := sm.committedEntries
@@ -261,11 +232,6 @@ func (sm *StateMachine) liveInferencesHashLocked() ([]byte, error) {
 	return out, nil
 }
 
-// checkTouchedLiveCommittedLocked reports whether every inference id this
-// apply wrote is present in both live and committed maps, or in neither.
-// An id still in both must carry the canonical bytes of the live record.
-// An id removed from both (seal, drain) is a presence check only.
-// Caller must hold sm.mu.
 func (sm *StateMachine) checkTouchedLiveCommittedLocked(j *mutationJournal) error {
 	check := func(id uint64) error {
 		rec, liveOK := sm.state.Inferences[id]
@@ -307,10 +273,6 @@ func (sm *StateMachine) checkTouchedLiveCommittedLocked(j *mutationJournal) erro
 	return nil
 }
 
-// auditLiveCommittedLocked walks every live id and checks that
-// committedEntries holds the same key set. Equal lengths plus this scan
-// mean the sets are equal, including equal-size id swaps. Caller must
-// hold sm.mu.
 func (sm *StateMachine) auditLiveCommittedLocked() error {
 	return auditLiveAgainst(sm.state.Inferences, sm.committedEntries)
 }
@@ -341,12 +303,6 @@ func (sm *StateMachine) ExportCommittedEntries() map[uint64][]byte {
 	return cloneCommittedInferenceEntries(sm.committedEntries)
 }
 
-// RestoreCommittedEntries installs snapshot blobs for the live set. Every live
-// id is overwritten with a fresh marshal. The key sets are audited before the
-// running sum is folded, so a mismatch leaves the map RestoreStateWithFloor
-// rebuilt and returns an error. An empty entries map rebuilds from the live
-// records; if that rebuild cannot cover every live id, the machine is dirty
-// and the caller must discard it.
 func (sm *StateMachine) RestoreCommittedEntries(entries map[uint64][]byte) error {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -375,9 +331,6 @@ func (sm *StateMachine) RestoreCommittedEntries(entries map[uint64][]byte) error
 	return nil
 }
 
-// ExportSealedNonces returns a copy of the per-id seal nonce map for snapshot
-// persistence. Only ids no longer in Mutable.Inferences are meaningful here
-// (live ids will be re-sealed at their own nonce).
 func (sm *StateMachine) ExportSealedNonces() map[uint64]uint64 {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -391,8 +344,6 @@ func (sm *StateMachine) ExportSealedNonces() map[uint64]uint64 {
 	return out
 }
 
-// RestoreSealedNonces installs a snapshot's per-id seal nonces. Missing ids
-// are tolerated by RebuildSealedInferenceIndex (best-effort fallback).
 func (sm *StateMachine) RestoreSealedNonces(nonces map[uint64]uint64) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
@@ -402,10 +353,6 @@ func (sm *StateMachine) RestoreSealedNonces(nonces map[uint64]uint64) {
 	}
 }
 
-// GetCommittedRecord returns a deep copy of the committed inference entry for
-// the given id (live or sealed). It is the canonical accessor for Phase 0
-// cold-path readers (and tests) that need the post-seal record state without
-// inspecting Mutable.Inferences directly.
 func (sm *StateMachine) GetCommittedRecord(id uint64) (types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -419,15 +366,6 @@ func (sm *StateMachine) GetCommittedRecord(id uint64) (types.InferenceRecord, bo
 	return *rec, true
 }
 
-// drainLiveIntoSealedAccLocked seals every record still in state.Inferences,
-// in ascending id order, folding each canonical entry into SealedAcc at
-// sealNonce. After this returns, state.Inferences is empty under v2
-// composition. Caller must hold sm.mu.
-//
-// Invoked exactly once at the Finalizing -> Settlement phase transition so
-// the on-chain v2 settlement payload does not need to carry live inference
-// records: rest_hash is then fully determined by sealed_acc + balance + warm
-// keys at the moment of settlement.
 func (sm *StateMachine) drainLiveIntoSealedAccLocked(sealNonce uint64) error {
 	if len(sm.state.Inferences) == 0 {
 		return nil
@@ -469,10 +407,6 @@ func (sm *StateMachine) drainLiveIntoSealedAccLocked(sealNonce uint64) error {
 	return nil
 }
 
-// sealEligibleStatus reports whether an inference in this status may be folded
-// into the sealed accumulator by the deterministic auto-seal sweep: Finished
-// (stale-finished tier) or terminal (Validated/Invalidated/TimedOut). Pending,
-// Started and Challenged are still in-flight or mid-vote and are not sealable.
 func sealEligibleStatus(s types.InferenceStatus) bool {
 	switch s {
 	case types.StatusFinished, types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut:
@@ -482,9 +416,6 @@ func sealEligibleStatus(s types.InferenceStatus) bool {
 	}
 }
 
-// terminalAutoSealStatus reports terminal outcomes that may seal as soon as the
-// nonce gate clears, without waiting for the state-clock grace. Finished
-// (stale-finished) still requires both the nonce and clock gates.
 func terminalAutoSealStatus(s types.InferenceStatus) bool {
 	switch s {
 	case types.StatusValidated, types.StatusInvalidated, types.StatusTimedOut:
@@ -494,8 +425,6 @@ func terminalAutoSealStatus(s types.InferenceStatus) bool {
 	}
 }
 
-// StateClockWindow holds the deterministic seal clock (header time of F at the
-// seal nonce) plus min/max confirm-stamp times from the live tail for diagnostics.
 type StateClockWindow struct {
 	ClockMs          int64
 	MinConfirmedAtMs int64
@@ -503,9 +432,6 @@ type StateClockWindow struct {
 	Known            bool
 }
 
-// confirmHeaderMsLocked is the carried confirm stamp time
-// (ConfirmedAtTimeMs). Seal does not read the header map. A record with no
-// confirm height or zero carried time is not anchored for the clock gate.
 func (sm *StateMachine) confirmHeaderMsLocked(rec *types.InferenceRecord) (int64, bool, error) {
 	if rec == nil || rec.ConfirmedAtHeight == 0 || rec.ConfirmedAtTimeMs <= 0 {
 		return 0, false, nil
@@ -513,11 +439,6 @@ func (sm *StateMachine) confirmHeaderMsLocked(rec *types.InferenceRecord) (int64
 	return rec.ConfirmedAtTimeMs, true, nil
 }
 
-// stateClockLocked is the carried time of the floor point at least
-// SealDrainFloorLagBlocks below the current floor. Min/Max are confirm
-// carried times in the live tail, for diagnostics only. Known is false when
-// that lagged point does not exist yet or its carried time is 0 (skip the
-// seal clock gate; never ErrHeaderPending). Caller holds sm.mu.
 func (sm *StateMachine) stateClockLocked(sealNonce uint64) (StateClockWindow, error) {
 	floor, err := sm.settledFloorPointLocked(sealNonce)
 	if err != nil {
@@ -582,8 +503,6 @@ func (sm *StateMachine) stateClockLocked(sealNonce uint64) (StateClockWindow, er
 	return win, nil
 }
 
-// AutoSealStateClock returns the deterministic state-clock window over the
-// current live inference tail. Used for mismatch forensics on the gateway.
 func (sm *StateMachine) AutoSealStateClock() StateClockWindow {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -594,8 +513,6 @@ func (sm *StateMachine) AutoSealStateClock() StateClockWindow {
 	return win
 }
 
-// autoSealCandidate is one seal-eligible live inference and how the grace gates
-// evaluated at this seal nonce.
 type autoSealCandidate struct {
 	ID               uint64 `json:"id"`
 	Status           uint8  `json:"status"`
@@ -645,26 +562,7 @@ func (sm *StateMachine) logAutoSealDiagnosticLocked(
 	logging.Info("auto-seal evaluation", args...)
 }
 
-// autoSealLocked folds every live inference that has cleared both seal gates
-// into SealedAcc, in ascending id order, and returns the ids it sealed. It is
-// the deterministic replacement for the old host-local, wall-clock prune/seal:
-// both gates use the same header times every replica resolved before apply.
-//
-// Per live, seal-eligible inference:
-//   - nonce gate (always):  sealNonce >= id + InferenceSealGraceNonces   (id == start nonce)
-//   - clock gate (Finished only): time(F at sealNonce) - time(ConfirmedAtHeight) >=
-//     InferenceSealGraceSeconds + ExecutionTimeout
-//
-// That is the same interval rule as drain and the timeout challenge.
-// ExecutionTimeout keeps a full grace window after the latest legal Finish.
-//
-// Terminal statuses (Validated/Invalidated/TimedOut) skip the clock gate and
-// seal as soon as the nonce gate clears on the diff that made them terminal.
-//
-// The obs-store write is best-effort (logged, never fatal) so a transient
-// storage error on one node cannot diverge the deterministic seal. Caller must
-// hold sm.mu and should invoke this only in the Active phase (settlement uses
-// drainLiveIntoSealedAccLocked).
+// See docs/inference-lifecycle.md, "4. Seal triggers — when an inference leaves live RAM".
 func (sm *StateMachine) autoSealLocked(side string, sealNonce uint64) ([]uint64, StateClockWindow, error) {
 	if len(sm.state.Inferences) == 0 {
 		return nil, StateClockWindow{}, nil
@@ -753,7 +651,6 @@ func (sm *StateMachine) autoSealLocked(side string, sealNonce uint64) ([]uint64,
 		sm.setSealedNonceLocked(id, sealNonce)
 		sm.deleteCommittedEntryLocked(id)
 		if err := sm.upsertInferenceObsLocked(id, sealNonce, rec); err != nil {
-			// Observability only; never block or diverge the deterministic seal.
 			logging.Warn("failed to persist sealed inference obs during auto-seal",
 				"subsystem", "state",
 				"escrow_id", sm.state.EscrowID,
@@ -789,21 +686,16 @@ func (sm *StateMachine) SealInference(id uint64) error {
 	sm.deleteCommittedEntryLocked(id)
 	sm.deleteInferenceLocked(id)
 
-	// Observability only: the seal above is already complete, so a failed
-	// write cannot leave the record live without its committed entry.
 	return sm.upsertInferenceObsLocked(id, sealedNonce, rec)
 }
 
-// LookupSealedInference returns the inference record persisted at seal time
-// (observability only; not part of the state root).
+// See README.md, "Observability".
 func (sm *StateMachine) LookupSealedInference(id uint64) (types.InferenceRecord, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	return sm.lookupSealedInferenceLocked(id)
 }
 
-// ExportAllInferenceRecords returns live RAM records plus DB-backed snapshots
-// for pruned sealed ids. Live records take precedence when both exist.
 func (sm *StateMachine) ExportAllInferenceRecords() map[uint64]types.InferenceRecord {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -857,7 +749,6 @@ func (sm *StateMachine) RebuildSealedInferenceIndex() error {
 	return err
 }
 
-// SealedAtOrBefore returns which of ids were sealed at or before nonce.
 func (sm *StateMachine) SealedAtOrBefore(ids []uint64, nonce uint64) map[uint64]struct{} {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -870,8 +761,6 @@ func (sm *StateMachine) SealedAtOrBefore(ids []uint64, nonce uint64) map[uint64]
 	return sealed
 }
 
-// SealedNonceCount returns the size of the seal set. Callers that only need the
-// count must not use ExportSealedNonces, which clones the whole map.
 func (sm *StateMachine) SealedNonceCount() int {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
@@ -885,14 +774,6 @@ func (sm *StateMachine) InferenceSealed(id uint64) bool {
 	return ok
 }
 
-// FillSealedInferenceIndexGaps inserts a bare index row for each sealed id that
-// has no stored row and is not live. It never deletes and never overwrites an
-// existing row (rich or bare).
-//
-// The seal set is snapshotted under the lock and the storage work runs without
-// it: listing every stored id and inserting the gaps would otherwise hold the
-// state machine for the length of the batch. An id sealed after the snapshot
-// writes its own row on the live path, so it is not a gap this pass has to see.
 func (sm *StateMachine) FillSealedInferenceIndexGaps() (int, error) {
 	sm.mu.RLock()
 	store := sm.inferenceStore
@@ -914,9 +795,6 @@ func (sm *StateMachine) FillSealedInferenceIndexGaps() (int, error) {
 	}
 	slices.Sort(ids)
 
-	// Count first so the row slice is allocated exactly once. The common case
-	// is zero gaps over a seal set in the millions, where growing a slice of
-	// InferenceRow by doubling would copy hundreds of MB for nothing.
 	missing := 0
 	isGap := func(id uint64) bool {
 		if _, isLive := live[id]; isLive {
@@ -945,10 +823,6 @@ func (sm *StateMachine) FillSealedInferenceIndexGaps() (int, error) {
 	return len(rows), nil
 }
 
-// RebuildSealedInferenceIndexFromDiffs wipes the escrow's sealed-inference rows
-// and reinserts them from the diff journal plus current live RAM records.
-// store should be the underlying store when called inside ObsRepairGate so the
-// wipe bypasses the live-write queue.
 func (sm *StateMachine) RebuildSealedInferenceIndexFromDiffs(store storage.Storage, records []types.DiffRecord) error {
 	if store == nil {
 		store = sm.inferenceStore
@@ -966,19 +840,10 @@ func (sm *StateMachine) RebuildSealedInferenceIndexFromDiffs(store storage.Stora
 	}
 	sm.mu.RUnlock()
 
-	// Fold outside the lock. This walks the whole journal, and ApplyDiff takes
-	// the write lock, so holding the read lock here would stall the apply path
-	// of an already-published session for the length of the replay. The fold
-	// needs only the group and config captured above plus the slot lookup maps,
-	// which are immutable after construction.
 	folded := sm.foldInferenceRecordsFromDiffs(group, price, threshold, records)
 	return writeFoldedSealedIndex(store, escrowID, sealedNonces, live, folded)
 }
 
-// RebuildSealedInferenceIndexFromRange wipes the escrow's sealed-inference rows
-// and reinserts them from [from, to] plus current live RAM records. The journal
-// is folded one page at a time. The wipe runs only after that fold finishes, so
-// a failed read leaves the existing rows in place.
 func (sm *StateMachine) RebuildSealedInferenceIndexFromRange(store storage.Storage, from, to uint64) error {
 	if store == nil {
 		store = sm.inferenceStore
@@ -1038,23 +903,15 @@ func writeFoldedSealedIndex(store storage.Storage, escrowID string, sealedNonces
 	for _, id := range liveIDs {
 		rows = append(rows, inferenceObsRow(id, 0, live[id]))
 	}
-	// The wipe above emptied the escrow, so this is a load into empty space
-	// rather than an upsert. On Postgres that is the difference between COPY
-	// and a per-row conflict probe.
 	return store.BulkInsertSealedInferences(escrowID, rows)
 }
 
-// foldInferenceRecordsFromDiffs replays the journal into inference records.
-// group, price and threshold are passed in so the caller can release sm.mu
-// before the walk; everything else it reads is immutable after construction.
 func (sm *StateMachine) foldInferenceRecordsFromDiffs(group []types.SlotAssignment, price uint64, threshold uint32, records []types.DiffRecord) map[uint64]*types.InferenceRecord {
 	out := make(map[uint64]*types.InferenceRecord)
 	sm.foldInferenceRecordsInto(group, price, threshold, records, out)
 	return out
 }
 
-// foldInferenceRecordsInto replays records into out. A later page continues
-// the same map, so a paged walk matches one pass over the whole journal.
 func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, price uint64, threshold uint32, records []types.DiffRecord, out map[uint64]*types.InferenceRecord) {
 	if len(group) == 0 || out == nil {
 		return
@@ -1149,8 +1006,6 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 				weight := sm.addressToSlotCount[validatorAddr]
 				switch inf.Status {
 				case types.StatusFinished:
-					// Phase A: only the emitting slot. A later vote sets every
-					// slot of the address; consumers treat any of them as participation.
 					inf.ValidatedBy.Set(msg.ValidatorSlot)
 					if msg.Valid {
 						inf.VotesValid += weight
@@ -1159,10 +1014,6 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 						inf.Status = types.StatusChallenged
 					}
 				case types.StatusChallenged:
-					// A concurrent Phase-A validation that lands after the
-					// challenge opened still counts toward VoteThreshold,
-					// matching applyValidation. Skipping the weight here leaves
-					// a rebuilt index at Challenged after the session invalidated.
 					for _, slot := range sm.addressToSlots[validatorAddr] {
 						inf.ValidatedBy.Set(slot)
 					}
@@ -1173,7 +1024,6 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 					}
 					resolveFoldedChallenge(inf, threshold)
 				default:
-					// Already resolved: record participation only.
 					inf.ValidatedBy.Set(msg.ValidatorSlot)
 				}
 			case *types.DevshardTx_ValidationVote:
@@ -1210,8 +1060,6 @@ func (sm *StateMachine) foldInferenceRecordsInto(group []types.SlotAssignment, p
 	}
 }
 
-// resolveFoldedChallenge applies VoteThreshold to a folded Challenged record.
-// Observability only: host stats and the balance refund stay on the live apply path.
 func resolveFoldedChallenge(inf *types.InferenceRecord, threshold uint32) {
 	if inf == nil || inf.Status != types.StatusChallenged {
 		return
@@ -1223,16 +1071,11 @@ func resolveFoldedChallenge(inf *types.InferenceRecord, threshold uint32) {
 	}
 }
 
-// persistLiveInferenceObsLocked upserts the current live inference snapshot
-// (e.g. on StatusChallenged) before RAM prune. Caller must hold sm.mu.
 func (sm *StateMachine) persistLiveInferenceObsLocked(id uint64, rec *types.InferenceRecord) error {
 	sealNonce, _ := sm.sealedNonces[id]
 	return sm.upsertInferenceObsLocked(id, sealNonce, rec)
 }
 
-// persistLiveInferenceObsBestEffortLocked upserts live inference obs for
-// observability only. Storage errors are logged and never fail the tx caller,
-// matching the auto-seal contract (recovery rebuilds from the diff journal).
 func (sm *StateMachine) persistLiveInferenceObsBestEffortLocked(id uint64, rec *types.InferenceRecord) {
 	if err := sm.persistLiveInferenceObsLocked(id, rec); err != nil {
 		logging.Warn("failed to persist live inference obs; continuing (best-effort, recovery rebuilds from diffs)",
@@ -1244,15 +1087,8 @@ func (sm *StateMachine) persistLiveInferenceObsBestEffortLocked(id uint64, rec *
 	}
 }
 
-// upsertInferenceObsLocked writes or updates the observability row for an inference.
-// On seal, DrainInferenceValidationObs moves live validation counters into sealed storage.
-// Caller must hold sm.mu.
 func (sm *StateMachine) upsertInferenceObsLocked(id, sealedNonce uint64, rec *types.InferenceRecord) error {
 	row := inferenceObsRow(id, sealedNonce, rec)
-	// During a trial apply (persist-first validate/preview) buffer the write and
-	// replay it at commit, so obs is written exactly once and never for a diff
-	// that fails to persist. The row is resolved eagerly here because rec is
-	// mutated/restored after the trial apply returns.
 	if sm.obsDeferred != nil {
 		*sm.obsDeferred = append(*sm.obsDeferred, deferredObsWrite{id: id, row: row, drain: sealedNonce > 0})
 		return nil

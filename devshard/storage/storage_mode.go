@@ -11,19 +11,14 @@ import (
 
 const pgBoundFile = ".pg-bound"
 
-// MetaDBPath returns the SQLite routing index path for a devshard store directory.
 func MetaDBPath(storeDir string) string {
 	return filepath.Join(storeDir, metaDBFile)
 }
 
-// PGBoundPath returns the Postgres-mode marker path for a devshard store directory.
 func PGBoundPath(storeDir string) string {
 	return filepath.Join(storeDir, pgBoundFile)
 }
 
-// HasSQLiteSessions reports whether storeDir still has SQLite-owned escrows.
-// It returns false when _meta.db is missing or escrow_epoch has zero rows.
-// Real I/O or schema errors are returned (not masked as false).
 func HasSQLiteSessions(storeDir string) (bool, error) {
 	path := MetaDBPath(storeDir)
 	if _, err := os.Stat(path); err != nil {
@@ -46,8 +41,6 @@ func HasSQLiteSessions(storeDir string) (bool, error) {
 	return count > 0, nil
 }
 
-// HasSQLiteArtifacts reports whether storeDir contains files that could belong
-// to a SQLite-backed store. Unlike NewSQLite, it never creates _meta.db.
 func HasSQLiteArtifacts(storeDir string) (bool, error) {
 	if _, err := os.Stat(MetaDBPath(storeDir)); err != nil {
 		if !os.IsNotExist(err) {
@@ -75,7 +68,6 @@ func HasSQLiteArtifacts(storeDir string) (bool, error) {
 	return false, nil
 }
 
-// ReadPGBound reports whether the Postgres-mode marker file exists.
 func ReadPGBound(storeDir string) (bool, error) {
 	_, err := os.Stat(PGBoundPath(storeDir))
 	if err == nil {
@@ -87,7 +79,6 @@ func ReadPGBound(storeDir string) (bool, error) {
 	return false, err
 }
 
-// WritePGBound creates the Postgres-mode marker atomically.
 func WritePGBound(storeDir string) error {
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir store dir: %w", err)

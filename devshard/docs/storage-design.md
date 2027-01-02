@@ -25,8 +25,7 @@ HostManager
 
 `NewStorage` in `devshard/storage/factory.go` opens the backend set for the
 process. `HybridStorage` then routes each escrow to the backend that owns it.
-See [Storage mode selection](#storage-mode-selection) and
-[storage-modes-plan.md](./storage-modes-plan.md).
+See [Storage mode selection](#storage-mode-selection).
 
 The storage interface lives in `devshard/storage/interface.go`. `CreateSession`
 is the only method that introduces an `EpochID`; all later calls use `escrow_id`
@@ -319,7 +318,7 @@ gateway-sequenced, byte-identical diffs is normal (stale standby catch-up).
 That is not a bug; failing with SQLSTATE 23505 turns a successful durable
 write into an HTTP 500. Conflicting bytes remain a hard error (real fork).
 
-See [proposals/ha-diff-persist-consistency.md](./proposals/ha-diff-persist-consistency.md).
+The write and read contracts of the store are in [storage/README.md](../storage/README.md).
 
 ### Host Signatures Are Written Off The Session Lock
 
@@ -575,4 +574,4 @@ down after boot.
 | Shared mode resolver | `common/storage/mode` |
 | Shared Postgres timeouts | `common/storage/pgtimeouts` |
 | dapi wiring | `decentralized-api/main.go` |
-| devshardd wiring | `decentralized-api/cmd/devshardd/main.go` |
+| devshardd wiring | `devshard/cmd/devshardd/main.go` |

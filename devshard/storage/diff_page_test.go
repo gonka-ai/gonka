@@ -11,10 +11,6 @@ import (
 	"devshard/types"
 )
 
-// pageCallStore records every GetDiffs window and every DiffSizes read. A
-// GetDiffs that returns more than one page fails the test: 64 nonces, or
-// 8 MiB of txs_proto, and a single oversized diff is the only exception to
-// the byte cap.
 type pageCallStore struct {
 	diffs     map[uint64]types.DiffRecord
 	calls     [][2]uint64
@@ -178,7 +174,6 @@ func TestReadDiffPages_OversizedDiffIsItsOwnPage(t *testing.T) {
 
 func TestReadDiffPages_ByteBudgetEndsThePage(t *testing.T) {
 	store := &pageCallStore{}
-	// Two of these fit in 8 MiB. The third does not.
 	payload := 3 << 20
 	for n := uint64(1); n <= 3; n++ {
 		store.put(n, txWithPayload(payload))

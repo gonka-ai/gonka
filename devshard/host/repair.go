@@ -10,29 +10,24 @@ import (
 	"devshard/types"
 )
 
-// SetRepairProbe injects the unicast sender (Server.RepairProbe).
 func (h *Host) SetRepairProbe(fn heightsync.RepairProbeFn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.repairProbe = fn
 }
 
-// SetCloseReadyArmed is a test seam. Production never calls it.
 func (h *Host) SetCloseReadyArmed(armed bool) {
 	if h.closeReady != nil {
 		h.closeReady.ForceArmed(armed)
 	}
 }
 
-// SetCloseReadyClock replaces the silence clock. Test seam; production uses
-// time.Now.
 func (h *Host) SetCloseReadyClock(now func() time.Time) {
 	if h.closeReady != nil {
 		h.closeReady.SetClock(now)
 	}
 }
 
-// CloseReadySilentFor is how long this host has heard nothing from the user.
 func (h *Host) CloseReadySilentFor() time.Duration {
 	if h.closeReady == nil {
 		return 0
@@ -40,7 +35,6 @@ func (h *Host) CloseReadySilentFor() time.Duration {
 	return h.closeReady.SilentFor()
 }
 
-// CloseReadyArmed reports whether this host is armed for USER_TIMEOUT.
 func (h *Host) CloseReadyArmed() bool {
 	if h.closeReady == nil {
 		return false
@@ -49,27 +43,22 @@ func (h *Host) CloseReadyArmed() bool {
 	return armed
 }
 
-// RepairBudget returns the probe budget (tests).
 func (h *Host) RepairBudget() *heightsync.RepairBudget {
 	return h.repairBudget
 }
 
-// RepairResponderBudget returns the incoming-probe budget (tests).
 func (h *Host) RepairResponderBudget() *heightsync.RepairResponderBudget {
 	return h.repairResponder
 }
 
-// HeightSyncTurnRecord is the SM turn copy, or nil.
 func (h *Host) HeightSyncTurnRecord(turnStart uint64) *heightsync.SyncTurnRecord {
 	return h.sm.HeightSyncTurnRecord(turnStart)
 }
 
-// HeightSyncMarks returns marks recorded on applyCore.
 func (h *Host) HeightSyncMarks() []heightsync.AttributableMark {
 	return h.sm.HeightSyncMarks()
 }
 
-// PeerSeenHas reports whether slot's repair/Diff tip is fresh.
 func (h *Host) PeerSeenHas(slot uint32) bool {
 	if h.peerSeen == nil {
 		return false
@@ -77,7 +66,6 @@ func (h *Host) PeerSeenHas(slot uint32) bool {
 	return h.peerSeen.Has(slot, time.Now())
 }
 
-// PeerSeenHeight is the last ingested claim for slot.
 func (h *Host) PeerSeenHeight(slot uint32) uint64 {
 	if h.peerSeen == nil {
 		return 0
@@ -85,10 +73,7 @@ func (h *Host) PeerSeenHeight(slot uint32) uint64 {
 	return h.peerSeen.Height(slot)
 }
 
-// MaybeRepair probes missing acks past D_ack. Never attributes, never
-// broadcasts, never writes a mark. Safe to call concurrently; overlapping
-// runs are dropped. The local oracle tip is sent on the signed probe; it is
-// not folded into the SM turn tracker.
+// See README.md, "Height-sync duties".
 func (h *Host) MaybeRepair(ctx context.Context) {
 	if h == nil || h.repairBudget == nil {
 		return
@@ -211,10 +196,6 @@ func (h *Host) ingestRepairHeight(slot uint32, resp *heightsync.RepairResponse) 
 	})
 }
 
-// BuildRepairHeightResponse is the responder half: signed HEIGHT + optional ack.
-// Unknown turns and exhausted responder budget reject before the oracle read
-// and never assign blame. A pair that already has a signed body is replayed
-// as those bytes: no second oracle read and no second signature.
 func (h *Host) BuildRepairHeightResponse(ctx context.Context, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error) {
 	if req == nil || h.sm.HeightSyncTurnRecord(req.TurnStart) == nil {
 		return nil, heightsync.ErrRepairUnknownTurn
@@ -257,8 +238,7 @@ func (h *Host) BuildRepairHeightResponse(ctx context.Context, req *heightsync.Re
 		item := heartbeatTarget{
 			nonce: req.RefNonce,
 			slot:  slot,
-			// The turn is not carried on the ack; ref_nonce names it.
-			hb: &types.MsgHeartbeat{ObservedHeight: hRef},
+			hb:    &types.MsgHeartbeat{ObservedHeight: hRef},
 		}
 		ack := h.buildHeightAckLocked(item, hdr, hdrErr, time.Now())
 		if ack != nil {

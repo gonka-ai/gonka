@@ -27,7 +27,6 @@ func newProtocolFloorDriver(t *testing.T, version string) *floorDriver {
 	return &floorDriver{t: t, sm: sm, user: user, hosts: hosts}
 }
 
-// Step 8: v7 rejects a stamped start with observed_time_ms == 0.
 func TestV7_StampTimeZeroRejected(t *testing.T) {
 	d := newProtocolFloorDriver(t, types.DevshardStateRootAndProtocolVersion)
 	require.True(t, types.StampRequiresTime(d.sm.ProtocolVersion()))
@@ -41,7 +40,6 @@ func TestV7_StampTimeZeroRejected(t *testing.T) {
 	require.False(t, ok)
 }
 
-// Step 8: v6 still accepts zero stamp times.
 func TestV6_StampTimeZeroStillApplies(t *testing.T) {
 	d := newProtocolFloorDriver(t, "v6")
 	require.False(t, types.StampRequiresTime(d.sm.ProtocolVersion()))
@@ -59,7 +57,6 @@ func TestV6_StampTimeZeroStillApplies(t *testing.T) {
 	require.Zero(t, rec.ConfirmedAtTimeMs)
 }
 
-// Step 8: v7 start→confirm→finish→auto-seal with empty map; roots agree.
 func TestV7_EmptyMapSealRootsAgree(t *testing.T) {
 	build := func(t *testing.T) *floorDriver {
 		t.Helper()
@@ -92,7 +89,6 @@ func TestV7_EmptyMapSealRootsAgree(t *testing.T) {
 		required := time.Duration(FinishedClockRequiredSeconds(grace, exec)) * time.Second
 		d.raiseWithTime(2000, []byte{0x84}, (confirmAt + required).Milliseconds())
 		d.raiseWithTime(2000+heightsync.SealDrainFloorLagBlocks, []byte{0x85}, (confirmAt + required).Milliseconds())
-		// Empty padded diffs until auto-seal fires on the Finished clock gate.
 		for {
 			_, live := d.sm.GetInference(id)
 			if !live {
@@ -114,7 +110,6 @@ func TestV7_EmptyMapSealRootsAgree(t *testing.T) {
 	require.Equal(t, rootA, rootB, "empty maps: identical carried times → identical roots")
 }
 
-// Step 8: canonical entry still omits carried times on v7 (root commits to heights/hashes).
 func TestV7_CanonicalInferenceEntryOmitsStampTimes(t *testing.T) {
 	base := &types.InferenceRecord{
 		Status:             types.StatusStarted,

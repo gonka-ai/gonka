@@ -12,8 +12,6 @@ import (
 	"devshard/types"
 )
 
-// fetchCountingTimes tracks HeaderTimeMs calls. StoredAt stays empty so a
-// buggy TimeoutDue path that fetches under lock is visible.
 type fetchCountingTimes struct {
 	headerCalls atomic.Int32
 }
@@ -68,8 +66,6 @@ func TestTimeoutDue_StampAnchorStoredAtOnly(t *testing.T) {
 	d.sm.SetHeaderTimes(spy)
 
 	hash := []byte{0xb5}
-	// Floor has time so nowMs resolves; start carried time is 0 so anchor
-	// would fall back to stampTimeMsLocked.
 	d.raiseWithTime(100, hash, time.Hour.Milliseconds())
 	id := d.next()
 	require.NoError(t, d.apply(divStartTx(id, 100, hash)))

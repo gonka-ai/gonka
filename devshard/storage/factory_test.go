@@ -263,10 +263,6 @@ func TestNewStorage_attachesSQLiteAndPostgresWhenMetaHasRowsAndPGHOSTSet(t *test
 		"devshard storage: serving legacy sqlite escrows alongside postgres; they drain in place as they settle and prune while new escrows go to postgres")
 }
 
-// TestNewStorage_sqliteEscrowSurvivesPostgresEnablement exercises the full
-// transition: a store starts SQLite-only (no PGHOST) with a live escrow, then
-// PGHOST is enabled on the next boot. The pre-existing escrow must keep running
-// on SQLite while brand-new escrows are created in Postgres.
 func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping postgres factory test in -short mode (requires Docker)")
@@ -278,7 +274,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	storeDir := t.TempDir()
 	ctx := context.Background()
 
-	// Phase 1: SQLite only. Create an escrow and write to it.
 	t.Setenv("PGHOST", "")
 	sqliteStore, err := NewStorage(ctx, storeDir)
 	require.NoError(t, err)
@@ -291,7 +286,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	require.NoError(t, sqliteStore.AppendDiff("sqlite-escrow", makeDiffRecord(1)))
 	require.NoError(t, sqliteStore.Close())
 
-	// Phase 2: enable Postgres. Both backends attach.
 	t.Setenv("PGHOST", pgHost)
 	store, err := NewStorage(ctx, storeDir)
 	require.NoError(t, err)
@@ -303,7 +297,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	pg, ok := h.pg.(*Postgres)
 	require.True(t, ok, "postgres backend must attach")
 
-	// The pre-existing escrow is still served and stays physically in SQLite.
 	meta, err := store.GetSessionMeta("sqlite-escrow")
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), meta.EpochID)
@@ -311,7 +304,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	require.True(t, sqlite.HasEscrow("sqlite-escrow"))
 	require.False(t, pg.HasEscrow("sqlite-escrow"))
 
-	// It keeps accepting writes on SQLite after Postgres is enabled.
 	require.NoError(t, store.AppendDiff("sqlite-escrow", makeDiffRecord(2)))
 	diffs, err := store.GetDiffs("sqlite-escrow", 1, 2)
 	require.NoError(t, err)
@@ -319,7 +311,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	require.True(t, sqlite.HasEscrow("sqlite-escrow"))
 	require.False(t, pg.HasEscrow("sqlite-escrow"))
 
-	// A new escrow is created in Postgres, not SQLite.
 	require.NoError(t, store.CreateSession(paramsForEpoch("pg-escrow", 6)))
 	require.True(t, pg.HasEscrow("pg-escrow"), "new escrow must be created in postgres")
 	require.False(t, sqlite.HasEscrow("pg-escrow"), "new escrow must not touch sqlite")
@@ -329,7 +320,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pgDiffs, 1)
 
-	// Recovery surfaces both escrows together.
 	active, err := store.ListActiveSessions()
 	require.NoError(t, err)
 	ids := make([]string, 0, len(active))
@@ -339,7 +329,6 @@ func TestNewStorage_sqliteEscrowSurvivesPostgresEnablement(t *testing.T) {
 	sort.Strings(ids)
 	require.Equal(t, []string{"pg-escrow", "sqlite-escrow"}, ids)
 
-	// A live Postgres session now exists, so .pg-bound is set.
 	pgBound, err := ReadPGBound(storeDir)
 	require.NoError(t, err)
 	require.True(t, pgBound)

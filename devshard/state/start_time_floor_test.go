@@ -11,7 +11,6 @@ import (
 	"devshard/types"
 )
 
-// startOnTimedFloor raises the floor to height 100 at floorAt, applies a start that copies it and is dated startAt, and returns the start's id.
 func startOnTimedFloor(t *testing.T, d *floorDriver, floorAt, startAt time.Time) uint64 {
 	t.Helper()
 	hash := []byte{0xaa}

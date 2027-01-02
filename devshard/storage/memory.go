@@ -53,7 +53,7 @@ type sessionData struct {
 	diffs                  []types.DiffRecord
 	nonceToIndex           map[uint64]int
 	lastFinalized          uint64
-	status                 string // "active", "settled"
+	status                 string
 	snapshot               *snapshotData
 	inferences             map[uint64]InferenceRow
 	inferenceValidationObs map[uint64]map[uint32]SlotValidationObs
@@ -61,7 +61,6 @@ type sessionData struct {
 	obsRebuildPending      bool
 }
 
-// Memory is an in-memory storage implementation for testing.
 type Memory struct {
 	mu               sync.RWMutex
 	sessions         map[string]*sessionData
@@ -153,7 +152,6 @@ func (m *Memory) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		if err := checkDiffReplayIdentity(escrowID, rec, existing); err != nil {
 			return err
 		}
-		// Mirror Postgres/SQLite: upsert signatures on identical replay.
 		if existing.Signatures == nil {
 			existing.Signatures = make(map[uint32][]byte, len(rec.Signatures))
 		}
@@ -172,8 +170,6 @@ func (m *Memory) AppendDiff(escrowID string, rec types.DiffRecord) error {
 	return nil
 }
 
-// AppendDiffBatch implements DiffBatchWriter: every record is checked before
-// any is written, so a fork leaves the session unchanged.
 func (m *Memory) AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -217,7 +213,6 @@ func (m *Memory) AppendDiffBatch(ctx context.Context, escrowID string, recs []ty
 	return nil
 }
 
-// AppendDiffs appends many diffs under one lock (used by HA migrate).
 func (m *Memory) AppendDiffs(escrowID string, diffs []types.DiffRecord) error {
 	for _, rec := range diffs {
 		if err := m.AppendDiff(escrowID, rec); err != nil {
@@ -454,13 +449,10 @@ func (m *Memory) ValidationObsRebuildPending(escrowID string) (bool, error) {
 	return s.obsRebuildPending, nil
 }
 
-// LockValidationObsRebuild always succeeds: a Memory store has one owner.
 func (m *Memory) LockValidationObsRebuild(string) (func(), bool, error) {
 	return func() {}, true, nil
 }
 
-// ImportValidationObs replaces live/sealed validation-obs maps for an escrow
-// with the provided rows (HA migrate).
 func (m *Memory) ImportValidationObs(escrowID string, live, sealed []ValidationObsRow) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -766,9 +758,6 @@ func (m *Memory) DiffSizes(escrowID string, fromNonce, toNonce uint64, limit int
 	return out, nil
 }
 
-// eachDiffInRange visits stored diffs in [from, to] in ascending nonce order
-// until fn returns false. A range no wider than the journal is walked through
-// nonceToIndex, so a point or page read does not scan every diff.
 func (s *sessionData) eachDiffInRange(from, to uint64, fn func(*types.DiffRecord) bool) {
 	if from > to || len(s.diffs) == 0 {
 		return

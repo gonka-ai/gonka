@@ -12,11 +12,6 @@ import (
 	"devshard/types"
 )
 
-// TestCommittedEntriesHashMatchesMarshalPath drives every live-set write
-// (start, confirm, finish, valid and invalid validation, validation votes,
-// timeout, error-miss, auto-seal, settlement drain) and checks that the
-// stored protobuf bytes hash to the same state root as a fresh marshal.
-// A size mismatch must fail the apply and leave the nonce unchanged.
 func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 	const (
 		escrowID    = "escrow-hash"
@@ -54,12 +49,10 @@ func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 	}
 	empty := func(nonce uint64) { t.Helper(); apply(nonce) }
 
-	// Finished record. The clock gate is an hour, so auto-seal leaves it live.
 	apply(1, startTx(1))
 	apply(2, confirmTx(t, hosts, escrowID, 1))
 	apply(3, finishTx(t, hosts, escrowID, 1))
 
-	// Valid validation stays Finished and rewrites the stored bytes.
 	apply(4, startTx(4))
 	apply(5, confirmTx(t, hosts, escrowID, 4))
 	apply(6, finishTx(t, hosts, escrowID, 4))
@@ -68,8 +61,6 @@ func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 	require.Equal(t, types.StatusFinished, rec.Status)
 	require.Equal(t, uint32(1), rec.VotesValid)
 
-	// Invalid validation, then enough valid votes to reach Validated.
-	// Executor for id 8 is slot 3; slot 4 challenges; slots 0 and 1 vote valid.
 	apply(8, startTx(8))
 	apply(9, confirmTx(t, hosts, escrowID, 8))
 	apply(10, finishTx(t, hosts, escrowID, 8))
@@ -80,20 +71,17 @@ func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 	apply(13, voteTx(t, hosts, escrowID, 8, 1, true))
 	require.Equal(t, types.StatusValidated, sm.SnapshotState().Inferences[8].Status)
 
-	// Nonce gate for id 8 is 14. The start in this diff lands first; auto-seal then drops 8.
 	apply(14, startTx(14))
 	require.NotContains(t, liveIDs(sm), uint64(8))
 	require.Contains(t, sm.ExportSealedNonces(), uint64(8))
 
 	apply(15, confirmTx(t, hosts, escrowID, 14))
 	apply(16, finishTx(t, hosts, escrowID, 14))
-	// Executor for id 14 is slot 4. Slot 0 challenges; slot 1 votes invalid.
 	apply(17, validationTx(t, hosts, escrowID, 14, 0, false))
 	apply(18, voteTx(t, hosts, escrowID, 14, 1, false))
 	require.Equal(t, types.StatusInvalidated, sm.SnapshotState().Inferences[14].Status)
 
 	apply(19, startTx(19))
-	// Nonce gate for id 14 is 20.
 	apply(20, confirmTx(t, hosts, escrowID, 19))
 	require.NotContains(t, liveIDs(sm), uint64(14))
 	require.Contains(t, sm.ExportSealedNonces(), uint64(14))
@@ -105,14 +93,12 @@ func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 	apply(22, startTx(22))
 	apply(23, confirmTx(t, hosts, escrowID, 22))
 	apply(24, finishTx(t, hosts, escrowID, 22))
-	// Nonce gate for id 19 is 25, so this diff times out 22 and seals 19.
 	apply(25, errorMissTx(t, hosts, escrowID, 22))
 	require.NotContains(t, liveIDs(sm), uint64(19))
 	require.Equal(t, types.StatusTimedOut, sm.SnapshotState().Inferences[22].Status)
 
 	empty(26)
 	empty(27)
-	// Nonce gate for id 22 is 28.
 	empty(28)
 	require.Equal(t, []uint64{1, 4}, liveIDs(sm))
 	require.Contains(t, sm.ExportSealedNonces(), uint64(22))
@@ -142,7 +128,6 @@ func TestCommittedEntriesHashMatchesMarshalPath(t *testing.T) {
 		require.Equal(t, types.PhaseFinalizing, sm.Phase())
 		require.Equal(t, []uint64{1, 4}, liveIDs(sm))
 	}
-	// LatestNonce >= FinalizeNonce+len(group) drains every remaining live record.
 	empty(34)
 	require.Equal(t, types.PhaseSettlement, sm.Phase())
 	require.Empty(t, liveIDs(sm))
@@ -293,9 +278,6 @@ func TestLiveSumFoldsOnlyChangedEntries(t *testing.T) {
 	sm.mu.Unlock()
 }
 
-// An equal-size swap made outside an apply is invisible to the nonce path.
-// The full audit still sees it. A later diff that does not touch the swapped
-// id is kept: the root does not walk every live id to find the poke.
 func TestLiveHashIgnoresOutOfBandSwap(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	sm, _ := newTestSM(t, hosts, 10000)
@@ -321,9 +303,6 @@ func TestLiveHashIgnoresOutOfBandSwap(t *testing.T) {
 	require.Contains(t, entries, uint64(99))
 }
 
-// Deleting one committed id and inserting another keeps the counts equal, so
-// only the journal membership check can reject it. Closing the journal puts
-// the maps back.
 func TestLiveHashJournalRejectsEqualSizeCommittedSwap(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	sm, _ := newTestSM(t, hosts, 10000)
@@ -356,8 +335,6 @@ func TestLiveHashJournalRejectsEqualSizeCommittedSwap(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A restored blob whose keys are not the live set is refused before the
-// running sum is folded.
 func TestRestoreCommittedEntriesRejectsKeyMismatch(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	sm, _ := newTestSM(t, hosts, 10000)
@@ -375,8 +352,6 @@ func TestRestoreCommittedEntriesRejectsKeyMismatch(t *testing.T) {
 	require.Equal(t, before, sm.ExportCommittedEntries())
 }
 
-// A journaled record edit that does not refresh the committed blob fails the
-// root even though both maps still contain the id.
 func TestLiveHashRejectsStaleCommittedBytes(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	sm, _ := newTestSM(t, hosts, 10000)
@@ -396,8 +371,6 @@ func TestLiveHashRejectsStaleCommittedBytes(t *testing.T) {
 	require.ErrorContains(t, err, "does not match live record")
 }
 
-// A journaled write that inserts a live record without a committed blob fails
-// the root even when the lengths are forced equal by an orphan committed id.
 func TestLiveHashRejectsJournaledMembershipMismatch(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	sm, _ := newTestSM(t, hosts, 10000)
@@ -426,8 +399,6 @@ func TestLiveHashRejectsJournaledMembershipMismatch(t *testing.T) {
 	require.ErrorContains(t, err, "missing live inference 2")
 }
 
-// A failed observability write happens after the seal is complete, so the
-// record, its committed entry, and its point in the live sum are all gone together.
 func TestSealInferenceObsFailureKeepsLiveSetConsistent(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)

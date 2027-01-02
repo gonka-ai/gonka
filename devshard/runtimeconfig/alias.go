@@ -7,7 +7,6 @@ import (
 	rcclient "common/runtimeconfig/client"
 )
 
-// Re-export common snapshot types and the shared client implementation.
 type (
 	Snapshot            = commrc.Snapshot
 	ApprovedVersion     = commrc.ApprovedVersion

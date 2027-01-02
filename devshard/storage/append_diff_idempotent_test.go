@@ -103,7 +103,6 @@ func TestPostgres_AppendDiff_MonotonicUnchanged(t *testing.T) {
 	runAppendDiff_MonotonicUnchanged(t, newTestPostgres(t))
 }
 
-// Ensure makeDiffRecord warm-key / txs empty paths still fork on UserSig.
 func TestMemory_AppendDiff_ForkOnUserSig(t *testing.T) {
 	store := NewMemory()
 	require.NoError(t, store.CreateSession(defaultParams()))

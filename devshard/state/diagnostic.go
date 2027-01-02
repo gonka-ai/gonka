@@ -12,7 +12,6 @@ import (
 	"devshard/types"
 )
 
-// inferenceDiagEntry is one row in the state-root mismatch inference snapshot.
 type inferenceDiagEntry struct {
 	ID                uint64 `json:"id"`
 	Status            uint8  `json:"status"`
@@ -21,7 +20,6 @@ type inferenceDiagEntry struct {
 	SealedNonce       uint64 `json:"sealed_nonce,omitempty"`
 }
 
-// StateRootMismatchOpts carries optional fields for a mismatch diagnostic log line.
 type StateRootMismatchOpts struct {
 	Side          string
 	Nonce         uint64
@@ -30,8 +28,6 @@ type StateRootMismatchOpts struct {
 	SealClock     StateClockWindow
 }
 
-// IsPostStateRootMismatchError reports whether err is a post_state_root mismatch,
-// including HTTP-wrapped errors returned to gateway clients.
 func IsPostStateRootMismatchError(err error) bool {
 	if err == nil {
 		return false
@@ -83,17 +79,12 @@ func (sm *StateMachine) collectInferenceDiagEntriesLocked() []inferenceDiagEntry
 	return entries
 }
 
-// LogStateRootMismatchDiagnostic emits a comparable snapshot for fork forensics.
-// Caller should invoke while the state machine still reflects the view being
-// diagnosed (host: before applyCore rollback; user: after local compose/apply).
 func (sm *StateMachine) LogStateRootMismatchDiagnostic(opts StateRootMismatchOpts) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	sm.logStateRootMismatchDiagnosticLocked(opts)
 }
 
-// logStateRootMismatchDiagnosticLocked is the LogStateRootMismatchDiagnostic body.
-// Caller must hold sm.mu (read or write).
 func (sm *StateMachine) logStateRootMismatchDiagnosticLocked(opts StateRootMismatchOpts) {
 	entries := sm.collectInferenceDiagEntriesLocked()
 	entriesJSON, err := json.Marshal(entries)

@@ -16,18 +16,13 @@ import (
 	"devshard/types"
 )
 
-// TestMaxTokens is the happy-path reservation used by fixtures.
 const TestMaxTokens = 64
 
 var deterministicMarshal = proto.MarshalOptions{Deterministic: true}
 
-// TestPrompt is exactly 100 bytes and embeds TestMaxTokens so host workload
-// checks (input_length == len(prompt), body max_tokens <= declared, declared
-// >= floor) pass with the StartTx defaults below.
 var TestPrompt = mustTestPrompt(TestMaxTokens)
 var TestPromptHash = mustCanonicalPromptHash(TestPrompt)
 
-// TestResponseHash and TestServedHash are Finish hashes of the length the state machine requires.
 var (
 	TestResponseHash = sha256Of("response")
 	TestServedHash   = sha256Of("served")
@@ -66,8 +61,6 @@ func MustGenerateKey(t testing.TB) *signing.Secp256k1Signer {
 	return s
 }
 
-// MustSignerFromHex creates a signer from a fixed hex private key.
-// Use for reproducible tests where the derived seed must be deterministic.
 func MustSignerFromHex(t *testing.T, hexKey string) *signing.Secp256k1Signer {
 	t.Helper()
 	s, err := signing.SignerFromHex(hexKey)
@@ -86,12 +79,8 @@ func MakeGroup(signers []*signing.Secp256k1Signer) []types.SlotAssignment {
 	return group
 }
 
-// TestInferenceSealGraceSeconds is a tiny wall-clock grace for unit tests so
-// prune/seal scenarios never wait on the production default (3600s).
 const TestInferenceSealGraceSeconds uint32 = 1
 
-// DefaultConfig returns a SessionConfig with VoteThreshold = numHosts/2
-// and the production default ValidationRate.
 func DefaultConfig(numHosts int) types.SessionConfig {
 	return types.NormalizeSessionConfig(types.SessionConfig{
 		RefusalTimeout:            60,
@@ -129,8 +118,6 @@ func SignProposerTx(t *testing.T, signer signing.Signer, msg proto.Message) []by
 	return sig
 }
 
-// ReceiptStamp is the optional observed_height / wall-clock pair on
-// ExecutorReceiptContent.
 type ReceiptStamp struct {
 	Height      uint64
 	Hash        []byte
@@ -201,9 +188,6 @@ func SignErrorMissVote(t *testing.T, signer signing.Signer, escrowID string, inf
 	}
 }
 
-// MakeMultiSlotGroup creates a group where some signers own multiple slots.
-// slotsPerSigner[i] is the number of slots assigned to signers[i].
-// SlotIDs are assigned sequentially starting from 0.
 func MakeMultiSlotGroup(signers []*signing.Secp256k1Signer, slotsPerSigner []int) []types.SlotAssignment {
 	var group []types.SlotAssignment
 	slotID := uint32(0)
@@ -223,8 +207,6 @@ func MakeMultiSlotGroup(signers []*signing.Secp256k1Signer, slotsPerSigner []int
 	return group
 }
 
-// SignRevealSeed creates a signed MsgRevealSeed. The seed signature is produced
-// by signing the escrowID bytes with the signer's key.
 func SignRevealSeed(t *testing.T, signer *signing.Secp256k1Signer, escrowID string, slotID uint32) *types.MsgRevealSeed {
 	t.Helper()
 	seedSig, err := signer.Sign([]byte(escrowID))
@@ -252,14 +234,12 @@ func StartTx(inferenceID uint64) *types.DevshardTx {
 	}}}
 }
 
-// StartTxVersioned is StartTx with protocol_version set (gateway start proof).
 func StartTxVersioned(inferenceID uint64, version string) *types.DevshardTx {
 	tx := StartTx(inferenceID)
 	tx.GetStartInference().ProtocolVersion = version
 	return tx
 }
 
-// MustGzip compresses body the way a sender puts it on the wire.
 func MustGzip(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var compressed bytes.Buffer

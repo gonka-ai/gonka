@@ -18,25 +18,15 @@ import (
 
 var errMissingRefusalJournal = errors.New("missing refusal diff storage")
 
-// RefusalProgressRetries is how often a nonce that keeps advancing can postpone the timeout vote.
-// Past this, the vote is accepted even if the executor would move again.
 const RefusalProgressRetries = 3
 
-// RefusalVerifyBudget is one refused-timeout check. It is shorter than the
-// gateway's 3 minute VerifyTimeout, so the verifier returns before the
-// gateway gives up on the vote. A tip read uses RefusalQueryTimeout inside it.
 const (
-	// RefusalQueryTimeout is how long one refusal probe waits for the executor, for SessionHead and for the receipt call. Silence and a connection or response timeout are the executor's absence, and the verifier votes yes.
 	RefusalQueryTimeout = 10 * time.Second
 	RefusalVerifyBudget = 2 * time.Minute
 )
 
-// executorCallError is an executor ChallengeReceipt failure. A journal error
-// or the walk's own deadline is returned unwrapped so the caller does not
-// accept the timeout.
 type executorCallError struct{ err error }
 
-// catchUpCallError is a nil-payload catch-up failure. The payload was not sent.
 type catchUpCallError struct{ err error }
 
 func (e *catchUpCallError) Error() string { return e.err.Error() }
@@ -45,26 +35,17 @@ func (e *catchUpCallError) Unwrap() error { return e.err }
 func (e *executorCallError) Error() string { return e.err.Error() }
 func (e *executorCallError) Unwrap() error { return e.err }
 
-// WireReload reads a sent page from the journal again. A client that drops
-// the page once it is encoded calls it when it retries the send.
 type WireReload func() ([]types.DiffWire, error)
 
-// RefusalWireReader is a RefusalJournal that can read one contiguous range
-// again. With it, a send in flight does not hold the page.
 type RefusalWireReader interface {
-	// Wires returns [from, to]. A hole is an error.
 	Wires(from, to uint64) ([]types.DiffWire, error)
 }
 
-// journalReloadError is a WireReload failure. The read is this verifier's own
-// storage, so it is returned unwrapped and does not count as an answer.
 type journalReloadError struct{ err error }
 
 func (e *journalReloadError) Error() string { return e.err.Error() }
 func (e *journalReloadError) Unwrap() error { return e.err }
 
-// pageReload reads page's range again and screens it the way the first send
-// was. It is nil when the journal cannot read a range.
 func pageReload(journal RefusalJournal, page []types.DiffWire) WireReload {
 	reader, ok := journal.(RefusalWireReader)
 	if !ok || len(page) == 0 {
@@ -83,7 +64,6 @@ func pageReload(journal RefusalJournal, page []types.DiffWire) WireReload {
 	}
 }
 
-// localSendError returns the reload failure inside err, if any.
 func localSendError(err error) error {
 	var reload *journalReloadError
 	if errors.As(err, &reload) {
@@ -92,31 +72,7 @@ func localSendError(err error) error {
 	return nil
 }
 
-// VerifyRefusedProgress is the verifier's refused-timeout check.
-// Deadline, mempool, and payload checks do not contact the executor; a rejection is final.
-// Past the refusal proof window (RefusalProofClosed) the executor is not contacted at all.
-// SessionHead nonce T selects diffs from T+1, for any root and for a tip past LatestNonce.
-// session not found starts at nonce 1. Any other answered SessionHead error sends the
-// payload and no diffs. No HTTP response accepts the timeout, and so does an answer over
-// the decode limit. Storage busy is an answered error and accepts the timeout the same
-// way: the executor showed no receipt. An answer with no verified
-// receipt rechecks the tip only when the previous root matched, and challenges from the
-// new tip, at most RefusalProgressRetries times.
-// WithColdWalk, on this verifier only, keeps one gated walk in flight per executor: a
-// cold head (session not found or tip 0), or any suffix past coldWalkLongNonces. Other
-// gated checks wait and do not read the journal. The next gated walk resumes at the
-// nonce already sent. Once that nonce is past LatestNonce, or coldCatchUpAttempts walks
-// ended without progress, a gated check sends the payload alone and is judged as usual.
-// Progress is a root-matched tip above the highest seen; it clears the memory. A
-// cancelled check does not spend an attempt. A walk that ends before the executor
-// answers a catch-up page does not spend one either.
-// A deadline while reading the local journal is returned and does not accept the timeout.
-// A deadline while sending a catch-up page is the executor not answering, and the timeout is accepted.
-// A tip read that hits its own query deadline is the same absence, and so is a receipt call that does not arrive. An answered catch-up error still sends the payload
-// before that answer is classified. A per-page tip moves the cursor only when its root
-// matches the journal.
-// unreachable reports that a probe got no HTTP response. A nil classifier treats every error
-// as no response. queryTimeout and verifyBudget bound the tip read and the whole check.
+// See docs/host-timeout-verification.md, "Refused".
 func VerifyRefusedProgress(
 	ctx context.Context,
 	st types.EscrowState,
@@ -155,8 +111,6 @@ func VerifyRefusedProgress(
 		}
 		return localAccept, localErr
 	}
-	// Past the proof window the executor is not asked again: the local
-	// checks above already rejected on any receipt this verifier holds.
 	if refusalProofClosed(ev, inferenceID) {
 		logging.Info("refused timeout: proof window closed, accepting without an executor call", "inference", inferenceID)
 		return true, nil
@@ -240,7 +194,6 @@ func VerifyRefusedProgress(
 	}
 }
 
-// refusalCursor chooses the first nonce to send. early means accept without a challenge.
 func refusalCursor(st types.EscrowState, nonce uint64, root []byte, queryErr error, journal RefusalJournal, unreachable func(error) bool) (cursor uint64, matched bool, early bool, err error) {
 	if queryErr != nil {
 		if unreachable(queryErr) {
@@ -268,8 +221,6 @@ func refusalCursor(st types.EscrowState, nonce uint64, root []byte, queryErr err
 	return cursor, matched, false, nil
 }
 
-// refusalWalkHead describes the walk the first SessionHead asks for. A tip
-// past LatestNonce and an unanswered head walk nothing, so they are not long.
 func refusalWalkHead(st types.EscrowState, cursor, nonce uint64, matched bool, queryErr error) walkHead {
 	h := walkHead{cold: sessionNotFound(queryErr) || (queryErr == nil && nonce == 0)}
 	if queryErr != nil || h.cold {
@@ -286,10 +237,6 @@ func logRefusalCursor(choice string, cursor, tip, latest uint64) {
 	logging.Debug("refusal cursor", "choice", choice, "cursor", cursor, "tip_nonce", tip, "latest", latest)
 }
 
-// sessionNotFound reports that SessionHead answered "this escrow is not here".
-// Connect NotFound is that answer. Any other error matches only when its own
-// text is exactly "session not found", so a 500 body that mentions the phrase
-// does not start a cold walk.
 func sessionNotFound(err error) bool {
 	if err == nil {
 		return false
@@ -314,8 +261,6 @@ func sessionNotFound(err error) bool {
 	return false
 }
 
-// ownProbeTimeout reports that err is the deadline of a tip read whose parent
-// context is still running. The executor accepted the connection and did not answer.
 func ownProbeTimeout(parent context.Context, probeErr, err error) bool {
 	return err != nil && parent.Err() == nil && probeErr != nil && errors.Is(err, probeErr)
 }
@@ -348,11 +293,6 @@ func challengeAndMaybeRetry(
 	return refusalAfterProgress(ctx, st, inferenceID, rec, payload, executorClient, ingest, ev, tip, journal, previous, queryTimeout, unreachable)
 }
 
-// classifyChallenge turns a challengeFrom result into an accept decision.
-// done is false when the caller may retry a matching root. An executor that
-// does not answer, or answers more than the decode limit, gets a yes vote at
-// once. Any other answered error, including storage busy, is judged by the
-// tip recheck, which ends in a yes unless a receipt arrives.
 func classifyChallenge(outcome refusedChallenge, err error, unreachable func(error) bool) (accept bool, done bool, ret error) {
 	if err != nil {
 		var call *executorCallError
@@ -370,9 +310,6 @@ func classifyChallenge(outcome refusedChallenge, err error, unreachable func(err
 	return false, false, nil
 }
 
-// refusalAfterProgress runs after a challenge answered without a verified receipt.
-// A nonce that did not advance, or a new nonce whose root does not match, accepts the timeout.
-// A higher nonce with a matching root is challenged from that nonce, at most RefusalProgressRetries times.
 func refusalAfterProgress(
 	ctx context.Context,
 	st types.EscrowState,
@@ -428,8 +365,6 @@ func refusalAfterProgress(
 	return true, nil
 }
 
-// challengeOnce walks from the cursor. An answered catch-up error still sends
-// the payload before the caller classifies the challenge.
 func challengeOnce(
 	ctx context.Context,
 	st types.EscrowState,
@@ -457,13 +392,6 @@ func challengeOnce(
 	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, queryTimeout, unreachable)
 }
 
-// challengeFrom sends [from, LatestNonce] one page at a time, then the payload.
-// The last page rides with the payload when it fits, unless this check leads a
-// gated walk; the leader sends every page as catch-up and releases the gate
-// before the payload call. That combined call sends the stored wires. It does
-// not decode them and encode them again. Each page is sent before the next
-// one is loaded.
-// Catch-up pages use a child deadline that leaves a reserve for that payload call.
 func challengeFrom(
 	ctx context.Context,
 	st types.EscrowState,
@@ -527,26 +455,14 @@ func challengeFrom(
 	return finishPayload(ctx, st.EscrowID, inferenceID, rec, payload, nil, executorClient, ingest, ev, queryTimeout, unreachable)
 }
 
-// ChallengeCatchUpPreparer builds the send for one page. With a non-nil
-// reload, the send func does not hold the page once it is encoded; a retry
-// reads it again.
 type ChallengeCatchUpPreparer interface {
 	PrepareChallengeCatchUp(inferenceID uint64, diffs []types.DiffWire, reload WireReload, protocolVersion string) (func(context.Context) error, error)
 }
 
-// ChallengeReceiptWireSender sends a payload and one page of stored wires
-// without decoding the page. reload is as for ChallengeCatchUpPreparer.
-// Clients that do not implement it still receive the decoded diffs through
-// ChallengeReceipt.
 type ChallengeReceiptWireSender interface {
 	ChallengeReceiptWires(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.DiffWire, reload WireReload) ([]byte, []*types.DevshardTx, error)
 }
 
-// prepareCatchUp checks the stored bytes and builds the catch-up send.
-// A diff that is not well-framed is returned as-is, so a damaged journal row
-// does not become an answered executor error. The send func does not retain
-// page, and a failed reload of it is returned as-is too. protocolVersion is
-// empty; a cold executor reads it from the diffs.
 func prepareCatchUp(
 	walkCtx context.Context,
 	inferenceID uint64,
@@ -605,8 +521,6 @@ func prepareCatchUp(
 			*cursor = nonce + 1
 			noteColdBound(ctx, nonce)
 		}
-		// The tip stays put on a cold executor, so the next unread nonce is
-		// the one after this page unless the tip jumped further.
 		advanced := max(*cursor, pageEnd)
 		noteColdCursor(ctx, advanced)
 		return nil
@@ -623,8 +537,6 @@ func catchUpSender(executor ExecutorClient, inferenceID uint64, page []types.Dif
 	}, nil
 }
 
-// screenCatchUpPage checks each stored blob's framing. One damaged diff fails
-// the check before the page is sent. The walk does not decode transactions.
 func screenCatchUpPage(page []types.DiffWire) error {
 	for _, w := range page {
 		if err := types.CheckDiffContentFraming(w.Txs); err != nil {
@@ -634,8 +546,6 @@ func screenCatchUpPage(page []types.DiffWire) error {
 	return nil
 }
 
-// tipRootMatches reports that nonce is a stored journal row whose root is root.
-// A tip past latest, or a root that does not match, does not move the cursor.
 func tipRootMatches(journal RefusalJournal, latest, nonce, cursor uint64, root []byte) bool {
 	if journal == nil || nonce+1 <= cursor || nonce > latest || len(root) != 32 {
 		return false
@@ -662,9 +572,6 @@ func finishPayload(
 	})
 }
 
-// finishPayloadWires sends the last page with the payload as stored bytes.
-// The call takes the page, so the page is not held here while the executor
-// answers. A client without ChallengeReceiptWires still gets the decoded diffs.
 func finishPayloadWires(
 	ctx context.Context,
 	escrowID string,
@@ -699,7 +606,6 @@ func finishPayloadWires(
 	})
 }
 
-// receiptContext bounds one ChallengeReceipt. The executor has queryTimeout to return the receipt. Less time left on ctx wins.
 func receiptContext(ctx context.Context, queryTimeout time.Duration) (context.Context, context.CancelFunc) {
 	budget := queryTimeout
 	if budget <= 0 {
@@ -747,7 +653,6 @@ func finishChallengeCall(
 			}
 			return 0, err
 		}
-		// The receipt call's own deadline is the executor not answering. The parent verify budget expiring on that same call is the same absence.
 		if errors.Is(err, context.DeadlineExceeded) {
 			return 0, &executorCallError{err: err}
 		}
@@ -785,8 +690,6 @@ func refusalPageResult(err error, walkCtx context.Context, unreachable func(erro
 	return "answered_error"
 }
 
-// refusalMessageTooLarge matches transport.isConnectMessageTooLarge. This
-// package cannot import transport.
 func refusalMessageTooLarge(err error) bool {
 	if connect.CodeOf(err) != connect.CodeResourceExhausted {
 		return false

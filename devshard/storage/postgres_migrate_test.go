@@ -244,9 +244,6 @@ func TestSaveSnapshot_SameEpoch_PartitionCreateOnce(t *testing.T) {
 
 	const epochID = uint64(42)
 	require.NoError(t, pg.CreateSession(paramsForEpoch("escrow-snap", epochID)))
-	// CreateSession already ran ensurePartition; reset the counter so we only
-	// observe DDL issued by SaveSnapshot (the old bug re-created the snapshot
-	// partition on every save).
 	tracer.mu.Lock()
 	tracer.count = 0
 	tracer.mu.Unlock()

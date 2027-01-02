@@ -13,7 +13,6 @@ import (
 	"devshard/types"
 )
 
-// Inference 1 is executed by slot 1; slot 2 verifies its refused timeout.
 type ingestFixture struct {
 	hosts []*signing.Secp256k1Signer
 	user  *signing.Secp256k1Signer
@@ -47,7 +46,6 @@ func (f *ingestFixture) host(t *testing.T, idx int) *Host {
 	return h
 }
 
-// verifierAt returns slot 2 with the diffs applied.
 func (f *ingestFixture) verifierAt(t *testing.T, diffs ...types.Diff) *Host {
 	t.Helper()
 	h := f.host(t, 2)
@@ -66,8 +64,6 @@ func (f *ingestFixture) executorConfirm(t *testing.T) *types.DevshardTx {
 	return confirm
 }
 
-// heldExecutorReply answers a refused-timeout challenge from a real executor host,
-// then holds the reply until released.
 type heldExecutorReply struct {
 	executor *Host
 	diffs    []types.Diff
@@ -116,8 +112,6 @@ func TestHost_RefusedChallengeAnsweredAfterItsConfirmAppliedLeavesNoCopy(t *test
 		done <- verdict{accept, err}
 	}()
 
-	// While the reply is in flight, the gateway sequences the same confirm
-	// from the other verifier's reply, and this verifier applies it.
 	confirm := <-client.signed
 	_, err := verifier.HandleRequest(ctx, HostRequest{
 		Diffs: []types.Diff{testutil.SignDiff(t, f.user, "escrow-1", 2, []*types.DevshardTx{confirm})}, Nonce: 2,

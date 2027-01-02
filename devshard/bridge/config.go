@@ -2,7 +2,6 @@ package bridge
 
 import "devshard/types"
 
-// SessionConfigAtBind builds the session config from per-escrow chain fields (lane A).
 func SessionConfigAtBind(groupSize int, escrow *EscrowInfo) types.SessionConfig {
 	if escrow == nil {
 		return types.SessionConfigFromEscrow(groupSize, types.EscrowSessionFields{})

@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A collector reads a JSON line's fields as labels; the text form carries log's own date prefix,
-// which no logfmt parser gets past.
 func TestStage_EmitsOneJSONObjectPerLine(t *testing.T) {
 	var written bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&written, nil)))

@@ -57,7 +57,6 @@ func TestEscrowInfoFromQuery_HeightsyncTimeoutClockOmittedIsFalse(t *testing.T) 
 		Creator: "gonka1creator",
 		AppHash: "0102",
 		Slots:   []string{"h0"},
-		// HeightsyncTimeoutClock omitted → pre-0.2.18
 	})
 	require.NoError(t, err)
 	require.False(t, got.HeightsyncTimeoutClock)

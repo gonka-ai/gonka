@@ -50,8 +50,6 @@ func TestCloseReady_ArmsAfterIdle(t *testing.T) {
 }
 
 func TestCloseReady_SilenceArmsWithoutOracleProgress(t *testing.T) {
-	// The host learns height only from traffic, so a partitioned host sees a
-	// frozen oracle. Silence alone must still arm it.
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)
 	or := &fakeOracle{}
@@ -168,7 +166,6 @@ func TestCloseReady_MinorityCannotClose(t *testing.T) {
 	_, err = b.HandleRequest(ctx, HostRequest{Diffs: []types.Diff{d1}})
 	require.NoError(t, err)
 
-	// A is partitioned: no further user diffs. B keeps being served.
 	now = now.Add(heightsync.DefaultHeartbeatIdleTimeout + time.Second)
 	orA.setHeight(104)
 	a.EvaluateCloseReady(ctx)

@@ -117,8 +117,6 @@ func TestTimeoutVoteNeedsTheFloorBlockOnTheLocalChain(t *testing.T) {
 	require.Equal(t, types.StatusStarted, rec.Status)
 	require.Zero(t, rec.ConfirmedAtTimeMs)
 
-	// TimeoutDue reads the carried time of F. A later map row at that height
-	// does not move the clock; a dispute rolls the decision back if it disagrees.
 	far := &types.MsgHeightAck{RefNonce: 6, SlotId: 2, ObservedHeight: 1_000_000, ObservedBlockHash: farHash,
 		ObservedTimeMs: anchorAt.Add(500 * time.Millisecond).UnixMilli(),
 		SyncState:      types.SyncState_SYNCED, PeerSeen: []byte{0xff}}

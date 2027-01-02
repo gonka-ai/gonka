@@ -194,10 +194,7 @@ seal timing.
 
 ## 4. Seal triggers — when an inference leaves live RAM
 
-The same set of triggers drives in-RAM eviction and the durable sealed
-index write. They are evaluated inside the state machine (`autoSealLocked`
-during `ApplyDiff`) and persisted by the host in `applyAndPersist` after
-the diff has been applied.
+The same set of triggers drives in-RAM eviction and the durable sealed index write. They are evaluated inside the state machine while a diff is applied, before the state root is computed, so the signed post-state root commits to every seal. Every replica decides them from the diffs alone.
 
 ### Trigger A — terminal status
 
@@ -211,23 +208,16 @@ no further protocol path that needs the live inference record. Fired by:
 
 ### Trigger B — settlement entry
 
-`PhaseFinalizing → PhaseSettlement` transitions (deadline-only after
-§1). At that point no further `MsgValidation`, `MsgChallenge`, or
-`MsgValidationVote` will be accepted by the state machine. The host
-seals every inference still in `StatusFinished` or `StatusChallenged`.
+`PhaseFinalizing → PhaseSettlement` transitions (deadline-only after §1). At that point no further `MsgValidation`, `MsgChallenge`, or `MsgValidationVote` will be accepted by the state machine, and every record still live is drained into the sealed accumulator. How pending and started records are settled there is in [state/README.md](../state/README.md#finalization-and-settlement).
 
 ### Trigger C — stale-finished grace (temporary)
 
-An inference that finished during the Active phase but was never
-touched by a validation, challenge, or timeout. The host seals it
-only when **both** of:
+An inference that finished during the Active phase but was never touched by a validation, challenge, or timeout. It is sealed only when **both** of:
 
-- enough nonces have passed since `MsgFinishInference`
-  (`InferenceSealGraceNonces`, governance-pinned at session create, default
-  `10 * len(group)` with floor 20), and
-- enough wall-clock time has passed since the host observed that
-  finish (`InferenceSealGraceSeconds`, governance-pinned at session
-  create, default `3600` seconds / 1 hour).
+- the nonce gate: the seal nonce is at least the inference id plus `InferenceSealGraceNonces` (pinned at session create from the escrow, which the chain fills from its `DefaultInferenceSealGraceNonces` parameter, 160 by default, or `10 * len(group)` with floor 20 when that is zero; an escrow without a value gets `len(group)` with floor 20), and
+- the clock gate: the carried block time of the floor point four blocks behind the floor is at least `InferenceSealGraceSeconds + ExecutionTimeout` after the confirm stamp time (the grace is pinned at session create, default `3600` seconds). The execution timeout keeps a full grace window after the latest legal finish.
+
+The sweep runs every `AutoSealEveryNNonces` applied nonces in the active phase (default 150).
 
 A two-gate is needed because nonce growth is traffic-dependent — at
 high throughput a nonce-only gate collapses to near-zero wall-clock
@@ -246,12 +236,7 @@ requirement is bounded by a protocol-visible event (e.g. an explicit
 "validation window closed" message or an on-chain commitment), at
 which point Trigger C disappears.
 
-Under v2 composition, **Trigger A** uses the same nonce and
-wall-clock gates before sealing post-terminal inferences
-(delayed seal after terminal). The grace values are frozen in
-`SessionConfig` at session create (from chain `DevshardEscrowParams`
-via `GetEscrow`) and do not feed into the state root, so adjusting
-governance defaults only affects newly created sessions.
+Terminal records (Trigger A) are sealed by the same sweep once the nonce gate clears; they do not wait for the clock gate. The grace values are frozen in `SessionConfig` at session create (from chain `DevshardEscrowParams` via `GetEscrow`), so adjusting governance defaults only affects newly created sessions.
 
 ## 5. Cross-cutting consequences
 
@@ -263,13 +248,7 @@ governance defaults only affects newly created sessions.
   escrow's) votes `Valid:false` with reason
   `executor_payload_unavailable` (classified as `payload_not_found`),
   unless `DEVSHARD_VALIDATION_VOTE_FALSE_ON_FETCH_FAILURE` is off.
-- **Diff replay on recovery.** The diff log is canonical and is
-  replayed on cold start. Tier A and B seals naturally re-fire on
-  the same terminal transitions and settlement entry. Tier C's
-  bookkeeping is host-local and not persisted, so inferences that
-  finished before a snapshot are not Tier-C-eligible after recovery
-  from that snapshot — Tier A, Tier B, and the epoch partition drop
-  remain the backstops.
+- **Diff replay on recovery.** The diff log is canonical and is replayed on cold start. Every seal is a function of the diffs, so it re-fires at the same nonce on replay.
 - **Storage layering.** Three independent retention paths:
   - **devshardd payload storage** (`common/storage/payloads`) — epoch
     partition drop on new block (`DropEpoch` at `currentEpoch - 3`).

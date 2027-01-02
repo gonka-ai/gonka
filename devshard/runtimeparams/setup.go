@@ -11,7 +11,6 @@ import (
 	"devshard/runtimeconfig"
 )
 
-// Provider is the full runtime-config feed (long-poll or chain poll).
 type RuntimeProvider interface {
 	SnapshotSource
 	LogprobsMode() string
@@ -19,8 +18,7 @@ type RuntimeProvider interface {
 	OnEpochChange(runtimeconfig.EpochChangeListener) (cancel func())
 }
 
-// Managed owns a background runtime-params provider shared by devshardd and
-// the gateway. Prefer dAPI GetRuntimeConfig long-poll; fall back to chain.
+// See README.md, "runtimeparams".
 type Managed struct {
 	Provider     RuntimeProvider
 	Source       string
@@ -28,7 +26,6 @@ type Managed struct {
 	cancel       context.CancelFunc
 }
 
-// BindProvider returns the live operational-params view of the runtime snapshot.
 func (m *Managed) BindProvider() Provider {
 	if m == nil || m.Provider == nil {
 		return nil
@@ -36,7 +33,6 @@ func (m *Managed) BindProvider() Provider {
 	return FromSnapshot(m.Provider)
 }
 
-// Close stops the background provider loop.
 func (m *Managed) Close() {
 	if m == nil {
 		return
@@ -46,7 +42,6 @@ func (m *Managed) Close() {
 	}
 }
 
-// SetupConfig configures NewManaged.
 type SetupConfig struct {
 	Chain        runtimeconfig.ChainParamsFetcher
 	GRPCClient   gen.NodeManagerClient
@@ -55,7 +50,6 @@ type SetupConfig struct {
 	Env          EnvSettings
 }
 
-// NewManaged starts the adaptive (default) or chain-only runtime params provider.
 func NewManaged(parent context.Context, cfg SetupConfig) (*Managed, error) {
 	if cfg.Chain == nil {
 		return nil, fmt.Errorf("runtime params: chain fetcher is required")

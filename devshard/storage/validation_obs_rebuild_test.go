@@ -10,7 +10,6 @@ import (
 	"devshard/types"
 )
 
-// pagedReadStore fails a GetDiffs that spans more than one page of nonces.
 type pagedReadStore struct {
 	Storage
 	mu    sync.Mutex
@@ -132,10 +131,6 @@ func TestRebuildValidationObsFromDiffs_ReplacesPriorState(t *testing.T) {
 	require.Equal(t, uint32(1), rows[0].CompletedValidations)
 }
 
-// Recording is only deduped while the live row survives: the drain deletes it,
-// so re-recording an inference that already sealed counts it a second time.
-// This is why the rebuild has to clear first and why recovery must never
-// replay a partial range of diffs on top of stored obs.
 func TestRecordValidationsAppliedOnce_NotDedupedAfterDrain(t *testing.T) {
 	store := setupObsTestStore(t)
 
@@ -188,8 +183,6 @@ func TestRebuildValidationObsFromJournal_EmptyRangeClearsWithoutReading(t *testi
 	require.Empty(t, paged.ranges())
 }
 
-// rebuildMarkStore can refuse the rebuild lock or the pending write, to cover
-// the paths where RunValidationObsRebuild must not start a rebuild.
 type rebuildMarkStore struct {
 	Storage
 	lockHeld    bool
@@ -246,8 +239,6 @@ func TestRunValidationObsRebuild_BusyLockDoesNotRebuild(t *testing.T) {
 	requireRebuildPending(t, store, true)
 }
 
-// The mark is written before the rebuild's clear. If it cannot be written,
-// the rows must stay as they are, or a crash would lose them unrecorded.
 func TestRunValidationObsRebuild_UnwritableMarkDoesNotClear(t *testing.T) {
 	inner := setupObsTestStore(t)
 	recordOnce(t, inner, "escrow-1", 7, 2)

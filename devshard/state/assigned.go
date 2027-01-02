@@ -9,9 +9,6 @@ import (
 	"devshard/types"
 )
 
-// validateAssignedSnapshot rejects missing v7 accounting rather than silently
-// treating an old prototype's nonempty history as zero work. Legacy snapshots
-// keep their original roots and do not acquire an Assigned counter.
 func validateAssignedSnapshot(st *types.EscrowState) error {
 	exact := devshardversion.UsesAssignedCount(st.StateRootAndProtocolVersion)
 	if !exact {

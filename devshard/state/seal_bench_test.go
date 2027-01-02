@@ -67,7 +67,6 @@ func benchSealedNonces(n int) (map[uint64]uint64, []storage.InferenceRow) {
 	return nonces, rows
 }
 
-// Snapshot restart: every sealed id already has a row, so Fill writes nothing.
 func BenchmarkFillSealedInferenceIndexGaps_NoGaps(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -91,7 +90,6 @@ func BenchmarkFillSealedInferenceIndexGaps_NoGaps(b *testing.B) {
 	}
 }
 
-// Worst-case gap fill: every sealed id is missing (still no delete).
 func BenchmarkFillSealedInferenceIndexGaps_AllMissing(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -117,9 +115,6 @@ func BenchmarkFillSealedInferenceIndexGaps_AllMissing(b *testing.B) {
 	}
 }
 
-// BenchmarkAutoSealEvaluationOfAWindowNotYetDue times one seal pass over a live window whose Finished
-// records are still inside their clock grace, the common case on a busy escrow: every record is read,
-// none is sealed, so the pass repeats unchanged.
 func BenchmarkAutoSealEvaluationOfAWindowNotYetDue(b *testing.B) {
 	const liveWindow = 20000
 	sm := benchFillSM(b, storage.NewMemory(), "escrow-auto-seal-bench")
@@ -140,8 +135,6 @@ func BenchmarkAutoSealEvaluationOfAWindowNotYetDue(b *testing.B) {
 	}
 }
 
-// BenchmarkPreviewOfALongLivedEscrow times composing one diff on an escrow that has sealed a hundred
-// thousand nonces and keeps twenty thousand live: the cost a heartbeat turn or a request pays per diff.
 func BenchmarkPreviewOfALongLivedEscrow(b *testing.B) {
 	const (
 		liveWindow = 20000

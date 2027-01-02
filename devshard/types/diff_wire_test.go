@@ -8,7 +8,6 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// emptyTxs is a DiffContent encoding of n empty txs, 2 bytes each.
 func emptyTxs(n int) []byte {
 	return bytes.Repeat([]byte{0x12, 0x00}, n)
 }
@@ -22,9 +21,8 @@ func TestDecodeDiffWireTxCap(t *testing.T) {
 	require.ErrorIs(t, err, ErrDecodeLimit)
 }
 
-// voteTx is a DevshardTx encoding of a timeout with n empty votes.
 func voteTx(n int) []byte {
-	timeout := bytes.Repeat([]byte{0x1a, 0x00}, n) // MsgTimeoutInference.votes
+	timeout := bytes.Repeat([]byte{0x1a, 0x00}, n)
 	return append(protowire.AppendVarint([]byte{0x22}, uint64(len(timeout))), timeout...)
 }
 
@@ -37,7 +35,7 @@ func diffOf(txs ...[]byte) []byte {
 }
 
 func TestTxCount(t *testing.T) {
-	b := append([]byte{0x08, 0x07}, emptyTxs(3)...) // nonce field, then 3 txs
+	b := append([]byte{0x08, 0x07}, emptyTxs(3)...)
 	var c TxCount
 	require.NoError(t, c.AddDiffContent(b))
 	require.Equal(t, TxCount{Txs: 3}, c)
@@ -52,14 +50,13 @@ func TestTxCount(t *testing.T) {
 }
 
 func TestTxCountNestedEntries(t *testing.T) {
-	sync := protowire.AppendBytes([]byte{0x52}, bytes.Repeat([]byte{0x32, 0x00}, 3)) // heartbeat.sync_vector
-	miss := protowire.AppendBytes([]byte{0x72}, bytes.Repeat([]byte{0x12, 0x00}, 4)) // error_miss.votes
+	sync := protowire.AppendBytes([]byte{0x52}, bytes.Repeat([]byte{0x32, 0x00}, 3))
+	miss := protowire.AppendBytes([]byte{0x72}, bytes.Repeat([]byte{0x12, 0x00}, 4))
 	var c TxCount
 	require.NoError(t, c.AddTx(sync))
 	require.NoError(t, c.AddTx(miss))
 	require.Equal(t, TxCount{Txs: 2, Entries: 7}, c)
 
-	// One tx with too many votes, and the same votes spread over many txs.
 	_, err := DecodeDiffWire(DiffWire{Nonce: 1, Txs: diffOf(voteTx(MaxDecodedTxEntries + 1))})
 	require.ErrorIs(t, err, ErrDecodeLimit)
 	var spread [][]byte
@@ -83,10 +80,10 @@ func TestTxCountPerListCap(t *testing.T) {
 	require.NoError(t, c.AddTx(voteTx(MaxGroupSize)))
 	require.ErrorIs(t, c.AddTx(voteTx(MaxGroupSize+1)), ErrDecodeLimit)
 
-	sync := func(n int) []byte { // heartbeat.sync_vector
+	sync := func(n int) []byte {
 		return protowire.AppendBytes([]byte{0x52}, bytes.Repeat([]byte{0x32, 0x00}, n))
 	}
-	miss := func(n int) []byte { // error_miss.votes
+	miss := func(n int) []byte {
 		return protowire.AppendBytes([]byte{0x72}, bytes.Repeat([]byte{0x12, 0x00}, n))
 	}
 	for _, tx := range []func(int) []byte{sync, miss} {
@@ -95,7 +92,6 @@ func TestTxCountPerListCap(t *testing.T) {
 		require.ErrorIs(t, c.AddTx(tx(MaxGroupSize+1)), ErrDecodeLimit)
 	}
 
-	// The same message field twice in one tx is merged into one list.
 	half := voteTx(MaxGroupSize/2 + 1)
 	c = TxCount{}
 	require.ErrorIs(t, c.AddTx(append(append([]byte{}, half...), half...)), ErrDecodeLimit)

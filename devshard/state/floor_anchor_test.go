@@ -38,8 +38,6 @@ func (d *floorDriver) raise(height uint64, hash []byte) {
 	d.raiseWithTime(height, hash, 0)
 }
 
-// raiseClock stamps HeightClock time(height) so seal/drain/TimeoutDue can run
-// from carried times without a header map.
 func (d *floorDriver) raiseClock(height uint64, hash []byte) {
 	d.raiseWithTime(height, hash, int64(height)*testutil.HeightClockBlockMs)
 }
@@ -130,7 +128,6 @@ func TestStartOnNewProtocolArmsTimeoutFromTheMap(t *testing.T) {
 	times.set(100, time.Duration(wantMs)*time.Millisecond)
 	d := newVersionedFloorDriver(t, types.StartRequiresFloorProtocolVersion, times, 0)
 	hash := []byte{0xaa}
-	// v7 StampRequiresTime rejects zero stamp times; carry the map time.
 	d.raiseWithTime(100, hash, wantMs)
 
 	id := d.next()
@@ -278,7 +275,6 @@ func TestTimeoutIsDueOnlyOnceTheFloorClearsTheAnchor(t *testing.T) {
 	require.ErrorIs(t, d.sm.TimeoutDue(id, types.TimeoutReason_TIMEOUT_REASON_REFUSED), types.ErrTimeoutNotDue,
 		"TimeoutDue ages from carried stamp/floor times")
 
-	// Apply trusts votes only: a not-yet-due timeout with a quorum still commits.
 	require.NoError(t, d.apply(d.timeout(id, types.TimeoutReason_TIMEOUT_REASON_REFUSED)))
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)

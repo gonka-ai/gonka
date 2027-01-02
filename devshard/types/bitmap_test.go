@@ -13,7 +13,6 @@ func TestBitmap128_SetIsSet(t *testing.T) {
 			t.Fatalf("bit %d should be set after Set", bit)
 		}
 	}
-	// Bits not set should remain unset.
 	for _, bit := range []uint32{2, 62, 66, 126} {
 		if b.IsSet(bit) {
 			t.Fatalf("bit %d should not be set", bit)
@@ -73,7 +72,6 @@ func TestBitmap128_SetBits(t *testing.T) {
 
 func TestBitmap128_OutOfBounds(t *testing.T) {
 	var b Bitmap128
-	// Set and IsSet should be safe for out-of-range bits.
 	b.Set(128)
 	b.Set(200)
 	if b.IsSet(128) {
@@ -82,7 +80,6 @@ func TestBitmap128_OutOfBounds(t *testing.T) {
 	if b.IsSet(200) {
 		t.Fatal("bit 200 should not be settable")
 	}
-	// Bitmap should still be zero.
 	if b != (Bitmap128{}) {
 		t.Fatal("bitmap should be zero after out-of-bounds Set")
 	}

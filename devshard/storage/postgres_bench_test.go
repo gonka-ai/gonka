@@ -8,13 +8,6 @@ import (
 	"devshard/storage/pgtest"
 )
 
-// benchPostgres starts one container for the whole benchmark function and
-// returns a ready store with escrow-1 created. Sub-benchmarks share it and
-// clean up their own rows, so the container cost is paid once.
-//
-// The container is reached over the Docker bridge, so its round trip is closer
-// to a same-host TCP hop than to a production network. Numbers that turn on
-// round trips are therefore optimistic here, not pessimistic.
 func benchPostgres(b *testing.B) *Postgres {
 	b.Helper()
 	if testing.Short() {
@@ -52,9 +45,6 @@ func benchPostgres(b *testing.B) *Postgres {
 	return pg
 }
 
-// postgresInsertSealedChunkedPerRow is the shape InsertSealedInferences had
-// before the unnest upsert: a transaction per chunk, but still one statement —
-// and so one round trip — per row. Kept here to price that difference.
 func postgresInsertSealedChunkedPerRow(b *testing.B, s *Postgres, escrowID string, rows []InferenceRow) {
 	b.Helper()
 	epochID, err := s.lookupEpoch(escrowID)
@@ -111,7 +101,6 @@ func BenchmarkPostgresSealedInferenceIDs(b *testing.B) {
 	}
 }
 
-// Pre-fix recovery: one autocommit statement per sealed id.
 func BenchmarkPostgresSealedInferenceIndex_UnbatchedInsert(b *testing.B) {
 	db := benchPostgres(b)
 	for _, n := range []int{2_000, 20_000} {
@@ -134,7 +123,6 @@ func BenchmarkPostgresSealedInferenceIndex_UnbatchedInsert(b *testing.B) {
 	}
 }
 
-// The intermediate: chunked transactions, still a round trip per row.
 func BenchmarkPostgresSealedInferenceIndex_ChunkedTxPerRow(b *testing.B) {
 	db := benchPostgres(b)
 	for _, n := range []int{2_000, 20_000} {
@@ -153,7 +141,6 @@ func BenchmarkPostgresSealedInferenceIndex_ChunkedTxPerRow(b *testing.B) {
 	}
 }
 
-// Current: one unnest upsert per chunk.
 func BenchmarkPostgresSealedInferenceIndex_BatchedInsert(b *testing.B) {
 	db := benchPostgres(b)
 	for _, n := range []int{2_000, 20_000} {
@@ -174,9 +161,6 @@ func BenchmarkPostgresSealedInferenceIndex_BatchedInsert(b *testing.B) {
 	}
 }
 
-// The post-wipe load: COPY, no per-row conflict probe. This is the path the
-// full-replay rebuild takes, and the only reason the upsert form above still
-// exists is gap fill, where rows may already be present.
 func BenchmarkPostgresSealedInferenceIndex_BulkInsert(b *testing.B) {
 	db := benchPostgres(b)
 	for _, n := range []int{2_000, 20_000} {

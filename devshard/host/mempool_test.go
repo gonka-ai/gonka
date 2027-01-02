@@ -93,7 +93,6 @@ func TestMempool_RemoveIncluded(t *testing.T) {
 	m.Add(MempoolEntry{Tx: validationTx(2, 1), ProposedAt: 6})
 	m.Add(MempoolEntry{Tx: finishTx(3), ProposedAt: 7})
 
-	// Remove validation for inference 2 only.
 	m.RemoveIncluded([]*types.DevshardTx{validationTx(2, 1)})
 
 	require.Equal(t, 2, m.Len())
@@ -103,10 +102,8 @@ func TestMempool_HasStaleEntry(t *testing.T) {
 	m := NewMempool()
 	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 5})
 
-	// grace=3, currentNonce=8: 5+3=8, not < 8 -> not stale
 	require.False(t, m.HasStaleEntry(8, 3))
 
-	// grace=3, currentNonce=9: 5+3=8 < 9 -> stale
 	require.True(t, m.HasStaleEntry(9, 3))
 }
 
@@ -115,11 +112,9 @@ func TestMempool_RemoveOnlyMatching(t *testing.T) {
 	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 5})
 	m.Add(MempoolEntry{Tx: validationTx(1, 0), ProposedAt: 6})
 
-	// Remove with a tx that doesn't match any entry.
 	m.RemoveIncluded([]*types.DevshardTx{finishTx(99)})
 	require.Equal(t, 2, m.Len())
 
-	// Same inference_id but different tx type -- must not remove the validation.
 	m.RemoveIncluded([]*types.DevshardTx{finishTx(1)})
 	require.Equal(t, 1, m.Len())
 	require.NotNil(t, m.Txs()[0].GetValidation())
@@ -128,7 +123,7 @@ func TestMempool_RemoveOnlyMatching(t *testing.T) {
 func TestMempool_DuplicateAdd(t *testing.T) {
 	m := NewMempool()
 	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 5})
-	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 6}) // same tx, overwrites
+	m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 6})
 
 	require.Equal(t, 1, m.Len(), "duplicate tx should overwrite, not double-add")
 }
@@ -136,9 +131,9 @@ func TestMempool_DuplicateAdd(t *testing.T) {
 func TestMempool_StaleFinishes(t *testing.T) {
 	buildMixedMempool := func() *Mempool {
 		m := NewMempool()
-		m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 5}) // local finish
+		m.Add(MempoolEntry{Tx: finishTx(1), ProposedAt: 5})
 		m.Add(MempoolEntry{Tx: validationTx(1, 0), ProposedAt: 5})
-		m.AddTx(finishTx(2)) // peer-imported finish (ProposedAt=0 sentinel)
+		m.AddTx(finishTx(2))
 		return m
 	}
 	staleFinishIDs := func(txs []*types.DevshardTx) []uint64 {

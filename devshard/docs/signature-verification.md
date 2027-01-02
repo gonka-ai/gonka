@@ -225,10 +225,7 @@ Given a signature that recovers to an address that is not the slot's cold key:
    covers a multi-slot validator whose warm key was first seen on a different
    slot — common for HeightAck, because a heartbeat can name any slot the host
    owns, including one that has never executed an inference.
-3. **Live authz lookup**, via `WarmKeyResolver`, wired to
-   `Bridge.VerifyWarmKey`. This is the only path that can admit a genuinely new
-   key, and it queries `GranteesByMessageType` for the slot's cold address and
-   looks for the recovered address in the result.
+3. **A warm-key lookup**, via `WarmKeyResolver`. This is the only path that can admit a genuinely new key. It answers from the host's copy of the chain's warm-key log (see [The warm-key log copy](#the-warm-key-log-copy)).
 
 ### Bind versus check
 
@@ -265,26 +262,26 @@ travels with the diff:
 This is what makes a chain-dependent decision safe to embed in consensus state:
 it is queried once, then carried.
 
-### Caching and timeouts
+### The warm-key log copy
 
-`ChainBridge.VerifyWarmKey` memoises `(warm, validator) -> bool` in a
-`sync.Map` for the process lifetime, so a repeatedly-probed key costs one query.
-Each query is bounded by a 10s timeout, because callers reach the resolver from
-state-machine apply while holding session locks and an unresponsive node must
-not stall the escrow.
+The chain keeps, per validator, an append-only log of warm-key grants: each entry has an identifier, a grantee, an optional expiration and, once it ends, the reason (revoked or replaced). Gateway and hosts keep an in-memory copy of it, one per chain client, so that many escrows on one process load each validator once. An entry is only ever added or ended, never removed, and an ended entry is not revived by an older event replayed after it. A copy that is behind catches up on its next reload.
 
-During user-session recovery the resolver is deliberately stubbed out
-(`deferredWarmKeyResolver` returns "not a warm key" until recovery completes),
-so replay is driven entirely by stored `WarmKeyDelta` records rather than by
-whatever the chain says right now.
+- A validator's log is read from the chain on first use. Afterwards host events keep it current and a lookup on a copy older than 30 seconds starts a background reload while answering from the copy.
+- A key with no live grant also schedules a reload, at most one per 5 seconds per validator, so a stream of unknown keys cannot become a stream of chain queries. This covers a chain node that serves no warm-key events.
+- One chain read is bounded by 10 seconds, because hosts consult the log from inside diff application while holding session locks. A failed read is retried in the background with a delay that doubles from 5 seconds, and keeps the stored entries.
+- When the host-events stream resets, events may have been lost, so every validator is marked incomplete and reloaded on next use. A load that started before the reset cannot mark the log complete again. A validator loaded before keeps answering from its entries meanwhile.
+- A failed read never turns into a cached "not a grant".
+
+The package also holds the check for a bind that names a log entry by identifier (the entry must exist and name the warm key; whether it is still live is not part of the rule, so the answer never depends on when it is asked). It waits up to 30 seconds for a node that has not served the entry yet. No transaction type carries such a bind yet, so nothing in production calls it.
+
+During user-session recovery the resolver is deliberately stubbed out (`deferredWarmKeyResolver` returns "not a warm key" until recovery completes), so replay is driven entirely by stored `WarmKeyDelta` records rather than by whatever the chain says now.
 
 ### Known limitation: bindings are sticky
 
 Once `WarmKeys[slot]` is set, it is never re-validated against the chain — step
 2 of `Allows` short-circuits before `AcceptWarm`. Revoking an authz grant
 therefore does not evict an existing binding for the life of the escrow. This is
-pre-existing behavior, not a consequence of the unification; see
-`docs/proposals/warm-key-revoke.md`.
+pre-existing behavior, not a consequence of the unification.
 
 ## 7. Pitfalls worth repeating
 

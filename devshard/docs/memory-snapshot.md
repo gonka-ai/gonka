@@ -10,6 +10,10 @@ For a few milliseconds Go pauses the process to copy the runtime counters and th
 
 After the pause, each loaded escrow is locked only long enough to read `len` of its maps, one escrow at a time. A request already inside a model call is not interrupted. A request that needs the host lock waits for that length read.
 
+## What is read
+
+Byte totals come from `runtime/metrics`, which sums counters the runtime already keeps and does not stop the world; bytes still in a processor's cache may be missing. The field names follow the `MemStats` names the log already used. The heap top is a sample of about one allocation per 512 KiB, ranked by allocating stack, so in-use bytes are estimates and a stack of small objects can be missing. The per-process counts are map lengths only. Serving a scrape returns the latest stored snapshot and never takes a new one. Refused-timeout request bodies are counted per snapshot interval and cleared when read; one in flight can be split across two intervals.
+
 ## Log lines
 
 Both lines are info level.

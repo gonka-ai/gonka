@@ -14,7 +14,6 @@ import (
 	"devshard/types"
 )
 
-// mockPeer records gossip calls.
 type mockPeer struct {
 	mu          sync.Mutex
 	nonceCalls  []nonceCall
@@ -56,7 +55,6 @@ func (m *mockPeer) getNonceCalls() []nonceCall {
 	return result
 }
 
-// mockMempool records AddTx calls.
 type mockMempool struct {
 	mu  sync.Mutex
 	txs []*types.DevshardTx
@@ -68,7 +66,6 @@ func (m *mockMempool) AddTx(tx *types.DevshardTx) {
 	m.txs = append(m.txs, tx)
 }
 
-// mockSigAccumulator records AccumulateGossipSig calls.
 type mockSigAccumulator struct {
 	mu    sync.Mutex
 	calls []sigAccCall
@@ -96,7 +93,6 @@ func (m *mockSigAccumulator) getCalls() []sigAccCall {
 	return result
 }
 
-// mockDiffFetcher returns pre-configured diffs.
 type mockDiffFetcher struct {
 	diffs []types.Diff
 	err   error
@@ -112,7 +108,6 @@ func (m *mockDiffFetcher) GetDiffPages(_ context.Context, _, _ uint64, fn func([
 	return fn(m.diffs)
 }
 
-// mockStateUpdater returns pre-configured sigs.
 type mockStateUpdater struct {
 	sigs []GossipSig
 	err  error
@@ -137,7 +132,6 @@ func TestAfterRequest_SendsToKPeers(t *testing.T) {
 	ctx := context.Background()
 	g.AfterRequest(ctx, 1, []byte("hash1"), []byte("sig1"))
 
-	// Exactly K peers should have been contacted.
 	total := 0
 	for _, m := range mocks {
 		total += int(m.nonceCount.Load())
@@ -160,7 +154,6 @@ func TestAfterRequest_AllPeersWhenLessThanK(t *testing.T) {
 	ctx := context.Background()
 	g.AfterRequest(ctx, 1, []byte("hash1"), []byte("sig1"))
 
-	// All 3 peers should be contacted (3 < K=10).
 	total := 0
 	for _, m := range mocks {
 		total += int(m.nonceCount.Load())
@@ -194,11 +187,9 @@ func TestOnNonceReceived_Amplification(t *testing.T) {
 	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil)
 	g.K = 5
 
-	// First time seeing nonce 5 -> should forward to peers.
 	err := g.OnNonceReceived(5, []byte("hash5"), []byte("sig5"), 2)
 	require.NoError(t, err)
 
-	// Wait for async send to complete.
 	time.Sleep(50 * time.Millisecond)
 
 	calls := peer.getNonceCalls()
@@ -235,14 +226,12 @@ func TestOnNonceReceived_NoAmplificationForKnownNonce(t *testing.T) {
 	peer := &mockPeer{}
 	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil)
 
-	// First receive: triggers amplification.
 	err := g.OnNonceReceived(5, []byte("hash5"), []byte("sig5"), 2)
 	require.NoError(t, err)
 	time.Sleep(50 * time.Millisecond)
 
 	countAfterFirst := int(peer.nonceCount.Load())
 
-	// Second receive with same hash: no amplification.
 	err = g.OnNonceReceived(5, []byte("hash5"), []byte("sig6"), 3)
 	require.NoError(t, err)
 	time.Sleep(50 * time.Millisecond)
@@ -255,10 +244,8 @@ func TestOnNonceReceived_SigAccumulation(t *testing.T) {
 	acc := &mockSigAccumulator{}
 	g := NewGossip("escrow-1", 0, nil, nil, WithSigAccumulator(acc))
 
-	// AfterRequest stores nonce 5 in seen map.
 	g.AfterRequest(context.Background(), 5, []byte("hash5"), []byte("our-sig"))
 
-	// Receive gossip for same nonce -> should accumulate sig.
 	err := g.OnNonceReceived(5, []byte("hash5"), []byte("peer-sig"), 3)
 	require.NoError(t, err)
 
@@ -306,11 +293,9 @@ func TestRebroadcast_StaleNonce(t *testing.T) {
 	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil)
 	g.StaleTTL = 10 * time.Millisecond
 
-	// Simulate receiving a nonce.
 	err := g.OnNonceReceived(5, []byte("hash5"), []byte("sig5"), 2)
 	require.NoError(t, err)
 
-	// Wait for async amplification + past StaleTTL.
 	time.Sleep(50 * time.Millisecond)
 
 	initialCount := int(peer.nonceCount.Load())
@@ -349,17 +334,13 @@ func TestRecovery_TriggersWhenBehind(t *testing.T) {
 	peer := &mockPeer{}
 
 	g := NewGossip("escrow-1", 0, []PeerClient{peer}, nil, WithRecovery(fetcher, updater))
-	g.RecoveryDelay = 0 // no delay for test
+	g.RecoveryDelay = 0
 
-	// AfterRequest sets lastAfterReqNonce to 3.
 	g.AfterRequest(context.Background(), 3, []byte("h3"), []byte("s3"))
-	// Gossip sees nonce 5 -> gap: highestSeen(5) > lastAfterReqNonce(3).
 	_ = g.OnNonceReceived(5, []byte("h5"), []byte("s5"), 1)
 
-	// Wait for amplification of nonce 5 to complete.
 	time.Sleep(50 * time.Millisecond)
 
-	// Reset lastAfterReq to past so recovery triggers.
 	g.mu.Lock()
 	g.lastAfterReq = time.Now().Add(-2 * time.Hour)
 	g.mu.Unlock()
@@ -368,7 +349,6 @@ func TestRecovery_TriggersWhenBehind(t *testing.T) {
 
 	g.tryRecovery(context.Background())
 
-	// Should have gossipped recovered sigs.
 	time.Sleep(50 * time.Millisecond)
 	require.Greater(t, int(peer.nonceCount.Load()), peerCountBefore,
 		"recovery should gossip recovered sigs")
@@ -383,12 +363,10 @@ func TestRebroadcast_OnlyOnce(t *testing.T) {
 	require.NoError(t, err)
 	time.Sleep(50 * time.Millisecond)
 
-	// First rebroadcast should send.
 	g.rebroadcastStale(context.Background())
 	countAfterFirst := int(peer.nonceCount.Load())
 	require.Greater(t, countAfterFirst, 1, "first rebroadcast should send")
 
-	// Second rebroadcast should be a noop (already rebroadcast).
 	g.rebroadcastStale(context.Background())
 	require.Equal(t, countAfterFirst, int(peer.nonceCount.Load()),
 		"second rebroadcast should be noop")
@@ -404,7 +382,7 @@ func TestBroadcastTxs_SendsToAllPeers(t *testing.T) {
 	}
 
 	g := NewGossip("escrow-1", 0, peers, nil)
-	g.K = 2 // K is irrelevant -- BroadcastTxs sends to ALL
+	g.K = 2
 
 	txs := []*types.DevshardTx{
 		{Tx: &types.DevshardTx_FinalizeRound{FinalizeRound: &types.MsgFinalizeRound{}}},
@@ -431,7 +409,6 @@ func TestBroadcastTxs_Dedup(t *testing.T) {
 	require.Len(t, peer.txsCalls, 1)
 	peer.mu.Unlock()
 
-	// Same txs again -- should not re-send.
 	g.BroadcastTxs(context.Background(), txs)
 	peer.mu.Lock()
 	require.Len(t, peer.txsCalls, 1, "duplicate txs should not be re-sent")
@@ -530,13 +507,10 @@ func TestGossipDrainsRetryBacklogFIFOAndRecoversOverflow(t *testing.T) {
 func TestPruneBelow(t *testing.T) {
 	g := NewGossip("escrow-1", 0, nil, nil)
 
-	// Populate seen with nonces 1..200.
 	for i := uint64(1); i <= 200; i++ {
 		g.seen[i] = &nonceRecord{stateHash: []byte("h"), seenAt: time.Now()}
 	}
 
-	// Prune below 150 -> cutoff = 150 - 100 = 50.
-	// Nonces 1..49 should be removed.
 	g.PruneBelow(150)
 
 	g.mu.Lock()
@@ -544,14 +518,12 @@ func TestPruneBelow(t *testing.T) {
 		_, ok := g.seen[i]
 		require.False(t, ok, "nonce %d should be pruned", i)
 	}
-	// Nonce 50 (cutoff) and above should remain.
 	for i := uint64(50); i <= 200; i++ {
 		_, ok := g.seen[i]
 		require.True(t, ok, "nonce %d should remain", i)
 	}
 	g.mu.Unlock()
 
-	// Prune with nonce <= margin should be a noop.
 	g.PruneBelow(50)
 	g.mu.Lock()
 	require.Greater(t, len(g.seen), 0)
@@ -623,7 +595,6 @@ func TestRecovery_UpdatesWatermark(t *testing.T) {
 	g := NewGossip("escrow-1", 0, nil, nil, WithRecovery(fetcher, updater))
 	g.RecoveryDelay = 0
 
-	// Set initial state: applied up to 3, seen up to 5.
 	g.AfterRequest(context.Background(), 3, []byte("h3"), []byte("s3"))
 	_ = g.OnNonceReceived(5, []byte("h5"), []byte("s5"), 1)
 	time.Sleep(50 * time.Millisecond)
@@ -645,16 +616,11 @@ func TestStop_DoubleSafe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	g.Start(ctx)
 
-	// First stop.
 	g.Stop()
 
-	// Second stop should not panic.
-	cancel() // ensure background loop is done
-	// closeOnce prevents double-close panic.
+	cancel()
 	require.NotPanics(t, func() {
-		// stopCh already closed, stopped already closed.
-		// This should not panic.
-		g.closeOnce.Do(func() {}) // noop
+		g.closeOnce.Do(func() {})
 	})
 }
 
@@ -726,7 +692,6 @@ func TestRecovery_WalksPastAnEmptyWindow(t *testing.T) {
 	g.mu.Unlock()
 }
 
-// rangeDiffFetcher returns only the journal slice inside the requested window.
 type rangeDiffFetcher struct {
 	journal []types.Diff
 	calls   [][2]uint64
@@ -746,7 +711,6 @@ func (f *rangeDiffFetcher) GetDiffPages(_ context.Context, from, to uint64, fn f
 	return fn(page)
 }
 
-// recordingUpdater applies each page and returns one signature per diff.
 type recordingUpdater struct {
 	batches [][]types.Diff
 }
@@ -760,8 +724,6 @@ func (u *recordingUpdater) ApplyRecoveredDiffs(_ context.Context, diffs []types.
 	return sigs, nil
 }
 
-// failingUpdater applies diffs up to failAt, then fails, returning the
-// signatures of the nonces it applied as Host.ApplyRecoveredDiffs does.
 type failingUpdater struct {
 	failAt uint64
 	calls  int
@@ -825,12 +787,9 @@ func TestRecovery_DoesNotTriggerWhenUpToDate(t *testing.T) {
 
 	g := NewGossip("escrow-1", 0, nil, nil, WithRecovery(fetcher, updater))
 
-	// AfterRequest sets lastAfterReqNonce to 5. highestSeen is also 5.
 	g.AfterRequest(context.Background(), 5, []byte("h5"), []byte("s5"))
 
-	// No gap -> recovery should not fetch.
 	g.tryRecovery(context.Background())
-	// No panic/error = success.
 }
 
 func TestRecovery_AttemptIsBoundedBySpan(t *testing.T) {

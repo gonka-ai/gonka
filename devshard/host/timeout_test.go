@@ -18,8 +18,6 @@ import (
 	"devshard/types"
 )
 
-// evidenceGroup is a two-slot escrow-1 state machine. It is the
-// EvidenceVerifier a host passes to timeout verification.
 type evidenceGroup struct {
 	sm      *state.StateMachine
 	signers []*signing.Secp256k1Signer
@@ -61,7 +59,6 @@ func signedFinish(t *testing.T, signer signing.Signer, escrowID string, inferenc
 	return &types.DevshardTx{Tx: &types.DevshardTx_FinishInference{FinishInference: msg}}
 }
 
-// mockExecutorClient is a test double for ExecutorClient.
 type mockExecutorClient struct {
 	mempool    []*types.DevshardTx
 	mempoolErr error
@@ -120,7 +117,6 @@ func stateWithPendingAt(inferenceID uint64, executorSlot uint32, startedAt int64
 	}
 }
 
-// stateWithPendingFull returns a pending state with all fields needed for VerifyPayload.
 func stateWithPendingFull(inferenceID uint64, executorSlot uint32) types.EscrowState {
 	promptHash := testutil.TestPromptHash
 	return types.EscrowState{
@@ -155,15 +151,12 @@ func stateWithStartedAt(inferenceID uint64, executorSlot uint32, startedAt int64
 				Status:       types.StatusStarted,
 				ExecutorSlot: executorSlot,
 				ReservedCost: 150,
-				// executor confirmation anchors execution timeout
 			},
 		},
 		HostStats: map[uint32]*types.HostStats{0: {}, 1: {}},
 		Balance:   10000,
 	}
 }
-
-// --- Refused timeout tests ---
 
 func TestVerifyRefused_ReceiptInLocalMempool(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
@@ -244,7 +237,7 @@ func TestVerifyRefused_ReceiptWithoutQueuedConfirmDoesNotReject(t *testing.T) {
 }
 
 func TestVerifyRefused_InferenceNotPending(t *testing.T) {
-	st := stateWithStarted(1, 1) // started, not pending
+	st := stateWithStarted(1, 1)
 
 	_, err := VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], nil, nil, nil, nil, due(nil))
 	require.Error(t, err)
@@ -253,9 +246,6 @@ func TestVerifyRefused_InferenceNotPending(t *testing.T) {
 
 func TestVerifyRefused_DeadlineNotPassed(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
-	// Legacy due is now.Unix()-StartedAt >= RefusalTimeout. An anchor a
-	// second ahead leaves a full AnswerWait, which is no vote and not a wait.
-	// Header mode ignores this and uses the stamp.
 	st.Inferences[1].StartedAt = time.Now().Unix() + 1
 
 	accept, err := VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], testPayload(), nil, nil, nil, notDue(nil))
@@ -267,7 +257,6 @@ func TestVerifyRefused_NilPayload_Rejects(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
 	executor := &mockExecutorClient{challengeReceipt: []byte("would-return-receipt")}
 
-	// Nil payload -> decline (accept=false, no error), same as the bad-payload branch.
 	accept, err := VerifyRefusedTimeout(context.Background(), st, 1, st.Inferences[1], nil, nil, executor, nil, due(nil))
 	require.NoError(t, err)
 	require.False(t, accept, "should reject: nil payload")
@@ -277,7 +266,6 @@ func TestVerifyRefused_PayloadMismatch_Rejects(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
 	executor := &mockExecutorClient{challengeReceipt: []byte("would-return-receipt")}
 
-	// Payload with wrong model -> reject (accept=false, no error).
 	badPayload := testPayload()
 	badPayload.Model = "wrong-model"
 
@@ -298,8 +286,6 @@ func TestVerifyRefused_StartedAtMismatch_Rejects(t *testing.T) {
 	require.Zero(t, executor.challengePayload, "a mismatched start time is not sent to the executor")
 }
 
-// A finish cannot apply to a pending record, so without its ConfirmStart it
-// is not evidence against a refusal: nothing could sequence it.
 func TestVerifyRefused_FinishWithoutConfirmDoesNotReject(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
 	g := newEvidenceGroup(t)
@@ -370,8 +356,6 @@ func TestVerifyRefused_ReceiptForOtherEscrowOrSignerDoesNotReject(t *testing.T) 
 	}
 }
 
-// --- Execution timeout tests ---
-
 func TestVerifyExecution_FinishInLocalMempool(t *testing.T) {
 	st := stateWithStarted(1, 1)
 	g := newEvidenceGroup(t)
@@ -441,8 +425,6 @@ func TestVerifyExecution_FinishForOtherEscrowOrSlotDoesNotReject(t *testing.T) {
 	}
 }
 
-// Finishes for another escrow or slot are not signature checks. A valid finish
-// behind a flood of them still rejects the timeout.
 func TestVerifyExecution_OtherSlotFinishesDoNotHideAValidOne(t *testing.T) {
 	st := stateWithStarted(1, 1)
 	g := newEvidenceGroup(t)
@@ -458,8 +440,6 @@ func TestVerifyExecution_OtherSlotFinishesDoNotHideAValidOne(t *testing.T) {
 	require.False(t, accept)
 }
 
-// A flood of matching but unsigned finishes costs at most maxEvidenceChecks
-// recoveries, and a valid finish behind them is not reached.
 func TestVerifyExecution_BoundsSignatureChecks(t *testing.T) {
 	st := stateWithStarted(1, 1)
 	g := newEvidenceGroup(t)
@@ -556,7 +536,7 @@ func TestVerifyExecution_ExecutorUnreachable_DeadlinePassed(t *testing.T) {
 }
 
 func TestVerifyExecution_InferenceNotStarted(t *testing.T) {
-	st := stateWithPending(1, 1) // pending, not started
+	st := stateWithPending(1, 1)
 
 	_, err := VerifyExecutionTimeout(context.Background(), st, 1, st.Inferences[1], nil, nil, nil, due(nil))
 	require.Error(t, err)
@@ -573,9 +553,6 @@ func TestVerifyExecution_NilExecutorClient(t *testing.T) {
 
 func TestVerifyExecution_DeadlineNotPassed(t *testing.T) {
 	st := stateWithStarted(1, 1)
-	// Legacy due is now.Unix()-ConfirmedAt >= ExecutionTimeout. An anchor a
-	// second ahead leaves a full AnswerWait, which is no vote and not a wait.
-	// Header mode ignores this and uses the stamp.
 	st.Inferences[1].ConfirmedAt = time.Now().Unix() + 1
 
 	accept, err := VerifyExecutionTimeout(context.Background(), st, 1, st.Inferences[1], nil, nil, nil, notDue(nil))
@@ -607,11 +584,6 @@ func TestRecoveryTxsFor_FiltersByInferenceID(t *testing.T) {
 
 var errNoEvidenceVerifier = errors.New("no evidence verifier")
 
-// evidenceHeader is the clock due and notDue report. The zero value is
-// legacy, the production default of HeightsyncTimeoutClock. Top-level
-// Verify* tests run that clock. TestVerifyTimeoutSuite_HeaderClock sets
-// this for a second pass of the same fixtures. Those tests must stay
-// sequential: the flag is package state for the duration of the pass.
 var evidenceHeader bool
 
 type dueEvidence struct {
@@ -629,8 +601,6 @@ func (d dueEvidence) CheckEvidence(rec *types.InferenceRecord, txs ...*types.Dev
 
 func (d dueEvidence) TimeoutDue(uint64, types.TimeoutReason) error { return d.due }
 
-// A due verifier has a header time already past the window. A not-due
-// verifier has a full AnswerWait left, which is an ignore and not a wait.
 func (d dueEvidence) VerifierNow() time.Time {
 	return time.UnixMilli(time.Now().UnixMilli())
 }
@@ -648,9 +618,6 @@ func (d dueEvidence) TimeoutInterval(types.TimeoutReason) time.Duration {
 	return headertime.AnswerWait
 }
 
-// HeightsyncTimeoutClock selects the verifier loop. Legacy uses the record
-// wall anchor. Header uses StampHeaderTime: epoch when due, one second ahead
-// when not due (a full AnswerWait, so the verifier ignores rather than waits).
 func (d dueEvidence) HeightsyncTimeoutClock() bool { return d.header }
 
 func due(ev EvidenceVerifier) EvidenceVerifier {
@@ -661,8 +628,6 @@ func notDue(ev EvidenceVerifier) EvidenceVerifier {
 	return dueEvidence{inner: ev, due: types.ErrTimeoutNotDue, header: evidenceHeader}
 }
 
-// TestVerifyTimeoutSuite_HeaderClock runs the bulk Verify* fixtures on the
-// stamp clock. The same tests, called directly, run on the legacy clock.
 func TestVerifyTimeoutSuite_HeaderClock(t *testing.T) {
 	evidenceHeader = true
 	t.Cleanup(func() { evidenceHeader = false })

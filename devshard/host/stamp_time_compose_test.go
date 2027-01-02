@@ -14,14 +14,11 @@ import (
 	"devshard/types"
 )
 
-// raiseFloor applies one heartbeat turn and the host's own ack so F is set.
 func raiseFloor(t *testing.T, h *Host, user *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer, height uint64, hash []byte) {
 	t.Helper()
 	raiseFloorTimed(t, h, user, hosts, height, hash, 0)
 }
 
-// raiseFloorTimed is raiseFloor with ObservedTimeMs on each heartbeat (required
-// under StampRequiresTime when the signed heartbeat is not host-composed).
 func raiseFloorTimed(t *testing.T, h *Host, user *signing.Secp256k1Signer, hosts []*signing.Secp256k1Signer, height uint64, hash []byte, timeMs int64) {
 	t.Helper()
 	slots := uint64(len(hosts))
@@ -72,7 +69,6 @@ func TestConfirmStart_ComposeFillsTimeFromMap(t *testing.T) {
 	raiseFloor(t, h, user, hosts, 100, hash)
 
 	nonce := h.sm.LatestNonce() + 1
-	// Pick a nonce whose executor is host 1.
 	for nonce%uint64(len(hosts)) != 1 {
 		pad := testutil.SignDiff(t, user, "escrow-1", nonce, nil)
 		_, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{pad}})
@@ -170,7 +166,6 @@ func TestConfirmStart_ComposeMapDisagreeRejects(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(100)
 	or.setHash(hash)
-	// Agreeing tip time while raising the floor; disagree only on confirm.
 	or.setTime(time.UnixMilli(5_000))
 	h := newAckTestHost(t, 1, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(src)
@@ -216,7 +211,6 @@ func TestHeightAck_ComposeFillsTimeFromMap(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(100)
 	or.setHash(hash)
-	// Host 0 owns nonce 3 (3%3==0).
 	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or))
 	h.sm.SetHeaderTimes(src)
 
@@ -256,7 +250,6 @@ func TestConfirmStart_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	require.True(t, known)
 	require.Equal(t, wantTime, p.TimeMs)
 
-	// Tip below F, empty map: confirm must lift and carry floor TimeMs.
 	or.setHeight(90)
 	or.setHash([]byte{0xbb})
 	h.sm.SetHeaderTimes(headertime.New())
@@ -343,7 +336,6 @@ func TestFinish_FloorLiftEmptyMapUsesFloorTime(t *testing.T) {
 	require.True(t, known)
 	require.Equal(t, wantTime, p.TimeMs)
 
-	// Tip below F, empty map: finish must lift and carry floor TimeMs.
 	or.setHeight(90)
 	or.setHash([]byte{0xbb})
 	h.sm.SetHeaderTimes(headertime.New())

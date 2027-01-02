@@ -78,7 +78,6 @@ func TestInspectPromptCommitmentTokenLimit(t *testing.T) {
 }
 
 func TestCanonicalizeJSON_SortsKeys(t *testing.T) {
-	// Keys in different order must produce identical output.
 	a := []byte(`{"b":2,"a":1}`)
 	b := []byte(`{"a":1,"b":2}`)
 
@@ -121,7 +120,6 @@ func TestCanonicalPromptHash_Deterministic(t *testing.T) {
 }
 
 func TestCanonicalPromptHash_KeyOrderIndependent(t *testing.T) {
-	// Same content, different key order.
 	a := []byte(`{"model":"llama","messages":[{"role":"user","content":"hello"}]}`)
 	b := []byte(`{"messages":[{"role":"user","content":"hello"}],"model":"llama"}`)
 
@@ -133,8 +131,6 @@ func TestCanonicalPromptHash_KeyOrderIndependent(t *testing.T) {
 }
 
 func TestCanonicalPromptHash_MatchesCanonicalThenSha256(t *testing.T) {
-	// Verify the hash equals sha256(canonicalize(prompt)) -- the contract
-	// that user SDK, host, engine storage, and validator all rely on.
 	prompt := []byte(`{"model":"llama","messages":[{"role":"user","content":"test"}]}`)
 
 	canonical, err := CanonicalizeJSON(prompt)
@@ -158,7 +154,6 @@ func TestCanonicalPromptHash_WhitespaceInsensitive(t *testing.T) {
 }
 
 func TestCanonicalPromptHash_DiffersFromRawSha256(t *testing.T) {
-	// Canonicalization sorts keys, so raw sha256 of unsorted JSON differs.
 	unsorted := []byte(`{"b":2,"a":1}`)
 
 	raw := sha256.Sum256(unsorted)
@@ -181,24 +176,14 @@ func TestCanonicalizeJSON_PreservesArrayOrder(t *testing.T) {
 }
 
 func TestCanonicalPromptHash_StoredPayloadMatchesDirectHash(t *testing.T) {
-	// Simulates the full lifecycle:
-	// 1. User computes CanonicalPromptHash(original) -> stored in MsgStartInference.PromptHash
-	// 2. Engine stores CanonicalizeJSON(original) as prompt payload
-	// 3. Validator fetches stored payload and computes sha256(payload)
-	// 4. Validator compares sha256(payload) == PromptHash
-	//
-	// This must hold for hash verification to pass.
 	original := []byte(`{"model":"llama","messages":[{"role":"user","content":"prompt"}]}`)
 
-	// Step 1: user side
 	promptHash, err := CanonicalPromptHash(original)
 	require.NoError(t, err)
 
-	// Step 2: engine stores canonical form
 	stored, err := CanonicalizeJSON(original)
 	require.NoError(t, err)
 
-	// Step 3+4: validator computes sha256 of stored payload
 	validatorHash := sha256.Sum256(stored)
 	require.Equal(t, promptHash, validatorHash[:],
 		"validator sha256(stored_canonical) must equal user CanonicalPromptHash(original)")

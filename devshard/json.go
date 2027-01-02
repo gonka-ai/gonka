@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// CanonicalizeJSON returns a deterministic JSON encoding with sorted keys and
-// no HTML escaping. Used to ensure hash consistency across components.
+// See docs/engine-contract.md, "JSON".
 func CanonicalizeJSON(data []byte) ([]byte, error) {
 	return canonicalizePrompt(data, maxPromptDepth, maxPromptContainers)
 }
@@ -81,10 +80,6 @@ func (p *promptJSON) digest() ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// JSONNumericFloat64 converts a JSON-decoded numeric value to float64. Accepts
-// float64, int / int64 / uint64, json.Number, and string (trimmed and parsed)
-// because some clients serialize numerics as strings for fields like
-// temperature / top_p.
 func JSONNumericFloat64(value any) (float64, bool) {
 	switch v := value.(type) {
 	case float64:
@@ -106,9 +101,6 @@ func JSONNumericFloat64(value any) (float64, bool) {
 	}
 }
 
-// JSONNumericUint64 converts a JSON-decoded numeric value to uint64. Accepts
-// float64 (only when integer-valued and non-negative), int / int64 / uint64,
-// and json.Number. Returns (0, false) for any other type or out-of-range value.
 func JSONNumericUint64(value any) (uint64, bool) {
 	switch v := value.(type) {
 	case float64:

@@ -17,12 +17,7 @@ import (
 )
 
 const (
-	// obsTestInferenceSealGraceNonces is the nonce gate used by obs tests: an
-	// inference id may be sealed only once nonce >= id + this.
-	obsTestInferenceSealGraceNonces = 2
-	// obsTestInferenceSealGraceSeconds is the extra clock-gate grace after
-	// ExecutionTimeout: an inference may be sealed only once
-	// stateClock - ConfirmedAt >= this many seconds + ExecutionTimeout.
+	obsTestInferenceSealGraceNonces  = 2
 	obsTestInferenceSealGraceSeconds = 5
 )
 
@@ -48,12 +43,11 @@ func newObsRig(t *testing.T, store storage.Storage, opts ...HostOption) *obsTest
 	user := testutil.MustGenerateKey(t)
 	group := testutil.MakeGroup(hosts)
 	config := types.SessionConfig{
-		RefusalTimeout:   60,
-		ExecutionTimeout: 1200,
-		TokenPrice:       1,
-		VoteThreshold:    uint32(len(hosts)) / 2,
-		ValidationRate:   0,
-		// Small, explicit seal gates for deterministic auto-seal in tests.
+		RefusalTimeout:            60,
+		ExecutionTimeout:          1200,
+		TokenPrice:                1,
+		VoteThreshold:             uint32(len(hosts)) / 2,
+		ValidationRate:            0,
 		InferenceSealGraceNonces:  obsTestInferenceSealGraceNonces,
 		InferenceSealGraceSeconds: obsTestInferenceSealGraceSeconds,
 	}
@@ -135,9 +129,6 @@ func (r *obsTestRig) sealedRow(inferenceID uint64) storage.InferenceRow {
 	return row
 }
 
-// awaitTerminalSeal waits for the terminal seal once the nonce gate clears and
-// the state clock is non-zero. If the terminalizing diff already sealed the
-// inference, this returns immediately; otherwise it advances empty diffs.
 func (r *obsTestRig) awaitTerminalSeal(inferenceID uint64, nonce uint64) uint64 {
 	r.t.Helper()
 	if row, ok, err := r.store.GetSealedInference(r.escrowID, inferenceID); err == nil && ok && row.SealedNonce != 0 {
@@ -365,7 +356,6 @@ func TestHost_ApplyAndPersist_ValidationVoteObs_DedupDuplicateVote(t *testing.T)
 	voteTx := r.signValidationVote(1, 2, true)
 	r.applyDiff(next, []*types.DevshardTx{voteTx})
 
-	// Exercise batch dedup directly (sync path).
 	writeValidationObsBatch(r.store, r.escrowID, storage.ValidationObsEntriesFromTxs([]*types.DevshardTx{voteTx, voteTx}))
 
 	require.Equal(t, uint32(1), obsCompletedForSlot(t, r.store, r.escrowID, 2))
@@ -391,7 +381,6 @@ func TestHost_ApplyAndPersist_ValidationObs_ValidateAndSealSameDiff(t *testing.T
 	next++
 	waitObsCompletedForSlot(t, r.store, r.escrowID, 0, 1)
 
-	// Terminal invalid vote; host records vote obs after SM terminal persist inside ApplyDiff.
 	r.applyDiff(next, []*types.DevshardTx{r.signValidationVote(1, 2, false)})
 	waitObsCompletedForSlot(t, r.store, r.escrowID, 0, 1)
 	waitObsCompletedForSlot(t, r.store, r.escrowID, 2, 1)
@@ -621,7 +610,6 @@ func TestHost_ApplyAndPersist_NoObsRecordForSealedInference(t *testing.T) {
 	const inferenceID = uint64(1)
 	next := r.driveStartConfirmFinish(inferenceID, 1)
 
-	// Record obs for slot 0, then terminalize and seal inference 1.
 	r.applyDiff(next, []*types.DevshardTx{r.signValidation(inferenceID, 0, false)})
 	next++
 	waitObsCompletedForSlot(t, r.store, r.escrowID, 0, 1)
@@ -638,8 +626,6 @@ func TestHost_ApplyAndPersist_NoObsRecordForSealedInference(t *testing.T) {
 	beforeObs := snapshotValidationObs(t, r.store, r.escrowID)
 	require.Len(t, beforeObs, 2)
 
-	// Late validation on a sealed inference must fail before async write; slot 2
-	// keeps only the obs row from its vote.
 	err := r.applyDiffExpectError(next, []*types.DevshardTx{r.signValidation(inferenceID, 2, true)})
 	require.Error(t, err)
 	require.ErrorIs(t, err, types.ErrInferenceSealed)

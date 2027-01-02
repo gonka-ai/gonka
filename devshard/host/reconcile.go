@@ -12,26 +12,15 @@ import (
 	"devshard/types"
 )
 
-// errStopAfterDiffPage ends ReadDiffPages after the first packed page.
 var errStopAfterDiffPage = errors.New("stop after diff page")
 
-// ErrReconcileGap is returned when an incoming diff skips ahead of in-memory
-// LatestNonce and the durable store cannot supply a contiguous fill range.
 var ErrReconcileGap = errors.New("cannot reconcile nonce gap from store")
 
-// applyAndPersistReconciling applies one diff through the writer, healing any
-// nonce gap below it from durable storage (HA stale-standby path). Caller must
-// hold h.mu on entry and still holds it on return; it is released while the
-// diff is queued and written.
 func (h *Host) applyAndPersistReconciling(ctx context.Context, diff types.Diff) error {
 	_, err := h.applyDiffsLocked(ctx, []types.Diff{diff})
 	return err
 }
 
-// CatchUpFromStore fast-forwards in-memory state to the durable tip. An HA
-// replica that bound the session at an earlier nonce otherwise stays stale
-// until the next incoming diff; GET /mempool catch-up plus EnqueueDueValidations
-// lets the survivor re-acquire work the owner Released on graceful stop.
 func (h *Host) CatchUpFromStore(ctx context.Context) error {
 	if h == nil || h.store == nil {
 		return nil
@@ -55,11 +44,7 @@ func (h *Host) CatchUpFromStore(ctx context.Context) error {
 	return h.applyDurablePagesLocked(ctx, current+1, meta.LatestNonce, "catch-up", "reconcile_catch_up", 0)
 }
 
-// applyDurablePagesLocked fast-forwards memory through [from, to] one page at
-// a time. Caller holds h.mu; it is dropped around each page read and held
-// again on return. LatestNonce is re-read before each page, and records the
-// host already applied are skipped. A hole returns ErrReconcileGap. A
-// concurrent apply that moves memory through to returns nil.
+// See README.md, "Applying and persisting diffs".
 func (h *Host) applyDurablePagesLocked(ctx context.Context, from, to uint64, errLabel, logEvent string, incoming uint64) error {
 	if from > to {
 		return nil
@@ -132,9 +117,6 @@ func (h *Host) applyDurablePagesLocked(ctx context.Context, from, to uint64, err
 	return nil
 }
 
-// loadOneDiffPage reads the first page of [from, to]. A hole at from returns
-// *storage.DiffGapError. A hole after a packed prefix returns that prefix;
-// the next call, starting at the hole, reports the gap.
 func loadOneDiffPage(store storage.DiffReader, escrowID string, from, to uint64) ([]types.DiffRecord, error) {
 	var page []types.DiffRecord
 	err := storage.ReadDiffPages(store, escrowID, from, to, func(p []types.DiffRecord) error {
@@ -147,8 +129,6 @@ func loadOneDiffPage(store storage.DiffReader, escrowID string, from, to uint64)
 	return nil, err
 }
 
-// applyDurableRecordLocked applies a diff that is already durable in the store.
-// It must not AppendDiff. Caller must hold h.mu.
 func (h *Host) applyDurableRecordLocked(rec types.DiffRecord) error {
 	currentNonce := h.sm.LatestNonce()
 	if rec.Nonce <= currentNonce {

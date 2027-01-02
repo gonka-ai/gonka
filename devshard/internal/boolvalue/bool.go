@@ -1,5 +1,3 @@
-// Package boolvalue parses the boolean token grammar shared by devshard
-// configuration and protocol boundaries.
 package boolvalue
 
 import (
@@ -7,8 +5,6 @@ import (
 	"strings"
 )
 
-// Parse accepts the explicit boolean forms used by devshard. It ignores
-// surrounding whitespace and letter case. An empty value is false.
 func Parse(raw string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "0", "f", "false", "no", "off":

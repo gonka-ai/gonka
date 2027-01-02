@@ -75,7 +75,6 @@ func TestAddressFromPubKey_Compressed(t *testing.T) {
 	signer, err := GenerateKey()
 	require.NoError(t, err)
 
-	// Uncompressed 65-byte key
 	uncompressed := signer.PublicKeyBytes()
 	addr, err := AddressFromPubKey(uncompressed)
 	require.NoError(t, err)
@@ -151,14 +150,11 @@ func TestRecoverCompactPubKeys_RejectsHighS(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, RecoverCompactPubKeys(msg, sig), "low-S signature recovers candidate keys")
 
-	// Malleate S -> N - S (high-S).
 	n := crypto.S256().Params().N
 	s := new(big.Int).SetBytes(sig[32:64])
 	highS := append([]byte(nil), sig...)
 	new(big.Int).Sub(n, s).FillBytes(highS[32:64])
 
-	// Raw Ecrecover still recovers the signer's key with the flipped recovery
-	// id, proving highS is a valid curve signature rather than malformed bytes.
 	hash := sha256.Sum256(msg)
 	withID := make([]byte, 65)
 	copy(withID, highS)

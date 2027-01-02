@@ -20,23 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Postgres implements Storage on top of PostgreSQL declarative partitioning.
-//
-// Nine parent tables (sessions, diffs, signatures, snapshots, sealed inferences,
-// validation obs tables, validation leases) use PARTITION BY RANGE (epoch_id).
-// One child partition per epoch is created lazily on first write. PruneEpoch is
-// a DROP TABLE per child partition, so it is O(1) and never touches other epochs.
-//
-// Layout mirrors the per-epoch SQLite backend so that callers behave identically
-// against both. A small unpartitioned escrowID -> epochID index enforces the
-// mainnet-pinned mapping, and the in-memory copy lets escrow-keyed methods
-// route to the right partition without scanning.
-//
-// Connect and index rebuild are separate: NewPostgres returns after pool +
-// migrate succeed, while indexExisting runs in the background. Callers must
-// WaitReady (or use a factory helper that does) before treating the handle as
-// serving; escrow-keyed methods also WaitReady so requests block until rebuild
-// finishes or fails.
+// See README.md, "Postgres backend".
 type Postgres struct {
 	pool            *pgxpool.Pool
 	connectionGuard *postgresConnectionGuard
@@ -59,45 +43,18 @@ type Postgres struct {
 }
 
 const (
-	// postgresConnectTimeout bounds establishing a new connection. Longer than
-	// pgtimeouts.DefaultConnectTimeout: session open rebuilds the escrow index
-	// and tolerates a slower dial at boot than gateway/accounting fail-closed opens.
-	postgresConnectTimeout = 5 * time.Second
-	// Server-side per-query bounds for this pool. Gateway and accounting use
-	// common/storage/pgtimeouts; devshard storage stays independently set.
-	postgresStatementTimeout = 5 * time.Second
-	postgresLockTimeout      = 3 * time.Second
-	// postgresOpTimeout bounds each storage operation Go-side. Unlike
-	// statement_timeout it also covers the time spent acquiring a pooled
-	// connection (pool exhaustion), which the server-side timeout cannot.
-	postgresOpTimeout = 8 * time.Second
-	// postgresLivePresenceTimeout bounds the HasAnySessionsLive query. It is
-	// deliberately short: the check runs under HybridStorage.markerMu right
-	// after a failed (often timed-out) create, so it must not extend the lock
-	// hold time by another full op timeout during an outage.
-	postgresLivePresenceTimeout = 2 * time.Second
-	// postgresHealthInterval and postgresHealthTimeout keep /ready tied to the
-	// live database without issuing a SQL probe for every router health check.
-	// The interval is measured after each completed probe, so even a full-budget
-	// failure cannot start the next probe immediately.
-	postgresHealthInterval = 5 * time.Second
-	postgresHealthTimeout  = postgresConnectTimeout
-	postgresHealthQuorum   = 2
-	// pgx otherwise scales the default pool to runtime.NumCPU. Versiond runs
-	// several devshard processes per host, so a CPU-sized pool per generation
-	// can exhaust PostgreSQL before application load reaches its own limits.
-	// Payload pools use the same cap via pgpool.ConfigureMaxConns.
-	defaultPostgresPoolMaxConns int32 = pgpool.DefaultMaxConns
-	// A timed-out pgx query closes the session and therefore releases its
-	// advisory fence. Give this terminal check a wider budget than ordinary
-	// readiness probes so transient database stalls do not replace every child.
-	postgresFenceCheckTimeout = 30 * time.Second
-	// postgresIndexRepairBatchSize caps rows per DELETE/INSERT when repairing
-	// devshard_session_index so a large divergence does not hold one giant lock.
-	postgresIndexRepairBatchSize = 1000
-	// pgUniqueViolation is SQLSTATE 23505, returned when COPY hits a row the
-	// caller expected not to exist.
-	pgUniqueViolation = "23505"
+	postgresConnectTimeout             = 5 * time.Second
+	postgresStatementTimeout           = 5 * time.Second
+	postgresLockTimeout                = 3 * time.Second
+	postgresOpTimeout                  = 8 * time.Second
+	postgresLivePresenceTimeout        = 2 * time.Second
+	postgresHealthInterval             = 5 * time.Second
+	postgresHealthTimeout              = postgresConnectTimeout
+	postgresHealthQuorum               = 2
+	defaultPostgresPoolMaxConns  int32 = pgpool.DefaultMaxConns
+	postgresFenceCheckTimeout          = 30 * time.Second
+	postgresIndexRepairBatchSize       = 1000
+	pgUniqueViolation                  = "23505"
 )
 
 type postgresHealthProbeResult string
@@ -112,8 +69,6 @@ type postgresHealthState struct {
 	saturated bool
 }
 
-// postgresHealthProbe owns one connection outside the application pool. The
-// monitor is its only caller, so the connection needs no additional locking.
 type postgresHealthProbe struct {
 	config *pgx.ConnConfig
 	conn   *pgx.Conn
@@ -132,10 +87,6 @@ func (p *postgresHealthProbe) check(ctx context.Context) error {
 		p.conn = conn
 	}
 
-	// Always Ping, including right after connect. A startup handshake can
-	// succeed while the session is already dying; scoring that reconnect as
-	// healthy reset failure hysteresis and masked a database that kept
-	// killing backends.
 	if err := p.conn.Ping(ctx); err != nil {
 		conn := p.conn
 		p.conn = nil
@@ -167,8 +118,6 @@ const (
 	pgSessionIndex                 = "devshard_session_index"
 )
 
-// postgresPartitionedParents lists every PARTITION BY RANGE (epoch_id) parent
-// table; ensurePartition creates one child partition per epoch for each.
 var postgresPartitionedParents = []string{
 	pgSessionsParent,
 	pgDiffsParent,
@@ -209,16 +158,12 @@ func pgValidationLeasesPartition(epochID uint64) string {
 	return fmt.Sprintf("%s_epoch_%d", pgValidationLeasesParent, epochID)
 }
 
-// NewPostgres opens a Postgres-backed Storage using the standard libpq env
-// vars (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD). Schema is created
-// idempotently. The escrow index is rebuilt asynchronously; use WaitReady
-// (bounded by PG_INDEX_TIMEOUT) before promote/boot paths that need ownership.
 func NewPostgres(ctx context.Context) (*Postgres, error) {
 	return newPostgres(ctx, postgresConnectTimeout, defaultPGMigrationTimeout)
 }
 
 func newPostgres(ctx context.Context, connectTimeout, migrationTimeout time.Duration) (*Postgres, error) {
-	cfg, err := pgxpool.ParseConfig("") // reads libpq env vars
+	cfg, err := pgxpool.ParseConfig("")
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
@@ -229,7 +174,6 @@ func newPostgres(ctx context.Context, connectTimeout, migrationTimeout time.Dura
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = make(map[string]string)
 	}
-	// Server-side per-query bounds applied to every pooled connection.
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(postgresStatementTimeout.Milliseconds(), 10)
 	cfg.ConnConfig.RuntimeParams["lock_timeout"] = strconv.FormatInt(postgresLockTimeout.Milliseconds(), 10)
 	connectionGuard, err := newPostgresConnectionGuard()
@@ -237,8 +181,6 @@ func newPostgres(ctx context.Context, connectTimeout, migrationTimeout time.Dura
 		return nil, err
 	}
 	connectionGuard.installValidator(cfg)
-	// Health owns one dedicated connection, leaving every configured pool slot
-	// available to application work and keeping MaxConns an application concern.
 	healthConfig := cfg.ConnConfig.Copy()
 	connectCtx, cancelConnect := context.WithTimeout(ctx, connectTimeout)
 	defer cancelConnect()
@@ -412,9 +354,6 @@ func (s *Postgres) runPostgresFenceMonitor(
 	}
 }
 
-// FatalErrors reports storage failures that require replacing this process.
-// A lost session fence cannot be re-armed safely while old pool connections
-// may still exist, so versiond must start a fresh child generation.
 func (s *Postgres) FatalErrors() <-chan error {
 	return s.fatalErrors
 }
@@ -480,7 +419,6 @@ func (s *Postgres) startIndexRebuild() {
 	}()
 }
 
-// indexExistingHook is set by tests to delay or observe index rebuild.
 var indexExistingHook func(context.Context)
 
 func (s *Postgres) markIndexDone(err error) {
@@ -490,8 +428,6 @@ func (s *Postgres) markIndexDone(err error) {
 	s.readyOnce.Do(func() { close(s.readyCh) })
 }
 
-// WaitReady blocks until the session index rebuild finishes or ctx is done.
-// On rebuild failure it returns the index error (handle must not be promoted).
 func (s *Postgres) WaitReady(ctx context.Context) error {
 	select {
 	case <-s.readyCh:
@@ -515,9 +451,6 @@ func (s *Postgres) indexReadyErr() error {
 	return nil
 }
 
-// Ready reports whether the session index is usable and the live database has
-// passed the health hysteresis contract. Pool saturation is reported
-// separately and does not by itself withdraw the replica from traffic.
 func (s *Postgres) Ready() bool {
 	select {
 	case <-s.readyCh:
@@ -532,10 +465,6 @@ func (s *Postgres) Ready() bool {
 	}
 }
 
-// waitReadyForOp gates an escrow-keyed operation on the session-index rebuild
-// using a bounded budget (postgresOpTimeout) instead of blocking indefinitely.
-// A still-in-progress rebuild returns ErrStorageIndexRebuilding (retryable /
-// 503); a failed rebuild returns the underlying index error.
 func (s *Postgres) waitReadyForOp() error {
 	select {
 	case <-s.readyCh:
@@ -573,9 +502,6 @@ func (s *Postgres) indexExisting(ctx context.Context) error {
 		return err
 	}
 
-	// Publish the rebuilt routing index atomically. Readers are gated on
-	// readyCh, but populate under the lock anyway so the maps are never mutated
-	// off-lock (keeps every escrowIdx/knownEpochs access uniformly synchronized).
 	knownEpochs := make(map[uint64]struct{})
 	escrowIdx := make(map[string]uint64, len(sessionsOnDisk))
 	for escrowID, epochID := range sessionsOnDisk {
@@ -611,9 +537,6 @@ func (s *Postgres) loadSessionsForIndex(ctx context.Context) (map[string]uint64,
 	return sessionsOnDisk, rows.Err()
 }
 
-// diffSessionIndex compares the durable index to sessionsOnDisk. Matching rows
-// are recorded in indexedOK so the repair INSERT can skip them. Index rows
-// with no matching session (or a wrong epoch) are returned for batch delete.
 func (s *Postgres) diffSessionIndex(
 	ctx context.Context,
 	sessionsOnDisk map[string]uint64,
@@ -657,8 +580,6 @@ func missingSessionIndexRows(
 	return escrows, epochs
 }
 
-// forEachEscrowEpochBatch invokes fn on each chunk of at most
-// postgresIndexRepairBatchSize (1000) paired escrow/epoch rows.
 func forEachEscrowEpochBatch(escrows []string, epochs []int64, fn func([]string, []int64) error) error {
 	if len(escrows) != len(epochs) {
 		return fmt.Errorf("escrow/epoch batch length mismatch: %d vs %d", len(escrows), len(epochs))
@@ -704,8 +625,6 @@ func (s *Postgres) insertMissingSessionIndex(ctx context.Context, escrows []stri
 	})
 }
 
-// Close cancels an in-flight index rebuild, waits for it to finish, then
-// releases the pool. Subsequent calls return immediately.
 func (s *Postgres) Close() error {
 	s.mu.Lock()
 	indexCancel := s.indexCancel
@@ -732,11 +651,6 @@ func (s *Postgres) Close() error {
 	return nil
 }
 
-// ensurePartition creates per-epoch partitions for all partitioned parents
-// on first touch. This is the only site that may issue CREATE TABLE ... PARTITION OF
-// for devshard Postgres; write paths must call ensurePartition instead of inline DDL.
-// The check + create is racy across multiple writers, but PG returns 42P07 (table
-// already exists) which we swallow.
 func (s *Postgres) ensurePartition(ctx context.Context, epochID uint64) error {
 	s.mu.RLock()
 	_, ok := s.knownEpochs[epochID]
@@ -806,9 +720,6 @@ func (s *Postgres) lookupEpoch(escrowID string) (uint64, error) {
 		return epochID, nil
 	}
 
-	// HA / multi-instance: peers may CreateSession after our boot-time index
-	// rebuild. Fill the in-memory map from the durable index on miss so
-	// SessionServerExisting (/mempool warm) can recover without a restart.
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	var diskEpoch uint64
@@ -834,18 +745,11 @@ func (s *Postgres) lookupEpoch(escrowID string) (uint64, error) {
 	return diskEpoch, nil
 }
 
-// HasEscrow reports whether escrowID is present in the in-memory routing index
-// (rebuilt at boot from devshard_session_index). It lets the hybrid router
-// resolve which backend owns an escrow.
 func (s *Postgres) HasEscrow(escrowID string) bool {
 	_, err := s.lookupEpoch(escrowID)
 	return err == nil
 }
 
-// HasAnySessions reports whether any escrow is still held in Postgres. The
-// in-memory index is kept in sync with devshard_session_index by CreateSession
-// and by prune, so this is an accurate emptiness check without a round trip.
-// The hybrid router uses it to clear the .pg-bound marker once PG is drained.
 func (s *Postgres) HasAnySessions() bool {
 	if err := s.waitReadyForOp(); err != nil {
 		return false
@@ -855,7 +759,6 @@ func (s *Postgres) HasAnySessions() bool {
 	return len(s.escrowIdx) > 0
 }
 
-// EscrowIDs returns a snapshot of escrows in the in-memory routing index.
 func (s *Postgres) EscrowIDs() []string {
 	if err := s.waitReadyForOp(); err != nil {
 		return nil
@@ -869,10 +772,6 @@ func (s *Postgres) EscrowIDs() []string {
 	return ids
 }
 
-// HasAnySessionsLive checks devshard_session_index in the database itself.
-// The hybrid router uses it before clearing .pg-bound after a failed create:
-// a timed-out CreateSession may have committed server-side without updating
-// the in-memory index, so emptiness must be proven against the DB, not RAM.
 func (s *Postgres) HasAnySessionsLive() (bool, error) {
 	if err := s.waitReadyForOp(); err != nil {
 		return false, err
@@ -886,10 +785,6 @@ func (s *Postgres) HasAnySessionsLive() (bool, error) {
 	return exists, nil
 }
 
-// opCtx returns a context bounding a single storage operation. It caps both the
-// pooled-connection acquire wait and total query time Go-side; statement_timeout
-// and lock_timeout provide the matching server-side bounds. Callers must defer
-// the returned cancel.
 func (s *Postgres) opCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), postgresOpTimeout)
 }
@@ -1125,9 +1020,6 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 	return tx.Commit(ctx)
 }
 
-// AppendDiffs inserts many diffs for one escrow in a single transaction using
-// COPY for diffs and signatures, then one latest_nonce update. Empty input is a
-// no-op. Callers must only pass new nonces (no duplicates with existing rows).
 func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error {
 	if len(diffs) == 0 {
 		return nil
@@ -1227,8 +1119,6 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 	return tx.Commit(ctx)
 }
 
-// ImportValidationObs upserts live and sealed validation-obs rows with exact
-// counters. Used by HA SQLite→Postgres migrate.
 func (s *Postgres) ImportValidationObs(escrowID string, live, sealed []ValidationObsRow) error {
 	epochID, err := s.lookupEpoch(escrowID)
 	if err != nil {
@@ -1360,9 +1250,6 @@ func (s *Postgres) GetSessionMeta(escrowID string) (*SessionMeta, error) {
 	return &meta, nil
 }
 
-// GetDiffs loads each nonce's txs_proto once, then that nonce's signatures.
-// One repeatable-read transaction keeps the two statements on the same
-// snapshot. A join would repeat and detoast the blob once per signature row.
 func (s *Postgres) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types.DiffRecord, error) {
 	epochID, err := s.lookupEpoch(escrowID)
 	if err != nil {
@@ -1439,7 +1326,6 @@ func (s *Postgres) GetDiffWires(escrowID string, fromNonce, toNonce uint64) ([]t
 	return readDiffWires(rows)
 }
 
-// DiffStateHash reads one state_hash. Transactions and signatures stay in the table.
 func (s *Postgres) DiffStateHash(escrowID string, nonce uint64) ([]byte, bool, error) {
 	epochID, err := s.lookupEpoch(escrowID)
 	if err != nil {
@@ -1462,8 +1348,6 @@ func (s *Postgres) DiffStateHash(escrowID string, nonce uint64) ([]byte, bool, e
 	return append([]byte(nil), hash...), true, nil
 }
 
-// DiffSizes reads octet_length from the TOAST header, so a large txs_proto is
-// not fetched or decompressed.
 func (s *Postgres) DiffSizes(escrowID string, fromNonce, toNonce uint64, limit int) ([]DiffSize, error) {
 	if fromNonce > toNonce || limit <= 0 {
 		return nil, nil
@@ -1686,10 +1570,6 @@ const postgresInsertSealedInferencesSQL = `INSERT INTO devshard_sealed_inference
 			sealed_started_at = EXCLUDED.sealed_started_at,
 			sealed_confirmed_at = EXCLUDED.sealed_confirmed_at`
 
-// InsertSealedInferences upserts a chunk per statement instead of a statement
-// per row. Chunking the transaction alone still cost a round trip per
-// inference, which is what made a 1.5M-row rebuild a network problem rather
-// than a write problem.
 func (s *Postgres) InsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -1721,11 +1601,6 @@ var postgresSealedInferenceColumns = []string{
 	"sealed_started_at", "sealed_confirmed_at",
 }
 
-// BulkInsertSealedInferences loads rows with COPY. What is left of the upsert
-// path's cost is the per-row conflict probe, not the protocol, so dropping the
-// probe is worth about 3x — enough to make Postgres the faster backend here.
-// A collision means the caller's range was not empty after all; that chunk
-// falls back to the upsert rather than failing the rebuild.
 func (s *Postgres) BulkInsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -1784,9 +1659,6 @@ func (s *Postgres) copySealedInferenceChunk(epochID uint64, escrowID string, row
 }
 
 func (s *Postgres) insertSealedInferenceChunk(epochID uint64, escrowID string, rows []InferenceRow) error {
-	// ON CONFLICT DO UPDATE cannot touch the same row twice in one statement,
-	// so collapse ids repeated inside the chunk to the last value, which is
-	// what the row-at-a-time form produced.
 	deduped := make([]InferenceRow, 0, len(rows))
 	at := make(map[uint64]int, len(rows))
 	for _, row := range rows {
@@ -1999,14 +1871,8 @@ func (s *Postgres) ValidationObsRebuildPending(escrowID string) (bool, error) {
 	return pending, nil
 }
 
-// pgValidationObsRebuildLockNamespace is "OBSR" as an int32, distinct from
-// the connection fence namespace.
 const pgValidationObsRebuildLockNamespace int32 = 0x4f425352
 
-// LockValidationObsRebuild holds a session advisory lock on a connection taken
-// out of the pool. Replicas that share the database cannot rebuild the same
-// escrow at once, and a holder that dies drops the lock with its connection.
-// Closing that connection is the unlock.
 func (s *Postgres) LockValidationObsRebuild(escrowID string) (func(), bool, error) {
 	epochID, err := s.lookupEpoch(escrowID)
 	if err != nil {
@@ -2024,7 +1890,6 @@ func (s *Postgres) LockValidationObsRebuild(escrowID string) (func(), bool, erro
 		defer closeCancel()
 		_ = conn.Close(closeCtx)
 	}
-	// The connection idles while the rebuild runs on other connections.
 	if _, err := conn.Exec(ctx, `SET idle_session_timeout = 0`); err != nil {
 		closeConn()
 		return nil, false, fmt.Errorf("disable obs rebuild lock idle timeout: %w", err)
@@ -2163,14 +2028,6 @@ func (s *Postgres) DrainInferenceValidationObsBatch(escrowID string, inferenceID
 	return nil
 }
 
-// drainValidationObsChunk moves and deletes one id chunk set-at-a-time. Live
-// rows are unique per (epoch, escrow, inference, slot), so no source row
-// conflicts with another row of the same statement and the accumulate applies
-// per target row, exactly as in the single-id form.
-//
-// The move is one data-modifying CTE rather than an explicit transaction around
-// an INSERT and a DELETE: same atomicity, but one round trip per chunk instead
-// of four, which is what the cost is made of once the rows are batched.
 func (s *Postgres) drainValidationObsChunk(epochID uint64, escrowID string, ids []int64) error {
 	ctx, cancel := s.opCtx()
 	defer cancel()
@@ -2240,9 +2097,6 @@ func (s *Postgres) GetValidationObservability(escrowID string) ([]SlotValidation
 	return out, rows.Err()
 }
 
-// PruneEpoch drops all per-epoch partitions for epochID and forgets every
-// escrow index entry that pointed at it. Other epochs are not touched.
-// No-op if the partitions do not exist.
 func (s *Postgres) PruneEpoch(epochID uint64) error {
 	if err := s.waitReadyForOp(); err != nil {
 		return err

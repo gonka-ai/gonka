@@ -132,7 +132,6 @@ func TestSessionHTTPErrorDefault(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, httpErr.Code)
 }
 
-// payloadsOnlyResolver refuses every escrow but one, so a route can be exercised without a real session.
 type payloadsOnlyResolver struct{ resolves string }
 
 func (r payloadsOnlyResolver) SessionServerExisting(escrowID string) (*transport.Server, error) {

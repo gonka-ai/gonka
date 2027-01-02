@@ -37,15 +37,12 @@ func TestBuildSettlement_MerkleProof(t *testing.T) {
 	require.Equal(t, uint64(10), payload.Nonce)
 	require.Equal(t, st.Fees, payload.Fees)
 
-	// RestHash should match independently computed value.
 	acc := sealedAccBytes32(st.SealedAcc)
 	restHash, err := ComputeRestHashV2(st.Balance, acc, st.Inferences, st.WarmKeys, types.HeightSyncEscrowCommitFromState(&st))
 	require.NoError(t, err)
 	require.Equal(t, restHash, payload.RestHash)
 }
 
-// buildSignedSettlement creates a settlement payload with valid host signatures
-// for use in VerifySettlement tests.
 func buildSignedSettlement(t *testing.T, numHosts int) (SettlementPayload, []types.SlotAssignment, signing.Verifier) {
 	t.Helper()
 
@@ -75,7 +72,6 @@ func buildSignedSettlement(t *testing.T, numHosts int) (SettlementPayload, []typ
 	payload, err := BuildSettlement(escrowID, st, nil, nonce)
 	require.NoError(t, err)
 
-	// Recompute state root to sign it.
 	hostStatsHash, err := ComputeHostStatsHash(hostStats)
 	require.NoError(t, err)
 	stateRoot := ComputeStateRootFromRestHash(hostStatsHash, payload.RestHash, payload.Fees, types.PhaseSettlement, payload.StateRootAndProtocolVersion)
@@ -106,7 +102,6 @@ func TestVerifySettlement_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, root, 32)
 
-	// Independently recompute and compare.
 	hostStatsHash, err := ComputeHostStatsHash(payload.HostStats)
 	require.NoError(t, err)
 	expected := ComputeStateRootFromRestHash(hostStatsHash, payload.RestHash, payload.Fees, types.PhaseSettlement, payload.StateRootAndProtocolVersion)
@@ -116,7 +111,6 @@ func TestVerifySettlement_Success(t *testing.T) {
 func TestVerifySettlement_InsufficientSigs(t *testing.T) {
 	payload, group, verifier := buildSignedSettlement(t, 3)
 
-	// Keep only 1 of 3 signatures -- below 2/3+1 = 3.
 	for slot := range payload.Signatures {
 		if slot != 0 {
 			delete(payload.Signatures, slot)
@@ -131,7 +125,6 @@ func TestVerifySettlement_InsufficientSigs(t *testing.T) {
 func TestVerifySettlement_InvalidSig(t *testing.T) {
 	payload, group, verifier := buildSignedSettlement(t, 3)
 
-	// Corrupt one signature.
 	for slot := range payload.Signatures {
 		sig := payload.Signatures[slot]
 		sig[0] ^= 0xff
@@ -144,7 +137,6 @@ func TestVerifySettlement_InvalidSig(t *testing.T) {
 }
 
 func TestVerifySettlement_WrongPhase(t *testing.T) {
-	// Sign with Finalizing phase (0x01) instead of Settlement (0x02).
 	numHosts := 3
 	signers := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range signers {
@@ -169,14 +161,13 @@ func TestVerifySettlement_WrongPhase(t *testing.T) {
 	payload, err := BuildSettlement(escrowID, st, nil, nonce)
 	require.NoError(t, err)
 
-	// Compute state root with WRONG phase (Finalizing = 0x01).
 	hostStatsHash, err := ComputeHostStatsHash(hostStats)
 	require.NoError(t, err)
 	wrongRoot := ComputeStateRootFromRestHash(
 		hostStatsHash,
 		payload.RestHash,
 		payload.Fees,
-		types.PhaseFinalizing, // wrong phase
+		types.PhaseFinalizing,
 		payload.StateRootAndProtocolVersion,
 	)
 
@@ -196,14 +187,11 @@ func TestVerifySettlement_WrongPhase(t *testing.T) {
 	}
 	payload.Signatures = sigs
 
-	// Verification should fail: recovered addresses won't match group members
-	// because VerifySettlement recomputes state root with PhaseSettlement (0x02).
 	_, err = VerifySettlement(*payload, group, verifier, nil)
 	require.Error(t, err)
 }
 
 func TestVerifySettlement_WarmKeySignatures(t *testing.T) {
-	// 3 cold signers, 1 warm key for slot 1.
 	coldSigners := make([]*signing.Secp256k1Signer, 3)
 	for i := range coldSigners {
 		coldSigners[i] = testutil.MustGenerateKey(t)
@@ -227,7 +215,6 @@ func TestVerifySettlement_WarmKeySignatures(t *testing.T) {
 	payload, err := BuildSettlement(escrowID, st, nil, nonce)
 	require.NoError(t, err)
 
-	// Recompute state root for signing.
 	hostStatsHash, err := ComputeHostStatsHash(hostStats)
 	require.NoError(t, err)
 	stateRoot := ComputeStateRootFromRestHash(hostStatsHash, payload.RestHash, payload.Fees, types.PhaseSettlement, payload.StateRootAndProtocolVersion)
@@ -240,7 +227,6 @@ func TestVerifySettlement_WarmKeySignatures(t *testing.T) {
 	sigData, err := proto.Marshal(sigContent)
 	require.NoError(t, err)
 
-	// Sign slot 0 and 2 with cold keys, slot 1 with warm key.
 	sigs := make(map[uint32][]byte, 3)
 	sig0, err := coldSigners[0].Sign(sigData)
 	require.NoError(t, err)
@@ -298,7 +284,6 @@ func TestVerifySettlement_SiblingWarmKeySignatures(t *testing.T) {
 }
 
 func TestVerifySettlement_WarmKey_NotInMap(t *testing.T) {
-	// Sign slot 1 with warm key but pass empty warmKeys -- should fail.
 	coldSigners := make([]*signing.Secp256k1Signer, 3)
 	for i := range coldSigners {
 		coldSigners[i] = testutil.MustGenerateKey(t)
@@ -340,7 +325,6 @@ func TestVerifySettlement_WarmKey_NotInMap(t *testing.T) {
 		require.NoError(t, err)
 		sigs[uint32(i)] = sig
 	}
-	// Replace slot 1 sig with warm key sig.
 	warmSig, err := warmSigner.Sign(sigData)
 	require.NoError(t, err)
 	sigs[1] = warmSig

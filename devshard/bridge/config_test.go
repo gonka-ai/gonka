@@ -49,7 +49,6 @@ func TestSessionConfigAtBind_HeightsyncTimeoutClockOmittedIsFalse(t *testing.T) 
 	const groupSize = 3
 	cfg := SessionConfigAtBind(groupSize, &EscrowInfo{
 		TokenPrice: 1,
-		// HeightsyncTimeoutClock omitted → legacy wall
 	})
 	assert.False(t, cfg.HeightsyncTimeoutClock)
 }

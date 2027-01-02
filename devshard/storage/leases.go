@@ -9,31 +9,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// LeaseStatus is the status of a validation lease row.
 type LeaseStatus string
 
-// Lease status values.
 const (
 	LeaseStatusPending   LeaseStatus = "pending"
 	LeaseStatusSubmitted LeaseStatus = "submitted"
 	LeaseStatusSkipped   LeaseStatus = "skipped"
 )
 
-// ErrLeaseNotOwned is returned when SetResult matches no pending row for this
-// instance (stolen via AcquireOneStale, already completed, or never acquired).
 var ErrLeaseNotOwned = errors.New("validation lease not owned or not pending")
 
-// LeaseInfo is a validation lease row as read back after an Acquire was
-// refused. It exists to explain the refusal, which Acquire itself cannot do:
-// ON CONFLICT DO NOTHING reports only that some row was in the way.
-//
-// Diagnostic only. The read is a separate statement from the failed insert, so
-// the row may already have changed. Never gate behaviour on it.
-//
-// InstanceAddr is the participant signer address, which every devshardd
-// instance of one participant shares. InstanceID identifies the process that
-// wrote the row. Hostname is the container hostname, recorded for diagnosis
-// and never used to decide ownership.
 type LeaseInfo struct {
 	InstanceAddr string
 	InstanceID   string
@@ -42,13 +27,6 @@ type LeaseInfo struct {
 	ClaimedAt    time.Time
 }
 
-// LeaseOwner identifies a lease holder. Address is the participant signer
-// address, shared by every instance of one participant. InstanceID is unique
-// to one process lifetime. Hostname is the container hostname, shared by every
-// child in that container and kept across a restart; it is stored and logged,
-// never matched. Only Address plus InstanceID identifies a holder. An empty
-// InstanceID matches nothing, so a row written before this identity existed
-// is not owned by any current process.
 type LeaseOwner struct {
 	Address    string
 	InstanceID string
@@ -59,31 +37,14 @@ func (o LeaseOwner) owns(addr, instanceID string) bool {
 	return o.InstanceID != "" && o.Address == addr && o.InstanceID == instanceID
 }
 
-// LeaseStore deduplicates validation work across devshardd instances.
+// See README.md, "Validation leases".
 type LeaseStore interface {
 	Acquire(ctx context.Context, escrowID string, inferenceID, epochID uint64, owner LeaseOwner) (bool, error)
-	// DescribeLease reads the lease row for (epochID, escrowID, inferenceID).
-	// found is false when no row exists. Diagnostic only: see LeaseInfo.
 	DescribeLease(ctx context.Context, escrowID string, inferenceID, epochID uint64) (LeaseInfo, bool, error)
-	// AcquireOneStale claims a pending or submitted lease whose claimed_at is
-	// older than ttl. Submitted leases are retryable because the corresponding
-	// validation tx may have lived only in a volatile mempool.
 	AcquireOneStale(ctx context.Context, escrowID string, owner LeaseOwner, ttl time.Duration) (uint64, uint64, error)
-	// AcquireOneStaleAmong is AcquireOneStale restricted to epochID and
-	// inferenceIDs. An empty inferenceIDs claims nothing. The retry loop uses
-	// it when catch-up failed and only inferences already owed in memory
-	// are safe to reclaim.
 	AcquireOneStaleAmong(ctx context.Context, escrowID string, epochID uint64, inferenceIDs []uint64, owner LeaseOwner, ttl time.Duration) (uint64, uint64, error)
-	// SetResult updates status only when owner still holds a pending lease
-	// in epochID. epochID is part of the primary key and the partition key.
-	// Ownership is Address plus InstanceID. Hostname is ignored.
 	SetResult(ctx context.Context, escrowID string, inferenceID, epochID uint64, status LeaseStatus, owner LeaseOwner) error
-	// OwnsPendingLease reports whether owner currently holds the pending
-	// lease for (epochID, escrowID, inferenceID).
 	OwnsPendingLease(ctx context.Context, escrowID string, inferenceID, epochID uint64, owner LeaseOwner) (bool, error)
-	// Release deletes a pending lease this instance owns, restoring the
-	// pre-acquire state so the inference can be re-picked immediately.
-	// Releasing a lease that is not owned, not pending, or absent is a no-op.
 	Release(ctx context.Context, escrowID string, inferenceID, epochID uint64, owner LeaseOwner) error
 }
 
@@ -113,9 +74,6 @@ func (m *Memory) Acquire(_ context.Context, escrowID string, inferenceID, epochI
 	}
 	key := memoryLeaseKey{epochID: epochID, inferenceID: inferenceID}
 	if existing, exists := byInference[key]; exists {
-		// Phase B: a submitted lease from a different participant must not
-		// block other validators from acquiring. Same-address submitted rows
-		// still block (HA duplicate suppression). Pending always blocks.
 		if existing.status != LeaseStatusSubmitted || existing.instanceAddr == owner.Address {
 			return false, nil
 		}
@@ -297,26 +255,10 @@ func (m *Memory) pruneValidationLeasesBefore(cutoff uint64) {
 	}
 }
 
-// SQLite validation leases are intentionally no-ops.
-//
-// Leases exist only to deduplicate validation across multiple devshardd
-// instances that share a backing store. The SQLite backend is single-instance
-// by construction (single-writer file; see storage/factory.go and
-// docs/storage-design.md), so there is never a second instance to coordinate
-// with. Any multi-instance / HA deployment must run on Postgres, whose lease
-// table provides the real cross-instance dedup.
-//
-// Acquire therefore always grants (validation runs inline), and AcquireOneStale
-// / AcquireOneStaleAmong / SetResult / Release are no-ops: the SQLite retry
-// loop has no shared lease table to reclaim from. See docs/rolling-update.md
-// ("multi-instance ⇒ Postgres").
-
 func (s *SQLite) Acquire(_ context.Context, _ string, _, _ uint64, _ LeaseOwner) (bool, error) {
 	return true, nil
 }
 
-// DescribeLease has nothing to describe: Acquire always grants, so no caller
-// ever reaches the conflict-diagnosis path on SQLite.
 func (s *SQLite) DescribeLease(_ context.Context, _ string, _, _ uint64) (LeaseInfo, bool, error) {
 	return LeaseInfo{}, false, nil
 }
@@ -361,8 +303,6 @@ func (s *Postgres) Acquire(ctx context.Context, escrowID string, inferenceID, ep
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	// Phase B: reclaim a submitted row owned by a different participant so
-	// VoteThreshold remains reachable after the challenger marked submitted.
 	tag, err = s.pool.Exec(ctx,
 		`UPDATE devshard_validation_leases
 		 SET instance_address = $4, instance_id = $5, hostname = $6,
@@ -377,10 +317,6 @@ func (s *Postgres) Acquire(ctx context.Context, escrowID string, inferenceID, ep
 	return tag.RowsAffected() == 1, nil
 }
 
-// DescribeLease runs only after Acquire was refused, so it deliberately trades
-// atomicity for a fresh snapshot: reading in the same statement as the failed
-// insert would miss a row committed by a concurrent inserter after the
-// statement began, which is exactly the conflict worth reporting.
 func (s *Postgres) DescribeLease(ctx context.Context, escrowID string, inferenceID, epochID uint64) (LeaseInfo, bool, error) {
 	if err := s.WaitReady(ctx); err != nil {
 		return LeaseInfo{}, false, err

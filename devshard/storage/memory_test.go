@@ -99,6 +99,5 @@ func TestMemory_PruneEpoch_WriteAfter(t *testing.T) {
 }
 
 func TestMemory_DuplicateNonce_IdenticalReplayOK(t *testing.T) {
-	// Identical same-nonce replay is idempotent (HA); see AppendDiff docs.
 	runAppendDiff_IdempotentReplay(t, NewMemory())
 }

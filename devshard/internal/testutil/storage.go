@@ -9,7 +9,6 @@ import (
 	"devshard/types"
 )
 
-// MustMemoryStore opens an in-memory devshard store with a session row for tests.
 func MustMemoryStore(
 	t testing.TB,
 	escrowID string,

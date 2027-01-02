@@ -11,21 +11,12 @@ import (
 	"devshard/types"
 )
 
-// DefaultEpochRetain is how many epochs of sessions hosts keep, including
-// the current epoch (current + two previous). Gateway membership must use
-// the same horizon so it stops heartbeating at escrows hosts have pruned.
 const DefaultEpochRetain = 3
 
-// EpochProvider lets ManagedStorage learn the chain's current epoch even
-// when the host is quiet (no CreateSession activity). Optional: if nil,
-// retention is driven entirely by the highest epoch we have ever stored to.
 type EpochProvider interface {
 	CurrentEpochID() uint64
 }
 
-// RetentionCutoff is the exclusive epoch lower bound for DefaultEpochRetain
-// math: every epoch < cutoff is pruneable. Returns 0 until enough epochs
-// have been observed to drop anything (current+1 <= retain).
 func RetentionCutoff(currentEpoch, retain uint64) uint64 {
 	if retain == 0 {
 		retain = 1
@@ -40,16 +31,7 @@ type rangePruner interface {
 	pruneBefore(cutoff uint64) error
 }
 
-// ManagedStorage wraps a Storage with per-epoch retention pruning.
-//
-// Retention math mirrors payloadstorage.ManagedStorage: keep the highest N
-// epochs, drop everything older. maxObservedEpoch comes from CreateSession
-// calls (and, if provided, from EpochProvider).
-//
-// Pruning runs only when callers invoke PruneOnce — typically from an
-// epoch-change hook (dapi runtime-config publish or devshardd long-poll).
-// Start runs one catch-up PruneOnce before session recovery so RecoverSessions
-// never lists rows retention has already dropped. It does not start a timer.
+// See README.md, "Retention".
 type ManagedStorage struct {
 	inner  Storage
 	retain uint64
@@ -58,17 +40,9 @@ type ManagedStorage struct {
 	maxObservedEpoch atomic.Uint64
 
 	mu         sync.RWMutex
-	prunedUpTo uint64 // exclusive: every epoch < prunedUpTo has been pruned
+	prunedUpTo uint64
 }
 
-// NewManagedStorage wraps inner with a pruner that retains the last `retain`
-// epochs (current epoch counts as one of them, so retain=3 keeps current + 2
-// previous). Call Start (or PruneOnce) before recovery for a one-shot
-// catch-up prune, and register epoch-change listeners that call PruneOnce.
-//
-// epochs is optional. If non-nil, PruneOnce consults it so the retention horizon
-// advances even on quiet hosts. Pass nil in tests where you drive pruning only
-// via explicit PruneOnce calls.
 func NewManagedStorage(inner Storage, retain uint64, epochs EpochProvider) *ManagedStorage {
 	if retain == 0 {
 		retain = 1
@@ -95,14 +69,10 @@ func (m *ManagedStorage) observe(epochID uint64) {
 	}
 }
 
-// ObserveEpoch advances the prune horizon from an external epoch clock
-// (devshardd wires this to runtime-config OnEpochChange).
 func (m *ManagedStorage) ObserveEpoch(epochID uint64) {
 	m.observe(epochID)
 }
 
-// CurrentEpochID returns the epoch observed by the managed pruner. It is used
-// only for temporary payload fallback during epoch-0 migration.
 func (m *ManagedStorage) CurrentEpochID() uint64 {
 	if m.epochs != nil {
 		m.observe(m.epochs.CurrentEpochID())
@@ -110,9 +80,6 @@ func (m *ManagedStorage) CurrentEpochID() uint64 {
 	return m.maxObservedEpoch.Load()
 }
 
-// PruneCutoff returns the exclusive epoch lower bound for retention: every
-// epoch < cutoff is pruneable. Returns 0 when not enough epochs have been
-// observed yet. HostManager uses the same value to EvictBefore in-memory sessions.
 func (m *ManagedStorage) PruneCutoff() uint64 {
 	if m.epochs != nil {
 		m.observe(m.epochs.CurrentEpochID())
@@ -120,16 +87,10 @@ func (m *ManagedStorage) PruneCutoff() uint64 {
 	return RetentionCutoff(m.maxObservedEpoch.Load(), m.retain)
 }
 
-// Start runs a single catch-up prune. Call it before session recovery so
-// RecoverSessions never lists rows that retention has already dropped.
-// Epoch transitions must trigger additional PruneOnce calls via the host's
-// epoch-change hook.
 func (m *ManagedStorage) Start() {
 	m.PruneOnce(context.Background())
 }
 
-// PruneOnceAsync runs PruneOnce in a background goroutine. Panics are recovered
-// and logged so a storage-driver fault cannot permanently stop epoch pruning.
 func (m *ManagedStorage) PruneOnceAsync(ctx context.Context) {
 	go func() {
 		defer func() {
@@ -141,12 +102,10 @@ func (m *ManagedStorage) PruneOnceAsync(ctx context.Context) {
 	}()
 }
 
-// PruneOnce runs a single retention pass. Exported so tests and epoch hooks can
-// drive pruning without a background loop.
 func (m *ManagedStorage) PruneOnce(_ context.Context) {
 	cutoff := m.PruneCutoff()
 	if cutoff == 0 {
-		return // not enough epochs yet
+		return
 	}
 	maxE := m.maxObservedEpoch.Load()
 
@@ -176,13 +135,10 @@ func (m *ManagedStorage) PruneOnce(_ context.Context) {
 	}
 }
 
-// Close closes the wrapped store.
 func (m *ManagedStorage) Close() error {
 	return m.inner.Close()
 }
 
-// Ready reports whether the wrapped storage can serve. Returns true when the
-// inner backend does not report readiness (e.g. SQLite-only).
 func (m *ManagedStorage) Ready() bool {
 	if r, ok := m.inner.(interface{ Ready() bool }); ok {
 		return r.Ready()
@@ -190,15 +146,12 @@ func (m *ManagedStorage) Ready() bool {
 	return true
 }
 
-// FatalErrors forwards failures that require replacing the owning process.
 func (m *ManagedStorage) FatalErrors() <-chan error {
 	if reporter, ok := m.inner.(interface{ FatalErrors() <-chan error }); ok {
 		return reporter.FatalErrors()
 	}
 	return nil
 }
-
-// --- Storage delegation ---
 
 func (m *ManagedStorage) CreateSession(params CreateSessionParams) error {
 	m.mu.RLock()
@@ -364,8 +317,6 @@ func (m *ManagedStorage) DeleteEscrowCache(escrowID string) error {
 	return nil
 }
 
-// PruneEpoch is exposed so callers can trigger an explicit drop. PruneOnce uses
-// this path when the inner store does not implement rangePruner.
 func (m *ManagedStorage) PruneEpoch(epochID uint64) error {
 	return m.inner.PruneEpoch(epochID)
 }

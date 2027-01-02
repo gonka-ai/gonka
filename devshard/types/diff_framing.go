@@ -10,8 +10,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// maxDiffContentDepth sits above DiffContent, DevshardTx, the tx message,
-// and one nested vote. A deeper blob fails the check.
 const maxDiffContentDepth = 8
 
 const (
@@ -39,9 +37,6 @@ func init() {
 	heartbeatDesc = new(MsgHeartbeat).ProtoReflect().Descriptor()
 }
 
-// CheckDiffContentFraming reports whether b is a well-framed DiffContent.
-// It walks protowire tags and message fields. It does not allocate the
-// transactions DecodeDiffWire builds. Empty b is valid.
 func CheckDiffContentFraming(b []byte) error {
 	var budget diffDecodeBudget
 	return budget.walk(diffContentDesc, b, 0, nil)
@@ -121,9 +116,6 @@ func (budget *diffDecodeBudget) walk(md protoreflect.MessageDescriptor, b []byte
 		}
 		b = b[n:]
 		fd := fields.ByNumber(num)
-		// proto.Unmarshal keeps a known field whose wire type does not match
-		// as an unknown field. Consume it the same way, without walking it
-		// as the declared message.
 		if fd == nil || !diffFieldWireOK(fd, typ) {
 			n = protowire.ConsumeFieldValue(num, typ, b)
 			if n < 0 {

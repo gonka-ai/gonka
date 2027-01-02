@@ -16,8 +16,6 @@ import (
 	"devshard/types"
 )
 
-// referenceValidationJobs is the selection collectValidationJobs made before
-// the owed set: a walk over a full state snapshot. Caller must hold h.mu.
 func referenceValidationJobs(h *Host) map[uint64]validationFlow {
 	st := h.sm.SnapshotState()
 	want := make(map[uint64]validationFlow)
@@ -62,11 +60,6 @@ func referenceValidationJobs(h *Host) map[uint64]validationFlow {
 	return want
 }
 
-// TestHost_CollectValidationJobs_MatchesFullScan checks the owed-set walk
-// against the old snapshot walk while inferences finish, get validated,
-// challenged, voted, and sealed. The host owns two slots, so sampling and
-// participation run over a multi-slot address, and sampling is below 100%.
-// Each step also seeds in-flight, cooldown, hold, and mempool entries.
 func TestHost_CollectValidationJobs_MatchesFullScan(t *testing.T) {
 	const escrowID = "escrow-1"
 	a, b, c, d := testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)
@@ -172,8 +165,6 @@ func TestHost_CollectValidationJobs_MatchesFullScan(t *testing.T) {
 		if len(targets) > 0 {
 			for k := rng.IntN(3); k > 0; k-- {
 				id := targets[rng.IntN(len(targets))]
-				// Mostly other addresses, so challenges stay open long
-				// enough for this host to owe them.
 				others := []uint32{1, 2, 4}
 				slot := others[rng.IntN(len(others))]
 				if rng.IntN(6) == 0 {

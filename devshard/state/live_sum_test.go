@@ -14,7 +14,6 @@ func TestExpandMessageXMD_RFC9380SHA256(t *testing.T) {
 	empty32 := expandMessageXMD(sha256.New, sha256.BlockSize, nil, dst, 32)
 	require.Equal(t, "68a985b87eb6b46952128911f2a4412bbc302a9d759667f87f7a21d803f07235", hex.EncodeToString(empty32))
 
-	// len_in_bytes = 0x80 exercises ell > 1.
 	empty128 := expandMessageXMD(sha256.New, sha256.BlockSize, nil, dst, 128)
 	require.Equal(t,
 		"af84c27ccfd45d41914fdff5df25293e221afc53d8ad2ac06d5e3e29485dadbee0d121587713a3e0dd4d5e69e93eb7cd4f5df4cd103e188cf60cb02edc3edf18eda8576c412b18ffb658e3dd6ec849469b979d444cf7b26911a08e63cf31f9dcc541708d3491184472c2c29bb749d4286b004ceb5ee6b9a7fa5b646c993f0ced",
@@ -63,7 +62,6 @@ func TestLivePointIdentityAndOrder(t *testing.T) {
 }
 
 func TestLiveEntryPointKnownAnswer(t *testing.T) {
-	// Frozen so a DST, framing, or hash-to-curve change fails closed.
 	got := encodeLivePoint(liveEntryPoint([]byte("devshard-live-set-kat")))
 	var sum ristretto255.Element
 	sum.Zero()
@@ -74,10 +72,6 @@ func TestLiveEntryPointKnownAnswer(t *testing.T) {
 	require.Equal(t, "92c963f8e881ac9c23bdc987e15f0f9f199dd94eb013ba1f9bd4abfd57f55d19", hex.EncodeToString(encoded[:]))
 }
 
-// TestLiveSumRejectsXORCollision is the attack on the old combiner.
-// Two variants per id give difference vectors in GF(2)^256. Past 256 ids,
-// Gaussian elimination finds a subset of flips that leaves the XOR unchanged.
-// The point sum of those two sequences must differ.
 func TestLiveSumRejectsXORCollision(t *testing.T) {
 	const n = 320
 	diffs := make([][32]byte, n)
@@ -130,8 +124,6 @@ func bitAt(d [32]byte, i int) byte {
 	return (d[i/8] >> (i % 8)) & 1
 }
 
-// xorKernel returns a non-zero 0/1 vector x such that XOR_i x_i * row_i = 0,
-// or nil when the rows are independent.
 func xorKernel(rows [][32]byte) []byte {
 	n := len(rows)
 	work := append([][32]byte(nil), rows...)

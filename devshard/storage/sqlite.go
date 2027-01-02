@@ -20,25 +20,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// SQLite implements Storage with one DB file per epoch under a base directory,
-// plus a small _meta.db sidecar that holds the escrow_id -> epoch_id mapping.
-//
-// Layout:
-//
-//	<baseDir>/_meta.db           shared escrow_id -> epoch_id index
-//	<baseDir>/epoch_<id>.db      per-epoch sessions/diffs/signatures
-//
-// Per-epoch files give us O(1) pruning (close handles + os.Remove) without
-// touching any other epoch's pages, and they cap the active SQLite file count
-// at the retention horizon.
-//
-// _meta.db is the explicit, persistent home for the escrow_id -> epoch_id
-// mapping. NewSQLite reads it first, then runs an eager reconcile over existing
-// epoch_*.db files to repair crash leftovers and detect split escrows.
-//
-// Each epoch file still holds the three-table schema: sessions, diffs,
-// signatures. The session row carries the same metadata it always did
-// (config, group, balance, ...) -- _meta.db only has the routing key.
 type SQLite struct {
 	baseDir string
 	metaDB  *sql.DB
@@ -49,9 +30,6 @@ type SQLite struct {
 	escrowIdx map[string]uint64
 }
 
-// epochPool holds one writer + one reader pool against a single epoch file.
-// Mirrors the original SQLite design: WAL mode allows readers to proceed
-// without blocking on an active writer transaction.
 type epochPool struct {
 	writeDB *sql.DB
 	readDB  *sql.DB
@@ -63,14 +41,6 @@ const metaDBFile = "_meta.db"
 
 var epochFileRegex = regexp.MustCompile(`^epoch_(\d+)\.db$`)
 
-// NewSQLite opens (or creates) a per-epoch SQLite store under baseDir. Reads
-// the escrow_id -> epoch_id index from _meta.db so per-epoch DBs do not need
-// to be opened until a request actually touches them.
-//
-// The reconcile pass at the end is a defense against partial writes: if a
-// crash dropped the _meta row but the per-epoch row landed, the meta is
-// repaired from on-disk epoch_*.db files. Going forward, writes update both
-// in the same code path.
 func NewSQLite(baseDir string) (*SQLite, error) {
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", baseDir, err)
@@ -100,10 +70,6 @@ func NewSQLite(baseDir string) (*SQLite, error) {
 	return s, nil
 }
 
-// openMetaDB opens (or creates) the small _meta.db sidecar that holds the
-// escrow_id -> epoch_id index. Single connection: this DB is touched only
-// at boot, on CreateSession, and on PruneEpoch -- so write contention is a
-// non-issue and one connection keeps the operational model simple.
 func openMetaDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -145,10 +111,6 @@ func (s *SQLite) loadIndexFromMeta() error {
 	return rows.Err()
 }
 
-// reconcileMetaFromEpochFiles is the conservative recovery path for partial
-// writes. _meta.db remains only a routing index: startup verifies it against
-// real session rows, removes proven-stale mappings, and adds mappings for
-// sessions that exist on disk but are missing from _meta.db.
 func (s *SQLite) reconcileMetaFromEpochFiles() error {
 	entries, err := os.ReadDir(s.baseDir)
 	if err != nil {
@@ -233,8 +195,6 @@ func (s *SQLite) epochFilePath(epochID uint64) string {
 	return filepath.Join(s.baseDir, fmt.Sprintf("%s%d%s", epochFilePrefix, epochID, epochFileSuffix))
 }
 
-// openOrLoadPool returns the pool for epochID, opening it lazily on miss.
-// Caller need not hold s.mu; this method takes the write lock.
 func (s *SQLite) openOrLoadPool(epochID uint64) (*epochPool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,14 +209,6 @@ func (s *SQLite) openOrLoadPool(epochID uint64) (*epochPool, error) {
 	return p, nil
 }
 
-// poolFor returns the pool for the epoch this escrow belongs to, opening it
-// lazily on first access. The escrow_id -> epoch_id lookup is in-memory
-// (rebuilt at boot from _meta.db); the pool itself is opened on demand so a
-// host that only touches a couple of escrows doesn't pay for opening every
-// epoch_*.db on disk.
-// HasEscrow reports whether escrowID is present in the in-memory routing index
-// (rebuilt at boot from _meta.db). It lets the hybrid router resolve which
-// backend owns an escrow without a disk round trip.
 func (s *SQLite) HasEscrow(escrowID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -343,18 +295,12 @@ func (p *epochPool) close() error {
 	return rErr
 }
 
-// Close closes every per-epoch pool. Best-effort: returns the first error if
-// any pool fails to close, but always tries every pool.
-// HasAnySessions reports whether SQLite still holds any session after startup
-// reconciliation. HybridStorage uses it to decide whether SQLite must stay
-// attached while Postgres handles new escrows.
 func (s *SQLite) HasAnySessions() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.escrowIdx) > 0
 }
 
-// EscrowIDs returns a snapshot of escrows in the in-memory routing index.
 func (s *SQLite) EscrowIDs() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -548,10 +494,6 @@ func (s *SQLite) MarkSettled(escrowID string) error {
 	return nil
 }
 
-// ListActiveSessions iterates every epoch known to the meta index and
-// queries that epoch's sessions table for rows still in the 'active' state.
-// Lazy-opens per-epoch DBs as needed (boot is the typical caller, where
-// every active epoch will be opened anyway for diff replay).
 func (s *SQLite) ListActiveSessions() ([]ActiveSession, error) {
 	rows, err := s.metaDB.Query(`SELECT DISTINCT epoch_id FROM escrow_epoch`)
 	if err != nil {
@@ -602,8 +544,6 @@ func (s *SQLite) AppendDiff(escrowID string, rec types.DiffRecord) error {
 	return s.AppendDiffBatch(context.Background(), escrowID, []types.DiffRecord{rec})
 }
 
-// AppendDiffBatch implements DiffBatchWriter with one write transaction.
-// SQLite has a single writer, so ctx is only checked before it starts.
 func (s *SQLite) AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error {
 	if len(recs) == 0 {
 		return nil
@@ -784,9 +724,6 @@ func (s *SQLite) GetSessionMeta(escrowID string) (*SessionMeta, error) {
 	return &meta, nil
 }
 
-// GetDiffs loads each nonce's txs_proto once, then that nonce's signatures.
-// One read transaction keeps the two statements on the same snapshot. A join
-// would repeat the blob once per signature row.
 func (s *SQLite) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types.DiffRecord, error) {
 	p, _, err := s.poolFor(escrowID)
 	if err != nil {
@@ -1038,9 +975,6 @@ func (s *SQLite) InsertSealedInference(escrowID string, row InferenceRow) error 
 	return sqliteExecInsertSealedInference(p.writeDB, escrowID, row)
 }
 
-// InsertSealedInferences prepares the upsert once per chunk instead of letting
-// database/sql re-prepare it for every row, which is most of the per-row cost
-// on a rebuild that writes the whole seal set.
 func (s *SQLite) InsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -1061,9 +995,6 @@ func (s *SQLite) InsertSealedInferences(escrowID string, rows []InferenceRow) er
 	return nil
 }
 
-// BulkInsertSealedInferences has no separate bulk path on SQLite: writes are
-// in-process, so the upsert's conflict probe is a b-tree lookup rather than a
-// round trip and the prepared chunk insert is already the fast path.
 func (s *SQLite) BulkInsertSealedInferences(escrowID string, rows []InferenceRow) error {
 	return s.InsertSealedInferences(escrowID, rows)
 }
@@ -1220,7 +1151,6 @@ func (s *SQLite) ValidationObsRebuildPending(escrowID string) (bool, error) {
 	return flag != 0, nil
 }
 
-// LockValidationObsRebuild always succeeds: one process owns a SQLite file.
 func (s *SQLite) LockValidationObsRebuild(string) (func(), bool, error) {
 	return func() {}, true, nil
 }
@@ -1341,10 +1271,6 @@ func (s *SQLite) DrainInferenceValidationObsBatch(escrowID string, inferenceIDs 
 		if err != nil {
 			return fmt.Errorf("drain inference validation obs begin: %w", err)
 		}
-		// Move and delete set-at-a-time. Live rows are unique per
-		// (escrow, inference, slot), so no source row conflicts with another
-		// row of the same statement and the accumulate is per target row,
-		// exactly as in the single-id form.
 		if _, err := tx.Exec(
 			`INSERT INTO sealed_validation_obs (escrow_id, inference_id, slot_id, required_validations, completed_validations)
 			 SELECT escrow_id, inference_id, slot_id, required_validations, completed_validations
@@ -1411,10 +1337,6 @@ func (s *SQLite) GetValidationObservability(escrowID string) ([]SlotValidationOb
 	return out, rows.Err()
 }
 
-// PruneEpoch closes the pool for epochID, removes the database file and its
-// WAL/shm sidecars, drops every escrow_id index entry that pointed at it
-// from the in-memory cache, and deletes the matching rows from _meta.db.
-// No-op if the epoch is unknown.
 func (s *SQLite) PruneEpoch(epochID uint64) error {
 	s.mu.Lock()
 	p, ok := s.pools[epochID]
@@ -1575,8 +1497,6 @@ func (s *SQLite) DeleteEscrowCache(escrowID string) error {
 	return nil
 }
 
-// marshalTxs serializes a slice of DevshardTx into a single proto blob
-// by wrapping them in DiffContent (reusing the existing proto message).
 func marshalTxs(txs []*types.DevshardTx) ([]byte, error) {
 	wrapper := &types.DiffContent{Txs: txs}
 	data, err := proto.Marshal(wrapper)
@@ -1589,7 +1509,6 @@ func marshalTxs(txs []*types.DevshardTx) ([]byte, error) {
 	return data, nil
 }
 
-// unmarshalTxs deserializes a proto blob back into DevshardTx slice.
 func unmarshalTxs(data []byte) ([]*types.DevshardTx, error) {
 	return types.DecodeDiffTransactions(data)
 }

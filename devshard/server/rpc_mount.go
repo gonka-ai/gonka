@@ -10,17 +10,13 @@ import (
 	"devshard/transport/rpcserver"
 )
 
-// peerRPCRoute is the Echo route pattern the Connect mux is served on. Kept as
-// a constant because skipPeerRPC and canonicalEscrowIDMiddleware match on it.
 const peerRPCRoute = "/sessions/:id/rpc/*"
 
 func isPeerRPCPath(c echo.Context) bool {
 	return strings.HasSuffix(c.Path(), peerRPCRoute)
 }
 
-// skipPeerRPC disables mw on the Connect mount. Connect negotiates its own
-// request compression and enforces WithReadMaxBytes while inflating; an Echo
-// middleware that consumes Content-Encoding first would bypass both.
+// See README.md, "Peer RPC mount".
 func skipPeerRPC(mw echo.MiddlewareFunc) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		wrapped := mw(next)
@@ -38,9 +34,6 @@ func mountPeerRPC(g *echo.Group, h http.Handler) {
 	g.Any(peerRPCRoute, func(c echo.Context) error {
 		escrowID := c.Param("id")
 		r := c.Request()
-		// Same gate as versiond: a non-empty RawPath means the request line
-		// was encoded, and routing on the decoded path would serve Attach
-		// for %41ttach.
 		if r.URL != nil && r.URL.RawPath != "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "encoded rpc path")
 		}
@@ -54,9 +47,6 @@ func mountPeerRPC(g *echo.Group, h http.Handler) {
 	})
 }
 
-// stripRPCPrefix returns the Connect procedure path. The known mount is
-// optional /devshard/{version} then exactly /sessions/{escrowID}/rpc. A decoy
-// /sessions/{id}/rpc earlier in the URL is ignored (last occurrence wins).
 func stripRPCPrefix(path, escrowID string) string {
 	mount := "/sessions/" + escrowID + "/rpc"
 	rest := path

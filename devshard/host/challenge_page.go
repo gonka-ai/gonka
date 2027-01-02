@@ -8,22 +8,13 @@ import (
 )
 
 const (
-	// ChallengePageMaxBytes is the most wire-allowance bytes one challenge
-	// page may carry. A single diff larger than this is a page by itself.
-	ChallengePageMaxBytes = 4 << 20
-	// ChallengePageMaxNonces bounds one DiffSizes read and one request body.
-	ChallengePageMaxNonces = 8192
-	// ChallengeDiffWireOverhead is the allowance, per diff, for the nonce,
-	// user signature, post-state root, and proto tags on top of txs_proto.
+	ChallengePageMaxBytes     = 4 << 20
+	ChallengePageMaxNonces    = 8192
 	ChallengeDiffWireOverhead = 128
-	// CatchUpChunkSize is the most diffs a gateway sends a host in one
-	// catch-up, chat or verify request.
-	CatchUpChunkSize = 200
+	CatchUpChunkSize          = 200
 )
 
-// PackChallengePage returns how many leading sizes form one challenge page.
-// The first entry is always taken, so an oversized diff is a page by itself.
-// sizes must be contiguous; a hole stops the page before it.
+// See README.md, "Challenge claims".
 func PackChallengePage(sizes []storage.DiffSize) int {
 	total := 0
 	for i, s := range sizes {
@@ -55,10 +46,6 @@ func wirePageCost(page []types.DiffWire) int {
 	return total
 }
 
-// pageFitsPayload reports that page plus the prompt still fit one challenge
-// page. An empty page is the payload-only call. A single diff larger than
-// the budget goes alone. Cost is the stored txs_proto length plus the wire
-// allowance, so the page does not need to be decoded.
 func pageFitsPayload(page []types.DiffWire, payload *InferencePayload) bool {
 	if len(page) == 0 {
 		return true

@@ -12,7 +12,6 @@ import (
 	"devshard"
 )
 
-// InferenceEngine returns fixed values for testing.
 type InferenceEngine struct {
 	ResponseHash          []byte
 	ServedHash            []byte
@@ -21,11 +20,9 @@ type InferenceEngine struct {
 	ResponseBody          []byte
 	BlockUntilContextDone bool
 
-	// EchoRequest answers with the body the host received, so a test can read back what the gateway normalised.
 	EchoRequest bool
 }
 
-// echoedRequestBody carries the prompt in the one field that survives the fold and reaches the client.
 func echoedRequestBody(prompt []byte) []byte {
 	content, err := json.Marshal(string(prompt))
 	if err != nil {
@@ -51,7 +48,6 @@ func (e *InferenceEngine) Execute(ctx context.Context, req devshard.ExecuteReque
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	// The stub stores nothing, so there is never a response to recover.
 	if req.Recovery == devshard.RecoveryStoredOnly {
 		return nil, devshard.ErrNoStoredResponse
 	}
@@ -65,7 +61,6 @@ func (e *InferenceEngine) Execute(ctx context.Context, req devshard.ExecuteReque
 	}
 
 	if req.ResponseWriter != nil {
-		// Write mock SSE events to the response writer.
 		if rw, ok := req.ResponseWriter.(http.Flusher); ok {
 			fmt.Fprintf(req.ResponseWriter, "data: %s\n\n", body)
 			rw.Flush()
@@ -100,11 +95,9 @@ func mustHashServedView(body []byte) []byte {
 	return sum
 }
 
-// ConfigurableEngine allows per-inference overrides for testing with
-// varying token counts. Falls back to Default for IDs not in Override.
 type ConfigurableEngine struct {
 	Default  devshard.ExecuteResult
-	Override map[uint64]devshard.ExecuteResult // inference_id -> result
+	Override map[uint64]devshard.ExecuteResult
 }
 
 func (e *ConfigurableEngine) Execute(_ context.Context, req devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
@@ -116,7 +109,6 @@ func (e *ConfigurableEngine) Execute(_ context.Context, req devshard.ExecuteRequ
 	return &cp, nil
 }
 
-// FailingEngine always returns an error from Execute.
 type FailingEngine struct {
 	Err error
 }
@@ -129,7 +121,6 @@ func (e *FailingEngine) Execute(_ context.Context, _ devshard.ExecuteRequest) (*
 	return nil, e.Err
 }
 
-// ValidationEngine returns fixed validation results for testing.
 type ValidationEngine struct {
 	Valid bool
 }

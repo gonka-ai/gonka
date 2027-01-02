@@ -8,11 +8,6 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 )
 
-// BenchmarkPayloadSign compares one payload-auth signature on a real file keyring.
-//
-// keyring is the previous path: SignByAddress decrypts the file three times
-// (address record, info record, then Sign reads the info record again).
-// cached keeps the private key in memory and stats the key file.
 func BenchmarkPayloadSign(b *testing.B) {
 	dir := b.TempDir()
 	kr := openTestFileKeyring(b, dir, "test-pass")

@@ -14,9 +14,6 @@ import (
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 )
 
-// FileKeyringInfoPath is the on-disk record for uid in a Cosmos file keyring.
-// keyringDir is the directory passed to keyring.New (the parent of keyring-file).
-// The filename encoding matches 99designs/keyring, which percent-encodes '/' and '%'.
 func FileKeyringInfoPath(keyringDir, uid string) string {
 	return filepath.Join(keyringDir, "keyring-file", escapeKeyringFilename(uid+".info"))
 }
@@ -33,18 +30,7 @@ func escapeKeyringFilename(name string) string {
 	return b.String()
 }
 
-// CachedCosmosSigner signs payload-auth bytes with the Cosmos secp256k1
-// encoding: SHA256, then 64-byte R||S, base64. That is the encoding
-// calculations.ValidateSignature checks.
-//
-// The private key is decrypted once and kept in memory. When infoPath is
-// set, every signature stats that file and decrypts again only if its
-// identity (mtime, size, or inode) changed. A stat failure or a failed
-// decrypt keeps the previous key, so a torn write does not break signing
-// and is not retried until the file changes again.
-//
-// An empty infoPath disables the check. Use that for memory and OS backends,
-// which have no key file to watch.
+// See README.md, "Cached Cosmos signer".
 type CachedCosmosSigner struct {
 	mu          sync.Mutex
 	kr          keyring.Keyring
@@ -56,8 +42,6 @@ type CachedCosmosSigner struct {
 	hasRejected bool
 }
 
-// NewCachedCosmosSigner decrypts uid once. infoPath is the file to watch;
-// an empty path keeps the key for the process lifetime.
 func NewCachedCosmosSigner(kr keyring.Keyring, uid, infoPath string) (*CachedCosmosSigner, error) {
 	priv, err := exportCosmosPrivKey(kr, uid)
 	if err != nil {
@@ -80,7 +64,6 @@ func NewCachedCosmosSigner(kr keyring.Keyring, uid, infoPath string) (*CachedCos
 	return s, nil
 }
 
-// SignBytes implements calculations.Signer.
 func (s *CachedCosmosSigner) SignBytes(data []byte) (string, error) {
 	priv, err := s.privateKey()
 	if err != nil {

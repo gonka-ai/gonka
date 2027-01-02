@@ -11,15 +11,10 @@ import (
 	"devshard/types"
 )
 
-// TestFullSession_HappyPath runs a complete session with 5 hosts and 15 inferences
-// (3 full rounds of round-robin). Each diff includes MsgStartInference plus
-// accumulated MsgConfirmStart/MsgFinishInference from previous rounds.
-// State roots are signed by hosts. Verifies final host stats, balance, and signatures.
 func TestFullSession_HappyPath(t *testing.T) {
 	const numHosts = 5
 	const numInferences = 15
 
-	// Generate keys.
 	hosts := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range hosts {
 		hosts[i] = testutil.MustGenerateKey(t)
@@ -35,7 +30,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 	sm, err := NewStateMachine(escrowID, config, group, initialBalance, user.Address(), verifier, testutil.MustMemoryStore(t, escrowID, user.Address(), config, group, initialBalance))
 	require.NoError(t, err)
 
-	// Track pending operations from previous diffs that need to be included.
 	type pendingConfirm struct {
 		inferenceID uint64
 		executorIdx int
@@ -48,7 +42,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 	var pendingConfirms []pendingConfirm
 	var pendingFinishes []pendingFinish
 
-	// State root signatures: nonce -> slot_id -> signature.
 	stateRootSigs := make(map[uint64]map[uint32][]byte)
 
 	nonce := uint64(0)
@@ -56,10 +49,8 @@ func TestFullSession_HappyPath(t *testing.T) {
 	for infID := uint64(1); infID <= numInferences; infID++ {
 		executorIdx := int(infID % uint64(numHosts))
 
-		// Build txs for this diff.
 		var txs []*types.DevshardTx
 
-		// Include accumulated ConfirmStart txs.
 		for _, pc := range pendingConfirms {
 			execSig := testutil.SignExecutorReceipt(t, hosts[pc.executorIdx], escrowID,
 				pc.inferenceID, []byte("prompt"), "llama", 100, testutil.TestMaxTokens)
@@ -70,7 +61,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		}
 		pendingConfirms = nil
 
-		// Include accumulated FinishInference txs.
 		for _, pf := range pendingFinishes {
 			finishMsg := &types.MsgFinishInference{
 				InferenceId:  pf.inferenceID,
@@ -86,7 +76,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		}
 		pendingFinishes = nil
 
-		// New MsgStartInference.
 		txs = append(txs, txStart(&types.MsgStartInference{
 			InferenceId: infID,
 			PromptHash:  []byte("prompt"),
@@ -100,7 +89,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		stateRoot, err := sm.ApplyDiff(diff)
 		require.NoError(t, err, "diff %d", nonce)
 
-		// The host at position (nonce-1) % numHosts signs the state root.
 		signerIdx := int((nonce - 1) % numHosts)
 		stateSignContent := &types.StateSignatureContent{
 			StateRoot: stateRoot,
@@ -117,7 +105,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		}
 		stateRootSigs[nonce][uint32(signerIdx)] = sig
 
-		// Queue confirm and finish for next diffs.
 		pendingConfirms = append(pendingConfirms, pendingConfirm{
 			inferenceID: infID,
 			executorIdx: executorIdx,
@@ -128,7 +115,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		})
 	}
 
-	// Apply remaining confirms and finishes.
 	var finalTxs []*types.DevshardTx
 	for _, pc := range pendingConfirms {
 		execSig := testutil.SignExecutorReceipt(t, hosts[pc.executorIdx], escrowID,
@@ -157,7 +143,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 	finalStateRoot, err := sm.ApplyDiff(diff)
 	require.NoError(t, err)
 
-	// Sign final state with all hosts.
 	finalSigs := make(map[uint32][]byte)
 	for i, host := range hosts {
 		stateSignContent := &types.StateSignatureContent{
@@ -172,21 +157,13 @@ func TestFullSession_HappyPath(t *testing.T) {
 		finalSigs[uint32(i)] = sig
 	}
 
-	// Verify all inferences finished.
 	state := sm.SnapshotState()
 	require.Len(t, state.Inferences, numInferences)
 	for id, rec := range state.Inferences {
 		require.Equal(t, types.StatusFinished, rec.Status, "inference %d", id)
 	}
 
-	// Verify host stats: each host executed 3 inferences.
-	// Executor for ID i: i % 5. IDs 1-15:
-	// slot 0: IDs 5, 10, 15 -> 3 inferences
-	// slot 1: IDs 1, 6, 11  -> 3 inferences
-	// slot 2: IDs 2, 7, 12  -> 3 inferences
-	// slot 3: IDs 3, 8, 13  -> 3 inferences
-	// slot 4: IDs 4, 9, 14  -> 3 inferences
-	actualCostPerInference := uint64(120) // (80+40)*1
+	actualCostPerInference := uint64(120)
 	for slot := uint32(0); slot < numHosts; slot++ {
 		hs := state.HostStats[slot]
 		require.Equal(t, uint64(3)*actualCostPerInference, hs.Cost,
@@ -195,11 +172,9 @@ func TestFullSession_HappyPath(t *testing.T) {
 		require.Equal(t, uint32(0), hs.Invalid, "slot %d invalid", slot)
 	}
 
-	// Verify balance = initial - total_cost.
 	totalCost := uint64(numInferences) * actualCostPerInference
 	require.Equal(t, initialBalance-totalCost, state.Balance)
 
-	// Verify 5/5 signatures on final state (>= 2/3+).
 	require.Len(t, finalSigs, numHosts)
 	for slot, sig := range finalSigs {
 		stateSignContent := &types.StateSignatureContent{
@@ -214,7 +189,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 		require.Equal(t, hosts[slot].Address(), recovered, "slot %d sig", slot)
 	}
 
-	// Verify Merkle structure (v2 rest_hash: sealed_acc + live set).
 	hostStatsHash, err := ComputeHostStatsHash(state.HostStats)
 	require.NoError(t, err)
 	acc := sealedAccBytes32(state.SealedAcc)
@@ -223,8 +197,6 @@ func TestFullSession_HappyPath(t *testing.T) {
 	recomputedRoot := ComputeStateRootFromRestHash(hostStatsHash, restHash, state.Fees, state.Phase, state.StateRootAndProtocolVersion)
 	require.Equal(t, finalStateRoot, recomputedRoot)
 
-	// Settlement payload verification: mainnet would verify
-	// hash(hostStatsHash || restHash) == stateRoot.
 	require.NotEmpty(t, hostStatsHash)
 	require.NotEmpty(t, restHash)
 }
