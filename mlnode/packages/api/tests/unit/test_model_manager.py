@@ -60,6 +60,15 @@ def sample_model_no_commit():
     return Model(hf_repo="test/model")
 
 
+@pytest.fixture(autouse=True)
+def psutil_process():
+    """Keep psutil off real processes: the fake subprocesses in these tests have made-up pids."""
+    with patch('api.models.manager.psutil.Process') as process, \
+         patch('api.models.manager.psutil.wait_procs', return_value=([], [])):
+        process.return_value.children.return_value = []
+        yield process
+
+
 def test_get_task_id(manager, sample_model, sample_model_no_commit):
     """Test task ID generation."""
     assert manager._get_task_id(sample_model) == "test/model:abc123"
@@ -217,7 +226,7 @@ async def test_download_model_error(mock_subprocess, manager, sample_model):
 
 @pytest.mark.asyncio
 @patch('api.models.manager.asyncio.create_subprocess_exec')
-async def test_download_model_cancelled(mock_subprocess, manager, sample_model):
+async def test_download_model_cancelled(mock_subprocess, manager, sample_model, psutil_process):
     """Test model download cancellation."""
     # Mock subprocess that takes time (so we can cancel it)
     mock_process = AsyncMock()
@@ -246,6 +255,8 @@ async def test_download_model_cancelled(mock_subprocess, manager, sample_model):
         await download_task
     
     assert task_obj.status == ModelStatus.PARTIAL
+    psutil_process.assert_called_once_with(12345)
+    psutil_process.return_value.terminate.assert_called_once_with()
 
 
 def test_get_model_status_not_found(manager, sample_model):
