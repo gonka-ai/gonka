@@ -13,9 +13,6 @@ import (
 	"devshard/types"
 )
 
-// mapPair is two machines that share hosts/user so the same signed diffs apply
-// on both. full has a header map; empty does not. Issue 12 acceptance cases
-// require equal roots/balance/stats when only the map differs.
 type mapPair struct {
 	t     *testing.T
 	full  *floorDriver
@@ -86,7 +83,6 @@ func (p *mapPair) assertEqualBalanceAndHostStats() {
 	}
 }
 
-// Issue 12.1: seal-interval nonce over Finished past grace — full vs empty map.
 func TestIssue12_SealNonce_FullVsEmptyMapEqualRoots(t *testing.T) {
 	p := newMapPair(t)
 	p.full.sm.mu.Lock()
@@ -136,8 +132,6 @@ func TestIssue12_SealNonce_FullVsEmptyMapEqualRoots(t *testing.T) {
 	p.assertEqualRoots()
 }
 
-// Issue 12.2: settlement drain of Started past ExecutionTimeout — equal balance,
-// host stats, and roots with full vs empty map.
 func TestIssue12_DrainStartedPastExec_FullVsEmptyMapAgree(t *testing.T) {
 	p := newMapPair(t)
 	hash := []byte{0x12, 0x03}
@@ -166,7 +160,6 @@ func TestIssue12_DrainStartedPastExec_FullVsEmptyMapAgree(t *testing.T) {
 	p.assertEqualRoots()
 }
 
-// Issue 12.3: timeout diff with valid votes — both maps accept.
 func TestIssue12_TimeoutDiff_FullVsEmptyMapBothAccept(t *testing.T) {
 	p := newMapPair(t)
 	hash := []byte{0x12, 0x05}
@@ -190,8 +183,6 @@ func TestIssue12_TimeoutDiff_FullVsEmptyMapBothAccept(t *testing.T) {
 	p.assertEqualRoots()
 }
 
-// Issue 12.4: journal produced with a full map replays onto an empty map with
-// matching StateHash at every nonce, including seal and drain nonces.
 func TestIssue12_RestartEmptyMap_ReplayMatchesPersistedHashes(t *testing.T) {
 	live, replay := pairedFloorDrivers(t)
 	src := newHeaderTimes()
@@ -260,7 +251,6 @@ func TestIssue12_RestartEmptyMap_ReplayMatchesPersistedHashes(t *testing.T) {
 	}
 	require.Contains(t, live.sm.ExportSealedNonces(), id)
 
-	// Drain path: second inference Started past refusal, then finalize.
 	anchor := 2 * time.Hour
 	raise(3000, []byte{0x12, 0x09}, anchor.Milliseconds())
 	id2 := live.sm.LatestNonce() + 1

@@ -14,8 +14,6 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// haproxyKeepAliveIdle outlasts `timeout http-keep-alive 10s` in
-// haproxy-rpc.cfg and versiond-router, and stays under `timeout client 60s`.
 const haproxyKeepAliveIdle = 14 * time.Second
 
 func newH2CPingClient(t *testing.T, readIdle time.Duration, dials *atomic.Int32) *http.Client {
@@ -34,11 +32,6 @@ func newH2CPingClient(t *testing.T, readIdle time.Duration, dials *atomic.Int32)
 	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
 }
 
-// TestProxyHAProxy_H2IdleConnection pins what keeps the peer mux open
-// through HAProxy. HTTP/2 PING does not count as activity on a connection
-// with no open stream: HAProxy closes it at `timeout http-keep-alive`, and
-// the client redials. An open server stream with periodic frames, which is
-// what Watch is, holds the one TCP well past that timeout.
 func TestProxyHAProxy_H2IdleConnection(t *testing.T) {
 	SkipUnlessEnv(t, "TESTENV_CITEST")
 	fx := startRPCProxyHAProxyHandler(t, defaultRPCProxyTestLimits(), false, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -7,7 +7,7 @@ import (
 	"devshard/types"
 )
 
-// HostStatsBySlot lists the host stats in ascending slot order; every entry must be non-nil.
+// See devshard/docs/gateway-protocol-library.md, "Settlement root and list order".
 func HostStatsBySlot(perSlot map[uint32]*types.HostStats) []HostStat {
 	stats := make([]HostStat, 0, len(perSlot))
 	for _, slotID := range slices.Sorted(maps.Keys(perSlot)) {
@@ -27,7 +27,6 @@ func HostStatsBySlot(perSlot map[uint32]*types.HostStats) []HostStat {
 	return stats
 }
 
-// SignaturesBySlot lists the slot signatures in ascending slot order.
 func SignaturesBySlot(perSlot map[uint32][]byte) []SlotSignature {
 	signatures := make([]SlotSignature, 0, len(perSlot))
 	for _, slotID := range slices.Sorted(maps.Keys(perSlot)) {

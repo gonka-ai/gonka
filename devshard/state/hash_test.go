@@ -58,7 +58,6 @@ func TestStateRoot_MerkleStructure(t *testing.T) {
 	root, err := ComputeStateRoot(balance, hostStats, inferences, types.PhaseActive, nil, fees, version)
 	require.NoError(t, err)
 
-	// Manually recompute and verify structure.
 	hostStatsHash, err := ComputeHostStatsHash(hostStats)
 	require.NoError(t, err)
 	restHash, err := ComputeRestHashV2(balance, sealedAccBytes32(nil), inferences, nil, types.HeightSyncEscrowCommit{})
@@ -78,8 +77,6 @@ func TestStateRoot_MerkleStructure(t *testing.T) {
 }
 
 func TestStateRoot_SortedKeys(t *testing.T) {
-	// Create host stats with IDs in different insertion orders.
-	// Both should produce the same hash.
 	stats1 := map[uint32]*types.HostStats{
 		5: {Cost: 10},
 		2: {Cost: 20},

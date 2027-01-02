@@ -13,9 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestHAStaleStandbyCatchupIdempotent verifies HA failover onto a versiond whose
-// in-memory escrow nonce lags shared Postgres: sticky primary advances PG, then
-// is stopped; catch-up on the stale standby must succeed without SQLSTATE 23505.
 func TestHAStaleStandbyCatchupIdempotent(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -36,7 +33,6 @@ func TestHAStaleStandbyCatchupIdempotent(t *testing.T) {
 	version := cfg.Versiond.VersionName
 	harness.WaitGETOK(t, client, eps.RouterHTTP+"/"+version+"/healthz", 5*time.Minute, "devshardd health via router", stack)
 
-	// Confirm both HA upstreams are sticky-addressable before the escrow scenario.
 	_, upstreamA, _, upstreamB := harness.FindDistinctStickySessions(t, client, eps.RouterHTTP, version)
 	require.NotEqual(t, upstreamA, upstreamB)
 

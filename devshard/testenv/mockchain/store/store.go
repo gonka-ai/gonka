@@ -7,65 +7,48 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// GranteeKey identifies warm-key grant lookups.
 type GranteeKey struct {
 	GranterAddress string
 	MessageTypeURL string
 }
 
-// EpochGroupKey identifies epoch group data by epoch + model.
 type EpochGroupKey struct {
 	EpochIndex uint64
 	ModelID    string
 }
 
-// Store is the shared in-memory chain state for mock-chain (3a/3b/3c).
+// See devshard/docs/testenv.md#admin-routes-and-store.
 type Store struct {
 	mu sync.RWMutex
 
-	ChainID     string
-	BlockHeight int64
-	// ParamsBlockHeight is the chain height at which DevshardEscrowParams were last
-	// published (mock-chain analogue of dapi params_block_height).
-	ParamsBlockHeight int64
-	// NextPocStartBlockHeight is the upcoming epoch PoC anchor (EpochContext.NextPoCStart).
+	ChainID                 string
+	BlockHeight             int64
+	ParamsBlockHeight       int64
 	NextPocStartBlockHeight int64
 	Params                  inferencetypes.Params
 	Epoch                   inferencetypes.Epoch
 
-	Participants map[string]*inferencetypes.Participant
-	Escrows      map[uint64]*inferencetypes.DevshardEscrow
-	Grantees     map[GranteeKey][]inferencetypes.Grantee
-	// WarmKeyLog mirrors the chain's append-only warm-key log per granter:
-	// SetGrantees appends an entry for every new grantee of the warm-key
-	// marker and ends the entries of grantees it drops.
+	Participants   map[string]*inferencetypes.Participant
+	Escrows        map[uint64]*inferencetypes.DevshardEscrow
+	Grantees       map[GranteeKey][]inferencetypes.Grantee
 	WarmKeyLog     map[string][]*inferencetypes.WarmKeyLogEntry
 	EpochGroupData map[EpochGroupKey]*inferencetypes.EpochGroupData
-	// Pubkeys maps bech32 address → base64-encoded compressed secp256k1 pubkey
-	// for AccountByAddress (payload auth during validation).
-	Pubkeys map[string]string
+	Pubkeys        map[string]string
 
 	Accounts     map[string]*Account
 	nextEscrowID uint64
 
-	// escrowQueryFault, when true, makes DevshardEscrow gRPC queries fail. It
-	// lets citest simulate an unavailable request-time escrow fetch path so the
-	// devshardd escrow long-poll warm cache is exercised.
 	escrowQueryFault      bool
 	escrowQueryAbsent     bool
 	participantQueryFault bool
-	// participantModes overrides the Participant query per address; a missing
-	// entry means ParticipantModeOK.
-	participantModes map[string]ParticipantMode
+	participantModes      map[string]ParticipantMode
 }
 
-// Account holds Cosmos auth sequence state for LCD tx signing (Phase 3c).
 type Account struct {
 	AccountNumber uint64
 	Sequence      uint64
 }
 
-// New returns an empty store.
 func New() *Store {
 	return &Store{
 		Participants:   make(map[string]*inferencetypes.Participant),
@@ -78,14 +61,12 @@ func New() *Store {
 	}
 }
 
-// InitAfterLoad recomputes counters after YAML seed or Replace.
 func (s *Store) InitAfterLoad() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reinitEscrowCounterLocked()
 }
 
-// Replace installs a full snapshot (used by seed loader).
 func (s *Store) Replace(other *Store) {
 	if other == nil {
 		return
@@ -174,35 +155,30 @@ func cloneEpochGroupMap(in map[EpochGroupKey]*inferencetypes.EpochGroupData) map
 	return out
 }
 
-// ChainID returns the configured chain id.
 func (s *Store) GetChainID() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.ChainID
 }
 
-// BlockHeight returns the latest block height.
 func (s *Store) GetBlockHeight() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.BlockHeight
 }
 
-// Params returns module params.
 func (s *Store) GetParams() inferencetypes.Params {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.Params
 }
 
-// Epoch returns the current epoch.
 func (s *Store) GetEpoch() inferencetypes.Epoch {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.Epoch
 }
 
-// GetPubkey returns the base64 compressed secp256k1 pubkey for address, or "".
 func (s *Store) GetPubkey(address string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -212,7 +188,6 @@ func (s *Store) GetPubkey(address string) string {
 	return s.Pubkeys[address]
 }
 
-// Participant returns a participant by address or nil.
 func (s *Store) GetParticipant(address string) *inferencetypes.Participant {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -224,7 +199,6 @@ func (s *Store) GetParticipant(address string) *inferencetypes.Participant {
 	return &c
 }
 
-// ListParticipants returns every participant, sorted by address for a stable render order.
 func (s *Store) ListParticipants() []inferencetypes.Participant {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -238,7 +212,6 @@ func (s *Store) ListParticipants() []inferencetypes.Participant {
 	return listed
 }
 
-// Escrow returns an escrow by id or nil.
 func (s *Store) GetEscrow(id uint64) *inferencetypes.DevshardEscrow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -253,8 +226,6 @@ func (s *Store) GetEscrow(id uint64) *inferencetypes.DevshardEscrow {
 	return &c
 }
 
-// SyncWarmKeyLog brings the warm-key log in step with the Grantees map for
-// every granter, for seeds that write Grantees directly.
 func (s *Store) SyncWarmKeyLog() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -267,7 +238,6 @@ func (s *Store) SyncWarmKeyLog() {
 	}
 }
 
-// GetWarmKeyLog returns every warm-key log entry of granter in id order.
 func (s *Store) GetWarmKeyLog(granter string) []*inferencetypes.WarmKeyLogEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -279,7 +249,6 @@ func (s *Store) GetWarmKeyLog(granter string) []*inferencetypes.WarmKeyLogEntry 
 	return out
 }
 
-// GetWarmKeyEntry returns warm-key log entry id of granter, or nil.
 func (s *Store) GetWarmKeyEntry(granter string, id uint64) *inferencetypes.WarmKeyLogEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -292,7 +261,6 @@ func (s *Store) GetWarmKeyEntry(granter string, id uint64) *inferencetypes.WarmK
 	return nil
 }
 
-// Grantees returns grantees for a granter + message type.
 func (s *Store) GetGrantees(granter, messageTypeURL string) []inferencetypes.Grantee {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -300,7 +268,6 @@ func (s *Store) GetGrantees(granter, messageTypeURL string) []inferencetypes.Gra
 	return append([]inferencetypes.Grantee(nil), s.Grantees[key]...)
 }
 
-// EpochGroupData returns epoch group data for epoch + model or nil.
 func (s *Store) GetEpochGroupData(epochIndex uint64, modelID string) *inferencetypes.EpochGroupData {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -317,7 +284,6 @@ func (s *Store) GetEpochGroupData(epochIndex uint64, modelID string) *inferencet
 	return &c
 }
 
-// PutEscrow inserts or replaces an escrow record (used by RPC event injection and Phase 3c).
 func (s *Store) PutEscrow(e *inferencetypes.DevshardEscrow) {
 	if e == nil || e.Id == 0 {
 		return
@@ -331,58 +297,50 @@ func (s *Store) PutEscrow(e *inferencetypes.DevshardEscrow) {
 	s.Escrows[e.Id] = &c
 }
 
-// SetEscrowQueryFault toggles DevshardEscrow query failures (citest fault injection).
 func (s *Store) SetEscrowQueryFault(faulted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.escrowQueryFault = faulted
 }
 
-// SetEscrowQueryAbsent toggles DevshardEscrow answering found=false (citest fault injection).
 func (s *Store) SetEscrowQueryAbsent(absent bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.escrowQueryAbsent = absent
 }
 
-// EscrowQueryAbsent reports whether DevshardEscrow should answer found=false.
 func (s *Store) EscrowQueryAbsent() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.escrowQueryAbsent
 }
 
-// EscrowQueryFaulted reports whether DevshardEscrow queries should fail.
 func (s *Store) EscrowQueryFaulted() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.escrowQueryFault
 }
 
-// ParticipantQueryFaulted reports whether Participant queries should fail.
 func (s *Store) ParticipantQueryFaulted() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.participantQueryFault
 }
 
-// SetParticipantQueryFault toggles Participant query failures (test injection).
 func (s *Store) SetParticipantQueryFault(faulted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.participantQueryFault = faulted
 }
 
-// ParticipantMode is how the Participant query answers for one address.
 type ParticipantMode string
 
 const (
 	ParticipantModeOK          ParticipantMode = "ok"
-	ParticipantModeUnavailable ParticipantMode = "unavailable" // codes.DeadlineExceeded
-	ParticipantModeAbsent      ParticipantMode = "absent"      // codes.NotFound
+	ParticipantModeUnavailable ParticipantMode = "unavailable"
+	ParticipantModeAbsent      ParticipantMode = "absent"
 )
 
-// SetParticipantMode sets the Participant query mode for address. ok clears it.
 func (s *Store) SetParticipantMode(address string, mode ParticipantMode) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -396,7 +354,6 @@ func (s *Store) SetParticipantMode(address string, mode ParticipantMode) {
 	s.participantModes[address] = mode
 }
 
-// GetParticipantMode returns the Participant query mode for address.
 func (s *Store) GetParticipantMode(address string) ParticipantMode {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -406,7 +363,6 @@ func (s *Store) GetParticipantMode(address string) ParticipantMode {
 	return ParticipantModeOK
 }
 
-// AdvanceBlock increments the latest block height and returns the new value.
 func (s *Store) AdvanceBlock() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -418,7 +374,6 @@ func (s *Store) AdvanceBlock() int64 {
 	return s.BlockHeight
 }
 
-// SetBlockHeight sets the block height explicitly (tests).
 func (s *Store) SetBlockHeight(height int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

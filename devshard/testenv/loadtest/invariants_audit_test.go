@@ -18,8 +18,6 @@ func attemptFailureKey(participant, reason string) string {
 	return `devshard_gateway_attempt_failures_total{model="m-a",participant_key="` + participant + `",reason="` + reason + `",role="primary",visibility="hidden"}`
 }
 
-// budgetInputs adds a whole-run budget marker on p2 (versiond-3) to the
-// passing fixture, with host rate-limit terminals rising through the run.
 func budgetInputs() InvariantInputs {
 	in := passingInputs()
 	in.Events = append(in.Events, EventRecord{ID: "bg", Case: "host-over-peer-chat-budget", Action: "marker", Target: "versiond-3",

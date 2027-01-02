@@ -232,7 +232,6 @@ func TestAllowRPCPeer_WarmedEscrowSkipsGetEscrow(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrSessionNotFound, "Attach door must not CreateSession")
 }
 
-// epochClockStore is the retention clock NewHostManager's repair gate forwards.
 type epochClockStore struct {
 	storage.Storage
 	epoch uint64

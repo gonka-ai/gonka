@@ -20,7 +20,6 @@ func TestHostCPUProfileUsesPrivateAdminListener(t *testing.T) {
 	require.NoError(t, os.MkdirAll(child, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(child, "comm"), []byte("devshardd\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(child, "environ"), []byte("SECRET=must-not-appear\x00DEVSHARD_ADMIN_ADDR=127.0.0.1:6001\x00"), 0o600))
-	// Substitute wget to inspect the actual destination without Docker or HTTP.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "wget"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755))
 	run := func() ([]byte, error) {
 		cmd := exec.Command("sh", "-c", hostCPUProfileScript, "profile", "30", proc)

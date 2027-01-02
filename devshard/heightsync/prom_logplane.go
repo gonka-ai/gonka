@@ -7,7 +7,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Host-side log-plane metric names (proposal §8.12). Scraped from devshardd.
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 const (
 	MetricHeartbeatTurnsTotal   = "devshard_heightsync_heartbeat_turns_total"
 	MetricHeartbeatSkippedTotal = "devshard_heightsync_heartbeat_skipped_total"
@@ -23,10 +23,7 @@ const (
 
 var (
 	logPlanePromMu sync.RWMutex
-	// logPlaneReady is set after the first successful RegisterLogPlaneMetrics.
-	// Inc*/Set* check it before taking logPlanePromMu so gateway processes
-	// that never register pay nothing.
-	logPlaneReady atomic.Bool
+	logPlaneReady  atomic.Bool
 
 	heartbeatTurnsCounter   *prometheus.CounterVec
 	heartbeatSkippedCounter *prometheus.CounterVec
@@ -40,10 +37,6 @@ var (
 	marksCounter            *prometheus.CounterVec
 )
 
-// RegisterLogPlaneMetrics registers host-side log-plane instruments on reg.
-// Collectors are process-global (Inc* stays cheap); every Registerer passed
-// in gets the same objects. AlreadyRegisteredError is ignored so in-process
-// tests can build fresh registries without order dependence.
 func RegisterLogPlaneMetrics(reg prometheus.Registerer) error {
 	if reg == nil {
 		reg = prometheus.DefaultRegisterer
@@ -125,7 +118,6 @@ func logPlaneCounterVec(get func() *prometheus.CounterVec) *prometheus.CounterVe
 	return get()
 }
 
-// IncHeartbeatTurn counts a terminal turn (complete or degraded).
 func IncHeartbeatTurn(reason, outcome string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return heartbeatTurnsCounter })
 	if c == nil {
@@ -156,7 +148,6 @@ func heartbeatOutcomeLabel(outcome string) string {
 	}
 }
 
-// IncHeartbeatSkipped counts a due-check that did not open a turn.
 func IncHeartbeatSkipped(cause string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return heartbeatSkippedCounter })
 	if c == nil {
@@ -168,7 +159,6 @@ func IncHeartbeatSkipped(cause string) {
 	c.WithLabelValues(cause).Inc()
 }
 
-// IncAck counts a folded MsgHeightAck.
 func IncAck(syncState string, late bool) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return ackCounter })
 	if c == nil {
@@ -184,10 +174,6 @@ func IncAck(syncState string, late bool) {
 	c.WithLabelValues(syncState, lateLabel).Inc()
 }
 
-// ObserveLogPlaneReject counts one log-plane INVALID that was acted on: a diff
-// the verifier refused, or a tx the sequencer dropped from a compose set. Call
-// it once per action, never inside CheckDiffLogPlane — the same diff is
-// re-checked by the trial loop, by replay, and by catch-up.
 func ObserveLogPlaneReject(reason string) {
 	switch reason {
 	case "ack_sig_invalid", "ack_causality", "bad_framing", "height_regression":
@@ -195,7 +181,6 @@ func ObserveLogPlaneReject(reason string) {
 	}
 }
 
-// IncAckRejected counts a log-plane INVALID on an ack/heartbeat check.
 func IncAckRejected(reason string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return ackRejectedCounter })
 	if c == nil {
@@ -207,7 +192,6 @@ func IncAckRejected(reason string) {
 	c.WithLabelValues(reason).Inc()
 }
 
-// IncStaleStamp counts an L5a admission mark.
 func IncStaleStamp(tier string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return staleStampCounter })
 	if c == nil {
@@ -219,7 +203,6 @@ func IncStaleStamp(tier string) {
 	c.WithLabelValues(tier).Inc()
 }
 
-// SetTurnState sets the latest-turn gauge. Only one state is 1.
 func SetTurnState(state string) {
 	if !logPlaneReady.Load() {
 		return
@@ -239,7 +222,6 @@ func SetTurnState(state string) {
 	}
 }
 
-// IncRepairProbe counts a probe outcome or skip.
 func IncRepairProbe(outcome string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return repairProbesCounter })
 	if c == nil {
@@ -266,7 +248,6 @@ func repairProbeLabel(outcome string) string {
 	}
 }
 
-// SetPeerSeenSlots sets the fresh-claim popcount gauge.
 func SetPeerSeenSlots(n int) {
 	if !logPlaneReady.Load() {
 		return
@@ -280,7 +261,6 @@ func SetPeerSeenSlots(n int) {
 	g.Set(float64(n))
 }
 
-// SetCloseReadyArmed sets the host-side arming gauge (1 = armed).
 func SetCloseReadyArmed(armed bool) {
 	if !logPlaneReady.Load() {
 		return
@@ -298,7 +278,6 @@ func SetCloseReadyArmed(armed bool) {
 	g.Set(0)
 }
 
-// IncMarks counts an attributable mark.
 func IncMarks(kind string) {
 	c := logPlaneCounterVec(func() *prometheus.CounterVec { return marksCounter })
 	if c == nil {

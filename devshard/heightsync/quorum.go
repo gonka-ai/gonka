@@ -1,8 +1,6 @@
 package heightsync
 
-// QuorumForRoster returns ceil(2/3 × rosterSize) for PoC defaults.
-// Used by turn completion and floor raise corroboration — not by a
-// height-confirmation predicate (envelope (C-quorum) is withdrawn).
+// See devshard/docs/height-sync-implementation.md#completion-is-reachability-and-a-settled-turn-is-final.
 func QuorumForRoster(rosterSize int) int {
 	if rosterSize <= 0 {
 		return 0

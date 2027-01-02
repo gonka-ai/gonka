@@ -13,7 +13,6 @@ var responseHeaderAllowlist = map[string]struct{}{
 	"X-Envoy-Upstream-Service-Time": {},
 }
 
-// FilterResponseHeaders keeps the first value of each allowlisted header, matched as given or in canonical MIME form.
 func FilterResponseHeaders(headers map[string][]string) map[string]string {
 	if len(headers) == 0 {
 		return nil

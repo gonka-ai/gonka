@@ -8,7 +8,6 @@ import (
 	"devshard/types"
 )
 
-// Legacy tags (floorDriver pins v6) still accept observed_time_ms = 0.
 func TestObservedTimeMsZeroStillApplies(t *testing.T) {
 	d := newFloorDriver(t)
 	require.False(t, types.StampRequiresTime(d.sm.ProtocolVersion()))

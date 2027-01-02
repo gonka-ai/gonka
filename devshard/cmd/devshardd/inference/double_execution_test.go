@@ -29,8 +29,6 @@ func doubleExecutionRequest(t *testing.T, epoch uint64) devshardpkg.ExecuteReque
 	}
 }
 
-// gatedModel serves one SSE completion saying content, with logprobs so the
-// gateway view differs from the stored bytes, but only after release is closed.
 func gatedModel(t *testing.T, content string, release <-chan struct{}) mlRequestExecutor {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -51,12 +49,6 @@ func gatedModel(t *testing.T, content string, release <-chan struct{}) mlRequest
 	}
 }
 
-// A host closed mid-generation (evictSession, ReloadStaleSession) leaves its
-// detached execution running, and the reconnect on the new host signs a
-// receipt for the still-pending inference by running the model again. When
-// the detached run stores first, the second Store is ON CONFLICT DO NOTHING,
-// yet the second result carried the hashes of its own bytes into
-// MsgFinishInference, and validators check them against the stored payload.
 func TestASecondExecutionCommitsTheHashesOfWhatIsStored(t *testing.T) {
 	store := &memoryPayloads{}
 	const epoch = 5
@@ -95,8 +87,6 @@ func TestASecondExecutionCommitsTheHashesOfWhatIsStored(t *testing.T) {
 	}
 }
 
-// The two runs overlap: the detached run is still in the model call when the
-// reconnect starts its own, and finishes first.
 func TestOverlappingExecutionsAgreeOnTheStoredPayload(t *testing.T) {
 	store := &memoryPayloads{}
 	const epoch = 5
@@ -156,11 +146,6 @@ func mustCanonical(t *testing.T, prompt string) string {
 	return string(canonical)
 }
 
-// Without PGHOST the payload store is FileStorage (DEVSHARD_STORAGE_MODE=auto
-// resolves to sqlite). There the order was reversed from Postgres: a rename
-// replaced the file, so the run that stored LAST was what validators fetch. If
-// the reconnect's run finishes first and commits its hashes, the detached run
-// on the closed host stores afterwards and must not replace those bytes.
 func TestALateDetachedRunDoesNotReplaceTheCommittedFilePayload(t *testing.T) {
 	store := payloads.NewFileStorage(t.TempDir())
 	const epoch = 5
@@ -172,7 +157,6 @@ func TestALateDetachedRunDoesNotReplaceTheCommittedFilePayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconnect execution: %v", err)
 	}
-	// The closed host's run comes back after the reconnect committed.
 	if _, err := executeInference(context.Background(), req, store, epoch, gatedModel(t, "first run", release), fixedChainParams{}, true, fixedVocabularySize(0)); err != nil {
 		t.Fatalf("detached execution: %v", err)
 	}

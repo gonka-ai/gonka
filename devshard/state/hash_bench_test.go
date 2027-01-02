@@ -7,15 +7,8 @@ import (
 	"devshard/types"
 )
 
-// benchHashSink keeps the hasher result alive so the compiler cannot drop the call.
 var benchHashSink []byte
 
-// BenchmarkLiveInferenceHash compares recomputing the point sum from marshaled
-// records with the hot path, which checks equal map lengths and returns the
-// running total.
-//
-// Sizes are 10^3, 10^4, and the 30-minute shape: 32 RPS for 30 minutes,
-// half the records left Finished because the seal grace has not opened.
 func BenchmarkLiveInferenceHash(b *testing.B) {
 	for _, n := range []int{1_000, 10_000, 30 * 60 * 32 / 2} {
 		inferences, entries := benchFinishedSet(b, n)

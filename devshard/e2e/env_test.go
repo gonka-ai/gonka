@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	defaultEscrowID = "1"
-	// defaultStandModel is what the committed mock-chain config serves; a test can ask for another.
+	defaultEscrowID   = "1"
 	defaultStandModel = "stub-model"
 
 	mockChainAlias = "mock-chain"
@@ -49,7 +48,6 @@ func requireE2EEnabled(t *testing.T) {
 	}
 }
 
-// waitNextTrafficSlot waits for the escrow's floor bootstrap to settle, then sends completions, each served by a host other than wantSlot, until wantSlot owns the next traffic nonce. The stand's warm-up probe must be off, or it can take the nonce this positions.
 func waitNextTrafficSlot(t *testing.T, client *http.Client, clientURL string, hostCount, wantSlot int) int {
 	t.Helper()
 	require.Greater(t, hostCount, 0)
@@ -66,7 +64,6 @@ func waitNextTrafficSlot(t *testing.T, client *http.Client, clientURL string, ho
 	return 0
 }
 
-// awaitSettledNonce returns the escrow's latest nonce once it has reached atLeast and held still for settledNonceQuiet, so a bootstrap burst or a request's own diffs have landed.
 func awaitSettledNonce(t *testing.T, client *http.Client, clientURL string, atLeast uint64) uint64 {
 	t.Helper()
 	deadline := time.Now().Add(90 * time.Second)

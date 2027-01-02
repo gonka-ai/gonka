@@ -4,10 +4,8 @@ import inferencetypes "github.com/productscience/inference/x/inference/types"
 
 const defaultTestenvEpochLength = int64(400)
 
-// DefaultTestenvEpochLength is the mock-chain epoch length when Params.epoch_params is unset.
 const DefaultTestenvEpochLength = defaultTestenvEpochLength
 
-// EpochAdvancePlan describes a catch-up epoch transition to the next PoC start block.
 type EpochAdvancePlan struct {
 	FromHeight int64
 	ToHeight   int64
@@ -15,14 +13,12 @@ type EpochAdvancePlan struct {
 	NewNextPoc int64
 }
 
-// GetNextPocStartBlockHeight returns the upcoming epoch PoC anchor height.
 func (s *Store) GetNextPocStartBlockHeight() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.nextPocStartBlockHeightLocked()
 }
 
-// SetNextPocStartBlockHeight sets the upcoming PoC anchor (tests).
 func (s *Store) SetNextPocStartBlockHeight(height int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -52,14 +48,12 @@ func (s *Store) initNextPocStartLocked() {
 	s.NextPocStartBlockHeight = s.nextPocStartBlockHeightLocked()
 }
 
-// InitNextPocStart recomputes NextPocStartBlockHeight from epoch params (seed loader).
 func (s *Store) InitNextPocStart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.initNextPocStartLocked()
 }
 
-// PlanEpochAdvance computes the catch-up target for POST /testenv/epoch advance.
 func (s *Store) PlanEpochAdvance() EpochAdvancePlan {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,7 +82,6 @@ func (s *Store) PlanEpochAdvance() EpochAdvancePlan {
 	}
 }
 
-// ApplyEpochAdvance commits epoch metadata after block heights were published up to ToHeight.
 func (s *Store) ApplyEpochAdvance(plan EpochAdvancePlan) inferencetypes.Epoch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,8 +95,6 @@ func (s *Store) ApplyEpochAdvance(plan EpochAdvancePlan) inferencetypes.Epoch {
 	return s.Epoch
 }
 
-// AdvanceEpochWithoutCatchUp increments epoch at the current tip without block simulation
-// (store-only tests when no CometBFT publisher is wired).
 func (s *Store) AdvanceEpochWithoutCatchUp() inferencetypes.Epoch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,7 +112,6 @@ func (s *Store) AdvanceEpochWithoutCatchUp() inferencetypes.Epoch {
 	return s.Epoch
 }
 
-// carryEpochGroupsForwardLocked copies each model snapshot of epoch from to epoch to, as the chain snapshots every model at an epoch switch; a group already set for to is kept.
 func (s *Store) carryEpochGroupsForwardLocked(from, to uint64) {
 	for key, group := range s.EpochGroupData {
 		next := EpochGroupKey{EpochIndex: to, ModelID: key.ModelID}

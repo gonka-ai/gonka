@@ -13,13 +13,9 @@ import (
 )
 
 const (
-	// RPCZoneShared is the peer weight bucket (unaries except Watch).
-	RPCZoneShared = "shared"
-	// RPCZoneStreams is Watch / Chat concurrent-stream cap.
-	RPCZoneStreams = "streams"
-	// RPCZoneAttachFloor is the process-wide Attach floor.
-	RPCZoneAttachFloor = "attach_floor"
-	// RPCZoneAttachOrigin is one X-Real-IP (one IPv4, or one IPv6 /64).
+	RPCZoneShared       = "shared"
+	RPCZoneStreams      = "streams"
+	RPCZoneAttachFloor  = "attach_floor"
 	RPCZoneAttachOrigin = "attach_origin"
 
 	rpcTrafficClosedMinutes = 5
@@ -29,19 +25,13 @@ const (
 	rpcTrafficUnknownIP     = "unknown"
 	rpcTrafficShards        = 16
 
-	// RPCStatsBannedIdentityLogCap is how many banned peer/IP names fit in
-	// one closed-minute warn. Overflow is counted in banned_*_omitted.
 	RPCStatsBannedIdentityLogCap = 32
 
-	// RPCStatsLogTag is the closed-minute warn filter tag (Loki/journal).
-	// Join Prometheus with rpc_stats_join = host + "/" + minute_unix.
 	RPCStatsLogTag = "rpc_stats"
 
-	// ReconnectFirstAttach is the first successful Attach of a PeerConn.
 	ReconnectFirstAttach = "first-attach"
 )
 
-// RPCStatsSnapshot is GET /devshard/stats/rpc. Last closed minute.
 type RPCStatsSnapshot struct {
 	HostAddress     string          `json:"host_address,omitempty"`
 	ProtocolVersion string          `json:"protocol_version,omitempty"`
@@ -52,7 +42,6 @@ type RPCStatsSnapshot struct {
 	Shards          []RPCStatsShard `json:"shards"`
 }
 
-// RPCStatsHost is process-wide traffic for one closed minute.
 type RPCStatsHost struct {
 	Requests   uint64              `json:"requests"`
 	Banned     uint64              `json:"banned"`
@@ -64,7 +53,6 @@ type RPCStatsHost struct {
 	Attach     RPCStatsAttach      `json:"attach"`
 }
 
-// RPCStatsShard is the same minute sliced by escrow.
 type RPCStatsShard struct {
 	EscrowID        string             `json:"escrow_id"`
 	ProtocolVersion string             `json:"protocol_version,omitempty"`
@@ -75,7 +63,6 @@ type RPCStatsShard struct {
 	Peers           []RPCStatsPeer     `json:"peers"`
 }
 
-// RPCStatsEndpoint is per classified Connect method.
 type RPCStatsEndpoint struct {
 	Endpoint string `json:"endpoint"`
 	Zone     string `json:"zone"`
@@ -83,35 +70,30 @@ type RPCStatsEndpoint struct {
 	Banned   uint64 `json:"banned"`
 }
 
-// RPCStatsZone is per rate-limit zone.
 type RPCStatsZone struct {
 	Zone     string `json:"zone"`
 	Requests uint64 `json:"requests"`
 	Banned   uint64 `json:"banned"`
 }
 
-// RPCStatsPeer is per authenticated peer (Attach bans use peer "").
 type RPCStatsPeer struct {
 	Peer     string `json:"peer"`
 	Requests uint64 `json:"requests"`
 	Banned   uint64 `json:"banned"`
 }
 
-// RPCStatsIP is per trusted client IP (post-handshake). Attach is not keyed here.
 type RPCStatsIP struct {
 	IP       string `json:"ip"`
 	Requests uint64 `json:"requests"`
 	Banned   uint64 `json:"banned"`
 }
 
-// RPCStatsReconnect is outbound Attach / re-attach from this child.
 type RPCStatsReconnect struct {
 	Peer     string `json:"peer"`
 	Reason   string `json:"reason"`
 	Attempts uint64 `json:"attempts"`
 }
 
-// RPCStatsAttach is the process-wide Attach throttle block.
 type RPCStatsAttach struct {
 	Attempts     uint64 `json:"attempts"`
 	Banned       uint64 `json:"banned"`
@@ -119,7 +101,6 @@ type RPCStatsAttach struct {
 	BannedOrigin uint64 `json:"banned_origin"`
 }
 
-// RPCSample is one classified inbound RPC (or Attach).
 type RPCSample struct {
 	Procedure    string
 	Peer         string
@@ -132,8 +113,6 @@ type RPCSample struct {
 	StreamCap    bool
 }
 
-// RPCRateLimitZone is the bucket that can ban this procedure.
-// streamCap is true when the refuse is the concurrent-stream cap (Watch/Chat).
 func RPCRateLimitZone(procedure string, streamCap bool) string {
 	if procedure == "" {
 		return RPCZoneShared
@@ -160,7 +139,7 @@ type counts struct {
 }
 
 type minuteBucket struct {
-	endpoints map[string]*counts // endpoint\x00zone
+	endpoints map[string]*counts
 	zones     map[string]*counts
 	peers     map[string]*counts
 	ips       map[string]*counts
@@ -176,7 +155,7 @@ type escrowMinute struct {
 }
 
 type reconnectMinute struct {
-	byKey map[string]uint64 // peer\x00reason
+	byKey map[string]uint64
 }
 
 type trafficShard struct {
@@ -187,18 +166,12 @@ type trafficShard struct {
 	closed  map[int64]*minuteBucket
 }
 
-// minuteKeyBudget is the process-wide set of named keys for one dimension
-// (peers or IPs) in one minute. The mutex is taken only when a shard has
-// not seen the key yet. An IP is stored on the peer's shard, so the same
-// address must not consume a slot per shard.
 type minuteKeyBudget struct {
 	mu      sync.Mutex
 	minutes map[int64]map[string]struct{}
 }
 
-// RPCTraffic is the in-memory minute ring for one child mux. Observe shards
-// by peer (or IP) so inbound RPCs do not share one process-wide mutex.
-// Attach has no key, so it round-robins across shards.
+// See devshard/docs/transport.md, "Rate limits and traffic statistics".
 type RPCTraffic struct {
 	now  func() time.Time
 	warn func(ctx context.Context, minute int64, host RPCStatsHost)
@@ -212,7 +185,6 @@ type RPCTraffic struct {
 	attachSeq  atomic.Uint64
 }
 
-// NewRPCTraffic records inbound classified RPCs. now nil uses time.Now.
 func NewRPCTraffic(now func() time.Time) *RPCTraffic {
 	if now == nil {
 		now = time.Now
@@ -225,7 +197,6 @@ func NewRPCTraffic(now func() time.Time) *RPCTraffic {
 	return t
 }
 
-// SetWarn replaces the closed-minute host warn (tests).
 func (t *RPCTraffic) SetWarn(fn func(ctx context.Context, minute int64, host RPCStatsHost)) {
 	if t == nil {
 		return
@@ -252,7 +223,6 @@ func (t *RPCTraffic) defaultWarn(ctx context.Context, minute int64, host RPCStat
 		"", observability.ReasonRateLimited, nil, kv...)
 }
 
-// RPCStatsJoin is host/minute_unix. Same host as Prometheus {host=...}.
 func RPCStatsJoin(host string, minuteUnix int64) string {
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -261,7 +231,6 @@ func RPCStatsJoin(host string, minuteUnix int64) string {
 	return host + "/" + strconv.FormatInt(minuteUnix, 10)
 }
 
-// AppendRPCStatsLogTag adds tag=rpc_stats and rpc_stats_join for log search.
 func AppendRPCStatsLogTag(kv []any, host string, minuteUnix int64) []any {
 	return append(kv,
 		"tag", RPCStatsLogTag,
@@ -269,8 +238,6 @@ func AppendRPCStatsLogTag(kv []any, host string, minuteUnix int64) []any {
 	)
 }
 
-// AppendBannedIdentityLog adds compact peer/IP fields for rows with banned>0.
-// Join Prometheus to this line with minute_unix + host_address (not a unique log_id label).
 func AppendBannedIdentityLog(kv []any, host RPCStatsHost) []any {
 	peers, peerRows, peerOmit := topBannedPeers(host.Peers, RPCStatsBannedIdentityLogCap)
 	ips, ipRows, ipOmit := topBannedIPs(host.IPs, RPCStatsBannedIdentityLogCap)
@@ -391,8 +358,6 @@ func addCountsN(m map[string]*counts, key string, req, ban uint64) {
 	c.banned += ban
 }
 
-// allow reports whether key may be stored for minute. A key already named
-// this minute is allowed on every shard. A new key past cap folds into "other".
 func (b *minuteKeyBudget) allow(minute int64, key string, cap int) bool {
 	if b == nil || cap < 1 || key == "" {
 		return true
@@ -529,9 +494,6 @@ func foldNewKey(m map[string]*counts, key string, allow func() bool) string {
 	return key
 }
 
-// Observe records one classified inbound RPC. Unimplemented / unauthenticated
-// paths must not call this. Escrow creates a shard row: observeRPC only
-// passes a live local session id, never a raw URL :id.
 func (t *RPCTraffic) Observe(ctx context.Context, s RPCSample) {
 	if t == nil {
 		return
@@ -632,8 +594,6 @@ func (s *trafficShard) observe(minute int64, endpoint, zone string, sample RPCSa
 	return advanced
 }
 
-// rollLocked advances the open minute. It does not prune: sweepClosed merges
-// a closed minute before the ring drops it. Callers must hold s.mu.
 func (s *trafficShard) rollLocked(minute int64) (advanced bool) {
 	if s.current == nil {
 		s.open = minute
@@ -662,9 +622,6 @@ func zoneBanned(b *minuteBucket) uint64 {
 	return n
 }
 
-// sweepClosed rolls every shard to nowMinute, warns once per closed minute
-// with the merged ban count, then prunes. The warn runs without shard locks.
-// warned is a set so a late shard cannot consume a newer minute's slot.
 func (t *RPCTraffic) sweepClosed(ctx context.Context, nowMinute int64) {
 	if t == nil {
 		return
@@ -752,7 +709,6 @@ func (t *RPCTraffic) mergeClosedMinute(minute int64) *minuteBucket {
 	return merged
 }
 
-// Snapshot is the last closed minute (now/60 - 1). Empty if nothing recorded.
 func (t *RPCTraffic) Snapshot(now time.Time) RPCStatsSnapshot {
 	if t == nil {
 		return emptySnapshot(now)
@@ -874,8 +830,6 @@ func snapshotShards(b *minuteBucket) []RPCStatsShard {
 	return out
 }
 
-// EnsureShard adds a zero shard row so a served escrow with no RPC this
-// minute still appears.
 func EnsureShard(snap *RPCStatsSnapshot, escrowID, protocolVersion string) {
 	if snap == nil || escrowID == "" || escrowID == HostRPCEscrowID {
 		return
@@ -964,12 +918,10 @@ func (s *reconnectStore) snapshot(now time.Time) []RPCStatsReconnect {
 	return out
 }
 
-// RecordPeerReconnect counts an outbound Attach / re-attach on this child.
 func RecordPeerReconnect(peer, reason string) {
 	processReconnects.add(time.Now(), peer, reason)
 }
 
-// SnapshotPeerReconnects is the last closed minute of outbound reconnects.
 func SnapshotPeerReconnects(now time.Time) []RPCStatsReconnect {
 	return processReconnects.snapshot(now)
 }

@@ -2,8 +2,6 @@ package host
 
 import "devshard/types"
 
-// CompositeChecker chains multiple AcceptanceCheckers. The first non-nil
-// error short-circuits and withholds the signature.
 type CompositeChecker struct {
 	checkers []AcceptanceChecker
 }

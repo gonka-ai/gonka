@@ -11,7 +11,7 @@ import (
 	"devshard/internal/sseclass"
 )
 
-// ChatFrameSink writes SSE bytes as gzip frames and signs finished events.
+// See devshard/docs/chat-frame-signature-design.md, "Sink and verifier rules".
 type ChatFrameSink struct {
 	header         http.Header
 	status         int
@@ -46,19 +46,16 @@ const perEventChatFrameJoin = 1
 
 var perEventChatFrames = &host.ChatFrameSchedule{Join: perEventChatFrameJoin}
 
-// NewChatFrameSink emits one unsigned frame per finished event.
 func NewChatFrameSink(send func([]byte) error) *ChatFrameSink {
 	return NewSignedChatFrameSink(func(chunk, _ []byte, _, _ uint64, _ int64, _ []uint64) error { return send(chunk) })
 }
 
-// NewSignedChatFrameSink emits unsigned frames until SignFrames sets a signer.
 func NewSignedChatFrameSink(send func(chunk, signature []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, chunkTokenCounts []uint64) error) *ChatFrameSink {
 	sink := &ChatFrameSink{header: make(http.Header), send: send, schedule: perEventChatFrames}
 	sink.gzipEmitter = NewChatGzipEmitter(sink.emit)
 	return sink
 }
 
-// SignFrames cuts frames on schedule and signs them before the first write.
 func (s *ChatFrameSink) SignFrames(schedule *host.ChatFrameSchedule, signer *ChatFrameSigner) {
 	if s == nil || s.wrote || s.signer != nil || signer == nil {
 		return
@@ -67,7 +64,6 @@ func (s *ChatFrameSink) SignFrames(schedule *host.ChatFrameSchedule, signer *Cha
 	s.schedule = schedule
 }
 
-// Header returns the response headers the sink will send.
 func (s *ChatFrameSink) Header() http.Header {
 	if s.header == nil {
 		s.header = make(http.Header)
@@ -75,12 +71,10 @@ func (s *ChatFrameSink) Header() http.Header {
 	return s.header
 }
 
-// WriteHeader records the HTTP status the sink will send.
 func (s *ChatFrameSink) WriteHeader(status int) {
 	s.status = status
 }
 
-// Write buffers SSE bytes and flushes them on the gzip cut.
 func (s *ChatFrameSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,8 +253,6 @@ func (s *ChatFrameSink) releaseOversizeLine(extra []byte) error {
 	if err := s.commit(extra); err != nil {
 		return err
 	}
-	// Classify the line as it passes. A role-only or finish line past the
-	// scan cap is not a content token; the bytes themselves are not kept.
 	s.oversize.Reset()
 	s.oversize.Write(s.event)
 	s.oversize.Write(extra)

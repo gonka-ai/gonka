@@ -38,8 +38,6 @@ func TestMemoryLease_Acquire_ReclaimsSubmittedFromOtherAddress(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won, "different participant must reclaim submitted lease for Phase B")
 
-	// Same participant address must not reclaim its own submitted row via a
-	// sibling instance (HA duplicate suppression).
 	same := LeaseOwner{Address: "challenger", InstanceID: "sibling", Hostname: "ha"}
 	won, err = store.Acquire(ctx, "escrow-phase-b", 2, 10, testOwner("challenger"))
 	require.NoError(t, err)
@@ -272,11 +270,6 @@ func ageMemoryLease(t *testing.T, store *Memory, escrowID string, inferenceID, e
 	store.validationLeases[escrowID][key] = lease
 }
 
-// SQLite is single-instance, so its lease store is a deliberate no-op: Acquire
-// always grants (validation runs inline) and AcquireOneStale/SetResult do
-// nothing. Cross-instance dedup is only meaningful on Postgres. See
-// storage/leases.go and docs/rolling-update.md.
-
 func TestSQLiteLease_Acquire_AlwaysGrants(t *testing.T) {
 	store := newTestSQLite(t)
 	ctx := context.Background()
@@ -285,7 +278,6 @@ func TestSQLiteLease_Acquire_AlwaysGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 
-	// No dedup: a second acquire on the same pair still grants.
 	won, err = store.Acquire(ctx, "escrow-1", 1, 10, testOwner("instance-2"))
 	require.NoError(t, err)
 	require.True(t, won)
@@ -344,12 +336,8 @@ func TestPostgresLease_Describe(t *testing.T) {
 	runLeaseDescribeTests(t, newTestPostgres(t))
 }
 
-// leaseClockSkew bounds how far the database's now() may sit from this host's clock: the test Postgres runs in a container whose clock can drift by seconds.
 const leaseClockSkew = time.Minute
 
-// runLeaseDescribeTests covers the read that explains a refused Acquire. It is
-// the only lease call that reports a row it does not own, so the assertions are
-// about reporting the row faithfully rather than about ownership.
 func runLeaseDescribeTests(t *testing.T, store LeaseStore) {
 	t.Helper()
 	ctx := context.Background()
@@ -373,8 +361,6 @@ func runLeaseDescribeTests(t *testing.T, store LeaseStore) {
 	require.False(t, info.ClaimedAt.IsZero(), "claimed_at must be populated")
 	require.WithinDuration(t, before, info.ClaimedAt, leaseClockSkew, "claimed_at is the database's now(), whose clock may drift from this host's")
 
-	// A second acquire is refused; describing it must report the holder rather
-	// than the caller, which is the whole point of the call.
 	won, err = store.Acquire(ctx, "escrow-describe", 1, 10, testOwner("instance-2"))
 	require.NoError(t, err)
 	require.False(t, won)
@@ -391,15 +377,11 @@ func runLeaseDescribeTests(t *testing.T, store LeaseStore) {
 	require.True(t, found)
 	require.Equal(t, LeaseStatusSubmitted, info.Status)
 
-	// The epoch is part of the key, so a describe for another epoch must not
-	// report this row.
 	_, found, err = store.DescribeLease(ctx, "escrow-describe", 1, 11)
 	require.NoError(t, err)
 	require.False(t, found)
 }
 
-// TestSQLiteLease_Describe pins the documented no-op: SQLite always grants, so
-// nothing ever reaches the diagnosis path and there is no row to report.
 func TestSQLiteLease_Describe(t *testing.T) {
 	store, err := NewSQLite(t.TempDir())
 	require.NoError(t, err)
@@ -476,8 +458,6 @@ func runLeaseReleaseTests(t *testing.T, store LeaseStore) {
 
 		require.NoError(t, store.Release(ctx, "escrow-sub", 1, 10, testOwner("instance-1")))
 
-		// Release does not delete submitted rows; Phase B still needs a
-		// different participant to reclaim that submitted lease.
 		won, err = store.Acquire(ctx, "escrow-sub", 1, 10, testOwner("instance-2"))
 		require.NoError(t, err)
 		require.True(t, won, "Phase B voter must reclaim submitted lease from another address")
@@ -541,10 +521,6 @@ func TestPostgresLease_Identity(t *testing.T) {
 	runLeaseIdentityTests(t, newTestPostgres(t))
 }
 
-// runLeaseIdentityTests covers process identity. Same signer address with a
-// different instance id is a different holder. Hostname never decides
-// ownership. A blank instance id, which is what a pre-identity row carries,
-// is owned by nobody and is still reclaimable once it is stale.
 func runLeaseIdentityTests(t *testing.T, store LeaseStore) {
 	t.Helper()
 	ctx := context.Background()

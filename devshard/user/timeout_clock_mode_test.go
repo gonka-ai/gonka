@@ -31,8 +31,9 @@ func captureWarns(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// A flag-off refusal opens on the wall clock. A header a day ahead does not
-// hold the vote. The shadow still records that the stamp was not due.
+// Test flow:
+// 1. Run a legacy refusal with a header a day ahead.
+// 2. Require the vote to open on the wall and the shadow to record that the stamp was not due.
 func TestLegacyRefusalOpensOnWallDespiteStampNotDue(t *testing.T) {
 	session, hosts, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	require.False(t, session.sm.Config().HeightsyncTimeoutClock)
@@ -43,7 +44,6 @@ func TestLegacyRefusalOpensOnWallDespiteStampNotDue(t *testing.T) {
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 
 	headers := &countingHeaders{}
-	// Stamp far in the future → Decide not due.
 	headers.byHeight = map[uint64]int64{rec.StartedAtHeight: time.Now().Add(24 * time.Hour).UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
@@ -71,7 +71,9 @@ func TestLegacyRefusalOpensOnWallDespiteStampNotDue(t *testing.T) {
 	require.NotEqual(t, "skipped", result.Outcome)
 }
 
-// Header-mode refusal does not open on wall sendTime alone when the stamp is not due.
+// Test flow:
+// 1. Run a header-mode refusal past wall `sendTime` with the stamp not due.
+// 2. Require it closed.
 func TestHeaderRefusalDoesNotOpenOnWallAlone(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -111,8 +113,9 @@ func TestHeaderRefusalDoesNotOpenOnWallAlone(t *testing.T) {
 	require.Zero(t, opened.Load())
 }
 
-// Header mode with a due stamp does not shadow the wall, even when the wall
-// itself is not due.
+// Test flow:
+// 1. Make the stamp due but not the wall in header mode.
+// 2. Require no wall shadow.
 func TestHeaderStampDueDoesNotShadowWall(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -136,7 +139,9 @@ func TestHeaderStampDueDoesNotShadowWall(t *testing.T) {
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
 
-// Legacy execution uses wall confirmed_at; stamp not due still opens Active and mismatches.
+// Test flow:
+// 1. Run a legacy execution with wall `confirmed_at` due and the stamp not.
+// 2. Require it open and a mismatch recorded.
 func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -151,7 +156,6 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.Equal(t, confirmedAt, rec.ConfirmedAt)
 
 	headers := &countingHeaders{}
-	// Stamp not due for a long time.
 	headers.byHeight = map[uint64]int64{rec.ConfirmedAtHeight: time.Now().Add(24 * time.Hour).UnixMilli()}
 	session.StateMachine().SetHeaderTimes(headers)
 
@@ -175,7 +179,9 @@ func TestLegacyExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.Equal(t, "execution", result.Reason)
 }
 
-// Legacy execution prefers the in-memory receipt time over the applied record.
+// Test flow:
+// 1. Give a legacy execution both a receipt time and an applied record.
+// 2. Require the in-memory receipt time.
 func TestLegacyExecutionPrefersOutcomeConfirmedAt(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -188,15 +194,15 @@ func TestLegacyExecutionPrefersOutcomeConfirmedAt(t *testing.T) {
 	session.nonceStates[nonce].confirmedAt = outcomeAt
 	session.mu.Unlock()
 
-	// No header map: v7's floor-clock refinement cannot answer, so the
-	// in-memory receipt time stays the deadline anchor.
 	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	reason, deadline := session.TimeoutDeadline(nonce, time.Now())
 	require.Equal(t, "execution", reason)
 	require.Equal(t, time.Unix(outcomeAt, 0).Add(time.Duration(config.ExecutionTimeout)*time.Second+TimeoutBuffer), deadline)
 }
 
-// Header execution uses stamp / ConfirmedAtTimeMs, not wall alone.
+// Test flow:
+// 1. Run a header-mode execution.
+// 2. Require the stamp or `ConfirmedAtTimeMs`, not the wall.
 func TestHeaderExecutionUsesStampNotWallAlone(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -220,8 +226,9 @@ func TestHeaderExecutionUsesStampNotWallAlone(t *testing.T) {
 	require.Equal(t, before, mismatchCount("gateway", "execution"))
 }
 
-// A refusal mismatch does not consume the execution sample, and a repeat of
-// the same kind does not increment again.
+// Test flow:
+// 1. Record a refusal mismatch, then an execution one, then repeat.
+// 2. Require one sample per kind.
 func TestLegacyMismatchIsOncePerKind(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -250,7 +257,6 @@ func TestLegacyMismatchIsOncePerKind(t *testing.T) {
 	require.NoError(t, session.sm.RestoreStateWithFloor(st, floor))
 	session.mu.Lock()
 	session.nonceStates[nonce].confirmedAt = time.Now().Add(-time.Hour).Unix()
-	// The confirm is still queued, so the stored time stays the execution anchor.
 	session.addPendingTx(&types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: nonce, ConfirmedAt: session.nonceStates[nonce].confirmedAt, ExecutorSig: []byte{1},
 	}}})
@@ -261,8 +267,9 @@ func TestLegacyMismatchIsOncePerKind(t *testing.T) {
 	require.Equal(t, beforeExecution+1, mismatchCount("gateway", "execution"))
 }
 
-// The shadow follows the deadline that opens: inside TimeoutBuffer, and on a
-// zero sendTime, a stamp that matches the wall anchor does not count.
+// Test flow:
+// 1. With no header row, send a refusal whose wall time is past the refusal window by less than TimeoutBuffer.
+// 2. Require the deadline to stay open and no mismatch counted. A zero sendTime must open at StartedAt plus the refusal window and TimeoutBuffer.
 func TestLegacyShadowUsesTheOpenDeadline(t *testing.T) {
 	prev := TimeoutBuffer
 	TimeoutBuffer = 5 * time.Second
@@ -274,9 +281,6 @@ func TestLegacyShadowUsesTheOpenDeadline(t *testing.T) {
 	require.True(t, ok)
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 
-	// One millisecond past the bare timeout is still inside TimeoutBuffer. No
-	// header map: v7's floor-clock refinement cannot answer, so the wall
-	// deadline (and its buffer) is what keeps the vote closed.
 	sendTime := time.Now().Add(-refusal - time.Millisecond)
 	headers := &countingHeaders{}
 	session.StateMachine().SetHeaderTimes(headers)
@@ -294,7 +298,9 @@ func TestLegacyShadowUsesTheOpenDeadline(t *testing.T) {
 	require.Equal(t, before, mismatchCount("gateway", "refused"))
 }
 
-// Wall and stamp both past the open deadline do not warn or increment.
+// Test flow:
+// 1. Put wall and stamp both past the open deadline.
+// 2. Require no warning or increment.
 func TestLegacyBothDueDoesNotWarn(t *testing.T) {
 	session, _, _, rig := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -303,9 +309,6 @@ func TestLegacyBothDueDoesNotWarn(t *testing.T) {
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 
 	sendTime := time.Now().Add(-refusal - TimeoutBuffer - time.Second)
-	// Move the floor past the start stamp, then date the stamp's row past the
-	// wall arm and the floor's row far ahead: the wall and the stamp are both
-	// due, and v7's floor clock has also raced past the window.
 	rig.raise(t, session, rec.StartedAtHeight+1)
 	headers := &countingHeaders{}
 	headers.byHeight = map[uint64]int64{
@@ -339,8 +342,9 @@ func requireClockMismatchWarn(t *testing.T, logs *bytes.Buffer, side, kind, caus
 	require.Contains(t, text, `"mismatch_cause":"`+cause+`"`)
 }
 
-// A restart has no sendTime. The legacy refusal waits on record StartedAt
-// plus the timeout and TimeoutBuffer. It does not use the zero time.
+// Test flow:
+// 1. Restart with no `sendTime`.
+// 2. Require the legacy refusal to wait from `StartedAt` plus timeout and buffer.
 func TestLegacyZeroSendTimeUsesStartedAt(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -348,8 +352,6 @@ func TestLegacyZeroSendTimeUsesStartedAt(t *testing.T) {
 	require.True(t, ok)
 	require.Positive(t, rec.StartedAt)
 
-	// No header map: v7's floor-clock refinement cannot answer, so the
-	// restart wall arm counted from StartedAt stands.
 	session.StateMachine().SetHeaderTimes(&countingHeaders{})
 	refusal := time.Duration(session.sm.Config().RefusalTimeout) * time.Second
 	reason, deadline := session.TimeoutDeadline(nonce, time.Time{})
@@ -359,8 +361,9 @@ func TestLegacyZeroSendTimeUsesStartedAt(t *testing.T) {
 	require.False(t, deadline.Equal(time.Unix(0, 0).Add(refusal+TimeoutBuffer)))
 }
 
-// No sendTime and no StartedAt is unarmed. PrepareInference fills a missing
-// StartedAt, so this calls the same helper TimeoutDeadline uses.
+// Test flow:
+// 1. Pass a zero sendTime and an empty record (no StartedAt) to the legacy due check.
+// 2. Require a future refusal deadline, never the zero time or the epoch.
 func TestLegacyZeroSendTimeWithoutStartedAtIsNotEpoch(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -372,7 +375,9 @@ func TestLegacyZeroSendTimeWithoutStartedAtIsNotEpoch(t *testing.T) {
 	require.True(t, now.Before(deadline))
 }
 
-// Zero sendTime in header mode still uses the header map (not wall StartedAt alone).
+// Test flow:
+// 1. Pass zero `sendTime` in header mode.
+// 2. Require the header map to be used.
 func TestHeaderZeroSendTimeUsesStampMap(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -397,8 +402,9 @@ func TestHeaderZeroSendTimeUsesStampMap(t *testing.T) {
 	require.True(t, refusalPast(time.Now(), deadline))
 }
 
-// Polls before the wall deadline do not read the header map. The first poll
-// after the wall arm is due reads once, including when the clocks agree.
+// Test flow:
+// 1. Poll before and after the wall deadline.
+// 2. Require no header read before it and exactly one after.
 func TestLegacyShadowReadsTheMapOnlyWhenWallIsDue(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -428,8 +434,9 @@ func TestLegacyShadowReadsTheMapOnlyWhenWallIsDue(t *testing.T) {
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
 
-// Receipt wakes ask whether the inference is confirmed. That check does not
-// observe the shadow and does not take the header map lock.
+// Test flow:
+// 1. Check a nonce with no receipt for confirmation repeatedly, past the wall deadline.
+// 2. Require no read of the header map for the shadow.
 func TestInferenceConfirmedDoesNotReadTheHeaderMap(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -448,8 +455,9 @@ func TestInferenceConfirmedDoesNotReadTheHeaderMap(t *testing.T) {
 	require.Equal(t, int32(0), headers.storedCalls.Load(), "the label check never takes the shadow's map read")
 }
 
-// A stamp that opened more than TimeoutBuffer before the wall arm is stamp_early
-// at the wall boundary, and both_due when the sample itself is already late.
+// Test flow:
+// 1. Open a stamp more than `TimeoutBuffer` before the wall arm.
+// 2. Require `stamp_early` at the wall boundary and `both_due` when the sample is already late.
 func TestLegacyShadowLabelsStampEarlyAndBothDue(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -487,8 +495,9 @@ func TestLegacyShadowLabelsStampEarlyAndBothDue(t *testing.T) {
 	require.Contains(t, logs.String(), `"mismatch_cause":"both_due"`)
 }
 
-// A legacy gateway with no header row still opens on the wall. The miss is
-// logged once and does not increment the mismatch counter or get re-read.
+// Test flow:
+// 1. Run a legacy refusal with no header row, past the wall deadline.
+// 2. Require the miss logged as stamp_missing, no counter increment, and no header re-read on a second poll.
 func TestLegacyMissingStampDoesNotIncrement(t *testing.T) {
 	session, _, _, _ := setupArmedSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)

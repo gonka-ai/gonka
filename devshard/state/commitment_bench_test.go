@@ -9,12 +9,8 @@ import (
 )
 
 const (
-	// benchSealBatch is one auto-seal that removes the oldest live ids.
-	// Step 2 must rebuild every midstate after that prefix. Merkle and XOR update those ids only.
 	benchSealBatch = 128
-	// benchMixDiffs is one auto-seal interval. Each diff appends. Every other diff also
-	// rewrites an id in the older half. The last diff seals the oldest benchSealBatch ids.
-	benchMixDiffs = 150
+	benchMixDiffs  = 150
 )
 
 var (
@@ -23,11 +19,6 @@ var (
 	benchBytesSink  []byte
 )
 
-// BenchmarkCommitmentUpdate measures one live-set edit at 10^3, 10^4, and the
-// 30-minute size (28_800). Step 2 resumes SHA-256 from the first edited frame
-// and rewrites midstates for the suffix. The Merkle treap and the XOR each
-// update only the ids that changed. All three read frames that are already in
-// memory, the same bytes committedEntries holds.
 func BenchmarkCommitmentUpdate(b *testing.B) {
 	for _, n := range []int{1_000, 10_000, 30 * 60 * 32 / 2} {
 		frames := benchFrames(b, n+benchMixDiffs)
@@ -276,8 +267,6 @@ func (s *step2) appendDigest(frame []byte) [32]byte {
 	return out
 }
 
-// digestFrom resumes at index i, writes frame in place of frames[i], then the
-// untouched suffix, and stores a midstate after every rewritten frame.
 func (s *step2) digestFrom(i int, frame []byte) [32]byte {
 	h := sha256.New()
 	mustUnmarshal(h, s.points[i])
@@ -292,8 +281,6 @@ func (s *step2) digestFrom(i int, frame []byte) [32]byte {
 	return out
 }
 
-// digestDrop rebuilds the concatenation of the frames that survive a prefix seal.
-// Midstates before the cut include the deleted frames, so none of them can be resumed.
 func (s *step2) digestDrop(k int) [32]byte {
 	h := sha256.New()
 	benchBytesSink = mustMarshalHash(h)
@@ -425,9 +412,6 @@ func xorBytes(dst, src *[32]byte) {
 	}
 }
 
-// merkleNode is one node of a deterministic treap ordered by inference id.
-// The node hash is sha256 of the left hash, this leaf, and the right hash,
-// so the root is a sorted Merkle commitment of the live frames.
 type merkleNode struct {
 	id          uint64
 	pri         uint64
@@ -459,7 +443,7 @@ func (t *merkleNode) extraBytes() int {
 	return n * int(merkleNodeBytes)
 }
 
-const merkleNodeBytes = 8 + 8 + 32 + 16 + 32 // id, pri, leaf, two pointers, hash
+const merkleNodeBytes = 8 + 8 + 32 + 16 + 32
 
 func (t *merkleNode) insert(id uint64, leaf [32]byte) *merkleNode {
 	n := &merkleNode{id: id, pri: splitmix64(id), leaf: leaf}

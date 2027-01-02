@@ -16,7 +16,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// brokenHost answers every dispatch with an HTTP error: reachable host, unreachable upstream.
 func brokenHost(status, message string) map[string]string {
 	return map[string]string{
 		e2econfig.StubInferenceHTTPStatusEnv:  status,
@@ -186,7 +185,7 @@ func TestE2E_GatewayRestartInventsNoDisagreementWithTheChain(t *testing.T) {
 	t.Logf("before restart: assigned=%d classified=%d errors=%d",
 		testutil.AccountingAssignedTotal(before), testutil.AccountingDispositionTotal(before),
 		crossCheckErrors(before))
-	time.Sleep(3 * time.Second) // let one snapshot land before the process goes away
+	time.Sleep(3 * time.Second)
 
 	env.restartGateway(ctx, t)
 
@@ -201,7 +200,6 @@ func TestE2E_GatewayRestartInventsNoDisagreementWithTheChain(t *testing.T) {
 	}
 }
 
-// crossCheckErrors is the size of the disagreement between this gateway's counts and the chain's.
 func crossCheckErrors(resp testutil.AccountingParticipantsResponse) uint64 {
 	var total uint64
 	for _, participant := range resp.Participants {
@@ -298,8 +296,6 @@ func shortDeadlineChain() map[string]any {
 	}
 }
 
-// shortDeadlines gives a host the protocol deadlines this stand runs on, keeping whatever else the
-// scenario asked of it.
 func shortDeadlines(extra map[string]string) map[string]string {
 	host := map[string]string{
 		e2econfig.RefusalTimeoutSecondsEnv:   strconv.Itoa(shortRefusalTimeoutSeconds),
@@ -309,7 +305,6 @@ func shortDeadlines(extra map[string]string) map[string]string {
 	return host
 }
 
-// awaitDisposition polls the ledger until one disposition appears, and fails naming what it saw instead.
 func awaitDisposition(t *testing.T, client *http.Client, statsURL, disposition string, within time.Duration) testutil.AccountingParticipantsResponse {
 	t.Helper()
 	deadline := time.Now().Add(within)

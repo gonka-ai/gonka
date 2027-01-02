@@ -9,8 +9,9 @@ import (
 	"devshard/host"
 )
 
-// The gateway's choice must survive the wire in all three states, and a request that says nothing
-// must not carry the field at all, so a host keeps its own default.
+// Test flow:
+// 1. Send the gateway choice in all three states over the wire.
+// 2. Require each to survive, and no field at all when nothing was said, so the host keeps its default.
 func TestLogprobsOptimizationChoiceSurvivesTheWire(t *testing.T) {
 	optimize, forwardStored := true, false
 	for _, testCase := range []struct {

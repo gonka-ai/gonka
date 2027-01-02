@@ -19,8 +19,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// verifyingClient is a host that both serves and votes, which is what a deployed one is. The
-// in-process client alone cannot vote, so a sweep over it would never post anything.
 type verifyingClient struct {
 	HostClient
 	TimeoutVerifier
@@ -74,9 +72,6 @@ func setupSweepSession(t *testing.T, accept bool) (*Session, []*signing.Secp256k
 
 const sweepStartHeight = 100
 
-// startedNonceAged confirms a nonce with a stamp-only receipt whose carried
-// time is the map time of the stamp height, the way a host signs it. The
-// carried time is the record's timeout anchor.
 func startedNonceAged(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, rig *floorRig, age time.Duration) uint64 {
 	t.Helper()
 	nonce := prepareNonce(t, session)

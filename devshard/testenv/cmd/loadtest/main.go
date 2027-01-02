@@ -1,4 +1,3 @@
-// Binary loadtest runs one declarative Devshard load scenario in an isolated Docker stack.
 package main
 
 import (

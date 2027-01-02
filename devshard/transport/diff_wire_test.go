@@ -330,7 +330,7 @@ func TestChallengeEnvelopeEncodesIntoTheSendBuffer(t *testing.T) {
 
 func TestDiffsFromJSONCapsTxsAcrossDiffs(t *testing.T) {
 	for _, lim := range []DiffLimits{PageLimits, CatchUpLimits} {
-		per := lim.Txs / 16 // each diff alone is under the cap
+		per := lim.Txs / 16
 		txs := bytes.Repeat([]byte{0x12, 0x00}, per)
 		var djs []DiffJSON
 		for n := 0; n <= lim.Txs; n += per {
@@ -361,9 +361,6 @@ func TestHostRequestFromJSONCountsDiffs(t *testing.T) {
 	require.Len(t, req.Diffs, CatchUpMaxDiffs)
 }
 
-// honestCatchUp is n diffs that fill CatchUpLimits exactly: per diff one
-// heartbeat with a full sync_vector and the rest of the tx budget empty, the
-// last diff taking the remainder.
 func honestCatchUp(t *testing.T, n int) []DiffJSON {
 	t.Helper()
 	content := func(count int) []byte {
@@ -401,7 +398,6 @@ func TestCheckPayloadPassesHonestCatchUp(t *testing.T) {
 	_, err = DiffsFromJSON(djs, CatchUpLimits)
 	require.NoError(t, err)
 
-	// One more diff, or one more tx in the last diff, is over.
 	b, err = proto.Marshal(&rpcpb.VerifyTimeoutRequest{Diffs: append(diffs, diffs[0])})
 	require.NoError(t, err)
 	require.ErrorIs(t, CheckDiffsPayload(b, CatchUpLimits, field), types.ErrDecodeLimit)
@@ -513,7 +509,6 @@ func TestCheckPayloadCountsErrorMissFinishTx(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, CheckDiffsPayload(b, CatchUpLimits, diffs, field), types.ErrDecodeLimit)
 
-	// finish_tx shares the entry budget with the votes inside the diffs.
 	var content []byte
 	for range CatchUpLimits.Entries / types.MaxGroupSize {
 		content = protowire.AppendBytes(protowire.AppendTag(content, 2, protowire.BytesType), errorMiss(types.MaxGroupSize))

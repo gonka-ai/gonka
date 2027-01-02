@@ -4,7 +4,6 @@ import (
 	"devshard/logging"
 )
 
-// Decide log events (grep: heightsync: decide).
 const (
 	DecideEventOmitNotDue     = "decide_omit_not_due"
 	DecideEventOmitNoSource   = "decide_omit_no_source"
@@ -15,7 +14,6 @@ const (
 	DecideEventAnchor         = "decide_anchor"
 )
 
-// logDecide emits a structured debug line for AnchorScheduler.Decide outcomes.
 func logDecide(h DecideHints, schedK, schedSlots uint64, cadenceEmit, lazyEmit, forceOracle, syncTurn, oracleMiss bool, event string, snap OracleDecideSnapshot, decideErr error) {
 	if event == DecideEventOmitNotDue {
 		return

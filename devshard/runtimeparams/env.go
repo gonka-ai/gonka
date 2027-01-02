@@ -17,8 +17,6 @@ const (
 	SourceAdaptive = "adaptive"
 )
 
-// EnvSettings holds runtime-config tuning from environment variables.
-// DEVSHARDD_* names take precedence; DEVSHARD_* aliases set the same knobs.
 type EnvSettings struct {
 	Source          string
 	ServerMaxWait   time.Duration

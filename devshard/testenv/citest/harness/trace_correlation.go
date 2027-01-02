@@ -15,8 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RequireLogsForTrace asserts Loki has at least one JSON log line for traceID
-// from each compose_service regex.
 func RequireLogsForTrace(t *testing.T, obs ObservabilityEndpoints, traceID string, composeServices []string, timeout time.Duration) {
 	t.Helper()
 	if timeout == 0 {
@@ -38,8 +36,6 @@ func RequireLogsForTrace(t *testing.T, obs ObservabilityEndpoints, traceID strin
 	}
 }
 
-// PostGatewayChatCompletionEx is like PostGatewayChatCompletion but also
-// returns response headers (e.g. X-Request-Id).
 func PostGatewayChatCompletionEx(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (ChatCompletionResponse, http.Header) {
 	t.Helper()
 	if client == nil {
@@ -66,7 +62,6 @@ func PostGatewayChatCompletionEx(t *testing.T, client *http.Client, gatewayURL, 
 }
 
 func jaegerTraceCoveringServices(client *http.Client, baseURL string, wantServices []string) (string, bool) {
-	// Search from the first service; then filter traces that include all services.
 	u, err := url.Parse(baseURL + "/jaeger/api/traces")
 	if err != nil {
 		return "", false

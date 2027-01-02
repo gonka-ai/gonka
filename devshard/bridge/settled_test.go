@@ -66,8 +66,6 @@ func TestSettledWithin_FailsOpenOnNilBridge(t *testing.T) {
 	}
 }
 
-// A chain node that accepts the connection but never answers must not block the
-// caller: GetEscrow takes no context, so the timeout is the only bound.
 func TestSettledWithin_ReturnsOnTimeoutWhileQueryHangs(t *testing.T) {
 	br := &settledStubBridge{info: &EscrowInfo{Settled: true}, delay: 5 * time.Second}
 

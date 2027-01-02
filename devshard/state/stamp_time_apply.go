@@ -10,28 +10,13 @@ import (
 	"devshard/types"
 )
 
-// stampTimeRaiseDeferredMsg is the log line for a host stamp whose carried
-// time is more than StampTimeRaiseDelta ahead of the previous floor time.
-// The floor entry keeps that carried time.
-// hostRaiseNeedsStrongProofMsg is the log line for a host stamp that raises
-// the floor past the polled tip plus D and within HostRaiseRejectBlocks.
-// Compose signs it.
 const hostRaiseNeedsStrongProofMsg = "host stamp raises the floor past the polled tip; strong proof is deferred"
 
-// hostRaiseRejectedMsg is the log line for a host stamp that raises the floor
-// more than HostRaiseRejectBlocks past the polled tip. Compose omits it.
 const hostRaiseRejectedMsg = "host stamp raises the floor too far past the polled tip; compose omits it"
 
 const stampTimeRaiseDeferredMsg = "host stamp time is more than 45s ahead of the floor; strong check deferred"
 
-// checkObservedStampTimeLocked checks a stamp while applying it.
-// On StampRequiresTime tags, a stamped message (height > 0) with
-// observed_time_ms <= 0 is ErrStampTimeMissing (never ErrHeaderPending).
-// Earlier tags still accept 0. A map miss keeps the carried time. A map
-// hit that disagrees is a warning: apply keeps the carried time, and a
-// later dispute rolls back a timeout decided on it. Compose still rejects
-// that disagreement before signing. Never waits and never calls HeaderTimeMs.
-// Caller holds sm.mu.
+// See docs/height-floor.md, "Checks that apply makes on a stamp".
 func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, hash []byte, observedTimeMs int64) error {
 	if height == 0 {
 		return nil
@@ -50,27 +35,11 @@ func (sm *StateMachine) checkObservedStampTimeLocked(leg string, height uint64, 
 	return nil
 }
 
-// latestHeaderClock is the newest block a header map still holds.
-// *headertime.Source implements it. A source that only answers one height
-// does not, and the newest-block check is skipped.
 type latestHeaderClock interface {
 	LatestStored() (height uint64, timeMs int64, ok bool)
 }
 
-// checkExecutorStampClockLocked compares an executor confirm or finish clock
-// with the floor already in the log and with the newest block in the local
-// header map. Caller holds sm.mu.
-//
-// A carried time before the previous floor needs the strong header proof.
-// That proof is deferred, so this only logs.
-//
-// A carried time before the newest stored block, on a stamp at or above that
-// block, is a local proof the executor backdated the stamp. Compose and
-// challenge evidence reject the confirm or finish. Apply only logs it: the
-// header map is local to each replica, so a reject there would make the
-// replicas disagree on a signed diff. A later dispute rolls back a timeout
-// decided on this time. A stamp below the newest stored block can still carry
-// the floor while the poller has moved on, so that case stays on the floor rule.
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height uint64, carried int64) error {
 	if sm == nil || carried <= 0 {
 		return nil
@@ -116,16 +85,7 @@ func (sm *StateMachine) checkExecutorStampClockLocked(stage, leg string, height 
 		types.ErrStampTimeBeforeChain, leg, height, carried, latestH, latestMs)
 }
 
-// checkHostRaiseWithinTipLocked guards a host ack, confirm, or finish that
-// would raise F above the composing gateway's polled tip. Past tip + D the
-// raise is the one the deferred Strong proof would check: compose signs it
-// and warns. Past tip + HostRaiseRejectBlocks compose omits it and warns, so
-// a host cannot pin F far ahead of the chain, while a feed a few blocks
-// behind the hosts does not lose an honest receipt. A Finish is omitted
-// whole because its stamp sits inside proposer_sig. Apply does not call
-// this: replicas with different tips would split. A missing tip skips the
-// check, and a stamp at or below the current floor is a carry and stays.
-// Caller holds sm.mu.
+// See docs/height-floor.md, "Checks that only the composer makes".
 func (sm *StateMachine) checkHostRaiseWithinTipLocked(tx *types.DevshardTx) error {
 	if sm == nil {
 		return nil
@@ -175,10 +135,6 @@ func saturatingAdd(a, b uint64) uint64 {
 	return a + b
 }
 
-// checkStampNotFutureLocked rejects a host stamp dated more than
-// StampFutureSkew ahead of the wall clock installed on this machine.
-// Apply skips it: replicas with different clocks would split. A nil clock
-// skips it, so replay and tests stay clock-free. Caller holds sm.mu.
 func (sm *StateMachine) checkStampNotFutureLocked(stage, leg string, height uint64, carried int64) error {
 	if sm == nil || carried <= 0 || stage == "apply" || sm.stampWallClock == nil {
 		return nil
@@ -195,9 +151,6 @@ func (sm *StateMachine) checkStampNotFutureLocked(stage, leg string, height uint
 		types.ErrStampTimeInFuture, leg, height, carried, now.UnixMilli())
 }
 
-// noteStampTimeRaiseLocked logs a confirm or finish whose carried time is
-// more than StampTimeRaiseDelta ahead of the previous floor. It does not
-// change the stamp or the floor. Caller holds sm.mu.
 func (sm *StateMachine) noteStampTimeRaiseLocked(stage, leg string, height uint64, carried int64) {
 	if sm == nil || carried <= 0 {
 		return
@@ -226,7 +179,6 @@ func timeRaisePastDelta(prev, carried int64) bool {
 	return carried > prev && carried-prev > delta
 }
 
-// checkConfirmObservedTimeLocked rejects a confirm whose observed time is before the start. That bound is on the record, so apply rejects it too. A time before the stored block at the confirm height is rejected only while composing or checking evidence: the header map is local, and apply must not split on it. A missing map row leaves the time to the other stamp checks. Caller holds sm.mu.
 func (sm *StateMachine) checkConfirmObservedTimeLocked(stage string, rec *types.InferenceRecord, height uint64, hash []byte, observed int64) error {
 	if sm == nil || observed <= 0 {
 		return nil
@@ -291,8 +243,6 @@ func (sm *StateMachine) checkTxExecutorStampClockLocked(stage string, tx *types.
 	}
 }
 
-// previousFloorClockLocked is the floor as of the next diff, before this
-// diff's stamps are observed. The map time wins when the stored hash agrees.
 func (sm *StateMachine) previousFloorClockLocked() (height uint64, timeMs int64) {
 	p, err := sm.floorPointLocked(sm.state.LatestNonce + 1)
 	if err != nil || p.Height == 0 {
@@ -324,10 +274,6 @@ func stampHashesAgree(a, b []byte) bool {
 	return bytes.Equal(a, b)
 }
 
-// warnDeferredStampTimeMismatches compares carried clocks against the header
-// map after a later poller fill. Warn only; state and floor are not mutated.
-// Covers live start/confirm stamps and the tip floor TimeMs. Safe without
-// sm.mu held (takes RLock).
 func (sm *StateMachine) warnDeferredStampTimeMismatches() {
 	if sm == nil {
 		return
@@ -356,9 +302,6 @@ func (sm *StateMachine) warnDeferredStampTimeMismatchesLocked() {
 	sm.warnFloorStampLocked(src)
 }
 
-// warnFloorStampLocked warns when the tip floor's carried TimeMs disagrees
-// with a later map row for the same (height, hash). Does not rewrite the floor.
-// Caller holds sm.mu.
 func (sm *StateMachine) warnFloorStampLocked(src storedHeaderReader) {
 	if !sm.floorReady || sm.heightSyncFloor == nil || src == nil {
 		return
@@ -403,11 +346,6 @@ func (sm *StateMachine) emitStampTimeMismatchLocked(leg string, height uint64, h
 	}
 }
 
-// warnStartTimeAwayFromFloorLocked reports a start dated away from the floor it
-// copies. A gateway composes the floor's own time, so a difference is evidence
-// for a later dispute: the diff at nonce holds the signed start time, and the
-// diff at floor_nonce holds the host stamp that set the floor time. Warn only.
-// Caller holds sm.mu.
 func (sm *StateMachine) warnStartTimeAwayFromFloorLocked(msg *types.MsgStartInference, nonce uint64, floor heightsync.FloorPoint, recordedMs int64) {
 	if floor.TimeMs <= 0 || msg.ObservedTimeMs == floor.TimeMs {
 		return
@@ -427,8 +365,6 @@ func (sm *StateMachine) warnStartTimeAwayFromFloorLocked(msg *types.MsgStartInfe
 	)
 }
 
-// wireHeaderStampWatch installs a Watch callback that warns on deferred map
-// disagrees. Cancel runs outside sm.mu.
 func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	if sm == nil {
 		return
@@ -450,8 +386,6 @@ func (sm *StateMachine) wireHeaderStampWatch(src HeaderTimeSource) {
 	sm.mu.Unlock()
 }
 
-// SetStampTimeMismatchHook registers a callback for deferred map disagrees
-// (tests). Nil clears it.
 func (sm *StateMachine) SetStampTimeMismatchHook(fn func(leg string, height uint64, hash []byte, stampMs, mapMs int64)) {
 	if sm == nil {
 		return

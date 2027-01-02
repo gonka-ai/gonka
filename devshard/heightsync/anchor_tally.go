@@ -8,24 +8,14 @@ const (
 	AnchorKindForced    = "forced"
 	AnchorKindResponse  = "response"
 
-	defaultSealedRetain = 32
-	// openBucketsPerRetain bounds provisional buckets as a multiple of the
-	// debug ring. Until the first gateway tip there is no reference frame to
-	// refuse an absurd claim against, and every distinct height a host names
-	// would otherwise allocate a bucket that nothing ever seals.
+	defaultSealedRetain  = 32
 	openBucketsPerRetain = 4
 	minOpenBuckets       = 64
 )
 
 var anchorHistogramBounds = []float64{0, 1, 2, 3, 4, 6, 8, 12, 16}
 
-// AnchorTally buckets host-signed height claims by the height they stamp.
-// A bucket is provisional until the observed tip has moved past it by D_ack.
-//
-// Only ObserveTip (gateway tip) may advance the seal cursor (`next`). Host
-// Record/RecordTurnover heights never pin `next`. Claims behind `next` count
-// as late; claims more than D_ack ahead of tip count as future and do not
-// allocate open buckets sealLocked will never visit.
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 type AnchorTally struct {
 	mu     sync.Mutex
 	dAck   uint64
@@ -34,12 +24,10 @@ type AnchorTally struct {
 
 	open   map[uint64]*anchorBucket
 	sealed []SealedHeightDetail
-	next   uint64 // next height that will be considered for sealing (1-based)
+	next   uint64
 
 	without uint64
-	late    uint64 // Record/RecordTurnover below next (past the seal watermark)
-	// future counts claims the tally could not place: above tip+D_ack, or —
-	// before any tip exists — beyond the provisional bucket budget.
+	late    uint64
 	future  uint64
 	anchors histAcc
 	turns   histAcc
@@ -53,30 +41,23 @@ type anchorBucket struct {
 type histAcc struct {
 	count   uint64
 	sum     float64
-	buckets []uint64 // parallel to anchorHistogramBounds, cumulative
+	buckets []uint64
 }
 
-// NewAnchorTally constructs an empty tally. dAck is the seal lag; retain
-// bounds the debug ring (default 32).
 func NewAnchorTally(dAck uint64, retain int) *AnchorTally {
 	if retain <= 0 {
 		retain = defaultSealedRetain
 	}
 	return &AnchorTally{
-		dAck:   dAck,
-		retain: retain,
-		open:   make(map[uint64]*anchorBucket),
-		// One slot of headroom: sealOneLocked appends before trimming, so the
-		// ring never reallocates in steady state.
+		dAck:    dAck,
+		retain:  retain,
+		open:    make(map[uint64]*anchorBucket),
 		sealed:  make([]SealedHeightDetail, 0, retain+1),
 		anchors: histAcc{buckets: make([]uint64, len(anchorHistogramBounds))},
 		turns:   histAcc{buckets: make([]uint64, len(anchorHistogramBounds))},
 	}
 }
 
-// maxOpenLocked bounds provisional buckets. With a tip, sealing keeps the live
-// window small on its own; this only has to stop unbounded growth while the
-// tally has no tip to refuse claims against.
 func (t *AnchorTally) maxOpenLocked() int {
 	n := t.retain * openBucketsPerRetain
 	if n < minOpenBuckets {
@@ -92,11 +73,6 @@ func (t *AnchorTally) dAckLocked() uint64 {
 	return t.dAck
 }
 
-// startLocked initializes next from the gateway tip only. Host claims never
-// call this. With no open buckets, the cursor starts at tip−D_ack so
-// near-tip heights stay provisional. If Record ran before the first tip, the
-// oldest open claim becomes the cursor so that bucket still waits for
-// tip ≥ H+D_ack instead of sealing an empty tip−D_ack ahead of it.
 func (t *AnchorTally) startLocked(tip uint64) {
 	if t.next != 0 || tip == 0 {
 		return
@@ -122,8 +98,6 @@ func (t *AnchorTally) startLocked(tip uint64) {
 	t.next = start
 }
 
-// refuseLateLocked drops heights already behind the seal cursor. Those are
-// protocol-late acks: still real for the turn, but not this block's anchors.
 func (t *AnchorTally) refuseLateLocked(h uint64) bool {
 	if t.next > 0 && h < t.next {
 		t.late++
@@ -132,11 +106,6 @@ func (t *AnchorTally) refuseLateLocked(h uint64) bool {
 	return false
 }
 
-// refuseFutureLocked drops heights the tally cannot place. Above tip+D_ack
-// those would allocate open buckets sealing never visits. With no tip yet
-// there is nothing to compare against, so only the bucket budget applies: a
-// host is free to name a new height every ack, and sealing — which only a tip
-// can start — would never reclaim any of them.
 func (t *AnchorTally) refuseFutureLocked(h uint64) bool {
 	if t.tip == 0 {
 		if _, open := t.open[h]; !open && len(t.open) >= t.maxOpenLocked() {
@@ -153,8 +122,6 @@ func (t *AnchorTally) refuseFutureLocked(h uint64) bool {
 	return false
 }
 
-// pruneFutureOpenLocked drops provisional buckets above tip+D_ack (e.g.
-// Record-before-tip with an absurd height). Counted as future, not late.
 func (t *AnchorTally) pruneFutureOpenLocked() {
 	if t.tip == 0 || len(t.open) == 0 {
 		return
@@ -180,9 +147,6 @@ func (t *AnchorTally) bucketLocked(h uint64) *anchorBucket {
 	return b
 }
 
-// Record notes an anchor of kind at claimed height. Height 0 is ignored.
-// Claims below the seal cursor (`next`) or more than D_ack above tip are
-// counted (late / future) and do not allocate an open bucket.
 func (t *AnchorTally) Record(height uint64, kind string) {
 	if t == nil || height == 0 {
 		return
@@ -200,7 +164,6 @@ func (t *AnchorTally) Record(height uint64, kind string) {
 	t.sealLocked()
 }
 
-// RecordTurnover notes a full height-sync turnover attributed to claimed height.
 func (t *AnchorTally) RecordTurnover(height uint64) {
 	if t == nil || height == 0 {
 		return
@@ -214,8 +177,7 @@ func (t *AnchorTally) RecordTurnover(height uint64) {
 	t.sealLocked()
 }
 
-// ObserveTip advances the sealing watermark. Buckets at H seal once tip ≥ H+D_ack.
-// This is the only path that may initialize `next`.
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 func (t *AnchorTally) ObserveTip(tip uint64) {
 	if t == nil || tip == 0 {
 		return
@@ -234,8 +196,6 @@ func (t *AnchorTally) sealLocked() {
 	if t.next == 0 {
 		return
 	}
-	// A zero window would seal the current tip on every scrape and publish a
-	// fake dip, so dAckLocked floors it at 1 and the newest bucket stays open.
 	dAck := t.dAckLocked()
 	if t.tip <= dAck {
 		return
@@ -245,12 +205,6 @@ func (t *AnchorTally) sealLocked() {
 		return
 	}
 
-	// Cap per-call work at retain. A large tip jump (oracle catch-up) would
-	// otherwise walk O(Δheight) under the session lock and re-slice the
-	// debug ring each step. Skip the excess as without in O(|open|).
-	// Empty heights skipped here are counted only on `without`, not as
-	// histogram observe(0) samples — so histogram Count tracks sealed
-	// heights that had a claim, not every height the cursor crossed.
 	maxPerCall := uint64(t.retain)
 	if maxPerCall == 0 {
 		maxPerCall = defaultSealedRetain
@@ -267,9 +221,7 @@ func (t *AnchorTally) sealLocked() {
 	}
 }
 
-// fastForwardLocked advances next to skipEnd without a debug ring entry per
-// height. Open buckets in the skipped range fold into the histograms; empty
-// heights add to without only (no observe(0) for empty skips).
+// See devshard/docs/height-sync-implementation.md#anchor-tally.
 func (t *AnchorTally) fastForwardLocked(skipEnd uint64) {
 	if skipEnd <= t.next {
 		return
@@ -316,9 +268,6 @@ func (t *AnchorTally) sealOneLocked(h uint64) {
 	}
 	t.sealed = append(t.sealed, detail)
 	if len(t.sealed) > t.retain {
-		// Shift in place. Re-slicing off the front would keep the dropped
-		// entries alive behind the slice header; reallocating would copy the
-		// whole ring on every seal.
 		n := copy(t.sealed, t.sealed[len(t.sealed)-t.retain:])
 		clear(t.sealed[n:])
 		t.sealed = t.sealed[:n]
@@ -356,7 +305,6 @@ func (a histAcc) snapshot() HistogramSnapshot {
 	return out
 }
 
-// Snapshot is a defensive copy for scrape / debug.
 func (t *AnchorTally) Snapshot() (last *SealedAnchorCounts, debug []SealedHeightDetail, without, late, future uint64, anchors, turns HistogramSnapshot) {
 	if t == nil {
 		return nil, nil, 0, 0, 0, HistogramSnapshot{}, HistogramSnapshot{}
@@ -387,7 +335,6 @@ func (t *AnchorTally) Snapshot() (last *SealedAnchorCounts, debug []SealedHeight
 	return last, debug, t.without, t.late, t.future, t.anchors.snapshot(), t.turns.snapshot()
 }
 
-// OpenLen is the number of provisional buckets (tests / debug).
 func (t *AnchorTally) OpenLen() int {
 	if t == nil {
 		return 0
@@ -397,7 +344,6 @@ func (t *AnchorTally) OpenLen() int {
 	return len(t.open)
 }
 
-// Late is the count of Record/RecordTurnover calls refused below next.
 func (t *AnchorTally) Late() uint64 {
 	if t == nil {
 		return 0
@@ -407,7 +353,6 @@ func (t *AnchorTally) Late() uint64 {
 	return t.late
 }
 
-// Future is the count of claims refused or pruned above tip+D_ack.
 func (t *AnchorTally) Future() uint64 {
 	if t == nil {
 		return 0

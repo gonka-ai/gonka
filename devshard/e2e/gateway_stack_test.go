@@ -12,7 +12,6 @@ import (
 	"devshard/user"
 )
 
-// startGatewayEnv starts the three-host stand with cmd/gateway as the binary under test and a client for it.
 func startGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 	t.Helper()
 	requireE2EEnabled(t)
@@ -24,7 +23,6 @@ func startGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 	return env, &http.Client{Timeout: testutil.DefaultRequestTimeout}
 }
 
-// Finalization scenarios use the test quiet-settle delay so the last Finish does not wait five minutes for background delivery.
 func startFinalizingGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http.Client) {
 	t.Helper()
 	overrides := map[string]string{"DEVSHARD_QUIET_SETTLE_DELAY": user.TestQuietSettleDelay.String()}
@@ -33,8 +31,6 @@ func startFinalizingGatewayEnv(t *testing.T, opts e2eEnvOptions) (*e2eEnv, *http
 	return startGatewayEnv(t, opts)
 }
 
-// A scenario that has to wait out a protocol deadline runs in minutes, not seconds, so it stays out of
-// the default suite: the rest of the gateway set finishes in three minutes and must keep doing so.
 func requireSlowE2E(t *testing.T) {
 	t.Helper()
 	if os.Getenv("DEVSHARD_E2E_SLOW") != "1" {
@@ -42,28 +38,22 @@ func requireSlowE2E(t *testing.T) {
 	}
 }
 
-// escrowURL is where the gateway serves the stand's escrow's own routes.
 func (e *e2eEnv) escrowURL() string {
 	return testutil.EscrowRoute(e.clientURL, defaultEscrowID)
 }
 
-// gatewaySessionNonce reads escrow state through the gateway: addressed by id, admin-gated, flat.
 func gatewaySessionNonce(t *testing.T, client *http.Client, clientURL string) uint64 {
 	t.Helper()
 	state := testutil.GetJSON(t, client, testutil.EscrowRoute(clientURL, defaultEscrowID)+"/v1/state")
 	return testutil.NumericField(t, state, "latest_nonce")
 }
 
-// gatewayLedger reads the nonce ledger once. It is the only account of where the money went: a client
-// request spends several nonces, and some nonces belong to no request at all.
 func gatewayLedger(t *testing.T, client *http.Client, statsURL string) testutil.AccountingParticipantsResponse {
 	t.Helper()
 	return testutil.WaitAccountingParticipants(t, client, statsURL, "",
 		func(testutil.AccountingParticipantsResponse) bool { return true })
 }
 
-// gatewayLedgerSettled waits until the ledger has classified every nonce the session has committed and none is still in flight.
-// A refusal samples this twice. A heartbeat may commit between the samples; a request nonce may not.
 func gatewayLedgerSettled(t *testing.T, client *http.Client, env *e2eEnv) testutil.AccountingParticipantsResponse {
 	t.Helper()
 	return testutil.WaitAccountingParticipants(t, client, env.statsURL, "",
@@ -80,7 +70,6 @@ func gatewayLedgerSettled(t *testing.T, client *http.Client, env *e2eEnv) testut
 		})
 }
 
-// assertNoNewRequestNonce reports a refusal that reserved a nonce. Service diffs may move the session log between the two settled readings.
 func assertNoNewRequestNonce(t *testing.T, before, after testutil.AccountingParticipantsResponse) {
 	t.Helper()
 	testutil.AssertNonceAccountingBalanced(t, before)
@@ -121,8 +110,6 @@ func gatewayLedgerOnceFinishesLand(t *testing.T, client *http.Client, env *e2eEn
 	return testutil.WaitAccountingParticipants(t, client, env.statsURL, "", ready)
 }
 
-// gatewayFindings collects every finding the ledger raised. A healthy run raises none: a finding is this
-// gateway's own reading that something is wrong with a host or with its own counts.
 func gatewayFindings(t *testing.T, client *http.Client, statsURL string) []string {
 	t.Helper()
 	body := testutil.GetJSON(t, client, statsURL+"/api/v1/epochs/current/participants")

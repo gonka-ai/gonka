@@ -7,7 +7,6 @@ import (
 	"devshard/types"
 )
 
-// diffScanner is the row cursor shared by database/sql and pgx.
 type diffScanner interface {
 	Next() bool
 	Scan(dest ...any) error
@@ -29,8 +28,6 @@ func readDiffWires(rows diffScanner) ([]types.DiffWire, error) {
 	return out, rows.Err()
 }
 
-// readDiffRecords scans one stored diff per row. The query must not join
-// signatures: that repeats txs_proto once per signature.
 func readDiffRecords(rows diffScanner) ([]types.DiffRecord, error) {
 	var recs []types.DiffRecord
 	for rows.Next() {
@@ -81,8 +78,6 @@ func diffRecordFromStored(nonce uint64, txsProto, userSig, postStateRoot, stateH
 	return rec, nil
 }
 
-// decodeHeaderTimes reads legacy header_times_json from old journals.
-// New persists leave the column NULL; apply ignores any decoded rows.
 func decodeHeaderTimes(raw *string) ([]types.HeaderTimeRow, bool, error) {
 	if raw == nil || *raw == "" {
 		return nil, false, nil
@@ -97,9 +92,6 @@ func decodeHeaderTimes(raw *string) ([]types.HeaderTimeRow, bool, error) {
 	return rows, true, nil
 }
 
-// attachDiffSignatureRows adds signature rows onto recs. rows must be ordered
-// by nonce. A signature whose nonce has no diff is ignored, matching a join
-// that starts from diffs.
 func attachDiffSignatureRows(rows diffScanner, recs []types.DiffRecord) error {
 	idx := 0
 	for rows.Next() {

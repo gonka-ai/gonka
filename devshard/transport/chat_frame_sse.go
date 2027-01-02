@@ -76,7 +76,6 @@ func indexSSEEventEnd(p []byte) int {
 	return sseframe.IndexEventEnd(p)
 }
 
-// ContentTokens counts finished SSE events that the signature schedule counts as content tokens.
 func ContentTokens(p []byte) int {
 	n := 0
 	for len(p) > 0 {

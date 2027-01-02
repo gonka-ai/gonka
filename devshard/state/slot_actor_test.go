@@ -11,8 +11,6 @@ import (
 	"devshard/types"
 )
 
-// siblingSM builds a two-validator group where cold owns slots 0 and 1 and
-// other owns slot 2, with a resolver that counts bridge calls.
 func siblingSM(t *testing.T) (sm *StateMachine, cold, warm *signing.Secp256k1Signer, calls *int) {
 	t.Helper()
 	cold = testutil.MustGenerateKey(t)
@@ -36,15 +34,10 @@ func siblingSM(t *testing.T) (sm *StateMachine, cold, warm *signing.Secp256k1Sig
 	return sm, cold, warm, calls
 }
 
-// A warm key bound on slot 0 signs for slot 1 of the same validator. The grant
-// is per-address, so the binding already on state answers this; apply must not
-// call the bridge and must not write a second binding, or two replicas whose
-// bridges disagree would seal different rest hashes.
 func TestApplyConfirmStart_SiblingWarmKeyNeedsNoBridgeCall(t *testing.T) {
 	sm, _, warm, calls := siblingSM(t)
 	sm.InjectWarmKeys(map[uint32]string{0: warm.Address()})
 
-	// inference 1 -> group[1 % 3] -> slot 1, cold's other slot.
 	_, err := sm.ApplyLocal(1, []*types.DevshardTx{testutil.StartTx(1)})
 	require.NoError(t, err)
 	rec, ok := sm.Inference(1)
@@ -67,10 +60,6 @@ func TestApplyConfirmStart_SiblingWarmKeyNeedsNoBridgeCall(t *testing.T) {
 	require.NotContains(t, sm.WarmKeys(), uint32(1), "sibling acceptance must not write a new binding")
 }
 
-// Once a slot has its own binding, that binding is exclusive: only the slot's
-// cold key or that exact warm key may act for it. A sibling slot's warm key
-// must not override it, and the bridge must not be consulted to second-guess
-// a binding that is already in state.
 func TestApplyConfirmStart_BoundSlotRejectsSiblingWarmKey(t *testing.T) {
 	sm, _, warm, calls := siblingSM(t)
 	stranger := testutil.MustGenerateKey(t)
@@ -91,7 +80,6 @@ func TestApplyConfirmStart_BoundSlotRejectsSiblingWarmKey(t *testing.T) {
 	require.Equal(t, stranger.Address(), sm.WarmKeys()[1], "binding must not be replaced")
 }
 
-// The cold key always acts for its own slot, even after a warm key is bound.
 func TestApplyConfirmStart_ColdKeyActsForBoundSlot(t *testing.T) {
 	sm, cold, _, calls := siblingSM(t)
 	stranger := testutil.MustGenerateKey(t)
@@ -111,9 +99,6 @@ func TestApplyConfirmStart_ColdKeyActsForBoundSlot(t *testing.T) {
 	require.Zero(t, *calls)
 }
 
-// HeightAck uses the same apply-path identity as confirm: a sibling binding
-// already on state answers the check, so apply must not hit the bridge or
-// write a second WarmKeys entry.
 func TestApplyHeightAck_SiblingWarmKeyNeedsNoBridgeCall(t *testing.T) {
 	sm, _, warm, calls := siblingSM(t)
 	sm.InjectWarmKeys(map[uint32]string{0: warm.Address()})
@@ -140,15 +125,12 @@ func TestApplyHeightAck_SiblingWarmKeyNeedsNoBridgeCall(t *testing.T) {
 	require.NotContains(t, sm.WarmKeys(), uint32(1), "sibling acceptance must not write a new binding")
 }
 
-// HostSignerAllowedAddr answers from state when it can, and otherwise makes
-// exactly one bridge call regardless of how many slots the address owns.
 func TestHostSignerAllowedAddr_AtMostOneBridgeCall(t *testing.T) {
 	sm, cold, warm, calls := siblingSM(t)
 
 	require.True(t, sm.HostSignerAllowedAddr(cold.Address(), cold.Address()))
 	require.Zero(t, *calls, "cold key needs no bridge call")
 
-	// Nothing bound yet: cold owns two slots, but only one bridge call.
 	require.True(t, sm.HostSignerAllowedAddr(cold.Address(), warm.Address()))
 	require.Equal(t, 1, *calls)
 
@@ -164,9 +146,6 @@ func TestHostSignerAllowedAddr_AtMostOneBridgeCall(t *testing.T) {
 	require.False(t, sm.HostSignerAllowedAddr("", stranger.Address()))
 }
 
-// A cold address may grant several warm keys. Once a slot is bound, apply
-// accepts only that slot's key, so the read-only check must say the same and
-// not ask the bridge about a second granted key.
 func TestHostSignerAllowed_BoundSlotRejectsSecondGrantedKey(t *testing.T) {
 	cold := testutil.MustGenerateKey(t)
 	other := testutil.MustGenerateKey(t)

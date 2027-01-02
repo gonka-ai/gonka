@@ -177,8 +177,6 @@ func TestE2E_GatewayBurnsTheNoncesOfAnEjectedHostOnceItsCutoffLapses(t *testing.
 	}
 }
 
-// gatewayGhostReasons is every burn reason the ledger holds, so a scenario that expected one can say
-// which arrived instead of only that its own did not.
 func gatewayGhostReasons(t *testing.T, client *http.Client, statsURL string) map[string]uint64 {
 	t.Helper()
 	body := testutil.GetJSON(t, client, statsURL+"/api/v1/epochs/current/participants")

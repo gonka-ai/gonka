@@ -25,9 +25,6 @@ import (
 	"devshard/types"
 )
 
-// An execution vote challenges the executor once and sends no diffs.
-// A host that has never bound the escrow stays unbound, and the timeout
-// still stands when that host has no finish to return.
 func TestExecutionTimeout_ColdExecutorStaysUnbound(t *testing.T) {
 	const escrowID = "9730"
 	const inferenceID uint64 = 4
@@ -72,10 +69,7 @@ func TestExecutionTimeout_ColdExecutorStaysUnbound(t *testing.T) {
 	verMgr := waitRecoveryRepairsOnCleanup(t, NewHostManager(
 		verStore, hosts[2], stub.NewInferenceEngine(), stub.NewValidationEngine(),
 		nil, "v6", &mockBridge{
-			escrow: escrow,
-			// The first SelectTransport for this host wins the shared PeerConn.
-			// wireHostToHost runs inside sessionForOwner, so the executor URL
-			// has to be the httptest server before that call.
+			escrow:   escrow,
 			hostURLs: map[string]string{hosts[1].Address(): ts.URL},
 		}, nil, nil,
 	))
@@ -85,8 +79,6 @@ func TestExecutionTimeout_ColdExecutorStaysUnbound(t *testing.T) {
 	require.NotNil(t, srv)
 
 	hash := []byte{0xaa}
-	// The execution vote reads time(ConfirmedAtHeight) from the map. Height
-	// 500 is a minute behind the one-second execution window.
 	verHeaders.Observe(blocks.HashOnlyHeader(500, time.Now().Add(-time.Minute), "test-chain", hash), headertime.OriginChain, true)
 	heartbeat := &types.DevshardTx{Tx: &types.DevshardTx_Heartbeat{Heartbeat: &types.MsgHeartbeat{
 		SlotsNum: uint64(len(hosts)),

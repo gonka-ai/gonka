@@ -42,8 +42,6 @@ var defaultParams = InferenceParams{
 	InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 }
 
-// setupWarmKeySession creates a session where hosts sign with warm keys
-// and the resolver accepts the warm->cold mapping.
 func setupWarmKeySession(t *testing.T, n int) (*Session, []*signing.Secp256k1Signer, []*signing.Secp256k1Signer) {
 	t.Helper()
 	coldKeys := makeKeys(t, n)
@@ -81,10 +79,6 @@ func TestProcessResponse_WarmKey_Accepted(t *testing.T) {
 	require.NoError(t, err, "warm key should be accepted by resolver")
 	require.NotEmpty(t, session.Signatures())
 
-	// State sig verification uses CheckWarmKey (non-mutating), so the
-	// user's SM won't have warm keys cached yet. They'll be cached when
-	// the next diff applies a tx signed by a warm key (e.g. MsgConfirmStart).
-	// Send a second inference to include the receipt from the first.
 	_, err = session.SendInference(ctx, defaultParams)
 	require.NoError(t, err)
 
@@ -93,7 +87,6 @@ func TestProcessResponse_WarmKey_Accepted(t *testing.T) {
 }
 
 func TestProcessResponse_WarmKey_Rejected(t *testing.T) {
-	// Build a session manually: warm key signs the state sig, but the resolver rejects it.
 	coldKeys := makeKeys(t, 3)
 	warmKeys := makeKeys(t, 3)
 	rejectAll := func(_, _ string) (bool, error) { return false, nil }
@@ -108,12 +101,10 @@ func TestProcessResponse_WarmKey_Rejected(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// Apply a diff locally.
 	startTx := testutil.StartTx(1)
 	root, err := userSM.ApplyLocal(1, []*types.DevshardTx{startTx})
 	require.NoError(t, err)
 
-	// Sign state with warm key (which the resolver will reject).
 	sigContent := &types.StateSignatureContent{
 		StateRoot: root, EscrowId: "escrow-1", Nonce: 1,
 	}
@@ -139,7 +130,6 @@ func TestProcessResponse_WarmKey_Rejected(t *testing.T) {
 }
 
 func TestProcessResponse_WarmKey_NoResolver(t *testing.T) {
-	// No resolver -- warm key mismatch should fail.
 	coldKeys := makeKeys(t, 3)
 	warmKeys := makeKeys(t, 3)
 
@@ -148,7 +138,6 @@ func TestProcessResponse_WarmKey_NoResolver(t *testing.T) {
 	config := testutil.DefaultConfig(3)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// No warm key resolver option.
 	userSM, err := state.NewStateMachine("escrow-1", config, group, 100000, userKey.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userKey.Address(), config, group, 100000))
 	require.NoError(t, err)
 

@@ -12,10 +12,7 @@ import (
 	"devshard/signing"
 )
 
-// signedProtoFullNames are proto messages whose deterministic encoding is a
-// secp256k1 preimage (possibly with a domain prefix). A new signed message
-// must be listed here; TestAllDevshardProtoMessagesClassified will fail until
-// it is classified as signed or unsigned.
+// See README.md, "Signature preimages".
 var signedProtoFullNames = map[string]struct{}{
 	"devshard.v1.DiffContent":                {},
 	"devshard.v1.ExecutorReceiptContent":     {},
@@ -30,8 +27,6 @@ var signedProtoFullNames = map[string]struct{}{
 	"devshard.v1.InferenceHeightSyncSection": {},
 }
 
-// unsignedProtoFullNames is every other message in proto/devshard/v1. Map
-// entries generated for proto maps are ignored by the walker.
 var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.MsgStartInference":         {},
 	"devshard.v1.MsgConfirmStart":           {},
@@ -59,7 +54,6 @@ var unsignedProtoFullNames = map[string]struct{}{
 	"devshard.v1.InferenceResponseEnvelope": {},
 }
 
-// protoSigFields are zeroed before signing and are not part of the preimage.
 var protoSigFields = map[string][]protoreflect.FieldNumber{
 	"devshard.v1.MsgFinishInference":         {6},
 	"devshard.v1.MsgValidation":              {4},
@@ -68,9 +62,6 @@ var protoSigFields = map[string][]protoreflect.FieldNumber{
 	"devshard.v1.InferenceHeightSyncSection": {8},
 }
 
-// heightsyncDomains are prefixed by heightsync.Canonical* helpers, not
-// CanonicalSignedBytes. Keep in sync with heightsync.DomainHeightAck and
-// OriginSignDomain.
 var heightsyncDomains = map[string]string{
 	"devshard.v1.MsgHeightAck":               "heightsync.ack.v1",
 	"devshard.v1.InferenceHeightSyncSection": "heightsync.origin.v1",
@@ -139,10 +130,6 @@ func skipSet(name string) map[protoreflect.FieldNumber]struct{} {
 	return out
 }
 
-// fingerprint is the sorted (field number, wire type) layout proto3 encodes.
-// Signature fields that are zeroed before signing are omitted. Two messages
-// with the same fingerprint, or one a subset of the other, can produce
-// identical bytes because proto3 omits defaults.
 type fingerprint [][2]int
 
 func layoutFingerprint(md protoreflect.MessageDescriptor) fingerprint {
@@ -332,7 +319,7 @@ func TestCanonicalSignedBytesRejectsTimeoutErrorMissReplay(t *testing.T) {
 	miss := &ErrorMissVoteContent{
 		EscrowId:    "escrow-1",
 		InferenceId: 1,
-		Accept:      true, // field 3 varint 1, same as REFUSED
+		Accept:      true,
 	}
 	missPreimage, err := CanonicalSignedBytes(miss)
 	if err != nil {

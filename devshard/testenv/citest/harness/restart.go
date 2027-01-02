@@ -13,8 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// PostAdminDeactivateDevshard POSTs /v1/admin/devshards/{id}/deactivate.
-// Retires the runtime from memory (same registry drop settle uses).
 func PostAdminDeactivateDevshard(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) {
 	t.Helper()
 	if client == nil {
@@ -36,7 +34,6 @@ type adminParticipantsBody struct {
 	Participants []string `json:"participants"`
 }
 
-// ClearGatewayParticipantQuarantines lifts the cutoff of every participant on the escrow. Restarting every versiond replica fails requests, and the limiter cuts those hosts off.
 func ClearGatewayParticipantQuarantines(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) {
 	t.Helper()
 	if client == nil {
@@ -60,14 +57,12 @@ func ClearGatewayParticipantQuarantines(t *testing.T, client *http.Client, gatew
 	t.Logf("citest: cleared the cutoff of %d tracked participant(s) after versiond restart", cleared)
 }
 
-// RestartService stops and starts a compose service without removing volumes.
 func RestartService(t *testing.T, stack *Stack, service string) {
 	t.Helper()
 	stack.StopService(t, service)
 	stack.StartService(t, service)
 }
 
-// RestartServices restarts compose services in order (stop all, then start all).
 func RestartServices(t *testing.T, stack *Stack, services ...string) {
 	t.Helper()
 	for _, svc := range services {
@@ -78,7 +73,6 @@ func RestartServices(t *testing.T, stack *Stack, services ...string) {
 	}
 }
 
-// VersiondHostIDs returns compose service ids for configured versiond hosts.
 func VersiondHostIDs(cfg *config.File) []string {
 	if cfg == nil {
 		return nil
@@ -90,7 +84,6 @@ func VersiondHostIDs(cfg *config.File) []string {
 	return ids
 }
 
-// WaitVersiondSessionHealthy polls router + gateway until versiond/devshardd recover after restart.
 func WaitVersiondSessionHealthy(t *testing.T, stack *Stack, cfg *config.File, eps Endpoints, escrowID string) {
 	t.Helper()
 	if escrowID == "" {
@@ -98,30 +91,18 @@ func WaitVersiondSessionHealthy(t *testing.T, stack *Stack, cfg *config.File, ep
 	}
 	client := HTTPClient()
 	WaitGETOK(t, client, eps.RouterHTTP+"/healthz", 5*time.Minute, "versiond-router healthz", stack)
-	// Session routes have no /healthz; mempool resolves the escrow via lazy load / RecoverSessions.
 	sessionReady := RouterSessionURL(eps.RouterHTTP, cfg.Versiond.VersionName, escrowID, "/mempool")
 	WaitGETOK(t, client, sessionReady, 5*time.Minute, "devshardd session mempool via router", stack)
 	WaitRouterCatalogAdmitted(t, stack, 5*time.Minute)
 	WaitGETOK(t, client, eps.GatewayHTTP+"/v1/status", 3*time.Minute, "gateway /v1/status", stack)
 }
 
-// WaitGatewaySessionSettled waits until the gateway-visible ledger (balance
-// and nonces) is unchanged across consecutive polls and no open holds remain.
-// After a versiond restart, timeout-refunds of reserved tokens and late
-// invalidation refunds can still be landing; taking the "before" snapshot for
-// RequireGatewaySessionAdvanced too early makes a later chat look like it
-// increased the balance.
-//
-// Finished/validated/timed_out/challenged rows stay in the live map until
-// auto-seal (default every 150 nonces), so live_inferences is not a settle
-// signal. Only pending/started gate settle: those still hold a reservation.
+// See devshard/docs/testenv.md#readiness-and-waiting.
 func WaitGatewaySessionSettled(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) GatewaySessionSnapshot {
 	t.Helper()
-	// Cover escrow refusal_timeout (60s in testenv) plus vote round-trip after
-	// hosts recover; a stranded reservation cannot look "quiet" forever.
 	const wait = 90 * time.Second
 	const tick = 200 * time.Millisecond
-	const stablePolls = 15 // ~3s of an unchanged ledger with no open holds
+	const stablePolls = 15
 	var prev *GatewaySessionSnapshot
 	stable := 0
 	ok := AssertEventually(t, wait, tick, func() bool {
@@ -145,16 +126,12 @@ func WaitGatewaySessionSettled(t *testing.T, client *http.Client, gatewayURL, ad
 	return snapshot
 }
 
-// gatewaySessionLedgerQuiet reports whether the restart-sensitive ledger is
-// unchanged. Live inference count is ignored: a Finished record remains live
-// until auto-seal. Open holds are checked separately by WaitGatewaySessionSettled.
 func gatewaySessionLedgerQuiet(prev, cur GatewaySessionSnapshot) bool {
 	return prev.Balance == cur.Balance &&
 		prev.SessionNonce == cur.SessionNonce &&
 		prev.LatestNonce == cur.LatestNonce
 }
 
-// RequireGatewaySessionAdvanced asserts a successful chat advanced session nonce/state.
 func RequireGatewaySessionAdvanced(t *testing.T, before, after GatewaySessionSnapshot) {
 	t.Helper()
 	require.Equal(t, before.EscrowID, after.EscrowID, "escrow id changed")
@@ -168,12 +145,6 @@ func RequireGatewaySessionAdvanced(t *testing.T, before, after GatewaySessionSna
 		before.Balance, after.Balance, before.OpenHolds, after.OpenHolds)
 }
 
-// RequireGatewaySessionStable asserts gateway session identity survived a
-// versiond restart. Height-sync heartbeats keep running on the gateway while a
-// replica drains (drain 5s, DefaultHeartbeatInterval 24s), so the producer
-// cursor and durable tip may advance; they must not go backwards. Balance may
-// fall if those heartbeat nonces are charged, and may rise if a draining
-// replica's missing receipts are later timeout-refunded.
 func RequireGatewaySessionStable(t *testing.T, before, after GatewaySessionSnapshot) {
 	t.Helper()
 	require.Equal(t, before.EscrowID, after.EscrowID, "escrow id changed across restart")

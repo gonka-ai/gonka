@@ -13,32 +13,20 @@ import (
 )
 
 const (
-	// rehydrateEscrowCheckTimeout bounds one chain query in the reset sweep.
+	// See devshard/docs/devshardd.md#reset-sweep.
 	rehydrateEscrowCheckTimeout = 5 * time.Second
-	// rehydrateSweepBudget bounds the whole sweep. It runs inline on the
-	// host-events loop, so an unresponsive chain must not stall event delivery
-	// for open_escrows*timeout. Escrows past the budget are re-checked on the
-	// next reset.
-	rehydrateSweepBudget = 30 * time.Second
-	// rehydrateMinInterval is the floor between two sweeps.
-	rehydrateMinInterval = time.Minute
+	rehydrateSweepBudget        = 30 * time.Second
+	rehydrateMinInterval        = time.Minute
 )
 
-// escrowWarmSink implements hostevents.Sink: it prefetches chain escrow metadata
-// into escrow_cache when the DAPI host-events long-poll reports an escrow-created
-// event, so a later first inference can bind without a request-time chain fetch.
-//
-// It uses the live (non-caching) bridge so the warm write always reflects chain
-// truth; the caching bridge is only used on the read/bind side.
+// See devshard/docs/devshardd.md#host-event-warm-up.
 type escrowWarmSink struct {
 	bridge    bridge.MainnetBridge
 	store     devshardstorage.Storage
 	log       *slog.Logger
 	onSettled func(escrowID string) error
 	localAddr string
-	// warmKeys is the host's copy of the chain's warm-key log; nil when the
-	// bridge keeps none (tests).
-	warmKeys *bridge.WarmKeyLogCopy
+	warmKeys  *bridge.WarmKeyLogCopy
 
 	mu            sync.Mutex
 	lastRehydrate time.Time
@@ -51,14 +39,11 @@ func newEscrowWarmSink(b bridge.MainnetBridge, store devshardstorage.Storage, lo
 	return &escrowWarmSink{bridge: b, store: store, log: log, onSettled: onSettled, localAddr: localAddr}
 }
 
-// withWarmKeys gives the sink the copy that warm-key events feed.
 func (s *escrowWarmSink) withWarmKeys(cp *bridge.WarmKeyLogCopy) *escrowWarmSink {
 	s.warmKeys = cp
 	return s
 }
 
-// OnWarmKeyEvent applies one warm-key log entry to the copy. The copy is
-// append-only, so an entry is only ever added or ended.
 func (s *escrowWarmSink) OnWarmKeyEvent(entry bridge.WarmKeyEntry) error {
 	if s.warmKeys == nil {
 		return nil
@@ -67,7 +52,6 @@ func (s *escrowWarmSink) OnWarmKeyEvent(entry bridge.WarmKeyEntry) error {
 	return nil
 }
 
-// WarmEscrow fetches escrow metadata from chain and caches it for lazy bind.
 func (s *escrowWarmSink) WarmEscrow(escrowID string) error {
 	info, err := s.bridge.GetEscrow(escrowID)
 	if err != nil {
@@ -76,10 +60,6 @@ func (s *escrowWarmSink) WarmEscrow(escrowID string) error {
 	return s.WarmFromInfo(info)
 }
 
-// WarmFromInfo writes the already-fetched escrow into escrow_cache. Chain
-// websocket Subscribe calls this with the GetEscrow it already paid for so
-// the create event is not thrown away. Does not start a host or stamp a
-// runtime version.
 func (s *escrowWarmSink) WarmFromInfo(info *bridge.EscrowInfo) error {
 	if info == nil {
 		return fmt.Errorf("warm escrow: nil info")
@@ -137,8 +117,6 @@ func slotContains(slots []string, addr string) bool {
 	return false
 }
 
-// OnEscrowSettled drops the warm cache row and finalizes any live session so a
-// missed websocket event cannot leave a settled escrow serving inference.
 func (s *escrowWarmSink) OnEscrowSettled(escrowID string) error {
 	if err := s.store.DeleteEscrowCache(escrowID); err != nil {
 		return fmt.Errorf("drop escrow cache %s: %w", escrowID, err)
@@ -153,21 +131,8 @@ func (s *escrowWarmSink) OnEscrowSettled(escrowID string) error {
 	return nil
 }
 
-// RehydrateOpenEscrows re-validates every locally-active session against the
-// chain and finalizes the ones that already settled.
-//
-// needs_reset means the dapi cannot serve the host's cursor, so any settlement
-// that happened in the gap is gone from the ring and will never be delivered as
-// an event. Without this sweep those sessions keep serving inference the chain
-// will refuse to pay for. It is also the backstop for a settlement whose
-// dispatch failed past MaxDispatchAttempts: that skip advances the cursor, but
-// the next reset re-derives the same conclusion from chain state.
-//
-// Warm cache rows are deliberately not rebuilt here: lazy bind still falls back
-// to a live chain fetch, and subsequent escrow-created events refill them.
+// See devshard/docs/devshardd.md#reset-sweep.
 func (s *escrowWarmSink) RehydrateOpenEscrows() {
-	// Events may have been lost in the gap: every granter's copy is reloaded
-	// from the chain on its next use.
 	if s.warmKeys != nil {
 		s.warmKeys.Reset()
 	}
@@ -199,7 +164,6 @@ func (s *escrowWarmSink) RehydrateOpenEscrows() {
 		checked++
 		settled, err := bridge.SettledWithin(s.bridge, sess.EscrowID, rehydrateEscrowCheckTimeout)
 		if err != nil {
-			// Fail open: a chain blip must not drop work this host bound.
 			s.log.Warn("hostevents: rehydrate settled-check failed, leaving session active",
 				"escrow_id", sess.EscrowID, "error", err)
 			complete = false
@@ -220,19 +184,12 @@ func (s *escrowWarmSink) RehydrateOpenEscrows() {
 	}
 
 	if !complete {
-		// Anything unresolved must not be held off by the throttle: let the
-		// next reset retry immediately.
 		s.clearRehydrateThrottle()
 	}
 	s.log.Info("hostevents: rehydrate sweep complete",
 		"active", len(active), "checked", checked, "finalized", finalized, "complete", complete)
 }
 
-// throttleRehydrate reports whether this sweep should be skipped because
-// another one started less than rehydrateMinInterval ago, and claims the window
-// otherwise. A dapi stuck in a reset loop would otherwise re-query the chain for
-// every open escrow on every poll; one sweep per interval is enough, since the
-// answer only changes when a settlement lands and that also arrives as an event.
 func (s *escrowWarmSink) throttleRehydrate() (bool, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

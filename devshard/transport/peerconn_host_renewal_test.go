@@ -23,9 +23,6 @@ import (
 	"devshard/transport/rpcserver"
 )
 
-// renewalHost routes /sessions/{escrow}/rpc like versiond and counts Attach
-// per URL escrow. refuse, when set, answers Attach on `_` in place of the
-// handler. Allow fails `_` the way production does: it is not an escrow.
 type renewalHost struct {
 	srv  *httptest.Server
 	auth *rpcserver.PeerAuthHandler
@@ -41,8 +38,7 @@ func startRenewalHost(t *testing.T, hostAddr string, ttl time.Duration) *renewal
 	h := &renewalHost{}
 	h.auth = rpcserver.NewPeerAuthHandler(signing.NewSecp256k1Verifier(), hostAddr, rpcserver.PeerAuthConfig{
 		SessionTTL: ttl,
-		// Watch must not end the session on its own; only refresh is under test.
-		Heartbeat: time.Hour,
+		Heartbeat:  time.Hour,
 		Allow: func(ctx context.Context, _ string) (bool, error) {
 			if rpcserver.EscrowIDFromContext(ctx) == transport.HostRPCEscrowID {
 				return false, bridge.ErrEscrowNotFound
@@ -188,8 +184,9 @@ func TestPeerConn_RefreshOnHostURLTransientErrorKeepsToken(t *testing.T) {
 	}
 }
 
-// The real child answers an expired renewal on `_`. Refresh is held down
-// until the host stops admitting the token, the way a long outage would.
+// Test flow:
+// 1. Hold refresh until the host stops admitting the token, as a long outage would.
+// 2. Require the expired renewal on `_` to clear the token and recover.
 func TestPeerConn_ExpiredTokenRenewalOnHostURLRecovers(t *testing.T) {
 	t.Parallel()
 	hostAddr := devtest.MustGenerateKey(t).Address()

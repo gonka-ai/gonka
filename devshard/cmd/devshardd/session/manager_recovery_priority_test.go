@@ -15,7 +15,6 @@ import (
 	"devshard/stub"
 )
 
-// seedRecoveryManager creates count active sessions and a manager bound to them.
 func seedRecoveryManager(t *testing.T, store storage.Storage, count int) *HostManager {
 	t.Helper()
 	hosts := make([]*signing.Secp256k1Signer, 3)
@@ -62,7 +61,6 @@ func (m *HostManager) loadedSessionIDs() []string {
 	return out
 }
 
-// waitFor polls until cond holds, so tests do not depend on worker scheduling.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -94,7 +92,6 @@ func TestRecoveryQueue_HandsOutRequestedSessionsFirst(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "4", sess.EscrowID, "a demanded escrow must be handed out before cold ones")
 
-	// A request arriving mid-recovery reorders whatever is left.
 	requested["3"] = struct{}{}
 	sess, ok = q.next()
 	require.True(t, ok)
@@ -165,8 +162,6 @@ func TestRecoveryGate_ParksColdWorkerUntilOnDemandDone(t *testing.T) {
 	}
 }
 
-// Work on an already-demanded escrow is what the caller is waiting for, so it
-// must never be parked, however many on-demand loads are in flight.
 func TestRecoveryGate_DoesNotParkRequestedEscrow(t *testing.T) {
 	var gate recoveryGate
 	gate.begin("a")
@@ -185,8 +180,6 @@ func TestRecoveryGate_DoesNotParkRequestedEscrow(t *testing.T) {
 	}
 }
 
-// A cold worker that parks must resume as soon as its own escrow is demanded,
-// without waiting for the unrelated request to finish.
 func TestRecoveryGate_PromotesParkedWorkerWhenItsEscrowIsRequested(t *testing.T) {
 	var gate recoveryGate
 	gate.begin("other")
@@ -212,8 +205,6 @@ func TestRecoveryGate_PromotesParkedWorkerWhenItsEscrowIsRequested(t *testing.T)
 	}
 }
 
-// The demand marker outlives the request so a later backlog pass still treats
-// the escrow as warm.
 func TestRecoveryGate_RequestedMarkerIsSticky(t *testing.T) {
 	var gate recoveryGate
 	gate.begin("5")
@@ -249,7 +240,6 @@ func TestRecoveryGate_NestedOnDemandLoadsHoldTheGate(t *testing.T) {
 	}
 }
 
-// stop must release parked workers so shutdown cannot deadlock behind the gate.
 func TestRecoveryGate_StopReleasesParkedWorker(t *testing.T) {
 	var gate recoveryGate
 	gate.begin("requested")
@@ -298,13 +288,10 @@ func TestRecoveryGate_RequestedSetIsBounded(t *testing.T) {
 	require.True(t, newest)
 }
 
-// The end-to-end priority contract: demanded sessions are dequeued first and
-// run to completion while a request is in flight, and only cold sessions wait.
 func TestRecoverSessions_RunsRequestedSessionsWhileColdOnesWait(t *testing.T) {
 	inner := newManagerTestStore(t)
 	mgr := seedRecoveryManager(t, inner, 16)
 
-	// Two live callers are waiting on these; neither request has finished.
 	mgr.recoveryGate.begin("12")
 	mgr.recoveryGate.begin("15")
 
@@ -331,8 +318,6 @@ func TestRecoverSessions_RunsRequestedSessionsWhileColdOnesWait(t *testing.T) {
 	require.Equal(t, 16, mgr.loadedSessionCount())
 }
 
-// With every worker busy on demanded sessions, nothing should be parked: the
-// backlog drains even though on-demand loads are in flight the whole time.
 func TestRecoverSessions_AllRequestedBacklogNeverParks(t *testing.T) {
 	const sessions = 6
 	inner := newManagerTestStore(t)
@@ -341,8 +326,6 @@ func TestRecoverSessions_AllRequestedBacklogNeverParks(t *testing.T) {
 	for i := 1; i <= sessions; i++ {
 		mgr.recoveryGate.begin(strconv.Itoa(i))
 	}
-	// Every remaining session is demanded, so recovery must complete without
-	// waiting for these requests to finish.
 	defer func() {
 		for i := 1; i <= sessions; i++ {
 			mgr.recoveryGate.end()
@@ -386,8 +369,6 @@ func TestStartRecovery_MarksCompleteWhenBacklogDrains(t *testing.T) {
 	require.Equal(t, 4, mgr.loadedSessionCount())
 }
 
-// The wait func returned by StartRecovery is the shutdown hook, so it has to
-// return even when workers are parked behind the gate.
 func TestStartRecovery_WaitReleasesParkedWorkers(t *testing.T) {
 	inner := newManagerTestStore(t)
 	mgr := seedRecoveryManager(t, inner, 16)

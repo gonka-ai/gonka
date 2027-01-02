@@ -28,7 +28,6 @@ import (
 	"devshard/types"
 )
 
-// challengeSendCore answers ChallengeReceipt through serve.
 type challengeSendCore struct {
 	retryRPCCore
 	serve func(transport.ChallengeReceiptRequest) (*transport.ChallengeReceiptResponse, error)
@@ -71,8 +70,6 @@ func challengeSendWire(blob []byte) types.DiffWire {
 	}
 }
 
-// prepareTrackedPage prepares a one-diff page and reports whether the page's
-// stored bytes are still reachable. Nothing outside the send keeps them.
 func prepareTrackedPage(t *testing.T, rpc *transport.RPCClient, reload host.WireReload) (func(context.Context) error, func() bool) {
 	t.Helper()
 	blob := new([challengeSendBlob]byte)
@@ -95,8 +92,6 @@ func TestChallengeCatchUpDropsThePageInFlight(t *testing.T) {
 		<-release
 		return &transport.ChallengeReceiptResponse{}, nil
 	})
-	// Registered after the server, so it runs first and Close does not wait
-	// on a blocked handler.
 	t.Cleanup(unblock)
 
 	var reloads atomic.Int32

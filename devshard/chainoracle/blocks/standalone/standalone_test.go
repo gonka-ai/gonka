@@ -28,7 +28,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// ephemeralListener binds :0 and returns a listener + bound addr.
 func ephemeralListener(t *testing.T) net.Listener {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -36,9 +35,6 @@ func ephemeralListener(t *testing.T) net.Listener {
 	return l
 }
 
-// genValidators produces n standalone.Validator entries plus the
-// matching verifier.Validator pins so consumers can authenticate the
-// producer.
 func genValidators(t *testing.T, n int) ([]standalone.Validator, []verifier.Validator) {
 	t.Helper()
 	svs := make([]standalone.Validator, 0, n)
@@ -54,18 +50,12 @@ func genValidators(t *testing.T, n int) ([]standalone.Validator, []verifier.Vali
 	return svs, vvs
 }
 
-// newService builds a Service backed by 10 validators (the mock-mainnet
-// default) and returns the matching validator set so tests can verify
-// the stream end-to-end.
 func newService(t *testing.T) (*standalone.Service, string, *verifier.ValidatorSet) {
 	t.Helper()
 
 	svs, vvs := genValidators(t, 10)
 
 	lis := ephemeralListener(t)
-	// Use a cadence long enough that the ticker never fires during a
-	// test; the observer still emits the genesis header on Run start,
-	// and tests drive subsequent heights via AdvanceOne.
 	svc, err := standalone.New(standalone.Config{
 		ChainID:       "gonka-testenv-1",
 		Validators:    svs,
@@ -83,8 +73,6 @@ func newService(t *testing.T) (*standalone.Service, string, *verifier.ValidatorS
 	return svc, "http://" + svc.Addr(), vs
 }
 
-// runInBackground drives Service.Run and cancels ctx on test cleanup so
-// the goroutine always exits before the test returns.
 func runInBackground(t *testing.T, svc *standalone.Service) context.CancelFunc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -105,7 +93,6 @@ func runInBackground(t *testing.T, svc *standalone.Service) context.CancelFunc {
 	return cancel
 }
 
-// httpGet is a shorthand that applies a short test timeout per request.
 func httpGet(t *testing.T, url string) (*http.Response, []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -120,8 +107,6 @@ func httpGet(t *testing.T, url string) (*http.Response, []byte) {
 	return resp, body
 }
 
-// TestNew_RejectsInvalidConfig ensures the constructor catches the
-// common misconfigurations before any goroutine starts.
 func TestNew_RejectsInvalidConfig(t *testing.T) {
 	good, _ := genValidators(t, 3)
 
@@ -158,8 +143,6 @@ func TestNew_RejectsInvalidConfig(t *testing.T) {
 	}
 }
 
-// TestService_Healthz verifies the /healthz endpoint is mounted and the
-// server responds before the observer has produced any headers.
 func TestService_Healthz(t *testing.T) {
 	svc, base, _ := newService(t)
 	runInBackground(t, svc)
@@ -169,9 +152,6 @@ func TestService_Healthz(t *testing.T) {
 	require.Equal(t, "ok", strings.TrimSpace(string(body)))
 }
 
-// TestService_AtAfterAdvance drives the observer manually (no
-// dependency on wall clock) and checks GET /block/:height returns a
-// verifiable header.
 func TestService_AtAfterAdvance(t *testing.T) {
 	svc, base, vs := newService(t)
 	runInBackground(t, svc)
@@ -208,8 +188,6 @@ func waitForHeight(t *testing.T, base string, height int64) *blocks.Header {
 	}
 }
 
-// TestService_LookupAtVerifiedHeaders uses the unary lookup client against
-// GET /block/:height after AdvanceOne.
 func TestService_LookupAtVerifiedHeaders(t *testing.T) {
 	svc, base, vs := newService(t)
 	runInBackground(t, svc)
@@ -235,8 +213,6 @@ func TestService_LookupAtVerifiedHeaders(t *testing.T) {
 	}
 }
 
-// TestService_HostTrustMode asserts a host-style consumer (nil Verifier)
-// receives the full header including every Commit.Signature.
 func TestService_HostTrustMode(t *testing.T) {
 	svc, base, _ := newService(t)
 	runInBackground(t, svc)
@@ -261,9 +237,6 @@ func TestService_HostTrustMode(t *testing.T) {
 	}
 }
 
-// TestService_RejectsSubsequentReadOfMissingHeight asserts that
-// /block/:height returns 404 for never-produced heights, so consumers
-// can distinguish "not yet" from transport failures.
 func TestService_RejectsUnknownHeight(t *testing.T) {
 	svc, base, _ := newService(t)
 	runInBackground(t, svc)
@@ -272,8 +245,6 @@ func TestService_RejectsUnknownHeight(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-// TestService_RunReturnsOnContextCancel proves Run unblocks when its
-// parent context is cancelled, without leaking goroutines.
 func TestService_RunReturnsOnContextCancel(t *testing.T) {
 	svs, _ := genValidators(t, 4)
 	lis := ephemeralListener(t)
@@ -292,7 +263,6 @@ func TestService_RunReturnsOnContextCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- svc.Run(ctx) }()
 
-	// Give the observer a moment to produce at least one header.
 	time.Sleep(60 * time.Millisecond)
 	cancel()
 

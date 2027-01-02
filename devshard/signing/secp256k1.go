@@ -13,7 +13,6 @@ import (
 	"golang.org/x/crypto/ripemd160"
 )
 
-// Secp256k1Signer signs messages using a secp256k1 private key.
 type Secp256k1Signer struct {
 	key     *ecdsa.PrivateKey
 	address string
@@ -40,10 +39,7 @@ func (s *Secp256k1Signer) Address() string {
 	return s.address
 }
 
-// DerivePeerSessionKey is the HMAC key for peer RPC session tokens.
-// The label keeps this output from being a signature the host key could
-// produce for any other message. keyID is the emergency rotation: a new id
-// derives a different key, so tokens issued under the old id stop verifying.
+// See README.md, "Peer session keys".
 func (s *Secp256k1Signer) DerivePeerSessionKey(host, version string, keyID byte) ([]byte, error) {
 	if s == nil || s.key == nil {
 		return nil, fmt.Errorf("peer session key: signer is required")
@@ -57,7 +53,6 @@ func (s *Secp256k1Signer) DerivePeerSessionKey(host, version string, keyID byte)
 	return out, nil
 }
 
-// Secp256k1Verifier recovers addresses from secp256k1 signatures.
 type Secp256k1Verifier struct{}
 
 func NewSecp256k1Verifier() *Secp256k1Verifier {
@@ -76,11 +71,9 @@ func (v *Secp256k1Verifier) RecoverAddress(message []byte, sig []byte) (string, 
 	return addressFromUncompressedPubkey(pubkey)
 }
 
-// CompactSignatureSize is the R||S form of a Sign result, without the
-// recovery id.
+// See README.md, "Compact signatures".
 const CompactSignatureSize = 64
 
-// CompactSignature drops the recovery id from a 65-byte Sign result.
 func CompactSignature(sig []byte) ([]byte, error) {
 	if len(sig) != 65 && len(sig) != CompactSignatureSize {
 		return nil, fmt.Errorf("invalid signature length: %d", len(sig))
@@ -88,11 +81,6 @@ func CompactSignature(sig []byte) ([]byte, error) {
 	return sig[:CompactSignatureSize], nil
 }
 
-// RecoverCompactPubKeys returns the uncompressed public keys a compact
-// signature over message recovers to, one per recovery id that succeeds. The
-// signature verifies against each of them, so a caller that does not already
-// know the key keeps every candidate until a second signature, or the expected
-// address, tells them apart.
 func RecoverCompactPubKeys(message, sig []byte) [][]byte {
 	if len(sig) != CompactSignatureSize {
 		return nil
@@ -110,8 +98,6 @@ func RecoverCompactPubKeys(message, sig []byte) [][]byte {
 	return keys
 }
 
-// VerifyCompact reports whether sig is pubkey's compact signature over
-// message. It rejects a high-S signature, which Sign never produces.
 func VerifyCompact(pubkey, message, sig []byte) bool {
 	if len(sig) != CompactSignatureSize {
 		return false
@@ -128,7 +114,6 @@ func (s *Secp256k1Signer) CompressedPublicKeyBytes() []byte {
 	return crypto.CompressPubkey(&s.key.PublicKey)
 }
 
-// PrivateKeyHex returns the 32-byte secp256k1 private key as a lowercase hex string.
 func (s *Secp256k1Signer) PrivateKeyHex() string {
 	return hex.EncodeToString(crypto.FromECDSA(s.key))
 }
@@ -141,7 +126,6 @@ func GenerateKey() (*Secp256k1Signer, error) {
 	return NewSecp256k1Signer(key)
 }
 
-// SignerFromHex creates a signer from a hex-encoded private key.
 func SignerFromHex(hexKey string) (*Secp256k1Signer, error) {
 	key, err := crypto.HexToECDSA(hexKey)
 	if err != nil {
@@ -150,8 +134,6 @@ func SignerFromHex(hexKey string) (*Secp256k1Signer, error) {
 	return NewSecp256k1Signer(key)
 }
 
-// AddressFromPubKey derives a gonka bech32 address from a public key.
-// Accepts both compressed (33-byte) and uncompressed (65-byte) keys.
 func AddressFromPubKey(pubkey []byte) (string, error) {
 	switch len(pubkey) {
 	case 33:

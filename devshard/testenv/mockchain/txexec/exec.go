@@ -11,26 +11,22 @@ import (
 	"devshard/testenv/mockchain/store"
 )
 
-// Event is a Cosmos-style event emitted by mock-chain tx execution.
 type Event struct {
 	Type       string
 	Attributes []Attribute
 }
 
-// Attribute is one key/value on an Event.
 type Attribute struct {
 	Key   string
 	Value string
 }
 
-// Result is the outcome of executing one signed tx.
 type Result struct {
 	Events   []Event
 	Signer   string
 	EscrowID uint64
 }
 
-// ExecMessages runs supported inference messages against the mock chain store.
 func ExecMessages(st *store.Store, rpc *rpcface.Service, msgs []DecodedMsg) (Result, error) {
 	if len(msgs) != 1 {
 		return Result{}, fmt.Errorf("mock-chain accepts exactly one message per tx, got %d", len(msgs))
@@ -143,8 +139,6 @@ func buildEscrowFromTemplate(st *store.Store, id uint64, creator string, amount 
 		escrow.RefusalTimeout = tmpl.RefusalTimeout
 		escrow.ExecutionTimeout = tmpl.ExecutionTimeout
 	}
-	// Live /testenv/params patches update DevshardEscrowParams; prefer those for
-	// new escrows so validation_rate=10000 (etc.) applies after seed template load.
 	if p := st.GetParams().DevshardEscrowParams; p != nil {
 		if p.ValidationRate != 0 {
 			escrow.ValidationRate = p.ValidationRate

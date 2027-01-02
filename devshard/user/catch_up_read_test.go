@@ -12,7 +12,6 @@ import (
 	"devshard/types"
 )
 
-// blockingDiffStore holds GetDiffs until release is closed once armed.
 type blockingDiffStore struct {
 	storage.Storage
 	armed   bool

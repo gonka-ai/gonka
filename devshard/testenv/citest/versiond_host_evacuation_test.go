@@ -18,39 +18,19 @@ import (
 )
 
 const (
-	hostEvacuationShutdownBudget = 90 * time.Second
-	// The acceptance test compresses production's minute-scale shutdown
-	// contract. Keep the same phase ordering while leaving 70s for admission
-	// and child drain after the 5s announcement.
-	hostEvacuationChildShutdownGrace = 15 * time.Second
-	// Docker's SIGKILL backstop must sit outside versiond's own shutdown
-	// budget. The exit-code assertion below proves that this reserve was not
-	// consumed by a stuck process.
-	hostEvacuationDockerStopGrace    = 2 * time.Minute
-	hostEvacuationObservationTimeout = 60 * time.Second
-	hostReplacementReadyTimeout      = 3 * time.Minute
-	// All checks made while the old stream is deliberately paused share this
-	// one budget. They must release the stream with enough of versiond's own
-	// shutdown budget left for request completion and child reaping.
+	hostEvacuationShutdownBudget         = 90 * time.Second
+	hostEvacuationChildShutdownGrace     = 15 * time.Second
+	hostEvacuationDockerStopGrace        = 2 * time.Minute
+	hostEvacuationObservationTimeout     = 60 * time.Second
+	hostReplacementReadyTimeout          = 3 * time.Minute
 	hostEvacuationPreReleaseBudget       = hostEvacuationShutdownBudget - 30*time.Second
 	hostEvacuationStreamCompletionBudget = hostEvacuationShutdownBudget -
 		15*time.Second
 	hostEvacuationGracefulExitBudget = hostEvacuationShutdownBudget +
 		15*time.Second
-	// Refused instantly inside the container, so the host under barrier fails
-	// its reconcile immediately and keeps failing it.
 	unreachableOracleURL = "http://127.0.0.1:1/versions"
 )
 
-// TestVersiondHostEvacuation verifies the whole Track B host lifecycle with no
-// control plane in it: stopping a versiond takes it out of rotation before it
-// stops accepting, its established stream still finishes, the session is
-// recoverable on the survivor, and starting the host again puts it back into
-// the pool once — and only once — it reports ready.
-//
-// Everything the operator does here is `docker compose stop` and
-// `docker compose start`. Membership is DNS and health is measured, so there is
-// nothing else to keep in sync.
 func TestVersiondHostEvacuation(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -71,8 +51,6 @@ func TestVersiondHostEvacuation(t *testing.T) {
 				env.hosts[0], env.hosts[1], "versiond-router", "gateway")
 		}
 	})
-	// Declared versions are routed and health-checked through their own pool, so
-	// that is the pool whose view of a host the test has to read.
 	version := env.cfg.Versiond.VersionName
 	pool := harness.WaitRouterVersionBackend(t, env.stack, version, hostEvacuationObservationTimeout)
 	escrowID := harness.GetGatewayEscrowID(t, client, env.eps.GatewayHTTP)
@@ -104,8 +82,6 @@ func TestVersiondHostEvacuation(t *testing.T) {
 	}
 
 	harness.Step(t, "both hosts are in the router pool before evacuation")
-	// Observe the steady precondition instead of sampling it once while the
-	// router may still be reconciling DNS membership and active health checks.
 	for _, host := range env.hosts {
 		harness.WaitRouterPoolState(t, env.stack, env.cfg, pool, host,
 			harness.RouterSlotUp, hostEvacuationObservationTimeout)
@@ -113,25 +89,10 @@ func TestVersiondHostEvacuation(t *testing.T) {
 	require.ElementsMatch(t, env.hosts, harness.RouterServingHosts(t, env.stack, env.cfg, pool),
 		"pool: %s", harness.DescribeRouterPool(t, env.stack, env.cfg))
 
-	// A restarted router rebuilds the pool from a fresh DNS answer, and nothing
-	// guarantees the addresses come back in the same order. If ring position
-	// followed the slot they landed in rather than the host itself, every
-	// session would silently re-home on a routine router restart.
-	//
-	// This exercises a real restart but cannot force the adverse ordering, so it
-	// is a smoke test rather than the proof; the proof is deterministic and
-	// lives in `make -C versiond-router test-hash-ring`.
 	harness.Step(t, "restarting the router must not re-home %s", escrowID)
-	// Quiet heartbeats go through the router. Leaving the gateway up while the
-	// router is down connection-refuses those seeds and quarantines every host
-	// (W_tot=0 → 429 (0/0) on the paused stream). SQLite HA migration already
-	// stops the gateway across router recreates for the same reason.
 	env.stack.StopService(t, "gateway")
 	env.stack.StopService(t, "versiond-router")
 	env.stack.StartService(t, "versiond-router")
-	// The harness publishes random host ports, and Docker picks a new one when
-	// the container comes back. Endpoints() also queries the gateway, so only
-	// the router URL is re-resolved while the gateway is still down.
 	env.eps.RouterHTTP = env.stack.RouterHTTP(t)
 	pool = harness.WaitRouterVersionBackend(t, env.stack, version, hostEvacuationObservationTimeout)
 	harness.WaitRouterPoolState(t, env.stack, env.cfg, pool, targetHost,
@@ -165,11 +126,6 @@ func TestVersiondHostEvacuation(t *testing.T) {
 	requireVersiondStreamStillRunning(t, accepted, streamResult, "host evacuation stream")
 
 	harness.Step(t, "evacuating %s with docker compose stop", targetHost)
-	// Nothing may fail while the host leaves: the announce window exists so the
-	// router observes the failing health check before versiond stops accepting.
-	// Use the target escrow's sticky path: the same URL was resolved to targetHost
-	// above, so this probe necessarily crosses the host being evacuated rather
-	// than whichever host owns a constant version-level health path.
 	probeURL := stickySessionURL()
 	probeUpstream := harness.RequireSuccessfulResponseHeader(
 		t, client, probeURL, harness.StickyUpstreamHeader)
@@ -253,16 +209,6 @@ func TestVersiondHostEvacuation(t *testing.T) {
 		hostEvacuationObservationTimeout)
 
 	harness.Step(t, "%s comes back up but cannot converge: it must stay out of the pool", targetHost)
-	// A host that is up but not yet able to serve must not be routed to. Racing
-	// a normal start is no way to check that — a fast child wins and the window
-	// never gets observed — so the host is brought back behind a barrier it
-	// cannot pass: an oracle that refuses connections. It boots, appears in DNS
-	// and stays there, but never learns what to run, so /readyz keeps failing
-	// for exactly as long as the test holds the barrier up.
-	//
-	// Only this host is repointed. The survivor keeps its oracle and keeps
-	// serving, which also pins that one host's trouble does not become the
-	// pool's.
 	oracleURL := harness.PatchComposeServiceEnv(t, env.stack.ComposePath, targetHost,
 		"VERSIOND_ORACLE_URL", unreachableOracleURL)
 	env.stack.RecreateServices(t, targetHost)

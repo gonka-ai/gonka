@@ -19,8 +19,10 @@ import (
 	"devshard/types"
 )
 
-// Verify that both gateway output formats retain Assigned and that the chain
-// accepts the resulting signed settlement.
+// Test flow:
+// 1. Build a settlement payload whose host stats carry `Assigned` for three slots, and sign its root.
+// 2. Write it as a settlement file and as the chain message.
+// 3. Require both outputs to keep `Assigned` per slot, and the chain to accept the signed settlement.
 func TestAssignedSettlementRuntimeToChain(t *testing.T) {
 	sdk.GetConfig().SetBech32PrefixForAccount("gonka", "gonka")
 

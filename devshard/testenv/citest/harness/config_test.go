@@ -33,7 +33,6 @@ func TestWriteStackConfig_TwoHostsMultiMode(t *testing.T) {
 	require.Len(t, cfg.Hosts, 2)
 	require.Equal(t, "versiond-0", cfg.Hosts[0].ID)
 	require.Equal(t, "versiond-1", cfg.Hosts[1].ID)
-	// The standard config omits validation_rate; ApplyDefaults sets 6000.
 	cfg.ApplyDefaults()
 	require.Equal(t, uint32(6000), cfg.Params.ValidationRate)
 }

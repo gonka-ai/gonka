@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,10 +30,6 @@ import (
 	"devshard/transport/rpcpb"
 )
 
-// errExecutorPayloadFault tags failures that are the executor's responsibility
-// (payload HTTP errors, bad signature, hash mismatch). Validator.Validate
-// converts tagged errors into Valid:false when the vote-false-on-fetch switch
-// is on.
 var errExecutorPayloadFault = errors.New("executor payload fault")
 
 func tagExecutorPayloadFault(err error) error {
@@ -90,6 +87,7 @@ func resolveExecutorPubKeys(ctx context.Context, recorder PayloadAuthClient, exe
 	return pubkeys, nil
 }
 
+// See devshard/docs/devshardd-inference.md#payload-fetch.
 func fetchPayloadsFromExecutor(
 	ctx context.Context,
 	br bridge.MainnetBridge,
@@ -104,15 +102,11 @@ func fetchPayloadsFromExecutor(
 	executorInfo, err := br.GetHostInfo(req.ExecutorAddress)
 	if err != nil {
 		err = fmt.Errorf("get executor info: %w", err)
-		// Only the executor can set its own InferenceUrl, so a record too large to read is its fault.
 		if queryOutOfGas(err) {
 			return nil, nil, tagExecutorPayloadFault(err)
 		}
 		return nil, nil, err
 	}
-	// A blank InferenceUrl is the executor's own on-chain record. Whitespace
-	// used to pass this check, then fail later as a local configuration miss
-	// and draw no vote.
 	if strings.TrimSpace(executorInfo.URL) == "" {
 		return nil, nil, tagExecutorPayloadFault(fmt.Errorf("executor has no URL"))
 	}
@@ -122,8 +116,6 @@ func fetchPayloadsFromExecutor(
 	if rpcFor != nil {
 		rpc = rpcFor(executorInfo.URL, req.ExecutorAddress, req.EscrowID)
 	}
-	// Each attempt signs a fresh timestamp: the executor refuses one older
-	// than 60s, and the rate-limit retry waits 30s or more.
 	var signErr error
 	payloadResp, err := fetchPayloadsWithRateLimitRetry(ctx, req, func(ctx context.Context) (*commonvalidation.PayloadResponse, error) {
 		return fetchPastRefusedDoor(ctx, br, rpc, req.EscrowID, func(ctx context.Context) (*commonvalidation.PayloadResponse, error) {
@@ -150,7 +142,6 @@ func fetchPayloadsFromExecutor(
 	encodedPubKeys, err := resolveExecutorPubKeys(ctx, recorder, req.ExecutorAddress)
 	if err != nil {
 		err = fmt.Errorf("resolve executor pubkeys: %w", err)
-		// Only the executor can add grants from its address, so a scan of them that runs out of query gas is its fault.
 		if queryOutOfGas(err) {
 			return nil, nil, tagExecutorPayloadFault(err)
 		}
@@ -198,45 +189,30 @@ func verifyFetchedPayloadHashes(req devshardpkg.ValidateRequest, promptPayload, 
 
 const payloadFetchAttempts = 2
 
-// payloadFetchTimeout bounds the whole GET including body transfer. A streamed
-// or large payload can still complete after headers; shrinking this to the
-// TTFB budget would clip honest work.
+// See devshard/docs/devshardd-inference.md#payload-fetch.
 const payloadFetchTimeout = 30 * time.Second
 
-// payloadFetchHeaderTimeout is time-to-first-byte: dial, TLS, and response
-// headers. A silent executor fails here instead of occupying a worker for the
-// full body timeout on each attempt. Overridable in tests.
 var payloadFetchHeaderTimeout = 10 * time.Second
 
 var payloadFetchRetryBackoff = 500 * time.Millisecond
 
-// payloadRateLimitRetryDelay is the wait before the one retry after a 429.
-// A longer Retry-After from the executor wins, up to
-// payloadRateLimitRetryMaxDelay. escrow_lookup_limited carries no
-// Retry-After and counts lookups over a sliding minute, so it waits
-// payloadEscrowLookupRetryDelay. All are overridable in tests.
 var (
 	payloadRateLimitRetryDelay    = 30 * time.Second
 	payloadEscrowLookupRetryDelay = time.Minute
 	payloadRateLimitRetryMaxDelay = time.Minute
 )
 
+// The executor controls the URL this client dials, so the dialer carries the SSRF guard of common/httpguard.
 func newPayloadFetchClient() *http.Client {
 	transport := cloneHTTPTransport()
 	transport.ResponseHeaderTimeout = payloadFetchHeaderTimeout
 	transport.TLSHandshakeTimeout = payloadFetchHeaderTimeout
-	// The URL is the executor's on-chain InferenceUrl, which the executor
-	// controls: carry the dial-time SSRF guard like the dapi payload client
-	// (common/validation.PayloadRetrievalClient). See common/httpguard.
 	transport.DialContext = (&net.Dialer{
 		Timeout:   payloadFetchHeaderTimeout,
 		KeepAlive: 30 * time.Second,
 		Control:   httpguard.DialControl,
 	}).DialContext
 
-	// net/http ignores ResponseHeaderTimeout on HTTP/2, which would silently
-	// give a TLS executor the full body timeout to send headers. A payload GET
-	// is one small JSON document, so pin HTTP/1.1 to keep the TTFB bound.
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 
@@ -261,13 +237,6 @@ func cloneHTTPTransport() *http.Transport {
 	}
 }
 
-// ttfbRoundTripper records time-to-first-byte for a payload GET. RoundTrip
-// returns once the response headers are parsed and before the body is read, so
-// its duration is exactly TTFB.
-//
-// Only successful round trips are recorded. A blackholing executor would
-// otherwise fill the histogram with samples pinned at the header timeout,
-// inflating the very p99 the timeout is meant to be sized from.
 type ttfbRoundTripper struct {
 	base http.RoundTripper
 }
@@ -282,28 +251,14 @@ func (t ttfbRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// errPayloadRPCUnavailable is a local configuration miss. It is not an
-// executor fault: the retired HTTP payload route answers 410, and voting
-// Valid:false on that would punish an honest executor.
 var errPayloadRPCUnavailable = errors.New("payload is served over Connect; the HTTP payload route is retired")
 
-// ErrPayloadRateLimited is a 429 from the executor, including
-// escrow_lookup_limited. It describes the caller's rate, not the payload,
-// so fetchPayloadsWithRateLimitRetry waits and fetches once more before a
-// 429 can become a verdict.
+// See devshard/docs/devshardd-inference.md#rate-limits-are-not-verdicts.
 var ErrPayloadRateLimited = errors.New("payload fetch rate limited")
 
-// errPayloadRateLimitRetried marks a 429 on the retry after the wait.
-// classifyPayloadFetchError tags only this one as an executor fault.
 var errPayloadRateLimitRetried = errors.New("still rate limited after retry")
 
-// classifyPayloadFetchError leaves a failure of this process's closed peer
-// untagged, so the lease is released and another generation can fetch. A
-// payload that is gone, too large, or never reached because the executor
-// did not finish Attach is the executor's result. A 429 is the executor's
-// result only after the retry. A bare ErrPeerNotReady is still this
-// process's own session; ErrPeerPayloadUnanswered is the executor's missing
-// session.
+// See devshard/docs/devshardd-inference.md#fault-attribution.
 func classifyPayloadFetchError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -330,18 +285,11 @@ func classifyPayloadFetchError(ctx context.Context, err error) error {
 }
 
 var (
-	// doorRefusalCheckTimeout bounds the chain query behind fetchPastRefusedDoor.
 	doorRefusalCheckTimeout = 5 * time.Second
-	// doorRefusalRetryGap paces re-Attach on a refused door.
-	doorRefusalRetryGap = 250 * time.Millisecond
+	doorRefusalRetryGap     = 250 * time.Millisecond
 )
 
-// fetchPastRefusedDoor retries fetch while the executor keeps closing the
-// Attach door ("escrow settled / not found") on an escrow this host's chain
-// says is open. A refusal that lasts the whole header budget is the
-// executor's fault, like an executor that never answers Attach. A refusal
-// seen once keeps this attempt retrying even if a concurrent fetch revives
-// the shared door.
+// See devshard/docs/devshardd-inference.md#refused-attach-door.
 func fetchPastRefusedDoor(ctx context.Context, br bridge.MainnetBridge, rpc *transport.RPCClient, escrowID string, fetch func(context.Context) (*commonvalidation.PayloadResponse, error)) (*commonvalidation.PayloadResponse, error) {
 	deadline := time.Now().Add(payloadFetchHeaderTimeout)
 	seen, refused := rpc.DoorRefusals(), rpc.DoorRefused()
@@ -364,7 +312,6 @@ func fetchPastRefusedDoor(ctx context.Context, br bridge.MainnetBridge, rpc *tra
 		}
 		wait := time.Until(deadline)
 		if wait <= 0 {
-			// Ask again: this host's node may have lagged the settle.
 			if !escrowOpen(br, escrowID) {
 				return resp, err
 			}
@@ -405,11 +352,8 @@ func fetchSignedPayloads(
 	waitCtx, cancel := context.WithTimeout(ctx, payloadFetchHeaderTimeout)
 	defer cancel()
 	if err := rpc.WaitReady(waitCtx); err != nil {
-		// The executor did not finish Attach within the header budget, so
-		// the payload fetch got no response. A session this process already
-		// closed returns before that budget and stays untagged.
 		if payloadAttachTimedOut(ctx, waitCtx) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, attachTimeoutError(rpc, err)
 		}
 		return nil, err
 	}
@@ -418,7 +362,7 @@ func fetchSignedPayloads(
 		ValidatorAddress: validatorAddress,
 		Timestamp:        timestamp,
 		EpochId:          epochID,
-		Signature:        []byte(signature), // HTTP Authorization header text
+		Signature:        []byte(signature),
 	}
 	deadline := start.Add(payloadFetchHeaderTimeout)
 	for {
@@ -426,11 +370,8 @@ func fetchSignedPayloads(
 		if err == nil || !errors.Is(err, transport.ErrPeerNotReady) || ctx.Err() != nil || transport.OutboundPeersReleased() || rpc.DoorRefused() {
 			return resp, err
 		}
-		// The executor dropped the call and has not re-Attached. Like a
-		// silent executor above, it has until the header budget runs out,
-		// counted from the start of the fetch.
 		if !time.Now().Before(deadline) {
-			return nil, tagExecutorPayloadFault(err)
+			return nil, attachTimeoutError(rpc, err)
 		}
 		readyCtx, cancelReady := context.WithDeadline(ctx, deadline)
 		werr := rpc.WaitReady(readyCtx)
@@ -438,16 +379,23 @@ func fetchSignedPayloads(
 		cancelReady()
 		if werr != nil {
 			if timedOut {
-				return nil, tagExecutorPayloadFault(err)
+				return nil, attachTimeoutError(rpc, err)
 			}
 			return nil, err
 		}
 	}
 }
 
-// payloadAttachTimedOut reports that the handshake wait expired while this
-// validation is still running. A cancelled caller or a released peer
-// generation is this process stopping, not an executor that stayed silent.
+func attachTimeoutError(rpc *transport.RPCClient, err error) error {
+	wait, isLimited := rpc.AttachRateLimited()
+	if !isLimited {
+		return tagExecutorPayloadFault(err)
+	}
+	refusal := connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("attach: %v", err))
+	refusal.Meta().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+	return fmt.Errorf("%w: %w", ErrPayloadRateLimited, refusal)
+}
+
 func payloadAttachTimedOut(ctx, waitCtx context.Context) bool {
 	return waitCtx.Err() != nil && ctx.Err() == nil && !transport.OutboundPeersReleased()
 }
@@ -458,9 +406,6 @@ func payloadResponseFromRPC(resp *rpcpb.GetPayloadResponse, err error) (*commonv
 		case connect.CodeNotFound:
 			return nil, fmt.Errorf("payload not found on executor: %w", commonvalidation.ErrPayloadGone)
 		case connect.CodeResourceExhausted:
-			// The read cap and a 429 share this code. Only an oversized body
-			// is "too large". A 429, including escrow_lookup_limited, is the
-			// caller's rate. It is not a statement about the payload.
 			status, _, _, ok := transport.ConnectApplicationStatus(err)
 			if ok && status == http.StatusRequestEntityTooLarge {
 				return nil, fmt.Errorf("%w: rpc read cap", commonvalidation.ErrPayloadTooLarge)
@@ -515,10 +460,6 @@ func fetchPayloadsHTTPWithRetry(
 	return nil, lastErr
 }
 
-// fetchPayloadsRPCWithRetry applies the same two-attempt pause as
-// fetchPayloadsHTTPWithRetry to an answered GetPayload failure. GetPayload
-// already retries an unanswered connection inside rpcRetry; those errors
-// return here without starting that budget again.
 func fetchPayloadsRPCWithRetry(
 	ctx context.Context,
 	rpc *transport.RPCClient,
@@ -549,10 +490,6 @@ func fetchPayloadsRPCWithRetry(
 	return nil, lastErr
 }
 
-// payloadRPCFetchDone reports an error that must not be tried again at this
-// layer: the payload is gone or oversize, the call was rate limited
-// (fetchPayloadsWithRateLimitRetry owns that retry), or rpcRetry already
-// spent its budget on an unanswered connection.
 func payloadRPCFetchDone(err error) bool {
 	if err == nil {
 		return true
@@ -563,11 +500,7 @@ func payloadRPCFetchDone(err error) bool {
 	return transport.IsRetryableNonInference(err)
 }
 
-// fetchPayloadsWithRateLimitRetry runs fetch, and after a 429 waits
-// payloadRateLimitWait and runs it once more. The caller keeps its lease
-// during the wait, so no sibling takes a second retry. A 429 on the retry
-// is returned with errPayloadRateLimitRetried. A release of outbound peers
-// ends the wait with an untagged error.
+// See devshard/docs/devshardd-inference.md#rate-limits-are-not-verdicts.
 func fetchPayloadsWithRateLimitRetry(ctx context.Context, req devshardpkg.ValidateRequest, fetch func(context.Context) (*commonvalidation.PayloadResponse, error)) (*commonvalidation.PayloadResponse, error) {
 	resp, err := fetch(ctx)
 	if !errors.Is(err, ErrPayloadRateLimited) {
@@ -592,9 +525,6 @@ func fetchPayloadsWithRateLimitRetry(ctx context.Context, req devshardpkg.Valida
 	return resp, err
 }
 
-// payloadRateLimitWait is payloadRateLimitRetryDelay, or the lookup window
-// for escrow_lookup_limited, or the executor's Retry-After when that is
-// longer, capped at payloadRateLimitRetryMaxDelay.
 func payloadRateLimitWait(err error) time.Duration {
 	wait := payloadRateLimitRetryDelay
 	if transport.IsEscrowLookupLimitedError(err) && payloadEscrowLookupRetryDelay > wait {
@@ -648,8 +578,6 @@ func classifyExecuteValidationErr(err error) error {
 	}
 }
 
-// abciOutOfGas is how a query out-of-gas panic reaches the client over the
-// CometBFT ABCI fallback: the store's ErrorOutOfGas{Descriptor} wrapped as ErrPanic.
 var abciOutOfGas = regexp.MustCompile(`\{[A-Za-z]+\}: panic`)
 
 func queryOutOfGas(err error) bool {

@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 )
 
-// ChallengeStats is one snapshot interval of refused-timeout request bodies.
 type ChallengeStats struct {
 	Requests int
 	BytesMin uint64
@@ -15,8 +14,6 @@ type ChallengeStats struct {
 
 type challengeStatKey struct{}
 
-// WithChallengeStats marks ctx so the request body built from it is included
-// in the next memory snapshot.
 func WithChallengeStats(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -24,7 +21,6 @@ func WithChallengeStats(ctx context.Context) context.Context {
 	return context.WithValue(ctx, challengeStatKey{}, struct{}{})
 }
 
-// ChallengeStatsOn reports that ctx was marked by WithChallengeStats.
 func ChallengeStatsOn(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -33,8 +29,6 @@ func ChallengeStatsOn(ctx context.Context) bool {
 	return ok
 }
 
-// requestWindow is updated with atomics on the request path. Take runs once
-// per memory snapshot and may split one in-flight record across two windows.
 type requestWindow struct {
 	n   atomic.Uint64
 	sum atomic.Uint64
@@ -44,8 +38,6 @@ type requestWindow struct {
 
 var challenges requestWindow
 
-// RecordChallengeRequest adds one refused-timeout request body to the window
-// the next memory snapshot logs and then clears.
 func RecordChallengeRequest(size int) {
 	if size < 0 {
 		size = 0
@@ -56,7 +48,6 @@ func RecordChallengeRequest(size int) {
 func (w *requestWindow) record(size uint64) {
 	w.n.Add(1)
 	w.sum.Add(size)
-	// min stays 0 until the first record. A body is never zero bytes.
 	for {
 		old := w.min.Load()
 		if old != 0 && old <= size {
@@ -77,8 +68,6 @@ func (w *requestWindow) record(size uint64) {
 	}
 }
 
-// TakeChallengeStats returns the requests recorded since the previous take
-// and clears the window. The second result is false when the window is empty.
 func TakeChallengeStats() (ChallengeStats, bool) {
 	return challenges.take()
 }

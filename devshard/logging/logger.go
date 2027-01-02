@@ -12,10 +12,7 @@ import (
 	commonobs "common/observability"
 )
 
-// Logger is the interface for structured logging in the devshard package.
-// Callers pass subsystem as a keyval: Info("applied diff", "subsystem", "state", "nonce", 5).
-// When dapi integrates, it calls SetLogger() with an adapter that routes to
-// dapi's configured slog handler.
+// See README.md, "logging".
 type Logger interface {
 	Info(msg string, keyvals ...any)
 	Error(msg string, keyvals ...any)
@@ -34,10 +31,6 @@ func Error(msg string, keyvals ...any) { current.Error(msg, keyvals...) }
 func Warn(msg string, keyvals ...any)  { current.Warn(msg, keyvals...) }
 func Debug(msg string, keyvals ...any) { current.Debug(msg, keyvals...) }
 
-// Ctx-aware variants forward the request context so TraceHandler can stamp
-// trace_id/span_id (and registered context fields such as request_id).
-// An installed Logger that does not implement the context method still
-// receives the line through Info/Error/Warn/Debug.
 func InfoCtx(ctx context.Context, msg string, keyvals ...any) {
 	if l, ok := current.(interface {
 		InfoContext(context.Context, string, ...any)
@@ -94,10 +87,6 @@ func (s *slogLogger) DebugContext(ctx context.Context, msg string, kv ...any) {
 	slog.DebugContext(ctx, msg, kv...)
 }
 
-// NewSlogAdapter returns a Logger that routes to the default slog handler and
-// prefixes every record with the given keyvals. Intended for embedders (e.g.
-// the dapi binary) that want devshard logs to land in their slog output with
-// a fixed marker like "subsystem=devshardd".
 func NewSlogAdapter(prefixKV ...any) Logger {
 	dup := make([]any, len(prefixKV))
 	copy(dup, prefixKV)
@@ -132,36 +121,23 @@ func (p *prefixedSlogLogger) DebugContext(ctx context.Context, msg string, kv ..
 	slog.DebugContext(ctx, msg, p.merge(kv)...)
 }
 
-// ContextLogger is the optional Stage path that keeps the request context, so a
-// handler can stamp trace_id. Loggers that only implement Logger still receive
-// the stage line through Info.
 type ContextLogger interface {
 	InfoContext(ctx context.Context, msg string, kv ...any)
 }
 
-// WithRequestID attaches a request ID to the context. If one already exists
-// it is preserved. Optional ids[0] supplies an explicit ID (e.g. validate-*).
-// Returns the (possibly new) context and the request ID.
 func WithRequestID(ctx context.Context, ids ...string) (context.Context, string) {
 	return commonobs.WithRequestID(ctx, ids...)
 }
 
-// SetRequestID forces id onto ctx, replacing any existing request ID.
 func SetRequestID(ctx context.Context, id string) context.Context {
 	return commonobs.SetRequestID(ctx, id)
 }
 
-// RequestID returns the request ID stored on ctx, if any.
 func RequestID(ctx context.Context) (string, bool) {
 	return commonobs.RequestID(ctx)
 }
 
-// Stage emits a log line in the canonical format:
-//
-//	request=req-... stage=some_stage key1=val1 key2=val2
-//
-// JSON mode (InstallLogger) emits structured slog attrs so
-// TraceHandler can stamp trace_id. Text mode keeps the legacy log.Print line.
+// See README.md, "Stage lines and request identifiers".
 func Stage(ctx context.Context, stage string, kv ...any) {
 	if structuredStages.Load() || commonobs.IsJSONLogFormat() {
 		fields := stageFields(ctx, stage, kv)
@@ -199,8 +175,6 @@ func stageFields(ctx context.Context, stage string, kv []any) []any {
 	return fields
 }
 
-// stageAttr keeps booleans and numbers typed so JSON logs encode them as
-// JSON booleans and numbers. Text lines still use stageValue.
 func stageAttr(kv []any, i int) any {
 	if i+1 >= len(kv) {
 		return "<missing>"

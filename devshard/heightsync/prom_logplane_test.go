@@ -38,8 +38,6 @@ func TestMarksCountedOnRetentionNotEvaluation(t *testing.T) {
 	beforeAdmission := counterVecValue(t, marks, "l5a_admission")
 	beforeStale := counterVecValue(t, stale, "l5a_admission")
 
-	// The compose trial loop re-checks a growing prefix once per tx, so the
-	// same mark is produced many times for one diff.
 	var res LogPlaneResult
 	for i := 0; i < 5; i++ {
 		res.mark(AttributableMark{Kind: MarkVectorContradiction})
@@ -109,7 +107,6 @@ func TestIncHeartbeatTurn_UsesRecordReason(t *testing.T) {
 			SyncState:      types.SyncState_SYNCED,
 		}},
 	}}, 10)
-	// Advance past ack deadline so quorum of 1 completes.
 	tr.AdvanceHeight(10)
 
 	rec := tr.Record(1)
@@ -181,8 +178,6 @@ func TestRegisterLogPlaneMetrics_RegistersOnEveryRegisterer(t *testing.T) {
 }
 
 func TestRegisterAnchorMetrics_LeavesLogPlaneToTheVerifier(t *testing.T) {
-	// Make the process-global log-plane instruments live, so absence below is
-	// about this registry rather than about nothing having registered yet.
 	require.NoError(t, RegisterLogPlaneMetrics(prometheus.NewRegistry()))
 	SetTurnState("open")
 

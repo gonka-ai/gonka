@@ -27,7 +27,7 @@ func TestSessionHandler_RefusesOverCountDiffsBeforeDecode(t *testing.T) {
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 	require.Contains(t, err.Error(), "decode limit")
 
-	bomb := bytes.Repeat([]byte{0x12, 0x00}, transport.CatchUpLimits.Txs+1) // empty txs
+	bomb := bytes.Repeat([]byte{0x12, 0x00}, transport.CatchUpLimits.Txs+1)
 	err = call([]*rpcpb.Diff{{Nonce: 1, Txs: bomb}})
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 	require.Contains(t, err.Error(), "decode limit")
@@ -36,7 +36,6 @@ func TestSessionHandler_RefusesOverCountDiffsBeforeDecode(t *testing.T) {
 		connect.NewRequest(env.signedEnvelope(t, "escrow-1", &rpcpb.VerifyErrorMissRequest{Diffs: tooMany})), env.token))
 	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 
-	// ChallengeReceipt keeps the page limits.
 	receipt := func(diffs []*rpcpb.Diff) error {
 		_, err := env.session.ChallengeReceipt(context.Background(), withSession(
 			connect.NewRequest(env.signedEnvelope(t, "escrow-1", &rpcpb.ChallengeReceiptRequest{Diffs: diffs})), env.token))

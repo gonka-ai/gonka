@@ -40,7 +40,6 @@ func (rebuild *pagedValidationObsRebuild) flush() error {
 	return nil
 }
 
-// RebuildValidationObs is RebuildValidationObsFromDiffs over a journal eachPage feeds to add page by page, in nonce order; a partial journal double-counts.
 func RebuildValidationObs(store Storage, escrowID string, eachPage func(add func([]types.DiffRecord) error) error, sealedInferenceIDs []uint64) error {
 	if store == nil {
 		return fmt.Errorf("validation obs rebuild: nil store")

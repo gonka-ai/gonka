@@ -9,7 +9,7 @@ import (
 	"devshard/types"
 )
 
-// ChatFrameVerifier checks the frame signatures the gateway receives on one chat stream.
+// See devshard/docs/chat-frame-signature-design.md, "Sink and verifier rules".
 type ChatFrameVerifier struct {
 	escrowID              string
 	inferenceID           uint64
@@ -77,7 +77,6 @@ func (v *ChatFrameVerifier) checkSigBudget(frame, next, streamBytes uint64) bool
 	return true
 }
 
-// NewChatFrameVerifier starts the event-hash chain the executor keeps.
 func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte, authorized func(string) bool) *ChatFrameVerifier {
 	return &ChatFrameVerifier{
 		escrowID:    escrowID,
@@ -88,7 +87,6 @@ func NewChatFrameVerifier(escrowID string, inferenceID uint64, promptHash []byte
 	}
 }
 
-// SetAuthorizedAny installs a multi-candidate authorization hook used once at close.
 func (v *ChatFrameVerifier) SetAuthorizedAny(fn func(ctx context.Context, addresses []string) bool) {
 	if v == nil {
 		return
@@ -96,7 +94,6 @@ func (v *ChatFrameVerifier) SetAuthorizedAny(fn func(ctx context.Context, addres
 	v.authorizedAny = fn
 }
 
-// Frame records one received frame and queues a non-empty signature.
 func (v *ChatFrameVerifier) Frame(signature []byte, streamBytes, tokenCount uint64, timestampUnixMs int64, eventTokenCounts []uint64) {
 	v.check.Frames++
 	if len(signature) != 0 && v.check.Invalid == "" {
@@ -147,7 +144,6 @@ func (v *ChatFrameVerifier) Frame(signature []byte, streamBytes, tokenCount uint
 	}
 }
 
-// Write advances the uncompressed byte cursor.
 func (v *ChatFrameVerifier) Write(p []byte) {
 	if v == nil || len(p) == 0 || v.check.Invalid != "" {
 		return
@@ -156,7 +152,6 @@ func (v *ChatFrameVerifier) Write(p []byte) {
 	v.checkReached()
 }
 
-// NoteEvent classifies one finished SSE event and records its content count.
 func (v *ChatFrameVerifier) NoteEvent(event []byte) {
 	if v == nil || len(event) == 0 {
 		return
@@ -173,8 +168,6 @@ func (v *ChatFrameVerifier) NoteEvent(event []byte) {
 	if class.kind == sseContent {
 		count = maxContentTokensPerEvent
 	}
-	// [DONE] with no finish_reason is a bad close. An error object is its
-	// own close, so that stream is not this fault.
 	if class.done && !v.sawFinishReason && !v.sawError {
 		v.check.DoneWithoutFinish = true
 	}

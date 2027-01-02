@@ -47,7 +47,6 @@ func timeoutProtocolEnvOptions() e2eEnvOptions {
 	}
 }
 
-// awaitTimedOutInference polls the escrow until an inference executed by executorSlot times out, and returns it.
 func awaitTimedOutInference(t *testing.T, client *http.Client, escrowURL string, executorSlot uint64, within time.Duration) map[string]any {
 	t.Helper()
 	var found map[string]any
@@ -66,8 +65,6 @@ func awaitTimedOutInference(t *testing.T, client *http.Client, escrowURL string,
 	return found
 }
 
-// awaitTimeoutTransaction polls the hosts' stored diffs until one carries a
-// MsgTimeoutInference for inferenceID (failover traffic can leave several).
 func awaitTimeoutTransaction(t *testing.T, client *http.Client, env *e2eEnv, skippedSlot int, inferenceID uint64) testutil.TimeoutInferenceTransaction {
 	t.Helper()
 	var timeoutTx testutil.TimeoutInferenceTransaction
@@ -259,8 +256,6 @@ func timeoutClockSubtest(header bool) string {
 	return "legacy"
 }
 
-// withHeightsyncTimeoutClock turns the escrow and every host onto the stamp
-// clock. False leaves both on the legacy wall, which is the process default.
 func withHeightsyncTimeoutClock(opts e2eEnvOptions, header bool) e2eEnvOptions {
 	if !header {
 		return opts

@@ -54,7 +54,6 @@ func (h *PeerAuthHandler) observeRPCSample(ctx context.Context, procedure, peer 
 	})
 }
 
-// observeEscrowID is the shard key: a live local session, not the raw URL.
 func (h *PeerAuthHandler) observeEscrowID(ctx context.Context) string {
 	id := EscrowIDFromContext(ctx)
 	if id == "" || id == transport.HostRPCEscrowID {
@@ -72,8 +71,6 @@ func (h *PeerAuthHandler) observeAttach(ctx context.Context, err error) {
 	floor := false
 	if banned {
 		msg := err.Error()
-		// The origin sentence contains the process sentence, so the longer
-		// one is checked first. Otherwise every origin refusal is a floor hit.
 		origin = strings.Contains(msg, attachOriginLimitMessage)
 		floor = !origin && strings.Contains(msg, attachProcessLimitMessage)
 	}

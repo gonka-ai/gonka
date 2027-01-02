@@ -39,14 +39,11 @@ const (
 	limitMsgsPerMin = "600"
 	limitBurst      = "80"
 	limitFloor      = "200"
-	// Built by `make build-limits-pin` from branch devshard/v5. Tags cannot contain '/'.
 	baselineVersion = "devshard-versiond:devshard-v5"
 	baselineRouter  = "devshard-versiond-router:devshard-v5"
 )
 
-// TestPeerRPCLimitsNoProxy is §9 R8 (defaults), R1, and R2 on versiond and
-// versiond-router built from branch devshard/v5. Peer RPC is Connect over
-// HTTP/1.1. There is no proxy zone.
+// See ../../docs/testenv.md#stack-scenarios-citest.
 func TestPeerRPCLimitsNoProxy(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireImage(t, baselineVersion)
@@ -93,7 +90,6 @@ func TestPeerRPCLimitsNoProxy(t *testing.T) {
 	proveAttachFloor(t, stack, cfg, eps.RouterHTTP, version, escrow, false)
 }
 
-// TestPeerRPCLimitsOverlay is §9 R8 plus R3–R7 on current images through proxy.
 func TestPeerRPCLimitsOverlay(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	if os.Getenv(harness.EnvVersiondImage) != "" || os.Getenv(harness.EnvVersiondRouterImage) != "" {
@@ -134,8 +130,6 @@ func TestPeerRPCLimitsOverlay(t *testing.T) {
 
 	t.Log("R3/R7: child pie matches R1, and the GetDiffs zone is independent of Chat")
 	proveChildPie(t, eps.RouterHTTP, proxy, escrow, version, user, peerB, cfg)
-	// Attach stays above the child floor (200) so the flood reaches ECDSA.
-	// The Attach zone is lowered only after that proof.
 	harness.LowerProxyRPCRates(t, stack, 200, 1000, 3, 50)
 	proxy = recreateProxy(t, stack)
 	proveDiffsZone(t, proxy, version, escrow)
@@ -149,8 +143,6 @@ func TestPeerRPCLimitsOverlay(t *testing.T) {
 	proveAttachZone(t, stack, cfg, proxy, version, escrow)
 
 	t.Log("R5: conn_rate rejects one src before Attach; a second src still connects")
-	// gt 1, not gt 3. A client that waits on each preface read only offers about
-	// 3 connections per second, so `gt 3` can accept the whole flood.
 	harness.LowerProxyRPCRates(t, stack, 1, 2, 3, 50)
 	proxy = recreateProxy(t, stack)
 	proveConnRate(t, stack, proxy)
@@ -178,8 +170,6 @@ func proveChildPie(t *testing.T, base, proxy, escrow, version string, peerA, pee
 	}
 	rpc.Close()
 
-	// A second Attach for the same signer replaces the live session. Open it
-	// only after the first client is released, on the host that already accepted.
 	short := dialPeer(t, base, proxy, escrow, hostAddr, version, peerA, false, time.Second)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	require.NoError(t, short.WaitReady(readyCtx))
@@ -216,8 +206,6 @@ func proveDiffsZone(t *testing.T, proxy, version, escrow string) {
 
 func proveAttachFloor(t *testing.T, stack *harness.Stack, cfg *config.File, base, version, escrow string, h2 bool) {
 	t.Helper()
-	// One HTTP/2 connection for the flood. A fresh dial per Attach trips the
-	// proxy conn_rate (200/s) and the client sees unexpected EOF.
 	var shared *http.Client
 	if h2 {
 		shared = h2cClient()
@@ -293,9 +281,6 @@ func proveAttachZone(t *testing.T, stack *harness.Stack, cfg *config.File, proxy
 func proveConnRate(t *testing.T, stack *harness.Stack, proxy string) {
 	t.Helper()
 	addr := strings.TrimPrefix(proxy, "http://")
-	// Open the flood together. Sequential dials each block on the preface
-	// read, so they fall into separate 1s conn_rate windows and never trip
-	// the cap.
 	const n = 12
 	var refused atomic.Int32
 	var wg sync.WaitGroup
@@ -311,9 +296,6 @@ func proveConnRate(t *testing.T, stack *harness.Stack, proxy string) {
 	wg.Wait()
 	require.Greater(t, int(refused.Load()), 0, "conn_rate must refuse the flooding src before HTTP")
 
-	// A bare TCP connect never reaches rpc_h2 (no preface, no hand-off) and
-	// would pass even if the limiter refused every source. The second
-	// source must get an HTTP answer over HTTP/2 through the hand-off.
 	netName := containerNetwork(t, stack.ComposeProject+"-proxy-1")
 	cmd := exec.Command("docker", "run", "--rm", "--network", netName, "curlimages/curl:8.11.1",
 		"-s", "-o", "/dev/null", "-m", "5", "--http2-prior-knowledge", "-w", "%{http_code}",
@@ -337,9 +319,6 @@ func proveSpoofedIPSharesSrc(t *testing.T, proxy, version, escrow string) {
 
 func patchChildLimits(t *testing.T, stack *harness.Stack) {
 	t.Helper()
-	// Boot cleared these so R8 sees the default budget. Recreate
-	// interpolates the compose file from this process, so the tight
-	// budget is set here too: 600/min and burst 80, as plain digits.
 	t.Setenv("DEVSHARD_RPC_MSGS_PER_MIN", limitMsgsPerMin)
 	t.Setenv("DEVSHARD_RPC_MSGS_BURST", limitBurst)
 	t.Setenv("DEVSHARD_RPC_ATTACH_PER_MIN_TOTAL", limitFloor)

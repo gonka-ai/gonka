@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// mockBridge implements MainnetBridge for testing BuildGroup.
 type mockBridge struct {
 	escrow    *EscrowInfo
 	escrowErr error
@@ -119,8 +118,7 @@ func TestBuildGroup_DuplicateAddresses(t *testing.T) {
 	b := &mockBridge{
 		escrow: &EscrowInfo{
 			EscrowID: "1",
-			// valA appears in slots 0, 1, and 3
-			Slots: []string{"valA", "valA", "valB", "valA"},
+			Slots:    []string{"valA", "valA", "valB", "valA"},
 		},
 	}
 
@@ -128,11 +126,9 @@ func TestBuildGroup_DuplicateAddresses(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, group, 4)
 
-	// All slots should have correct SlotID
 	for i, slot := range group {
 		assert.Equal(t, uint32(i), slot.SlotID)
 	}
-	// Slots 0, 1, 3 all map to valA
 	assert.Equal(t, "valA", group[0].ValidatorAddress)
 	assert.Equal(t, "valA", group[1].ValidatorAddress)
 	assert.Equal(t, "valB", group[2].ValidatorAddress)
@@ -155,6 +151,5 @@ func TestBuildGroup_ValidateGroupPasses(t *testing.T) {
 
 	group, err := BuildGroup("1", b)
 	require.NoError(t, err)
-	// ValidateGroup is called inside BuildGroup, but verify directly too
 	assert.NoError(t, types.ValidateGroup(group))
 }

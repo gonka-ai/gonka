@@ -175,8 +175,6 @@ func TestChat_ReadCapAllowsOver16KiB(t *testing.T) {
 	require.True(t, ran.Load(), "Chat must admit a 16 KiB+ envelope (10 MiB cap)")
 }
 
-// chatGzipEnv is an attached Chat client that sends gzipped envelopes, plus a
-// tap on the Chat procedure.
 func chatGzipEnv(t *testing.T, lookup SessionLookup, nonce string) (rpcpbconnect.SessionServiceClient, []byte, *signing.Secp256k1Signer, *wireTap) {
 	t.Helper()
 	tap := &wireTap{procedure: rpcpbconnect.SessionServiceChatProcedure}
@@ -323,12 +321,8 @@ func unaryGzipClient(srv *httptest.Server) rpcpbconnect.SessionServiceClient {
 		connect.WithReadMaxBytes(transport.DefaultRPCQueryReadMaxBytes), connect.WithSendGzip())
 }
 
-// connectFlagCompressed is the Connect envelope prefix bit that marks a
-// message the framework compressed.
 const connectFlagCompressed byte = 0b0000_0001
 
-// wireTap records what crossed the wire for one procedure: the request
-// headers and compressed size, plus the response headers and bytes.
 type wireTap struct {
 	procedure string
 
@@ -392,8 +386,6 @@ func (w *tapWriter) Flush() {
 func (w *wireTap) requestEncoding() string  { return w.encoding(&w.reqHdr) }
 func (w *wireTap) responseEncoding() string { return w.encoding(&w.respHdr) }
 
-// encoding is unary Content-Encoding or the Connect streaming equivalent,
-// whichever the protocol used.
 func (w *wireTap) encoding(h *http.Header) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -412,8 +404,6 @@ func (w *wireTap) requestBytes() int {
 	return w.reqBytes
 }
 
-// responseEnvelopeFlags is the prefix flag byte of every Connect envelope the
-// handler wrote.
 func (w *wireTap) responseEnvelopeFlags(t *testing.T) []byte {
 	t.Helper()
 	w.mu.Lock()
@@ -445,7 +435,6 @@ func (g gossipCore) ServeGossipNonce(req transport.GossipNonceRequest) error {
 
 func (g gossipCore) ServeGossipTxs([]*types.DevshardTx) {}
 
-// catchingCore records the ChallengeReceipt the handler was given.
 type catchingCore struct {
 	stubCore
 	ran *atomic.Bool
@@ -460,8 +449,6 @@ func (c *catchingCore) ServeChallengeReceipt(_ context.Context, req transport.Ch
 	return &transport.ChallengeReceiptResponse{}, nil
 }
 
-// newGzipRPC is an attached RPCClient aimed at a direct mux, plus a tap on
-// procedure. grpc speaks native gRPC on an h2c server.
 func newGzipRPC(t *testing.T, lookup SessionLookup, endpoints, procedure string, grpc bool, opts ...MuxOption) (*transport.RPCClient, *wireTap) {
 	t.Helper()
 	httpguard.SetAllowPrivate(true)
@@ -528,8 +515,6 @@ func newGzipRPC(t *testing.T, lookup SessionLookup, endpoints, procedure string,
 	return rpc, tap
 }
 
-// catchUpWorld is one escrow the original diff and the diff the handler
-// decoded are both applied to, so their roots are comparable.
 type catchUpWorld struct {
 	signers []*signing.Secp256k1Signer
 	user    *signing.Secp256k1Signer
@@ -662,8 +647,6 @@ func TestCompressMinBytes(t *testing.T) {
 	})
 }
 
-// gzipZeroMembers is a multi-member gzip body. Each member decodes to
-// decoded zeros. Concatenated members are one stream to gzip.Reader.
 func gzipZeroMembers(t *testing.T, decoded, members int) []byte {
 	t.Helper()
 	var one bytes.Buffer
@@ -708,9 +691,6 @@ func TestHandshakeGate_GzipBombStopsInflating(t *testing.T) {
 	signer := testutil.MustGenerateKey(t)
 	attached := attach(t, rpcpbconnect.NewPeerAuthServiceClient(srv.Client(), srv.URL), signer, []byte("gzip-stop-attach-nonce-0123"))
 
-	// 8 MiB decoded, compressed well under the 16 KiB read cap. A full drain
-	// would report "message size <decoded>". Stopping reports that the size
-	// could not be determined.
 	bomb := gzipZeroMembers(t, 1<<20, 8)
 	require.Less(t, len(bomb), transport.DefaultRPCReadMaxBytes)
 	status, body := postRPC(t, srv, rpcpbconnect.GossipServiceNonceProcedure, attached.SessionToken, bomb, map[string]string{

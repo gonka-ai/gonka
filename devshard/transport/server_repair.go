@@ -15,11 +15,8 @@ import (
 	"devshard/observability"
 )
 
-// DefaultRepairTimeout is the unicast probe budget when the caller has no deadline.
 const DefaultRepairTimeout = 3 * time.Second
 
-// HandleHeightSyncRepair is POST /sessions/:id/heightsync/repair (group members only).
-// Always answers HEIGHT when reachable; UNREACHABLE is requester-local.
 func (s *Server) HandleHeightSyncRepair(c echo.Context) (err error) {
 	op, finish := startHandlerSpan(c, "heightsync_repair")
 	defer finish(&err)
@@ -52,8 +49,6 @@ func (s *Server) HandleHeightSyncRepair(c echo.Context) (err error) {
 	return writeJSON(c, http.StatusOK, resp)
 }
 
-// ServeHeightSyncRepair is the transport-neutral core behind POST .../heightsync/repair
-// and SessionService.RepairHeightSync. Callers enforce group membership.
 func (s *Server) ServeHeightSyncRepair(ctx context.Context, sender string, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error) {
 	group := s.host.Group()
 	if int(req.RequesterSlot) >= len(group) {
@@ -93,11 +88,7 @@ func mapRepairHTTP(err error) error {
 	}
 }
 
-// RepairProbe unicasts a signed repair request to targetSlot. Timeout /
-// unsigned / bad signature become an error; the host maps that to UNREACHABLE.
-// CloneWithSigner re-signs with this host key. RPC clients in peerClients
-// must already be attached as s.host.Signer() (SetPeerClients); a
-// user-signed RPCClient clone fails openSigned.
+// See devshard/docs/transport.md, "Height sync at the transport".
 func (s *Server) RepairProbe(ctx context.Context, targetSlot uint32, req *heightsync.RepairRequest) (*heightsync.RepairResponse, error) {
 	pc, err := s.peerClient(ctx, int(targetSlot))
 	if err != nil {

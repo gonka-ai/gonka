@@ -13,9 +13,6 @@ import (
 	"devshard/types"
 )
 
-// verifierMap is this process's wall clock and stored header times.
-// A verifier without a stored feed keeps the TimeoutDue gate (header mode)
-// or the wall Due check (legacy mode).
 type verifierMap interface {
 	VerifierNow() time.Time
 	HasHeaderFeed() bool
@@ -24,33 +21,21 @@ type verifierMap interface {
 	HeightsyncTimeoutClock() bool
 }
 
-// storedHeaderTime is the map read that does not call the filler.
 type storedHeaderTime interface {
 	StoredAt(height uint64) (headertime.Record, bool)
 }
 
-// ErrDuplicateChallenge is a second VerifyTimeout for an inference and reason
-// this process is already answering or has already voted without a stored
-// signature yet. ServeVerifyTimeout replays LookupTimeoutVote when present.
 var ErrDuplicateChallenge = errors.New("timeout challenge already held")
 
-// ErrAnswerBusy is returned when too many verifier checks are already in
-// flight on this host. ServeVerifyTimeout answers accept=false with no vote.
 var ErrAnswerBusy = errors.New("timeout answer capacity reached")
 
-// maxConcurrentAnswers caps in-flight (held) verifier checks per host session.
-// Voted/remembered entries do not count. Each check may hold a goroutine and
-// map watcher for up to about AnswerWait (~60s).
 const maxConcurrentAnswers = 32
 
-// deferralKey is one inference and one timeout reason.
 type deferralKey struct {
 	inferenceID uint64
 	reason      types.TimeoutReason
 }
 
-// answerMark is the host-local memory for one (inference, reason).
-// A restart drops it. It is not part of the state machine or the diff.
 type answerMark uint8
 
 const (
@@ -58,17 +43,13 @@ const (
 	answerVoted
 )
 
-// answerEntry is one check: held while answering, then voted with an optional
-// signed payload so a gateway retry can replay the same vote.
 type answerEntry struct {
 	mark      answerMark
 	signature []byte
 	voterSlot uint32
 }
 
-// answerHolds is one check per inference and reason. A held check is the
-// schedule timer, the feed wait, or the executor call. A voted check has
-// already returned a vote. ignore, feed_behind, and accept=false are not kept.
+// See docs/host-timeout-verification.md, "One answer per inference".
 type answerHolds struct {
 	mu       sync.Mutex
 	held     map[deferralKey]answerEntry
@@ -138,8 +119,6 @@ func (a *answerHolds) lookupVote(inferenceID uint64, reason types.TimeoutReason)
 	return append([]byte(nil), cur.signature...), cur.voterSlot, true
 }
 
-// claimClockMismatch reports the first wall/stamp mismatch for this inference
-// and reason. A later retry of the same pair does not count again.
 func (a *answerHolds) claimClockMismatch(inferenceID uint64, reason types.TimeoutReason) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -163,8 +142,6 @@ func (a *answerHolds) forget(inferenceID uint64, reason types.TimeoutReason) {
 	delete(a.held, deferralKey{inferenceID: inferenceID, reason: reason})
 }
 
-// forgetInference drops held and voted entries for both timeout reasons.
-// Used when a record leaves the live map (sealed or drained).
 func (a *answerHolds) forgetInference(inferenceID uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -217,8 +194,6 @@ func (h *Host) TimeoutInterval(reason types.TimeoutReason) time.Duration {
 	return timeoutIntervalOf(h.sm.Config(), reason)
 }
 
-// claimClockMismatch is the once-per (inference, reason) guard for the
-// verifier mismatch counter. A nil host records every call.
 func (h *Host) claimClockMismatch(inferenceID uint64, reason types.TimeoutReason) bool {
 	if h == nil {
 		return true
@@ -247,8 +222,6 @@ func (h *Host) After(d time.Duration) <-chan time.Time {
 	if h != nil && h.answerAfter != nil {
 		return h.answerAfter(d)
 	}
-	// Production verifier waits go through waitAnswer (NewTimer+Stop). After
-	// remains for injectors and any caller that only has this channel API.
 	return time.After(d)
 }
 
@@ -270,9 +243,6 @@ func (h *Host) TryHold(inferenceID uint64, reason types.TimeoutReason) (func(boo
 	return h.answerHolds.tryHold(inferenceID, reason)
 }
 
-// forgetAnswersLeftLive drops answer memory for inferences that were live in
-// before and are gone now (sealed or drained). Caller holds h.mu when the
-// live set is read after apply.
 func (h *Host) forgetAnswersLeftLive(before map[uint64]struct{}) {
 	if h == nil || h.sm == nil || len(before) == 0 {
 		return
@@ -286,9 +256,6 @@ func (h *Host) forgetAnswersLeftLive(before map[uint64]struct{}) {
 	}
 }
 
-// ForgetTimeoutVote drops a remembered vote for this inference and reason.
-// A restart drops every vote. The next check also drops a vote whose record
-// has left the status that reason requires.
 func (h *Host) ForgetTimeoutVote(inferenceID uint64, reason types.TimeoutReason) {
 	if h == nil {
 		return
@@ -296,8 +263,6 @@ func (h *Host) ForgetTimeoutVote(inferenceID uint64, reason types.TimeoutReason)
 	h.answerHolds.forget(inferenceID, reason)
 }
 
-// RememberTimeoutVote stores the signed accept vote for a gateway retry.
-// Only Accept=true votes are stored; a second check is never started.
 func (h *Host) RememberTimeoutVote(inferenceID uint64, reason types.TimeoutReason, signature []byte, voterSlot uint32) {
 	if h == nil || len(signature) == 0 {
 		return
@@ -305,7 +270,6 @@ func (h *Host) RememberTimeoutVote(inferenceID uint64, reason types.TimeoutReaso
 	h.answerHolds.rememberVote(inferenceID, reason, signature, voterSlot)
 }
 
-// LookupTimeoutVote returns a previously remembered accept vote, if any.
 func (h *Host) LookupTimeoutVote(inferenceID uint64, reason types.TimeoutReason) (signature []byte, voterSlot uint32, ok bool) {
 	if h == nil {
 		return nil, 0, false
@@ -367,10 +331,6 @@ func challengeStamp(rec *types.InferenceRecord, reason types.TimeoutReason) (uin
 
 type answerHeldKey struct{}
 
-// beginAnswer owns the single check for this inference and reason.
-// A call that already owns it, such as the refusal progress walk, does not
-// take a second one. release(voted) remembers a returned vote and drops any
-// other answer. A verifier with no memory of its own always owns the call.
 func beginAnswer(ctx context.Context, ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason) (context.Context, func(bool), error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -392,10 +352,6 @@ func finishAnswer(release func(bool), accept bool, err error) {
 	release(err == nil && accept)
 }
 
-// executionStampAnchor is the verifier's execution clock. A carried
-// ConfirmedAtTimeMs is that clock. disagree is set when the map has the
-// same stamp and a different time. A zero carried time keeps the map row,
-// and a miss stays a miss.
 func executionStampAnchor(rec *types.InferenceRecord, reason types.TimeoutReason, mapMs int64, found bool) (ms int64, missing, disagree bool) {
 	if reason == types.TimeoutReason_TIMEOUT_REASON_EXECUTION && rec != nil && rec.ConfirmedAtTimeMs > 0 {
 		return rec.ConfirmedAtTimeMs, false, found && mapMs != rec.ConfirmedAtTimeMs
@@ -403,17 +359,7 @@ func executionStampAnchor(rec *types.InferenceRecord, reason types.TimeoutReason
 	return mapMs, !found, false
 }
 
-// awaitVerifierDue reports whether the challenge body should run.
-// ready is false when the verifier returns without a vote. The caller owns
-// the single in-flight check. The 60 second wait is a timer on this call
-// (header mode only). It does not call GetBlockHeader and it does not sleep
-// inside ChallengeReceipt.
-//
-// Legacy (HeightsyncTimeoutClock=false): Active is wall StartedAt/ConfirmedAt.
-// The stamp is shadowed through CompareLegacyShadow and does not block the
-// wall result. A challenge under AnswerWait early waits for the wall
-// deadline, as a header one does; AnswerWait or more early gets no vote.
-// Header: existing stamp Decide / schedule / feed_behind behaviour.
+// See docs/host-timeout-verification.md, "Clocks and waiting".
 func awaitVerifierDue(
 	ctx context.Context,
 	ev EvidenceVerifier,
@@ -458,12 +404,6 @@ func escrowIDOf(ev EvidenceVerifier) string {
 	return ""
 }
 
-// awaitVerifierLegacyDue is the devshard-0.2.x-v6 wall check: the challenge
-// runs once nowUnix-anchor is at least the timeout in whole seconds. Refusal
-// uses StartedAt, execution uses ConfirmedAt. A zero anchor is due. The
-// stamp comparison is CompareLegacyShadow, the same function the gateway
-// uses, and it never blocks the wall result. There is no AnswerWait and no
-// TimeoutBuffer on this check.
 func awaitVerifierLegacyDue(
 	ctx context.Context,
 	ev EvidenceVerifier,
@@ -492,10 +432,6 @@ func awaitVerifierLegacyDue(
 		stampMs, found = rec.ConfirmedAtTimeMs, true
 	}
 	wallUnix := wallUnixForReason(rec, reason)
-	// A signed anchor of 0 is the Unix epoch and is due once the timeout has
-	// elapsed from 1970. The gateway treats a missing sendTime differently:
-	// it falls back to StartedAt, and if that is also missing the challenge
-	// is unarmed. Do not fold those two zeros together.
 	deadline, _, armed := headertime.Due(headertime.ClockDueInput{
 		Reason:   timeoutKindLabel(reason),
 		Now:      now,
@@ -505,8 +441,6 @@ func awaitVerifierLegacyDue(
 	})
 	due := armed && !now.Before(deadline)
 	shadow := headertime.CompareLegacyShadow(now, time.Unix(wallUnix, 0), deadline, stampMs, !found)
-	// A missing stamp is logged once the wall arm is due. A real disagreement
-	// is recorded whenever this check runs, including while the wall is ahead.
 	if shadow.Cause != "" && (shadow.Mismatch || due) && claimVerifierClockMismatch(ev, inferenceID, reason) {
 		headertime.RecordClockMismatch("verifier", timeoutKindLabel(reason), escrowIDOf(ev), inferenceID, headertime.DueEval{
 			Active:    headertime.DueSide{Due: due, Wall: true},
@@ -522,11 +456,6 @@ func awaitVerifierLegacyDue(
 	return awaitLegacyDeadline(ctx, ev, m, inferenceID, reason, deadline, now)
 }
 
-// awaitLegacyDeadline gives a wall-clock challenge the same answer window a
-// header-clock one has: under AnswerWait early it waits for the verifier's
-// own deadline and answers then, and AnswerWait or more early it does not
-// vote. A verifier whose clock runs behind the gateway's then still votes
-// instead of rejecting a challenge that is due by the time it answers.
 func awaitLegacyDeadline(ctx context.Context, ev EvidenceVerifier, m verifierMap, inferenceID uint64, reason types.TimeoutReason, deadline, now time.Time) (bool, error) {
 	if m == nil {
 		return false, nil
@@ -545,8 +474,6 @@ func awaitLegacyDeadline(ctx context.Context, ev EvidenceVerifier, m verifierMap
 	return !m.VerifierNow().Before(deadline), nil
 }
 
-// claimVerifierClockMismatch is true the first time this inference and reason
-// disagree. Evidence without the guard records every call.
 func claimVerifierClockMismatch(ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason) bool {
 	once, ok := ev.(interface {
 		claimClockMismatch(uint64, types.TimeoutReason) bool
@@ -654,8 +581,6 @@ func awaitVerifierStampDue(
 	}
 }
 
-// challengeTooEarlyMsg is the warning for a challenge rejected because it is
-// AnswerWait or more early on this verifier's clock, on either clock mode.
 const challengeTooEarlyMsg = "timeout challenge rejected: it is a full answer window or more early on this verifier's clock"
 
 func warnChallengeTooEarly(ev EvidenceVerifier, inferenceID uint64, reason types.TimeoutReason, clock string, remaining time.Duration) {
@@ -710,10 +635,6 @@ func watchHeaders(ev EvidenceVerifier, fn func()) func() {
 	return cancel
 }
 
-// answerWaitChannel returns the timer channel for waitAnswer. Production uses
-// time.NewTimer so an early return (ctx cancel or map notify) can Stop it.
-// Test injectors (*Host.answerAfter or non-Host After) keep ownership of their
-// channel and do not get a stop func.
 func answerWaitChannel(ev EvidenceVerifier, d time.Duration) (<-chan time.Time, func()) {
 	if d < 0 {
 		d = 0

@@ -8,9 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPostgres_OpCtxHasDeadline verifies the Go-side per-operation bound exists
-// and is set to postgresOpTimeout. opCtx does not touch the pool, so this runs
-// without a container.
 func TestPostgres_OpCtxHasDeadline(t *testing.T) {
 	s := &Postgres{}
 	start := time.Now()
@@ -25,8 +22,6 @@ func TestPostgres_OpCtxHasDeadline(t *testing.T) {
 	require.Greater(t, remaining, postgresOpTimeout-time.Since(start)-time.Second)
 }
 
-// TestPostgres_TimeoutsConfigured proves the server-side runtime params are
-// applied to pooled connections.
 func TestPostgres_TimeoutsConfigured(t *testing.T) {
 	pg := newTestPostgres(t)
 	ctx, cancel := pg.opCtx()
@@ -41,9 +36,6 @@ func TestPostgres_TimeoutsConfigured(t *testing.T) {
 	require.Equal(t, "3s", lockTimeout)
 }
 
-// TestPostgres_StatementTimeoutAborts proves a stuck query is aborted server-side
-// rather than hanging. pg_sleep(30) far exceeds statement_timeout (5s); the call
-// must return an error well before the sleep would complete.
 func TestPostgres_StatementTimeoutAborts(t *testing.T) {
 	pg := newTestPostgres(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

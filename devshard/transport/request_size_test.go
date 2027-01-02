@@ -61,7 +61,9 @@ func TestChunkingStopsWhereTheBodyWouldNotFit(t *testing.T) {
 	require.Equal(t, 20, DiffsWithinWireBytes(diffs, 100<<20))
 }
 
-// One diff past the limit still has to move, or the walk that carries it never advances again.
+// Test flow:
+// 1. Offer one diff past the wire limit.
+// 2. Require it still to be taken, so the walk advances.
 func TestASingleOversizedDiffIsStillTaken(t *testing.T) {
 	require.Equal(t, 1, DiffsWithinWireBytes([]types.Diff{{UserSig: make([]byte, 20<<20)}}, 1<<20))
 	require.Zero(t, DiffsWithinWireBytes(nil, 1<<20))

@@ -10,34 +10,29 @@ import (
 
 const runSummaryFileName = "run-summary.json"
 
-// RunSummary is run-summary.json: one flat record per run with the same fields every run, so runs of one scenario can be tabulated side by side.
 type RunSummary struct {
-	Scenario        string                    `json:"scenario"`
-	Run             string                    `json:"run"`
-	Seed            int64                     `json:"seed"`
-	StartedAt       time.Time                 `json:"started_at"`
-	WorkloadSeconds float64                   `json:"workload_seconds"`
-	Verdict         string                    `json:"verdict"`
-	StatusCounts    map[string]int            `json:"status_counts"`
-	Requests        RunSummaryRequests        `json:"requests"`
-	LatencySeconds  RunSummaryLatency         `json:"latency_seconds"`
-	Inferences      map[string]int            `json:"inference_statuses"`
-	Burns           int                       `json:"burned_nonces"`
-	Processes       map[string]ProcessSummary `json:"processes"`
-	FailedChecks    []string                  `json:"failed_checks"`
-	Spend           RunSummarySpend           `json:"spend"`
-	// ChallengedAtSeal is nil when the run saved no drain read or no run.yaml to judge it by.
+	Scenario         string                      `json:"scenario"`
+	Run              string                      `json:"run"`
+	Seed             int64                       `json:"seed"`
+	StartedAt        time.Time                   `json:"started_at"`
+	WorkloadSeconds  float64                     `json:"workload_seconds"`
+	Verdict          string                      `json:"verdict"`
+	StatusCounts     map[string]int              `json:"status_counts"`
+	Requests         RunSummaryRequests          `json:"requests"`
+	LatencySeconds   RunSummaryLatency           `json:"latency_seconds"`
+	Inferences       map[string]int              `json:"inference_statuses"`
+	Burns            int                         `json:"burned_nonces"`
+	Processes        map[string]ProcessSummary   `json:"processes"`
+	FailedChecks     []string                    `json:"failed_checks"`
+	Spend            RunSummarySpend             `json:"spend"`
 	ChallengedAtSeal *RunSummaryChallengedAtSeal `json:"challenged_at_seal,omitempty"`
 }
 
-// RunSummaryChallengedAtSeal counts the records devshard.no_orphaned_work's last read found still challenged on an
-// escrow settled on chain or parked with settlement off, in total and per escrow.
 type RunSummaryChallengedAtSeal struct {
 	Records  int            `json:"records"`
 	ByEscrow map[string]int `json:"by_escrow"`
 }
 
-// RunSummaryRequests counts the client side of a run.
 type RunSummaryRequests struct {
 	Planned      int     `json:"planned"`
 	Sent         int     `json:"sent"`
@@ -49,8 +44,6 @@ type RunSummaryRequests struct {
 	CompletedRPS float64 `json:"completed_rps"`
 }
 
-// RunSummaryLatency holds the client latency quantiles of every request sent and timed, errors included, with
-// the p95 of completed requests alone and each max_tokens class's own figures. See runLatency.
 type RunSummaryLatency struct {
 	P50          float64                  `json:"p50"`
 	P95          float64                  `json:"p95"`
@@ -58,7 +51,6 @@ type RunSummaryLatency struct {
 	Classes      []RunSummaryLatencyClass `json:"by_max_tokens"`
 }
 
-// RunSummaryLatencyClass is one max_tokens value's latency; 0 is a request without max_tokens.
 type RunSummaryLatencyClass struct {
 	MaxTokens    int64   `json:"max_tokens"`
 	Requests     int     `json:"requests"`
@@ -68,7 +60,6 @@ type RunSummaryLatencyClass struct {
 	P95Completed float64 `json:"p95_completed"`
 }
 
-// ProcessSummary is one sampled process's cost over the run.
 type ProcessSummary struct {
 	CPUSeconds     float64 `json:"cpu_seconds"`
 	PeakRSSBytes   float64 `json:"peak_rss_bytes"`
@@ -76,7 +67,6 @@ type ProcessSummary struct {
 	PeakGoroutines float64 `json:"peak_goroutines"`
 }
 
-// writeRunSummary builds run-summary.json from the run's artifacts; artifacts a run did not write leave their fields empty.
 func writeRunSummary(outputDir string, run runReport) (RunSummary, error) {
 	summary := RunSummary{
 		Scenario:        run.summary.Scenario,

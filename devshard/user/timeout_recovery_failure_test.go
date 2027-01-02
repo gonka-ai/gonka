@@ -105,8 +105,6 @@ func runRecoverySendFailure(t *testing.T, scenario string, header bool) {
 	payload := &host.InferencePayload{Prompt: params.Prompt, Model: params.Model, InputLength: params.InputLength, MaxTokens: params.MaxTokens, StartedAt: params.StartedAt}
 	sendTime := time.Unix(1000, 0)
 	if scenario == "queued_receipt" {
-		// The first publish of the queued receipt fails. The retry lands it.
-		// The execution vote runs only after the floor's header time covers the confirm stamp.
 		require.Error(t, session.SendPendingDiff(ctx))
 		require.NoError(t, session.SendPendingDiff(ctx))
 		require.Equal(t, types.StatusStarted, session.sm.SnapshotState().Inferences[nonce].Status)
@@ -185,9 +183,6 @@ func TestVoteTimeoutTightBudgetKeepsRacingEvidenceAheadOfTimeout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			// A zero execution window and buffer make the execution vote due the
-			// moment the confirm lands, so VoteTimeout (which never sleeps)
-			// reaches the vote instead of skipping on the wall deadline.
 			prevBuffer := TimeoutBuffer
 			TimeoutBuffer = 0
 			t.Cleanup(func() { TimeoutBuffer = prevBuffer })

@@ -8,9 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// pgMigrationLockNamespace is "GONK" encoded as an int32. The second advisory
-// lock key is the database name hash, so independent databases do not block
-// each other while every devshard migrator for one database is serialized.
 const pgMigrationLockNamespace int32 = 0x474f4e4b
 
 const pgBootstrapSQL = `
@@ -21,16 +18,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 `
 
-// ApplyPG runs pending migrations on one connection under one advisory lock.
-// The transaction makes a failed migration batch retryable as a whole and
-// avoids one lock round trip for every already-applied step at process boot.
+// See docs/storage.md, "Migrations".
 func ApplyPG(ctx context.Context, pool *pgxpool.Pool, steps []Step) error {
 	if err := validateSteps(steps); err != nil {
 		return err
 	}
-	// Keep the migration ledger even when a later application step rolls back.
-	// This is a separate short locked transaction; all real steps below still
-	// share one lock acquisition and one transaction.
 	if err := bootstrapPG(ctx, pool); err != nil {
 		return fmt.Errorf("migrate: bootstrap schema_migrations: %w", err)
 	}
@@ -97,9 +89,6 @@ func beginLockedPGMigrationTx(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, 
 	if err != nil {
 		return nil, err
 	}
-	// Application queries use short server-side timeouts. A migration waiting
-	// behind another migrator is normal coordination, so let the dedicated
-	// migration context bound this transaction.
 	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = 0`); err != nil {
 		_ = tx.Rollback(context.Background())
 		return nil, fmt.Errorf("disable migration lock timeout: %w", err)
@@ -136,21 +125,18 @@ func applyPGStep(ctx context.Context, tx pgx.Tx, step Step) error {
 	return nil
 }
 
-// AppliedPG returns the number of rows in schema_migrations.
 func AppliedPG(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)
 	return n, err
 }
 
-// MaxAppliedPG returns the highest applied migration ID, or 0 if none.
 func MaxAppliedPG(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 	var maxID int
 	err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM schema_migrations`).Scan(&maxID)
 	return maxID, err
 }
 
-// TableExistsPG reports whether a table exists in the public schema.
 func TableExistsPG(ctx context.Context, pool *pgxpool.Pool, table string) (bool, error) {
 	var exists bool
 	err := pool.QueryRow(ctx, `

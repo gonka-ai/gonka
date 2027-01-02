@@ -16,9 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestValidationLeaseRaceCore drives chat load under HA + 100% validation_rate,
-// monitors Postgres leases in parallel, and PASS/FAILs on uniqueness and on
-// every validator replaying and passing the mock replies (manual plan §§4–6).
 func TestValidationLeaseRaceCore(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -92,22 +89,10 @@ func TestValidationLeaseRaceCore(t *testing.T) {
 	harness.RequireMockValidationsPassed(t, stack, cfg)
 }
 
-// validateHoldLatencyMs is long enough that pending stays elevated through the
-// stretch window + first-token follow-up, then drains after ResetMockOpenAIFault.
 const validateHoldLatencyMs = 12_000
 
-// pendingStretchHold is sampled exclusivity while Validate is still in-flight.
-// Must stay well below validateHoldLatencyMs so pending does not drain mid-hold.
 const pendingStretchHold = 3 * time.Second
 
-// TestValidationLeaseRacePendingStretch covers manual plan §7a on one shared
-// stack: Validate-only SlowMockOpenAI holds pending with exclusivity, Execute
-// stays first-token healthy, then pending drains after fault reset.
-//
-// Subtests:
-//   - streamClient — client stream API (interchangeable under always-stream)
-//   - nonStreamClientAlwaysStream — non-stream client under pinned ForceUpstreamStreaming
-//     (the path that used to 502 when latency_ms leaked onto stream ML calls)
 func TestValidationLeaseRacePendingStretch(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -164,7 +149,7 @@ func runPendingStretchOnStack(
 
 	var wg sync.WaitGroup
 	var loadOK, loadErrs, firstTokenOK atomic.Int32
-	var fastestFirstToken atomic.Int64 // nanoseconds; 0 = none
+	var fastestFirstToken atomic.Int64
 	const nLoad = 4
 	for i := 0; i < nLoad; i++ {
 		wg.Add(1)
@@ -190,8 +175,6 @@ func runPendingStretchOnStack(
 				loadOK.Add(1)
 				return
 			}
-			// Non-stream client under always-stream: full JSON OK implies gateway
-			// got first token; dedicated stream probes below measure TTFT explicitly.
 			if _, err := harness.TryPostGatewayChatCompletion(slowClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, req); err != nil {
 				loadErrs.Add(1)
 				t.Logf("citest: %s chat %d: %v", label, i, err)
@@ -239,8 +222,6 @@ func runPendingStretchOnStack(
 		}
 	})
 
-	// Validate latency is 12s; stretch is 3s. Keep requiring pending≥1 until we
-	// have seen Execute progress (first token and full chat OK).
 	followUp := time.Duration(validateHoldLatencyMs)*time.Millisecond - pendingStretchHold - 2*time.Second
 	if followUp < 3*time.Second {
 		followUp = 3 * time.Second
@@ -299,9 +280,6 @@ func recordFirstToken(ok *atomic.Int32, fastestNS *atomic.Int64, d time.Duration
 	}
 }
 
-// TestValidationLeaseRaceStaleReclaim covers manual plan §7b: graceful stop
-// aborts in-flight Validate and frees the Postgres row; the survivor catch-up
-// then re-acquires on the hot path and submits. This is not TTL steal.
 func TestValidationLeaseRaceStaleReclaim(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -350,8 +328,6 @@ func TestValidationLeaseRaceStaleReclaim(t *testing.T) {
 				},
 				MaxTokens: 16,
 			}
-			// Non-stream client is fine under SlowMockOpenAI (Validate-only latency).
-			// Chat may fail after the replica is stopped; best-effort to create pending leases.
 			if _, err := harness.TryPostGatewayChatCompletion(slowClient, eps.GatewayHTTP, harness.TestenvAdminAPIKey, req); err != nil {
 				t.Logf("citest: 7b chat %d: %v", i, err)
 			}
@@ -374,9 +350,6 @@ func TestValidationLeaseRaceStaleReclaim(t *testing.T) {
 	harness.Step(t, "restore ML so survivor Validate can finish after re-acquire")
 	harness.ResetMockOpenAIFault(t, client, mockOpenAI)
 
-	// Sticky traffic often lived on the victim. GET /mempool catch-up loads
-	// Finished inferences and enqueues validation so Acquire can insert a
-	// new pending row (graceful stop already Released the old one).
 	harness.WarmEscrowOnHost(t, stack, cfg, survivor, escrowID)
 	harness.WaitHostDurableNonce(t, stack, cfg, survivor, escrowID, wantNonce, 2*time.Minute)
 

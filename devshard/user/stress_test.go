@@ -30,13 +30,11 @@ const (
 	stressModel       = "llama-3.1-70b"
 	stressInputLength = 200
 	stressMaxTokens   = 100
-	actualCostPerInf  = 120 // stub: (80+40)*1
+	actualCostPerInf  = 120
 )
 
 var stressPrompt = []byte(`{"messages":[{"role":"system","content":"You are an expert assistant specializing in distributed systems and consensus algorithms."},{"role":"user","content":"Explain the trade-offs between BFT-style consensus and Nakamoto-style consensus in the context of a decentralized AI inference network. Consider latency, throughput, finality guarantees, and validator set management. Include concrete examples from existing systems."}]}`)
 
-// ConcurrentClient wraps InProcessClient so the host processes requests in its
-// own goroutine, letting the Go scheduler spread hosts across OS threads/cores.
 type ConcurrentClient struct {
 	inner *InProcessClient
 	wg    sync.WaitGroup
@@ -58,7 +56,6 @@ func (c *ConcurrentClient) Send(ctx context.Context, req host.HostRequest, strea
 	return r.resp, r.err
 }
 
-// timing collects duration samples and reports percentile stats.
 type timing struct {
 	label   string
 	samples []time.Duration
@@ -178,7 +175,6 @@ func runStress(t *testing.T, numHosts, rounds int) {
 
 	totalStart := time.Now()
 
-	// --- Setup ---
 	hostSigners := make([]*signing.Secp256k1Signer, numHosts)
 	for i := range hostSigners {
 		hostSigners[i] = testutil.MustGenerateKey(t)
@@ -218,7 +214,6 @@ func runStress(t *testing.T, numHosts, rounds int) {
 		StartedAt:   1000,
 	}
 
-	// --- Inference loop ---
 	infTiming := newTiming("inference_phase", totalInf)
 	for i := 0; i < totalInf; i++ {
 		start := time.Now()
@@ -227,20 +222,17 @@ func runStress(t *testing.T, numHosts, rounds int) {
 		infTiming.add(time.Since(start))
 	}
 
-	// --- State root at peak (pre-finalize, measures raw hashing cost at N inferences) ---
 	preFinSt := session.StateMachine().SnapshotState()
 	srStart := time.Now()
 	_, err = state.ComputeStateRoot(preFinSt.Balance, preFinSt.HostStats, preFinSt.Inferences, preFinSt.Phase, preFinSt.WarmKeys, preFinSt.Fees, preFinSt.StateRootAndProtocolVersion)
 	require.NoError(t, err)
 	srDuration := time.Since(srStart)
 
-	// --- Finalize ---
 	finStart := time.Now()
 	err = session.Finalize(ctx)
 	require.NoError(t, err)
 	finDuration := time.Since(finStart)
 
-	// --- Settlement ---
 	st := session.StateMachine().SnapshotState()
 	finalNonce := session.Nonce()
 	sigs := session.Signatures()
@@ -254,46 +246,36 @@ func runStress(t *testing.T, numHosts, rounds int) {
 
 	totalDuration := time.Since(totalStart)
 
-	// --- Memory report ---
 	hostStatsMB, inferencesMB, totalStateMB := measureStateSize(st)
 	diffHistoryMB := measureDiffHistorySize(session.Diffs())
 
-	// --- Verification ---
-
-	// 1. Every inference in StatusFinished.
 	for id, rec := range st.Inferences {
 		require.Equal(t, types.StatusFinished, rec.Status, "inference %d not finished (status=%d)", id, rec.Status)
 	}
 
-	// 2. Each host executed exactly `rounds` inferences.
 	expectedCostPerHost := uint64(rounds) * actualCostPerInf
 	for slot, hs := range st.HostStats {
 		require.Equal(t, expectedCostPerHost, hs.Cost,
 			"slot %d: cost=%d expected=%d", slot, hs.Cost, expectedCostPerHost)
 	}
 
-	// 3. Validation compliance counters stay zero after finalization.
 	for slot, hs := range st.HostStats {
 		require.Zero(t, hs.RequiredValidations, "slot %d required validations must stay zero", slot)
 		require.Zero(t, hs.CompletedValidations, "slot %d completed validations must stay zero", slot)
 	}
 
-	// 4. All hosts signed at the final nonce.
 	require.Equal(t, numHosts, len(latestSigs),
 		"expected %d signatures at final nonce, got %d", numHosts, len(latestSigs))
 	finalSignedCount := len(latestSigs)
 
-	// 5. Settlement verification via VerifySettlement.
 	root, err := state.VerifySettlement(*payload, group, verifier, nil)
 	require.NoError(t, err)
 	require.Len(t, root, 32)
 
-	// 6. Balance: initialBalance - totalInf * actualCost == st.Balance.
 	expectedBalance := uint64(stressBalance) - uint64(totalInf)*actualCostPerInf
 	require.Equal(t, expectedBalance, st.Balance,
 		"balance: got %d expected %d", st.Balance, expectedBalance)
 
-	// --- Report ---
 	numDiffs := len(session.Diffs())
 	expectedDiffs := totalInf + numHosts + 1
 
@@ -328,7 +310,7 @@ func runStress(t *testing.T, numHosts, rounds int) {
 			slot, hs.Cost, hs.Missed, hs.Invalid, hs.RequiredValidations, hs.CompletedValidations)
 	}
 
-	_ = binary.BigEndian // suppress unused import
+	_ = binary.BigEndian
 }
 
 func TestStress(t *testing.T) {

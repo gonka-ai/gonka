@@ -13,8 +13,6 @@ import (
 	"devshard/types"
 )
 
-// waitFloorSpy tracks EnsureHeights / HeaderTimeMs / Await while StoredAt
-// stays empty until release — settlement wait must not fetch via HeaderTimeMs.
 type waitFloorSpy struct {
 	mu          sync.Mutex
 	ms          int64

@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// WaitTraceSpan polls the active trace backend until a span with the given
-// service + operation exists (Tempo or Jaeger depending on profile).
 func WaitTraceSpan(t *testing.T, obs ObservabilityEndpoints, service, operation string, timeout time.Duration) {
 	t.Helper()
 	if timeout == 0 {
@@ -36,13 +34,11 @@ func WaitTraceSpan(t *testing.T, obs ObservabilityEndpoints, service, operation 
 		backend, operation, service, timeout)
 }
 
-// WaitJaegerSpan is a compatibility alias for WaitTraceSpan.
 func WaitJaegerSpan(t *testing.T, obs ObservabilityEndpoints, service, operation string, timeout time.Duration) {
 	t.Helper()
 	WaitTraceSpan(t, obs, service, operation, timeout)
 }
 
-// WaitTraceCoveringServices polls until one trace includes every listed service.name.
 func WaitTraceCoveringServices(t *testing.T, obs ObservabilityEndpoints, services []string, timeout time.Duration) string {
 	t.Helper()
 	if timeout == 0 {
@@ -70,12 +66,9 @@ func WaitTraceCoveringServices(t *testing.T, obs ObservabilityEndpoints, service
 	})
 	require.True(t, ok, "%s trace covering %v not found within %s", backend, services, timeout)
 	require.NotEmpty(t, traceID)
-	// Tempo search often strips leading zeros; slog emits TraceID.String() (32 hex).
 	return NormalizeTraceID(traceID)
 }
 
-// NormalizeTraceID pads a hex trace id to 32 lowercase chars (W3C / slog).
-// Tempo's /api/search returns unpadded ids; Loki JSON lines use the full width.
 func NormalizeTraceID(id string) string {
 	id = strings.TrimSpace(strings.ToLower(id))
 	id = strings.TrimPrefix(id, "0x")
@@ -91,7 +84,6 @@ func NormalizeTraceID(id string) string {
 	return id
 }
 
-// WaitJaegerTraceWithServices is a compatibility alias for WaitTraceCoveringServices.
 func WaitJaegerTraceWithServices(t *testing.T, obs ObservabilityEndpoints, services []string, timeout time.Duration) string {
 	t.Helper()
 	return WaitTraceCoveringServices(t, obs, services, timeout)
@@ -154,8 +146,6 @@ func tempoHasOperation(client *http.Client, baseURL, service, operation string) 
 			return true
 		}
 	}
-	// Fallback: search by service only, then inspect spans (some Tempo builds
-	// ignore the name tag on /api/search).
 	ids = tempoSearchTraceIDs(client, baseURL, map[string]string{
 		"service.name": service,
 	}, 20)
@@ -167,7 +157,6 @@ func tempoHasOperation(client *http.Client, baseURL, service, operation string) 
 	return false
 }
 
-// tempoCoveringSearchLimit is far above the gateway's own chain-query traces, because Tempo returns the first matches it finds, not the newest.
 const tempoCoveringSearchLimit = 500
 
 func tempoTraceCoveringServices(client *http.Client, baseURL string, wantServices []string) (string, bool) {
@@ -274,7 +263,6 @@ func tempoTraceDetail(client *http.Client, baseURL, traceID string) (map[string]
 		return nil, nil, false
 	}
 
-	// Tempo returns OTLP-ish JSON: batches[].resource.attributes + scopeSpans[].spans[].
 	var otlp struct {
 		Batches []struct {
 			Resource struct {
@@ -312,7 +300,6 @@ func tempoTraceDetail(client *http.Client, baseURL, traceID string) (map[string]
 		return services, ops, len(services) > 0 || len(ops) > 0
 	}
 
-	// Fallback: Jaeger-shaped payload some Tempo versions expose.
 	var jaegerShaped struct {
 		Batches []struct {
 			Resource struct {

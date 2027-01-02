@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// VersiondHealthEntry mirrors versiond /healthz entries.
 type VersiondHealthEntry struct {
 	Name          string `json:"name"`
 	Port          int    `json:"port"`
@@ -30,7 +29,6 @@ type VersiondHealthEntry struct {
 	BinaryVersion string `json:"binary_version,omitempty"`
 }
 
-// WriteDevsharddZip writes a versiond-downloadable archive and returns its sha256.
 func WriteDevsharddZip(t *testing.T, devsharddPath, zipPath, marker string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(zipPath), 0o755))
@@ -68,7 +66,6 @@ func WriteDevsharddZip(t *testing.T, devsharddPath, zipPath, marker string) stri
 	return hex.EncodeToString(sum[:])
 }
 
-// PatchTestenvVersions replaces mock-dapi /versions for versiond polling.
 func PatchTestenvVersions(t *testing.T, client *http.Client, mockDapiHTTP string, versions []cosrv.Version) {
 	t.Helper()
 	if client == nil {
@@ -79,7 +76,6 @@ func PatchTestenvVersions(t *testing.T, client *http.Client, mockDapiHTTP string
 	}, nil))
 }
 
-// VersiondHealth fetches a versiond container's local /healthz.
 func VersiondHealth(t *testing.T, stack *Stack, service string) []VersiondHealthEntry {
 	t.Helper()
 	entries, err := TryVersiondHealth(stack, service)
@@ -87,7 +83,6 @@ func VersiondHealth(t *testing.T, stack *Stack, service string) []VersiondHealth
 	return entries
 }
 
-// TryVersiondHealth fetches a versiond container's local /healthz without failing the test.
 func TryVersiondHealth(stack *Stack, service string) ([]VersiondHealthEntry, error) {
 	out, err := stack.ComposeExecOutput(service, "wget", "-q", "-O", "-", "http://127.0.0.1:8080/healthz")
 	if err != nil {
@@ -100,14 +95,6 @@ func TryVersiondHealth(stack *Stack, service string) ([]VersiondHealthEntry, err
 	return entries, nil
 }
 
-// TryVersiondReady probes the readiness endpoint the router health-checks.
-// It is on the traffic listener on purpose: a versiond that answers /readyz
-// with 200 is exactly a versiond the router may send work to.
-//
-// version selects which question to ask. Empty asks the host-level one; a name
-// asks the per-version one, which is what the router uses for a declared
-// version — and the two do not turn 200 at the same moment, so a test that waits
-// on the router's view has to probe the same endpoint the router does.
 func TryVersiondReady(stack *Stack, service, version string) error {
 	url := "http://127.0.0.1:8080/readyz"
 	if version != "" {
@@ -117,7 +104,6 @@ func TryVersiondReady(stack *Stack, service, version string) error {
 	return err
 }
 
-// HasVersiondHealthEntry reports whether health contains the wanted version state.
 func HasVersiondHealthEntry(entries []VersiondHealthEntry, name, status, sha string) bool {
 	for _, e := range entries {
 		if e.Name != name {
@@ -134,7 +120,6 @@ func HasVersiondHealthEntry(entries []VersiondHealthEntry, name, status, sha str
 	return false
 }
 
-// GatewayStreamResult is the result of a live gateway SSE request.
 type GatewayStreamResult struct {
 	Status  int
 	Content string
@@ -143,8 +128,6 @@ type GatewayStreamResult struct {
 	Body    string
 }
 
-// StartGatewayChatCompletionStream starts stream=true chat and closes accepted
-// after HTTP 200 and the first content chunk.
 func StartGatewayChatCompletionStream(
 	client *http.Client,
 	gatewayURL string,
@@ -252,7 +235,6 @@ func streamChunkContent(chunk map[string]any) string {
 	return s
 }
 
-// VersiondBinaryURL returns the mock-dapi URL a versiond container can download.
 func VersiondBinaryURL(mockDapiPort int, fileName string) string {
 	return fmt.Sprintf("http://mock-dapi:%d/testenv/binaries/%s", mockDapiPort, fileName)
 }

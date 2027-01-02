@@ -28,8 +28,6 @@ func newJournalFixture(t *testing.T) journalFixture {
 	return journalFixture{hosts: hosts, user: testutil.MustGenerateKey(t)}
 }
 
-// machine matches TestCommittedEntriesHashMatchesMarshalPath: auto-seal on
-// every nonce, a 6-nonce gate, and an hour of clock grace.
 func (f journalFixture) machine(t *testing.T) *StateMachine {
 	t.Helper()
 	group := testutil.MakeGroup(f.hosts)
@@ -47,9 +45,6 @@ func (f journalFixture) machine(t *testing.T) *StateMachine {
 	return sm
 }
 
-// script is the scripted session from TestCommittedEntriesHashMatchesMarshalPath:
-// every transaction type, auto-seal of terminal records, finalize, and the
-// settlement drain. Entry i is the diff at nonce i+1.
 func (f journalFixture) script(t *testing.T) [][]*types.DevshardTx {
 	t.Helper()
 	h, e := f.hosts, journalEscrowID
@@ -91,7 +86,6 @@ func (f journalFixture) signDiff(t *testing.T, nonce uint64, txs []*types.Devsha
 	return testutil.SignDiffWithRoot(t, f.user, journalEscrowID, nonce, txs, root)
 }
 
-// machineView is everything an apply can write, deep-copied.
 type machineView struct {
 	state     types.EscrowState
 	committed map[uint64][]byte
@@ -127,8 +121,6 @@ func TestJournalPathsMatchDirectApply(t *testing.T) {
 	require.Empty(t, direct.ExportCommittedEntries())
 }
 
-// Heartbeats and acks write the turn tracker, and stamped acks raise the
-// floor. A trial apply must leave both unchanged until commit.
 func TestJournalHeightSyncPathsMatchDirectApply(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t),
@@ -164,10 +156,6 @@ func TestJournalHeightSyncPathsMatchDirectApply(t *testing.T) {
 	require.NotNil(t, direct.HeightSyncTurnRecord(1))
 }
 
-// runJournalPaths applies steps (entry i at nonce i+1) through ApplyLocal,
-// PreviewLocalBestEffort + CommitValidated, and ValidateDiff + CommitValidated
-// on three machines. After every diff the machines must be identical, and a
-// trial apply must leave the live machine unchanged until it is committed.
 func runJournalPaths(
 	t *testing.T,
 	newSM func(*testing.T) *StateMachine,
@@ -212,8 +200,6 @@ func runJournalPaths(
 	return direct
 }
 
-// A later tx that fails must undo the record and host-stats writes of an
-// earlier tx in the same diff.
 func TestJournalUndoesEarlierTxInFailedDiff(t *testing.T) {
 	f := newJournalFixture(t)
 	sm := f.machine(t)
@@ -241,8 +227,6 @@ func TestJournalUndoesEarlierTxInFailedDiff(t *testing.T) {
 	sm.mu.RUnlock()
 }
 
-// Preview copies only the records it writes. Untouched records and committed
-// blobs keep their identity, and a commit installs the written copies.
 func TestJournalPreviewKeepsUntouchedObjects(t *testing.T) {
 	f := newJournalFixture(t)
 	sm := f.machine(t)
@@ -251,7 +235,6 @@ func TestJournalPreviewKeepsUntouchedObjects(t *testing.T) {
 		_, err := sm.ApplyLocal(uint64(i+1), steps[i])
 		require.NoError(t, err)
 	}
-	// Live: 1 Finished, 4 Started.
 	type identity struct {
 		rec  *types.InferenceRecord
 		blob *byte
@@ -283,8 +266,6 @@ func TestJournalPreviewKeepsUntouchedObjects(t *testing.T) {
 	require.Equal(t, vd.Root, got)
 }
 
-// A commit for a nonce another writer already applied is refused and leaves
-// that writer's records in place.
 func TestJournalStaleCommitKeepsOtherWriter(t *testing.T) {
 	f := newJournalFixture(t)
 	sm := f.machine(t)

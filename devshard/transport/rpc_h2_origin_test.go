@@ -268,7 +268,6 @@ func TestAcquirePeerConn_LoserCloseDoesNotRedialSharedH2(t *testing.T) {
 	require.NoError(t, resp.Body.Close())
 	require.Equal(t, int32(1), accepts.Load())
 
-	// Same as acquirePeerConn's discarded NewPeerConn: Close without Start.
 	fresh := NewPeerConn(cfg)
 	fresh.Close()
 
@@ -314,7 +313,6 @@ func TestRPCH2DialTLSServerNameUsesInferenceHost(t *testing.T) {
 
 	tr := newRPCH2Transport(nil, false, want, 0, 0, 0)
 	tr.TLSClientConfig.RootCAs = pool
-	// x/net would pass the dial address and its own h2 ALPN here.
 	cfg := &tls.Config{
 		ServerName: "127.0.0.1",
 		RootCAs:    pool,
@@ -340,8 +338,6 @@ func TestRPCH2DialTLSOffersOnlyPeerRPCALPN(t *testing.T) {
 }
 
 func TestRPCH2DialTLSRejectsH2ALPN(t *testing.T) {
-	// A listener that negotiates plain h2 is nginx's TLS, not the peer-RPC
-	// listener. The client must not send an HTTP/2 preface there.
 	err := dialRPCH2TLS(t, []string{http2.NextProtoTLS, "http/1.1"}, []string{http2.NextProtoTLS, "http/1.1"})
 	require.Error(t, err)
 	require.True(t, isRPCH2Miss(err), "h2 from the JSON listener must be an h2 miss, so Connect goes HTTP/1.1")
@@ -359,10 +355,6 @@ func dialRPCH2TLS(t *testing.T, serverProtos, clientProtos []string) error {
 	return dialRPCH2TLSObserved(t, serverProtos, clientProtos, nil)
 }
 
-// dialRPCH2TLSObserved handshakes a TLS listener that offers serverProtos.
-// A Go TLS server with a NextProtos list refuses a client whose list has
-// no overlap, which is one of the miss shapes; a server list that is
-// a superset records what the client offered in offered.
 func dialRPCH2TLSObserved(t *testing.T, serverProtos, clientProtos []string, offered *atomic.Value) error {
 	t.Helper()
 	const name = "join.example.com"
@@ -509,9 +501,6 @@ func TestPeerConnGRPCClientStaysOnH2AfterDowngrade(t *testing.T) {
 	require.Same(t, p.httpH2, p.httpFor(true))
 	require.Same(t, p.http, p.httpFor(false))
 
-	// The switch has gone back to HTTP/1.1 (a miss on the h2 origin). A
-	// native gRPC client selected before that must still send HTTP/2 to
-	// the h2 origin, never gRPC framing onto the HTTP/1.1 path.
 	p.origin.setH2(false)
 	req, err := http.NewRequest(http.MethodGet, h1.URL+"/", nil)
 	require.NoError(t, err)

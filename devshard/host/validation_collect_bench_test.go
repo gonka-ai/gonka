@@ -17,14 +17,6 @@ import (
 
 const benchLiveInferences = 10_000
 
-// BenchmarkCollectValidationJobs times one validation-job collection against
-// 10_000 live inferences, half of them finished work this host owes a
-// validation for. The other half are still pending, so the old walk copies
-// and scans them too.
-//
-//   - snapshot: the previous collector, one deep copy of the escrow state
-//     then a walk of every live inference.
-//   - owed: the current collector, a walk of the owed set only.
 func BenchmarkCollectValidationJobs(b *testing.B) {
 	h := benchValidationHost(b, benchLiveInferences)
 	if got := len(h.sm.OwedValidationIDs()); got != benchLiveInferences/2 {
@@ -73,10 +65,6 @@ func benchCollect(b *testing.B, h *Host, collect func(*Host) []validateJob) {
 
 var benchMarshal = proto.MarshalOptions{Deterministic: true}
 
-// benchValidationHost builds a two-slot host and a live map of n inferences.
-// Odd ids finish on the other slot, so this host owes every one of them
-// (validation rate 10000, one validator slot, one other slot). Even ids stay
-// pending. Seal grace stays beyond the setup, so all n records stay live.
 func benchValidationHost(b *testing.B, n int) *Host {
 	b.Helper()
 	validator, err := signing.GenerateKey()
@@ -125,8 +113,6 @@ func benchValidationHost(b *testing.B, n int) *Host {
 		b.Fatal(err)
 	}
 
-	// A diff carries at most one start, and that start's id is the nonce, so
-	// the n live ids are n separate diffs. Confirms and finishes batch after.
 	for id := uint64(1); id <= uint64(n); id++ {
 		benchApplyChunks(b, sm, id, []*types.DevshardTx{testutil.StartTx(id)})
 	}
@@ -213,10 +199,6 @@ func jobIDSet(jobs []validateJob) map[uint64]struct{} {
 	return out
 }
 
-// collectValidationJobsSnapshot is the selection collectValidationJobs did
-// before the owed set: one deep copy of the escrow state, then a walk of
-// every live inference. The mempool is scanned once per candidate, which is
-// what that version did.
 func (h *Host) collectValidationJobsSnapshot() []validateJob {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue

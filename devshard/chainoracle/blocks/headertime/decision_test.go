@@ -8,9 +8,6 @@ import (
 )
 
 func TestDecide(t *testing.T) {
-	// Inputs are a header time in milliseconds and a missing flag. Decide
-	// has no Source and no oracle, so this test cannot call HeaderTimeMs,
-	// AwaitHeaderTimeMs, or GetBlockHeader.
 	stamp := time.UnixMilli(1_800_000_000_000)
 	interval := 5 * time.Minute
 
@@ -127,7 +124,6 @@ func TestDecide(t *testing.T) {
 
 func TestDecideFarFutureStampDoesNotWrapTheDelta(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
-	// Far enough ahead that the gap does not fit in a Duration.
 	stampMs := now.UnixMilli() + 400*365*24*3600*1000
 
 	got := Decide(now, stampMs, false, time.Minute, 0, CallerVerifier)

@@ -1,7 +1,3 @@
-// Binary gencompose renders docker-compose.yml from testenv config.yaml.
-//
-// Phase 4 stub: fills host/user/warm keys, syncs mock-chain seed fields, writes
-// config.yaml back, emits mock-chain-only compose. Phase 6 extends the template.
 package main
 
 import (
@@ -18,6 +14,7 @@ import (
 	"devshard/types"
 )
 
+// See devshard/docs/testenv.md#generated-compose-and-seed.
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "input config YAML (created if missing)")
 	outPath := flag.String("out", "docker-compose.yml", "output docker-compose file")
@@ -105,10 +102,7 @@ func fillConfig(cfg *config.File) error {
 	return nil
 }
 
-// stampKeyNames writes the resolved KEY_NAME onto every host so the generated
-// config states its identity groupings instead of leaving them implied by
-// roster position. Names are resolved before any assignment: hosts[1] must
-// still see the pre-stamp roster to inherit hosts[0]'s key.
+// See devshard/docs/testenv.md#identity-replicas-and-slots.
 func stampKeyNames(cfg *config.File) {
 	if cfg == nil {
 		return
@@ -191,6 +185,7 @@ func generateWarmGrantee(cfg *config.File) error {
 	return nil
 }
 
+// See devshard/docs/testenv.md#identity-replicas-and-slots.
 func assignSlots(cfg *config.File) {
 	for i := range cfg.Hosts {
 		cfg.Hosts[i].SlotIDs = nil
@@ -200,11 +195,6 @@ func assignSlots(cfg *config.File) {
 		return
 	}
 	if cfg.Versiond.Mode == config.VersiondModeMulti {
-		// Round-robin slots across distinct KEY_NAME identities (replicas of
-		// one identity own no slots of their own) so solos execute and the
-		// replicated participant validates — lease exclusivity needs this.
-		// A single identity owns every slot: chat works, but the executor
-		// never validates its own work (no lease races).
 		var identities []int
 		seen := make(map[string]struct{}, n)
 		for i, h := range cfg.Hosts {
@@ -277,8 +267,6 @@ func fillNetworkDefaults(cfg *config.File) {
 	}
 }
 
-// syncChainSeed rewrites chain-seed fields from filled host/user keys so mock-chain
-// and compose agree on identities without manual bech32 editing.
 func syncChainSeed(cfg *config.File) {
 	routerURL := cfg.Escrow.SlotURL
 	if routerURL == "" {
@@ -294,8 +282,6 @@ func syncChainSeed(cfg *config.File) {
 			}
 		}
 	}
-	// Fill any gaps (should not happen after assignSlots). Multi mode must
-	// land on an on-chain identity, never on a replica that owns no key.
 	n := len(cfg.Hosts)
 	identities := config.OnChainIdentityHosts(cfg)
 	for i := range slots {
@@ -312,12 +298,6 @@ func syncChainSeed(cfg *config.File) {
 		slots[i] = cfg.Hosts[i%n].Address
 	}
 
-	// Distinct on-chain participants: one per KEY_NAME. Hosts sharing a
-	// KEY_NAME are replicas, not extra identities. Solos keep their own key
-	// and a direct InferenceURL so gateway/gossip bypass the sticky pool.
-	// With the proxy overlay, the pooled InferenceUrl is the overlay proxy
-	// in front of versiond-router, the way join's InferenceUrl is the
-	// public proxy: peer RPC and JSON then share that one port.
 	pooledURL := routerURL
 	if config.ProxyOverlayFromEnv() {
 		pooledURL = config.ProxyOverlayURL
@@ -341,7 +321,6 @@ func syncChainSeed(cfg *config.File) {
 	if len(cfg.Escrows) == 0 {
 		cfg.Escrows = []config.Escrow{{ID: 1}}
 	}
-	// A model mix has one escrow per model; each needs the same chain fields.
 	for i := range cfg.Escrows {
 		e := &cfg.Escrows[i]
 		if e.ID == 0 {
@@ -409,6 +388,7 @@ func isPlaceholderKey(s string) bool {
 	return strings.HasPrefix(up, "TODO") || strings.HasPrefix(up, "CHANGEME")
 }
 
+// See devshard/docs/testenv.md#generated-compose-and-seed.
 func materializeKeyrings(cfg *config.File, baseDir string) error {
 	if err := keymaterial.MaterializeHosts(baseDir, cfg); err != nil {
 		return err

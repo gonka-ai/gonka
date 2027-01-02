@@ -9,7 +9,6 @@ import (
 
 const defaultTrafficType = "closed_loop"
 
-// ResolvedType returns closed_loop for legacy scenarios that omit traffic.type.
 func (p TrafficProfile) ResolvedType() string {
 	if strings.TrimSpace(p.Type) == "" {
 		return defaultTrafficType
@@ -92,8 +91,6 @@ func (p TrafficProfile) Validate(workloadDuration time.Duration) error {
 	}
 }
 
-// RPSAt returns the desired request rate at elapsed time. It is only valid for
-// rate-based profiles; closed_loop is driven by completed requests instead.
 func (p TrafficProfile) RPSAt(elapsed, workloadDuration time.Duration) float64 {
 	switch p.ResolvedType() {
 	case "constant":
@@ -149,10 +146,8 @@ func positiveDuration(name, raw string) (time.Duration, error) {
 	return duration, nil
 }
 
-// defaultPeakRPS is the peak stage rate when peak_rps is unset.
 const defaultPeakRPS = 32
 
-// stageRPS resolves a stage's rate: a peak stage takes peak_rps.
 func (p TrafficProfile) stageRPS(stage TrafficStage) float64 {
 	if !stage.Peak {
 		return stage.RPS

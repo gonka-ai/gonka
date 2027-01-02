@@ -12,8 +12,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// advanceEpoch drives the chain through a real epoch transition, blocks and all, so the gateway sees the
-// rollover the way production delivers it rather than a patched field.
 func advanceEpoch(ctx context.Context, t *testing.T, env *e2eEnv) {
 	t.Helper()
 	host, err := env.mockChain.Host(ctx)

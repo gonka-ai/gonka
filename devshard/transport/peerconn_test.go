@@ -592,8 +592,6 @@ func TestSelectTransport_UnwiredNamesWarnOnce(t *testing.T) {
 	_ = SelectTransport(httpClient, "gonka1warn", ParseRPCEndpoints("typo"), nil)
 	require.Len(t, capLog.warns, 1, "unwired-name warn is one-shot")
 
-	// A wired name starts the attach loop. A refused dial logs its own
-	// warning, so only the unwired-name warning is forbidden here.
 	resetUnwiredRPCWarnForTest()
 	before := len(capLog.warns)
 	wired := SelectTransport(httpClient, "gonka1warn", ParseRPCEndpoints(EndpointSignatures), nil)
@@ -675,6 +673,13 @@ func TestRPCRetry_RetryAfterFitsBudget(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(start), time.Second)
 }
 
+const hugeRetryAfterSeconds = "20211507185753197"
+
+// Test flow:
+// 1. A plain error and a connect error without Retry-After give no wait.
+// 2. A Retry-After in delta-seconds gives that many seconds.
+// 3. A Retry-After HTTP date gives the time left until it.
+// 4. A delta-seconds value whose nanosecond product wraps int64 still gives a long wait.
 func TestConnectRetryAfter(t *testing.T) {
 	require.Zero(t, connectRetryAfter(errors.New("plain")))
 	ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
@@ -685,6 +690,23 @@ func TestConnectRetryAfter(t *testing.T) {
 	ce.Meta().Set("Retry-After", when.Format(http.TimeFormat))
 	got := connectRetryAfter(ce)
 	require.InDelta(t, float64(30*time.Second), float64(got), float64(2*time.Second))
+	ce.Meta().Set("Retry-After", hugeRetryAfterSeconds)
+	require.GreaterOrEqual(t, connectRetryAfter(ce), time.Hour, "a huge delta-seconds value must not wrap")
+}
+
+// Test flow:
+// 1. rpcRetry calls a function that always fails resource_exhausted with a Retry-After of 20211507185753197 seconds.
+// 2. The wait is beyond the retry budget, so rpcRetry returns the error after one call instead of retrying a wrapped short wait.
+func TestRPCRetry_HugeRetryAfterFailsFast(t *testing.T) {
+	var n atomic.Int32
+	err := rpcRetry(context.Background(), func() error {
+		n.Add(1)
+		ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
+		ce.Meta().Set("Retry-After", hugeRetryAfterSeconds)
+		return ce
+	})
+	require.Error(t, err)
+	require.Equal(t, int32(1), n.Load(), "a Retry-After beyond the budget is returned, not retried")
 }
 
 func TestRPCRetry_MessageTooLargeFailsFast(t *testing.T) {
@@ -803,8 +825,9 @@ func TestRPCClient_WithoutAdmissionCloseDoesNotRelease(t *testing.T) {
 	require.False(t, PeerConnRegistered(host, peerConnConfigFromClient(httpClient, host, nil).version()))
 }
 
-// CloneWithSigner must not open a second PeerConn. RepairProbe clones to
-// the host key on the stored Attach; a new handshake would be a product change.
+// Test flow:
+// 1. Clone an RPC client with the host signer.
+// 2. Require no second `PeerConn`: repair probes re-sign on the stored attach.
 func TestRPCClient_CloneWithSignerKeepsConn(t *testing.T) {
 	peer := devtest.MustGenerateKey(t)
 	host := "gonka1clonesigner"

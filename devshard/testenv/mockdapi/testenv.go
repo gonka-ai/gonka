@@ -11,8 +11,6 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// EscrowCreatedRequest triggers a mock host-events escrow-created event so the
-// devshardd GetHostEvents long-poll warm can be exercised in citest.
 type EscrowCreatedRequest struct {
 	EscrowID   uint64 `json:"escrow_id"`
 	EpochIndex uint64 `json:"epoch_index,omitempty"`
@@ -21,12 +19,10 @@ type EscrowCreatedRequest struct {
 	Amount     string `json:"amount,omitempty"`
 }
 
-// StallRequest is POST /testenv/host-events/stall.
 type StallRequest struct {
 	Stalled bool `json:"stalled"`
 }
 
-// WarmKeyRequest is POST /testenv/host-events/warm-key.
 type WarmKeyRequest struct {
 	Granter       string `json:"granter"`
 	Grantee       string `json:"grantee"`
@@ -36,8 +32,6 @@ type WarmKeyRequest struct {
 	End           string `json:"end"`
 }
 
-// BlockAppendRequest is POST /testenv/host-events/block. Hash and Header are
-// taken as given, including a header that does not hash to hash.
 type BlockAppendRequest struct {
 	Height           int64  `json:"height"`
 	Hash             []byte `json:"hash"`
@@ -221,7 +215,6 @@ func mountTestenvProxy(g *echo.Group, admin *adminface.Client, refresh func(cont
 	})
 }
 
-// ChallengeRequest is the body for POST /testenv/challenge.
 type ChallengeRequest struct {
 	Host string `json:"host"`
 	On   bool   `json:"on"`

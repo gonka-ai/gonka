@@ -1,9 +1,3 @@
-// Package sseclass is the single SSE → content-token classifier used by the
-// executor signer, live gateway verifier / evidence recount, and (where
-// applicable) stream parsing. Spec: docs/sse-event-token-classification.md.
-//
-// All honest nodes must call these helpers so signed c_i and recount never
-// diverge.
 package sseclass
 
 import (
@@ -17,7 +11,7 @@ import (
 	"devshard/internal/jsonshape"
 )
 
-// Class is one finished SSE event after all of its data: lines are folded.
+// See docs/sse-event-token-classification.md, "SSE event → content-token classification".
 type Class struct {
 	Kind   Kind
 	Finish bool
@@ -25,24 +19,20 @@ type Class struct {
 	Failed bool
 }
 
-// LineFold is the in-progress fold across data: lines of one SSE event.
 type LineFold struct {
 	Class     Class
 	SawFinish bool
 	Stop      bool
 }
 
-// ContentToken reports whether a finished SSE event counts as one content token.
 func ContentToken(event []byte) bool {
 	return Classify(event).Kind == Content
 }
 
-// Classify reads one finished SSE event (bytes through its blank line).
 func Classify(event []byte) Class {
 	return FoldBytes(LineFold{}, event).Resolved()
 }
 
-// Resolved applies finish-without-content once the event has ended.
 func (f LineFold) Resolved() Class {
 	if f.Stop {
 		return f.Class
@@ -57,7 +47,6 @@ func (f LineFold) Resolved() Class {
 	return out
 }
 
-// FoldBytes folds every newline-delimited line and strips a trailing carriage return.
 func FoldBytes(f LineFold, data []byte) LineFold {
 	for len(data) > 0 {
 		var line []byte
@@ -101,7 +90,6 @@ func (d delta) carriesOutput() bool {
 	return JSONArrayHasElements(d.ToolCalls)
 }
 
-// FoldLine updates the class with one SSE line whose terminator is already stripped.
 func FoldLine(f LineFold, line []byte) LineFold {
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
@@ -159,7 +147,6 @@ func FoldLine(f LineFold, line []byte) LineFold {
 	return f
 }
 
-// PayloadIsError reports a decodable JSON object whose error value counts, or whose object equals "error" in any case. A protocol envelope is not an error.
 func PayloadIsError(payload []byte) bool {
 	if IsProtocolEnvelope(payload) {
 		return false
@@ -187,33 +174,27 @@ func decodeChunk(payload []byte) (chunk, bool) {
 	return ch, true
 }
 
-// CutDataPayload returns the payload of a data line after data: and one optional leading space.
 func CutDataPayload(line []byte) ([]byte, bool) {
 	return ssedata.CutDataPayloadBytes(line)
 }
 
-// IsExactDonePayload reports data: payload == "[DONE]" with no surrounding trim.
 func IsExactDonePayload(data []byte) bool {
 	return ssedata.IsExactDonePayload(data)
 }
 
-// OpensAsJSONObject reports a payload whose first byte after JSON whitespace is '{'.
 func OpensAsJSONObject(payload []byte) bool {
 	payload = TrimJSONLeft(payload)
 	return len(payload) > 0 && payload[0] == '{'
 }
 
-// TrimJSONLeft strips leading JSON insignificant whitespace (SP / HT / LF / CR).
 func TrimJSONLeft(b []byte) []byte {
 	return ssedata.TrimJSONLeft(b)
 }
 
-// TrimJSONSpace strips leading and trailing JSON whitespace (SP / HT / LF / CR).
 func TrimJSONSpace(b []byte) []byte {
 	return ssedata.TrimJSONSpace(b)
 }
 
-// IsProtocolEnvelope reports a JSON object with top-level devshard_receipt or devshard_meta.
 func IsProtocolEnvelope(raw []byte) bool {
 	raw = TrimJSONLeft(raw)
 	if !bytes.Contains(raw, devshardPrefix) && !bytes.Contains(raw, unicodeEscape) {
@@ -238,7 +219,6 @@ func jsonPresent(raw json.RawMessage) bool {
 	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes)
 }
 
-// ErrorValuePresent reports a JSON error value other than absent, null, "", or false.
 func ErrorValuePresent(raw []byte) bool {
 	b := bytes.TrimSpace(raw)
 	return len(b) > 0 && !bytes.Equal(b, jsonNullBytes) && !bytes.Equal(b, jsonEmptyStrBytes) && !bytes.Equal(b, jsonFalseBytes)
@@ -252,7 +232,6 @@ func objectIsError(raw json.RawMessage) bool {
 	return strings.EqualFold(s, errorObject)
 }
 
-// JSONArrayHasElements reports a tool_calls array that carries at least one real call.
 func JSONArrayHasElements(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) < 2 || trimmed[0] != '[' || trimmed[len(trimmed)-1] != ']' {
@@ -274,7 +253,6 @@ func JSONArrayHasElements(raw json.RawMessage) bool {
 	return false
 }
 
-// ReplaceNonFiniteNumbers rewrites NaN, Infinity, and -Infinity outside strings to null.
 func ReplaceNonFiniteNumbers(body []byte) ([]byte, bool) {
 	carries := false
 	for _, literal := range nonFiniteJSONLiterals {

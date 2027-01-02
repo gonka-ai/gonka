@@ -73,8 +73,6 @@ func (s stubCore) ServeVerifyErrorMiss(context.Context, transport.VerifyErrorMis
 	return &transport.VerifyErrorMissResponse{}, s.err
 }
 
-// inferenceStub is stubCore plus ServeInference, so a Chat can finish
-// without a terminal. stubCore itself stays unimplemented.
 type inferenceStub struct {
 	stubCore
 }
@@ -181,8 +179,6 @@ func (p *predecodedCore) ServeChallengeReceipt(ctx context.Context, _ transport.
 	return &transport.ChallengeReceiptResponse{}, nil
 }
 
-// coldDecodeLookup calls decode twice, the way a cold bind must not parse the
-// page twice. The handler caches the first result.
 type coldDecodeLookup struct {
 	core SessionCore
 }

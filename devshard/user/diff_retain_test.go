@@ -18,8 +18,6 @@ import (
 	"devshard/types"
 )
 
-// composeEmptyDiffs composes n diffs without contacting a host, so every
-// cursor stays at 0 and only the cap trims s.diffs.
 func composeEmptyDiffs(t *testing.T, session *Session, n int) map[uint64][]byte {
 	t.Helper()
 	session.stopLaggingSync()
@@ -127,7 +125,6 @@ func TestSession_LateResponseForATrimmedNonceWithAWrongRootIsRejected(t *testing
 		"the stored root of a trimmed nonce is compared exactly")
 }
 
-// failRootReadStore fails the one-nonce read postStateRootForNonce makes.
 type failRootReadStore struct {
 	storage.Storage
 	nonce uint64
@@ -142,8 +139,9 @@ func (s *failRootReadStore) GetDiffs(escrowID string, from, to uint64) ([]types.
 	return s.Storage.GetDiffs(escrowID, from, to)
 }
 
-// A store that cannot produce the root says nothing about the host, so the
-// response is refused as a local failure, not as a diverged host.
+// Test flow:
+// 1. Make the store fail to produce the root for a late response.
+// 2. Require a local failure, not a diverged-host verdict.
 func TestSession_LateResponseWhenTheStoreFailsIsNotAMismatch(t *testing.T) {
 	store := &failRootReadStore{Storage: storage.NewMemory()}
 	session := setupStoredSession(t, store)
@@ -223,11 +221,6 @@ func TestSession_SendCatchUpReadsEachChunkFromTheStore(t *testing.T) {
 	require.Equal(t, uint64(n), session.hostSyncNonce[0])
 }
 
-// aheadCatchUpClient records catch-up chunks. With jump, the host applies the
-// whole journal before the first chunk is answered, the way a refused-timeout
-// ChallengeReceipt carries another host's journal to a paused executor. With
-// unhashedTip, every answer claims the session tip with no state hash or
-// signature, while the host holds only what the chunks delivered.
 type aheadCatchUpClient struct {
 	*InProcessClient
 	session     *Session
@@ -313,8 +306,6 @@ type recordedSend struct {
 	payload         bool
 }
 
-// recordingSendClient records the diff range, request nonce, and payload
-// presence of every request.
 type recordingSendClient struct {
 	*InProcessClient
 	mu    sync.Mutex
@@ -450,7 +441,6 @@ func TestSession_ASendCarriesItsOwnDiffAfterAnotherCatchUpPassedIt(t *testing.T)
 		"the send carries its own diff and nothing the host already applied")
 }
 
-// hostSlot returns the first slot owned by host i.
 func hostSlot(session *Session, i int) uint32 {
 	return session.addrToSlots[session.group[i].ValidatorAddress][0]
 }
@@ -572,8 +562,6 @@ func TestSession_QuorumAtATrimmedNonceIsReadFromTheStore(t *testing.T) {
 
 var errDiffRead = errors.New("diff store unavailable")
 
-// failDiffReadStore fails DiffSizes and GetDiffs while fail is set. ReadDiffPages
-// uses both, so a catch-up cannot assemble a trimmed range.
 type failDiffReadStore struct {
 	storage.Storage
 	fail atomic.Bool
@@ -603,9 +591,9 @@ func (c *countingCatchUpClient) Send(ctx context.Context, req host.HostRequest, 
 	return c.InProcessClient.Send(ctx, req, stream, onReceipt)
 }
 
-// A trimmed journal whose store read fails must not be sent as the in-memory
-// tail. The host would reject that gap and the chunk would be retried. The
-// same catch-up succeeds once the store answers again.
+// Test flow:
+// 1. Fail the store read of a trimmed journal during catch-up.
+// 2. Require the in-memory tail not to be sent, and the same catch-up to succeed once the store answers.
 func TestSession_CatchUpStoreFailureDoesNotSendTheMemoryTail(t *testing.T) {
 	inner := storage.NewMemory()
 	store := &failDiffReadStore{Storage: inner}

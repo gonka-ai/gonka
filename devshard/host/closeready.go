@@ -33,10 +33,6 @@ func (h *Host) noteCloseReadyLocked(newlyApplied []types.Diff, hdr *blocks.Heade
 	h.closeReady.Evaluate(hNow)
 }
 
-// EvaluateCloseReady refreshes turn context and the height attached to arming
-// evidence. Arming itself keys on elapsed silence and is also re-checked
-// whenever CloseReadyView().Armed() is read, so no tick is required for
-// correctness.
 func (h *Host) EvaluateCloseReady(ctx context.Context) {
 	hdr, hdrErr := h.latestHeader(ctx)
 	h.mu.Lock()
@@ -50,12 +46,10 @@ func (h *Host) EvaluateCloseReady(ctx context.Context) {
 	h.closeReady.Evaluate(hNow)
 }
 
-// CloseReadyView is the §12 producer. Never nil after NewHost.
 func (h *Host) CloseReadyView() heightsync.CloseReadyView {
 	return h.closeReady
 }
 
-// CloseReadyIntervals is the retained [armed_at, disarmed_at) list (spec §12).
 func (h *Host) CloseReadyIntervals() []heightsync.ArmedInterval {
 	if h.closeReady == nil {
 		return nil

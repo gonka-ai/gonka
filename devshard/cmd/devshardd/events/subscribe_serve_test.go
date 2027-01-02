@@ -15,8 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// refusingClient fails Subscribe for selected queries. accepted is the queries
-// the listener kept.
 type refusingClient struct {
 	mu       sync.Mutex
 	calls    []string
@@ -89,9 +87,6 @@ func waitServe(t *testing.T, l *Listener, client *refusingClient) error {
 }
 
 func TestServe_RefusedWarmKeyKeepsNewBlockAndEscrow(t *testing.T) {
-	// Registration order subscribes warm_key_granted third. serve moves
-	// NewBlock and both escrow queries ahead of it, so that refusal does not
-	// drop them.
 	l := productionListener()
 	refused := errors.New("max subscriptions per client")
 	client := &refusingClient{fail: func(query string) error {

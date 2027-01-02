@@ -217,8 +217,6 @@ func TestBestEffortRejectedValidationDoesNotBindWarmKey(t *testing.T) {
 
 }
 
-// Insufficient votes fail after warm-key resolution. This exercises rollback
-// even when cheap escrow and signature checks have already succeeded.
 func TestBestEffortRejectedWarmVotesMatchAdvertisedDiff(t *testing.T) {
 	sm, hs, warm := auditSetup(t)
 	auditRaise(t, sm, hs, 100)

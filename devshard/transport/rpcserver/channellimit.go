@@ -17,30 +17,15 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
+// See devshard/docs/rpc-admission.md, "Streams and Chats".
 const (
 	channelLimiterIdleFor    = time.Minute
 	channelLimiterEvictBatch = 32
-	// maxWatchesPerPeer bounds concurrent Watch streams for one peer
-	// address. Tokens from the same signer share the cap, so one peer
-	// cannot fill MaxSessions by minting tokens. Eight is two HA replicas,
-	// two generations during a rolling deploy, and two streams per process
-	// while a reopen is still unwinding (2 × 2 × 2). A reconnect holds the
-	// live Watch and the replacement at once. Replicas of one participant
-	// share a signer, so they count as one peer.
-	maxWatchesPerPeer = 8
-	// renewalBurst and renewalPerMin size the per-peer bucket an Attach
-	// with a live token spends before VerifyAttach. A client refreshes at
-	// 75% of a two-minute TTL, so a healthy peer uses well under one per
-	// minute. Each renewal adds a token, so this bucket is what bounds the
-	// ECDSA work one peer can buy without the anonymous floor.
-	renewalBurst  = 4
-	renewalPerMin = 4
-	// maxPendingChatsPerPeer and maxPendingChatsTotal bound Chats whose
-	// envelope is still being read. Those hold an HTTP/2 stream and a
-	// goroutine but no Chat slot yet, and ChatReadTimeout ends each one.
-	// A gateway's burst only waits here for the envelope upload.
-	maxPendingChatsPerPeer = 512
-	maxPendingChatsTotal   = 2048
+	maxWatchesPerPeer        = 8
+	renewalBurst             = 4
+	renewalPerMin            = 4
+	maxPendingChatsPerPeer   = 512
+	maxPendingChatsTotal     = 2048
 )
 
 type rateLimitZone string
@@ -83,8 +68,6 @@ func (b *tokenBucket) allow(now time.Time, cost float64) (ok bool, retry time.Du
 		b.last = now
 		b.lastNano.Store(now.UnixNano())
 	}
-	// Admit when tokens >= min(cost, burst), then subtract cost. cost > burst
-	// overdrafts from a full bucket; refill still caps at burst (finding 12).
 	need := transport.TokenAdmitThreshold(cost, b.burst) - b.tokens
 	if need > 0 {
 		retry = time.Duration(need / b.ratePerMin * float64(time.Minute))
@@ -108,38 +91,26 @@ type channelLimiter struct {
 	now func() time.Time
 	cfg transport.ChannelLimitConfig
 
-	sharedMu sync.Mutex
-	shared   map[string]*tokenBucket
-	renewMu  sync.Mutex
-	renew    map[string]*tokenBucket
-	streamMu sync.Mutex
-	streams  map[string]peerStreamCount
-	// procStreams / procChats are child-wide Chat occupancy. Watch does
-	// not spend them. procWatches is capped at maxWatches (MaxSessions),
-	// and peerWatches at maxWatchesPerPeer for each peer.
-	// SETTINGS stays DefaultH2MaxConcurrentStreams.
-	procStreams int
-	procChats   int
-	procWatches int
-	maxWatches  int
-	peerWatches map[string]int
-	// pendingChats / procPendingChats count Chats still reading their
-	// envelope. They do not spend procChats.
+	sharedMu          sync.Mutex
+	shared            map[string]*tokenBucket
+	renewMu           sync.Mutex
+	renew             map[string]*tokenBucket
+	streamMu          sync.Mutex
+	streams           map[string]peerStreamCount
+	procStreams       int
+	procChats         int
+	procWatches       int
+	maxWatches        int
+	peerWatches       map[string]int
 	pendingChats      map[string]int
 	procPendingChats  int
 	maxPendingPerPeer int
 	maxPendingTotal   int
-	// evictVisited is how many keys the last at-cap idle walk inspected.
-	evictVisited int
+	evictVisited      int
 
-	// warnByZone is one log per zone per minute. Origin and process-floor
-	// refusals must not hide each other.
-	warnByZone sync.Map // zone string -> *atomic.Int64
+	warnByZone sync.Map
 }
 
-// peerStreamCount is Chat occupancy. Chat uses at most max-1 when max>1
-// so a Watch can still be held beside Chat (finding 3). Watch itself is
-// not stored here. max==1 is one Chat.
 type peerStreamCount struct {
 	total int
 	chat  int
@@ -186,8 +157,6 @@ func advertisedRateLimits(cfg transport.ChannelLimitConfig) *rpcpb.RateLimits {
 		MessagesPerMin: cfg.MessagesPerMin,
 		MessagesBurst:  cfg.MessagesBurst,
 		MaxStreams:     cfg.EffectiveMaxStreams(),
-		// The origin Attach bucket is an admission gate, not this budget.
-		// Advertise unlimited so clients do not pace themselves to it.
 		IpWeightPerMin: transport.UnlimitedRPCLimit,
 		IpBurst:        transport.UnlimitedRPCLimit,
 	}
@@ -219,8 +188,6 @@ func (l *channelLimiter) charge(ctx context.Context, peer, procedure string) err
 	return err
 }
 
-// takeRenewal charges one Attach that presented a live token for peer.
-// peer comes from a valid HMAC tag, so it is not caller-chosen.
 func (l *channelLimiter) takeRenewal(ctx context.Context, peer string) error {
 	if l == nil || l.cfg.Disabled || peer == "" {
 		return nil
@@ -298,9 +265,6 @@ func (l *channelLimiter) acquireStream(ctx context.Context, peer, procedure stri
 	return nil
 }
 
-// acquireWatch counts a Watch against maxWatchesPerPeer and MaxSessions.
-// It does not take a Chat stream slot, so a full Chat roster cannot refuse
-// Watch and a full Watch roster cannot refuse Chat.
 func (l *channelLimiter) acquireWatch(ctx context.Context, peer, procedure string) error {
 	l.streamMu.Lock()
 	if l.peerWatches[peer] >= maxWatchesPerPeer {
@@ -319,9 +283,6 @@ func (l *channelLimiter) acquireWatch(ctx context.Context, peer, procedure strin
 	return nil
 }
 
-// acquirePendingChat counts one Chat whose envelope is not read yet. The
-// count is released when that Chat takes its stream slot or the request
-// ends, whichever is first.
 func (l *channelLimiter) acquirePendingChat(ctx context.Context, peer string) error {
 	if l == nil || l.cfg.Disabled || peer == "" {
 		return nil
@@ -407,10 +368,7 @@ func (l *channelLimiter) releaseStream(peer, procedure string) {
 	l.streams[peer] = n
 }
 
-// take looks up or creates a bucket under the map lock, then charges under
-// the bucket lock so peers do not serialize on token math. At MaxEntries
-// idle keys are evicted a batch at a time; a new peer is refused so named
-// peers keep the advertised rate (finding 18).
+// See devshard/docs/rpc-admission.md, "Weight and unknown peers".
 func (l *channelLimiter) take(mu *sync.Mutex, buckets map[string]*tokenBucket, key string, rate, burst float64, now time.Time, cost float64, unlimited bool) (bool, time.Duration) {
 	if unlimited {
 		return true, 0
@@ -465,7 +423,6 @@ func (l *channelLimiter) warnBanned(ctx context.Context, procedure string, zone 
 		"endpoint", procedure, "zone", string(zone), "key", key)
 }
 
-// reserveWarn is true the first time this zone warns in the current minute.
 func (l *channelLimiter) reserveWarn(zone rateLimitZone) bool {
 	minute := l.now().Unix() / 60
 	v, _ := l.warnByZone.LoadOrStore(string(zone), &atomic.Int64{})

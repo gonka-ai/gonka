@@ -10,7 +10,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// drainAfterRefusalDeadline is how long the drain may take once the last answer's refusal deadline has passed and its vote has run.
 const drainAfterRefusalDeadline = 30 * time.Second
 
 func gatewayPost(t *testing.T, client *http.Client, url string) testutil.RawResponse {

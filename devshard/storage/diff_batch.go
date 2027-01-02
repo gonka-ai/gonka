@@ -18,49 +18,20 @@ import (
 	"devshard/types"
 )
 
-// ErrStorageBusy is returned when a write could not reach the store before the
-// caller's deadline: every connection was held, or every attempt hit a
-// transient failure. Nothing was applied in memory, so the caller may resend.
 var ErrStorageBusy = errors.New("storage busy")
 
-// ErrConnWait marks a failure to obtain a pooled connection. No statement ran.
 var ErrConnWait = errors.New("wait for storage connection")
 
 const (
-	// DefaultPersistBudget bounds a batch write when the caller has no
-	// earlier deadline. It matches the Postgres per-operation budget.
-	DefaultPersistBudget = postgresOpTimeout
-	// DefaultPersistMaxDelay caps the backoff between batch attempts.
+	DefaultPersistBudget   = postgresOpTimeout
 	DefaultPersistMaxDelay = time.Second
 )
 
-// DiffBatchWriter writes a run of diffs for one escrow as a single unit.
-//
-// The batch is all-or-nothing. A nonce that is already durable with identical
-// content is a no-op (its signatures are upserted); one with different
-// content fails the whole batch with ErrDiffFork. ctx bounds only the wait for
-// a connection: once the write has started it runs to completion under the
-// store's own operation budget, so a caller that gives up mid-commit never
-// leaves a half-applied batch.
+// See docs/storage.md, "Retrying a batch".
 type DiffBatchWriter interface {
 	AppendDiffBatch(ctx context.Context, escrowID string, recs []types.DiffRecord) error
 }
 
-// PersistDiffBatch writes recs through store, retrying until it succeeds, the
-// caller cancels, or the deadline passes. The deadline is the caller's, capped
-// at DefaultPersistBudget.
-//
-// Results:
-//   - nil: every record is durable.
-//   - ErrDiffFork, ErrSessionNotFound: returned as-is, never retried.
-//   - ctx.Err() when the caller canceled; nothing new was committed unless a
-//     commit raced the cancel, which an identical resend tolerates.
-//   - ErrStorageBusy when the deadline passed while waiting for a connection
-//     or retrying transient failures.
-//   - ErrPersistExhausted after DefaultPersistMaxAttempts unclassified failures.
-//
-// Stores without DiffBatchWriter fall back to one AppendDiff per record; a
-// retry resumes at the first record that failed.
 func PersistDiffBatch(ctx context.Context, store Storage, escrowID string, recs []types.DiffRecord) error {
 	if store == nil {
 		return fmt.Errorf("PersistDiffBatch: nil store")
@@ -147,7 +118,6 @@ func persistGiveUp(ctx context.Context, escrowID string, recs []types.DiffRecord
 	return fmt.Errorf("%w: %w", ErrStorageBusy, last)
 }
 
-// sleepJittered waits d scaled by a random factor in [0.5, 1.0).
 func sleepJittered(ctx context.Context, d time.Duration) error {
 	d = d/2 + time.Duration(rand.Int64N(int64(d/2)+1))
 	t := time.NewTimer(d)
@@ -160,10 +130,6 @@ func sleepJittered(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// IsTransientStorageErr reports failures that a later attempt can clear
-// without any change to the request: no connection free, a dropped
-// connection, a serialization or deadlock abort, a server-side timeout, an
-// admin shutdown, or a busy SQLite writer.
 func IsTransientStorageErr(err error) bool {
 	if err == nil {
 		return false

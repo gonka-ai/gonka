@@ -66,7 +66,6 @@ func TestHTTPClient_POSTResponseSizeLimit(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				// Send the headers before writing the body so the client has no Content-Length.
 				w.(http.Flusher).Flush()
 				_, _ = io.WriteString(w, tc.body)
 			}))

@@ -14,9 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDynamicCatalogRemovalAndReadmission verifies that the router and real
-// versiond supervisors consume one non-empty desired set with the same removal
-// semantics. Re-admission must satisfy the configured two-host reserve again.
 func TestDynamicCatalogRemovalAndReadmission(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -28,9 +25,6 @@ func TestDynamicCatalogRemovalAndReadmission(t *testing.T) {
 	cfg := stack.LoadConfig(t)
 	require.Len(t, cfg.Hosts, 2)
 
-	// The oracle, rather than VERSIOND_FORCE, must own the desired-set removal.
-	// Route withdrawal is maintenance-only until the source carries a monotonic
-	// revision, so this destructive lifecycle test opts into that contract.
 	harness.PatchComposeRemoveEnvKey(t, stack.ComposePath, "VERSIOND_FORCE")
 	harness.PatchComposeInsertEnvAfter(t, stack.ComposePath,
 		"VERSIOND_ROUTING_CATALOG_POLL_SECONDS",

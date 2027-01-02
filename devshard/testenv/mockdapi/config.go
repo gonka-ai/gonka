@@ -10,45 +10,30 @@ import (
 	"devshard/testenv/gatewayphase"
 )
 
-// Config wires mock-dapi listeners and upstream mock-chain.
 type Config struct {
-	GRPCAddr          string
-	HTTPAddr          string
-	ChainGRPCAddr     string
-	ChainRPCAddr      string
-	ChainTestenvURL   string
-	MLEndpoint        string // MOCK_ML_ENDPOINT single-node shorthand
-	MLNodes           []params.MLNode
-	ChainPollInterval time.Duration
-	BlockInterval     time.Duration
-	ChainID           string
-	Versions          []cosrv.Version
-	BinaryDir         string
-	// BlockSeed seeds the mock block observer (deterministic headers).
-	BlockSeed int64
-	// GatewayBlockHeight / GatewayEpochIndex pin the gateway public-API
-	// stubs; both zero makes them follow mock-chain block height and epoch.
+	GRPCAddr           string
+	HTTPAddr           string
+	ChainGRPCAddr      string
+	ChainRPCAddr       string
+	ChainTestenvURL    string
+	MLEndpoint         string
+	MLNodes            []params.MLNode
+	ChainPollInterval  time.Duration
+	BlockInterval      time.Duration
+	ChainID            string
+	Versions           []cosrv.Version
+	BinaryDir          string
+	BlockSeed          int64
 	GatewayBlockHeight int64
 	GatewayEpochIndex  uint64
-	// OmitBlockRoutes emulates 0.2.15 / pre-#1738 dapi: no HTTP /block/* and
-	// GetBlockHeader / ProveBlockPath answer Unimplemented so host failover
-	// takes the 15-minute skip. /healthz and /versions remain so versiond
-	// still boots.
-	OmitBlockRoutes bool
-	// MLNodeHosts binds node IDs to host IDs and HostAddrs maps gRPC peer IPs
-	// or DNS names to host IDs. A mapped caller draws only from its host's
-	// nodes; the rest share the unbound nodes. Both empty keeps the global pool.
-	MLNodeHosts map[string]string
-	HostAddrs   map[string]string
-	// PhaseSchedule is the gateway phase timeline from mock-dapi start;
-	// POST /testenv/phase replaces it at runtime.
-	PhaseSchedule []gatewayphase.Step
+	OmitBlockRoutes    bool
+	MLNodeHosts        map[string]string
+	HostAddrs          map[string]string
+	PhaseSchedule      []gatewayphase.Step
 }
 
-// MLNode is one Mock ML endpoint exposed through AcquireMLNode.
 type MLNode = params.MLNode
 
-// DefaultConfig returns listen defaults for local dev.
 func DefaultConfig() Config {
 	return Config{
 		GRPCAddr:          ":9400",
@@ -66,8 +51,6 @@ func DefaultConfig() Config {
 	}
 }
 
-// ParsePairsEnv parses "key=value,key=value" (MOCK_ML_NODE_HOSTS,
-// MOCK_DAPI_HOST_ADDRS). Empty input yields an empty map.
 func ParsePairsEnv(raw string) (map[string]string, error) {
 	out := make(map[string]string)
 	for _, part := range strings.Split(raw, ",") {

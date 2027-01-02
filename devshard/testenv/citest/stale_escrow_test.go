@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestStaleEscrow verifies POST /testenv/escrow marks the active escrow settled on mock-chain
-// and that the gateway stack stops serving chat against the stale escrow.
 func TestStaleEscrow(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

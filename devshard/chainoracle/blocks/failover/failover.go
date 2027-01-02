@@ -1,16 +1,3 @@
-// Package failover is the host/gateway BlockOracle. Latest prefers a live
-// Comet NewBlock cache, then NodeManager GetBlockHeader, then chain
-// GetLatestBlock. Comet is skipped when the WS is down or the last Observe
-// is older than CometMaxAge. GetBlockHeader(0) backs off 1m → 5m on any
-// non-success, so dapi is tried again at least every 5m while chain serves.
-// Unimplemented (old dapi) re-probes every NMUnimplementedReprobe (5m).
-// GetLatestBlock is at most once per ChainRefresh; within that window the
-// last chain header is reused. At prefers the cached window, then
-// GetBlockHeader (same Unimplemented / backoff skip as Latest), then chain
-// At (GetBlockByHeight). Heights above the known tip or more than
-// AtLookback below it return a dummy without RPC. Misses are negative-
-// cached for AtNegativeTTL. Concurrent At of the same height share one
-// RPC. Dummy headers are not cached. HTTP GET /block is not used.
 package failover
 
 import (
@@ -29,24 +16,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// See devshard/docs/chainoracle.md#nodemanager-backoff.
 const (
-	// CometMaxAge is the longest a Comet Observe may be served as Latest.
-	// Failover compares tip.LastObservedAt() to this budget. tipcache.New
-	// may take the same value as a default for Cache.Stale(); failover
-	// does not consult the cache's staleAfter.
-	CometMaxAge = 20 * time.Second
-	// ChainRefresh is the minimum interval between GetLatestBlock RPCs.
-	ChainRefresh = 10 * time.Second
-	// AtLookback is how far below the known tip At() will RPC. Same size
-	// as tipcache.HistoryWindow: a height outside the cached window is
-	// not fetched. L6 treats the dummy as still pending.
-	AtLookback = 100
-	// AtNegativeTTL is how long a height miss (or dummy) suppresses
-	// GetBlockHeader / GetBlockByHeight for that height.
-	AtNegativeTTL = 5 * time.Second
-	// NMUnimplementedReprobe is how long GetBlockHeader is skipped after
-	// Unimplemented. Same as the last 1m→5m step; old dapi is retried so an
-	// upgrade is picked up without a process restart.
+	CometMaxAge            = 20 * time.Second
+	ChainRefresh           = 10 * time.Second
+	AtLookback             = 100
+	AtNegativeTTL          = 5 * time.Second
 	NMUnimplementedReprobe = 5 * time.Minute
 	atMissCap              = 128
 )
@@ -56,9 +31,7 @@ var nmBackoffSchedule = []time.Duration{
 	NMUnimplementedReprobe,
 }
 
-// Oracle: tip is the Comet NewBlock cache (Latest primary and At window).
-// nm is GetBlockHeader. chain is GetLatestBlock for Latest() and
-// GetBlockByHeight for At outside the window. HTTP is never used.
+// See devshard/docs/chainoracle.md#order-of-sources-for-latest.
 type Oracle struct {
 	tip   blocks.BlockOracle
 	nm    blocks.BlockOracle
@@ -83,15 +56,10 @@ type Oracle struct {
 	atFlight singleflight.Group
 }
 
-// New wraps tip (Comet cache), optional nm (GetBlockHeader), and optional
-// chain (GetLatestBlock / GetBlockByHeight). Comet is not served until
-// SetCometConnected(true).
 func New(tip blocks.BlockOracle, nm blocks.BlockOracle, chain blocks.BlockOracle) *Oracle {
 	return &Oracle{tip: tip, nm: nm, chain: chain, nowFn: time.Now}
 }
 
-// SetCometConnected reports whether the Comet NewBlock subscription is up.
-// A disconnected feed is skipped even if the cache still holds a header.
 func (o *Oracle) SetCometConnected(ok bool) {
 	if o == nil {
 		return
@@ -101,7 +69,6 @@ func (o *Oracle) SetCometConnected(ok bool) {
 	o.mu.Unlock()
 }
 
-// SetNow overrides the clock (tests). nil restores time.Now.
 func (o *Oracle) SetNow(now func() time.Time) {
 	if o == nil {
 		return
@@ -491,10 +458,6 @@ func (o *Oracle) atFetch(ctx context.Context, height int64, now time.Time) (*blo
 			logAtTry("get_block_header", height, h, nil)
 			return h, nil
 		}
-		// Per-height miss (not found / dummy / wrong height) is negative-
-		// cached below. Do not put the whole GetBlockHeader backend into
-		// Latest backoff for one historical At(). Transport death and
-		// Unimplemented still go through noteNMOutcome.
 		if err != nil && (permanentNMSkip(err) || transientNM(err)) {
 			o.noteNMOutcome(now, nil, err)
 		}
@@ -671,8 +634,7 @@ func (o *Oracle) noteLatest(h *blocks.Header, ok bool) {
 	o.mu.Unlock()
 }
 
-// StaleDetails is cached-only decide debug. It does not call Oracle.Latest,
-// GetBlockHeader, or GetLatestBlock.
+// See devshard/docs/chainoracle.md#staleness-and-debug.
 func (o *Oracle) StaleDetails() (stale bool, lastRecvAgeMs int64, latestHeight int64, neverReceived bool) {
 	if o == nil {
 		return true, 0, 0, true
@@ -715,9 +677,6 @@ func (o *Oracle) StaleDetails() (stale bool, lastRecvAgeMs int64, latestHeight i
 	return stale, lastRecvAgeMs, latestHeight, false
 }
 
-// Stale is true when Latest() has been attempted and no live backend can
-// serve: Comet is down or older than CometMaxAge, dapi is in backoff or
-// failed, and chain has no header inside ChainRefresh.
 func (o *Oracle) Stale() bool {
 	if o == nil {
 		return true
@@ -742,8 +701,6 @@ func (o *Oracle) Stale() bool {
 	return !lastOK
 }
 
-// Legacy is kept for tests that distinguished old dapi. Tip no longer
-// depends on dapi HTTP, so this is always false.
 func (o *Oracle) Legacy() bool {
 	return false
 }

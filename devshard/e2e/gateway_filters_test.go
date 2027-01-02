@@ -12,11 +12,9 @@ import (
 )
 
 const (
-	// Routed model ids the filter profiles dispatch on.
 	minimaxModel = "MiniMaxAI/MiniMax-M2.7"
 	kimiModel    = "moonshotai/Kimi-K2.6"
 
-	// Above the threshold below which Kimi silences thinking.
 	kimiThinkingMaxTokens = 1024
 
 	kimiOutputTokensFloor = 16

@@ -12,17 +12,6 @@ import (
 
 const benchApplyHosts = 5
 
-// BenchmarkApplyDiff runs one MsgStartInference diff through each apply entry
-// point against n live Finished records and n sealed ids:
-//
-//   - apply: ApplyLocal, the compose and replay path (applyCore).
-//   - preview-commit: PreviewLocalBestEffort then CommitValidated, the user
-//     persist-first path.
-//   - validate-commit: ValidateDiff of a user-signed diff then
-//     CommitValidated, the host persist-first path. The user root and the
-//     signature are prepared with the timer stopped.
-//
-// Each iteration adds one Pending record, so the live set grows by b.N.
 func BenchmarkApplyDiff(b *testing.B) {
 	for _, n := range []int{1_000, 10_000, 30 * 60 * 32 / 2} {
 		b.Run(fmt.Sprintf("apply/n=%d", n), func(b *testing.B) {
@@ -104,9 +93,6 @@ func benchKey(b *testing.B) *signing.Secp256k1Signer {
 	return key
 }
 
-// machine seeds n live Finished records (ids 1..n) and n sealed ids
-// (n+1..2n). The records share one ConfirmedAt, so auto-seal scans them on
-// its nonces and seals none.
 func (e benchApplyEnv) machine(b *testing.B, n int) *StateMachine {
 	b.Helper()
 	sm, err := NewStateMachine("escrow-bench", testutil.DefaultConfig(benchApplyHosts), e.group,

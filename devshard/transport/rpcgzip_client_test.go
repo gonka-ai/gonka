@@ -20,8 +20,6 @@ import (
 
 func TestRPCClient_GetDiffsGzipBombStopsInflating(t *testing.T) {
 	var n atomic.Int32
-	// Zeros compress under the 10 MiB client cap and decode past it. A full
-	// drain would report the decoded size; stopping says it could not.
 	body := make([]byte, transport.DefaultRPCQueryReadMaxBytes+1<<20)
 	rpc := newQueryRPCClient(t, queryLookup{
 		nDiffs: &n,
@@ -39,8 +37,6 @@ func TestRPCClient_GetDiffsGzipBombStopsInflating(t *testing.T) {
 
 func TestRPCClient_GetPayloadGzipBombStopsInflating(t *testing.T) {
 	var n atomic.Int32
-	// Smallest GetPayload stub is the 32 MiB bucket. The body decodes past
-	// that bucket and compresses far under it.
 	body := make([]byte, 32<<20+64<<10)
 	lookup := largeRPCLookup{core: largeRPCCore{}}
 	h := rpcserver.NewPayloadHandler(lookup, func(context.Context, rpcserver.SessionCore, string, *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error) {

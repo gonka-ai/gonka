@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// latencyClass is one max_tokens value's client latency over the requests the
-// overall p50/p95 count: sent and timed, errors included. 0 is a request
-// without max_tokens.
 type latencyClass struct {
 	MaxTokens    int64
 	Requests     int
@@ -19,9 +16,6 @@ type latencyClass struct {
 	P95Completed time.Duration
 }
 
-// runLatency splits the overall p95 by max_tokens: with a slow class near 5% of
-// the mix the overall p95 sits on its boundary, and a few requests move it by
-// the whole gap between classes.
 type runLatency struct {
 	P95Completed time.Duration
 	Classes      []latencyClass

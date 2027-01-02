@@ -8,12 +8,9 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// liveSetDST is the RFC 9380 domain-separation tag for the live-set
-// hash-to-curve. The suite is ristretto255_XMD:SHA-512_R255MAP_RO_.
+// See docs/state-root.md, "Live set".
 const liveSetDST = "devshard-live-set-v1-ristretto255_XMD:SHA-512_R255MAP_RO_"
 
-// frameEntry is the bytes the live-set commitment hashes: protowire tag 1,
-// the varint length, then the canonical protobuf.
 func frameEntry(entry []byte) []byte {
 	framed := make([]byte, 0, len(entry)+4)
 	framed = protowire.AppendTag(framed, 1, protowire.BytesType)
@@ -21,17 +18,11 @@ func frameEntry(entry []byte) []byte {
 	return append(framed, entry...)
 }
 
-// liveEntryPoint hashes one framed entry onto Ristretto255.
-// expand_message_xmd(SHA-512) produces 64 uniform bytes, and
-// ristretto255_from_uniform_bytes maps those bytes to a point.
 func liveEntryPoint(entry []byte) *ristretto255.Element {
 	uniform := expandMessageXMD(sha512.New, sha512.BlockSize, frameEntry(entry), []byte(liveSetDST), 64)
 	return ristretto255.NewElement().FromUniformBytes(uniform)
 }
 
-// sumLivePointsFromEntries is the live-set commitment: one point per id,
-// added in the Ristretto255 group. An empty map is the group identity, which
-// encodes as 32 zero bytes. Order does not matter.
 func sumLivePointsFromEntries(entries map[uint64][]byte) ristretto255.Element {
 	acc := ristretto255.NewElement()
 	for _, entry := range entries {
@@ -40,13 +31,10 @@ func sumLivePointsFromEntries(entries map[uint64][]byte) ristretto255.Element {
 	return *acc
 }
 
-// addLivePoint adds one record's point into sum. sum is the running total in
-// point form, so this does not decode or encode it.
 func addLivePoint(sum *ristretto255.Element, entry []byte) {
 	sum.Add(sum, liveEntryPoint(entry))
 }
 
-// subLivePoint subtracts one record's point from sum.
 func subLivePoint(sum *ristretto255.Element, entry []byte) {
 	sum.Subtract(sum, liveEntryPoint(entry))
 }
@@ -62,8 +50,6 @@ func encodeLivePoint(e *ristretto255.Element) [32]byte {
 	return out
 }
 
-// expandMessageXMD is RFC 9380 expand_message_xmd. newHash is H, and
-// blockSize is H's input block size in bytes (64 for SHA-256, 128 for SHA-512).
 func expandMessageXMD(newHash func() hash.Hash, blockSize int, msg, dst []byte, outLen int) []byte {
 	probe := newHash()
 	b := probe.Size()

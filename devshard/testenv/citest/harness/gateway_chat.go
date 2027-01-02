@@ -14,20 +14,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestenvAdminAPIKey matches DEVSHARD_ADMIN_API_KEY in gencompose .env, and GatewayEscrowKeyEnv names the
-// gateway env var that holds the escrow signing key, as gencompose renders it.
 const (
 	gatewayChatTimeout  = 3 * time.Minute
 	TestenvAdminAPIKey  = "testenv-citest-admin"
 	GatewayEscrowKeyEnv = "GATEWAY_ESCROW_KEY"
 )
 
-// GatewayChatClient returns an HTTP client with a longer timeout for inference paths.
 func GatewayChatClient() *http.Client {
 	return &http.Client{Timeout: gatewayChatTimeout}
 }
 
-// ChatCompletionRequest is a minimal OpenAI chat payload for gateway citest.
 type ChatCompletionRequest struct {
 	Model         string             `json:"model"`
 	Messages      []ChatMessage      `json:"messages"`
@@ -39,18 +35,15 @@ type ChatCompletionRequest struct {
 	Seed          *int               `json:"seed,omitempty"`
 }
 
-// ChatStreamOptions is the OpenAI stream_options object.
 type ChatStreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
-// ChatMessage is one chat message.
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }
 
-// ChatCompletionResponse is the non-stream OpenAI-shaped JSON body.
 type ChatCompletionResponse struct {
 	Object  string `json:"object"`
 	Model   string `json:"model"`
@@ -65,7 +58,6 @@ type ChatCompletionResponse struct {
 	Usage map[string]any `json:"usage"`
 }
 
-// GatewayChatHTTPResult is the raw HTTP response from /v1/chat/completions.
 type GatewayChatHTTPResult struct {
 	Status      int
 	ContentType string
@@ -73,13 +65,10 @@ type GatewayChatHTTPResult struct {
 	Header      http.Header
 }
 
-// LogprobsAsk names an explicit ask, false included, which a bare bool would drop as empty.
 func LogprobsAsk(asked bool) *bool { return &asked }
 
-// TopLogprobsWidth names an explicit width, zero included, which a bare int would drop as empty.
 func TopLogprobsWidth(width int) *int { return &width }
 
-// PostGatewayChatCompletion posts non-stream /v1/chat/completions and requires HTTP 200.
 func PostGatewayChatCompletion(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) ChatCompletionResponse {
 	t.Helper()
 	if client == nil {
@@ -92,8 +81,6 @@ func PostGatewayChatCompletion(t *testing.T, client *http.Client, gatewayURL, ad
 	return resp
 }
 
-// TryPostGatewayChatCompletion is like PostGatewayChatCompletion but returns an error
-// instead of failing the test (safe from worker goroutines).
 func TryPostGatewayChatCompletion(client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (ChatCompletionResponse, error) {
 	if client == nil {
 		client = GatewayChatClient()
@@ -111,7 +98,6 @@ func TryPostGatewayChatCompletion(client *http.Client, gatewayURL, adminAPIKey s
 	return resp, nil
 }
 
-// GatewayCapacityGone is a dead escrow/runtime: further chat cannot create work.
 func GatewayCapacityGone(err error) bool {
 	if err == nil {
 		return false
@@ -121,8 +107,6 @@ func GatewayCapacityGone(err error) bool {
 		strings.Contains(msg, "insufficient escrow balance")
 }
 
-// PostGatewayChatCompletionEventually retries chat while hosts recover from a
-// full versiond restart (limiter may still report no live capacity).
 func PostGatewayChatCompletionEventually(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest, timeout time.Duration) ChatCompletionResponse {
 	t.Helper()
 	if timeout <= 0 {
@@ -147,7 +131,6 @@ func PostGatewayChatCompletionEventually(t *testing.T, client *http.Client, gate
 	return ChatCompletionResponse{}
 }
 
-// PostGatewayChatCompletionStream posts stream=true and collects SSE until [DONE].
 func PostGatewayChatCompletionStream(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (content string, sawDone bool) {
 	t.Helper()
 	if client == nil {
@@ -210,29 +193,19 @@ func PostGatewayChatCompletionStream(t *testing.T, client *http.Client, gatewayU
 	return content, sawDone
 }
 
-// StreamChatTimed is the result of an incremental SSE chat: FirstToken is set
-// when the first content delta arrives (gateway first-token floor signal).
 type StreamChatTimed struct {
 	Content    string
-	FirstToken time.Duration // 0 if no content delta was seen
+	FirstToken time.Duration
 	SawDone    bool
 }
 
-// GatewayFirstTokenFloor is the default redundancy first-token timeout floor
-// (~1s). Timed stream probes under SlowMockOpenAI should land well under this.
 const GatewayFirstTokenFloor = time.Second
 
-// TryPostGatewayChatCompletionStream is the worker-safe stream variant of
-// PostGatewayChatCompletionStream. Under SlowMockOpenAI, latency_ms delays
-// Validate only; with stream_ttft_ms=0 the first SSE chunk flushes immediately
-// so the gateway first-token floor stays green (client stream or non-stream).
 func TryPostGatewayChatCompletionStream(client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (content string, err error) {
 	res, err := TryPostGatewayChatCompletionStreamTimed(client, gatewayURL, adminAPIKey, req)
 	return res.Content, err
 }
 
-// TryPostGatewayChatCompletionStreamTimed streams the response incrementally
-// and records time-to-first-content-delta before draining to [DONE].
 func TryPostGatewayChatCompletionStreamTimed(client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (StreamChatTimed, error) {
 	var out StreamChatTimed
 	if client == nil {
@@ -309,8 +282,6 @@ func TryPostGatewayChatCompletionStreamTimed(client *http.Client, gatewayURL, ad
 	return out, nil
 }
 
-// PostGatewayChatHTTP posts /v1/chat/completions and returns status, headers, and body.
-// Unlike PostGatewayChatCompletion it does not require HTTP 200.
 func PostGatewayChatHTTP(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) GatewayChatHTTPResult {
 	t.Helper()
 	result, err := postGatewayChatHTTP(client, gatewayURL, adminAPIKey, req)
@@ -352,7 +323,6 @@ func postGatewayChatHTTP(client *http.Client, gatewayURL, adminAPIKey string, re
 	}, nil
 }
 
-// ParseSSEDataChunks returns JSON payloads from SSE data: lines (excluding [DONE]).
 func ParseSSEDataChunks(body []byte) ([]map[string]any, bool) {
 	var chunks []map[string]any
 	sawDone := false
@@ -377,7 +347,6 @@ func ParseSSEDataChunks(body []byte) ([]map[string]any, bool) {
 	return chunks, sawDone
 }
 
-// AssembleSSEContent concatenates delta.content from SSE chunks.
 func AssembleSSEContent(chunks []map[string]any) string {
 	var assembled strings.Builder
 	for _, chunk := range chunks {
@@ -397,15 +366,12 @@ func AssembleSSEContent(chunks []map[string]any) string {
 	return assembled.String()
 }
 
-// RequireMockOpenAIContent asserts assistant text came from mock-openai echo; a small max_tokens cuts
-// the echo inside its "mock-openai:" prefix.
 func RequireMockOpenAIContent(t *testing.T, content string) {
 	t.Helper()
 	require.True(t, content != "" && (strings.HasPrefix(content, "mock-openai:") || strings.HasPrefix("mock-openai:", content)),
 		"expected mock-openai echo, got %q", content)
 }
 
-// PostGatewayJSON posts an authenticated JSON request to a gateway endpoint and decodes the response.
 func PostGatewayJSON(client *http.Client, url, adminAPIKey string, payload, dest any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -435,11 +401,6 @@ func PostGatewayJSON(client *http.Client, url, adminAPIKey string, payload, dest
 	return json.Unmarshal(body, dest)
 }
 
-// WaitGatewayChatReady waits for catalog admission first (when stack is
-// provided), then polls GET /v1/status until the gateway lists a routable escrow. Catalog must come
-// before treating the gateway as chat-ready: heartbeats and warmup POST
-// /chat/completions, and a 503 undeclared_version quarantines the host. It
-// does not POST /v1/chat/completions.
 func WaitGatewayChatReady(t *testing.T, client *http.Client, gatewayURL string, timeout time.Duration, stack ...*Stack) {
 	t.Helper()
 	if client == nil {
@@ -477,9 +438,6 @@ func WaitGatewayChatReady(t *testing.T, client *http.Client, gatewayURL string, 
 	}
 }
 
-// WaitRouterCatalogAdmitted polls GET /{version}/healthz on the versiond router.
-// That is the catalog-admission signal; it is not an inference request.
-// Uses RouterHTTP so it works while the gateway is still down.
 func WaitRouterCatalogAdmitted(t *testing.T, stack *Stack, timeout time.Duration) {
 	t.Helper()
 	if stack == nil {

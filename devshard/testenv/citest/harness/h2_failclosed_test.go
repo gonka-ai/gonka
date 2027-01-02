@@ -16,10 +16,6 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// TestHTTP2CleartextFailsClosedWithoutH2C is the 0.2.15-v5 versiond listen:
-// `&http.Server{}` without h2c.NewHandler. An HTTP/2-only client must error.
-// A default http.Client would silently speak HTTP/1.1 — that is not a
-// multiplexed /rpc/ session and must not be treated as h2 success.
 func TestHTTP2CleartextFailsClosedWithoutH2C(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -50,8 +46,6 @@ func TestHTTP2CleartextFailsClosedWithoutH2C(t *testing.T) {
 	}
 }
 
-// baselineVersiondPin is the devshard-0.2.15-v5 source revision.
-// testenv/baselines/ is a local build and is not committed.
 const baselineVersiondPin = "be2b7c08f53a51a1b57b3ba0a3f45e7885a1455c"
 
 func TestBaselinePinVersiondHasNoH2C(t *testing.T) {
@@ -75,8 +69,6 @@ func gitShow(t *testing.T, repoRoot, sha, path string) string {
 	t.Helper()
 	out, err := gitShowPath(repoRoot, sha, path)
 	if err != nil && !gitCommitPresent(repoRoot, sha) {
-		// actions/checkout defaults to fetch-depth 1, so an ancestor pin is
-		// absent. git show then reports the path as missing. Fetch that commit.
 		fetchCommit(t, repoRoot, sha)
 		out, err = gitShowPath(repoRoot, sha, path)
 	}

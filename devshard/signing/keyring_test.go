@@ -63,7 +63,6 @@ func TestNewSignerFromKeyring_UnknownUID(t *testing.T) {
 }
 
 func TestNewSignerFromKeyring_DeterministicAddress(t *testing.T) {
-	// Same key → same address across two signer instances.
 	kr := newTestKeyring(t, "test")
 
 	s1, err := NewSignerFromKeyring(kr, "test")

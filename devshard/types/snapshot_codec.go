@@ -6,7 +6,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// EscrowStateToProto maps domain EscrowState to its protobuf wire form.
 func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 	if state == nil {
 		return nil
@@ -84,7 +83,6 @@ func EscrowStateToProto(state *EscrowState) *EscrowStateProto {
 	}
 }
 
-// EscrowStateFromProto maps protobuf wire form to domain EscrowState.
 func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 	if msg == nil {
 		return nil
@@ -172,9 +170,6 @@ func EscrowStateFromProto(msg *EscrowStateProto) *EscrowState {
 	}
 }
 
-// MarshalStateSnapshotProto serializes a state snapshot envelope to protobuf.
-// heightSyncFloor is derived RAM (not hashed); nil omits the field so legacy
-// readers still load the hashed EscrowState.
 func MarshalStateSnapshotProto(state *EscrowState, committedEntries map[uint64][]byte, sealedNonces map[uint64]uint64, heightSyncFloor *FloorIndexProto) ([]byte, error) {
 	msg := &StateSnapshotProto{
 		State:            EscrowStateToProto(state),
@@ -185,8 +180,6 @@ func MarshalStateSnapshotProto(state *EscrowState, committedEntries map[uint64][
 	return proto.Marshal(msg)
 }
 
-// UnmarshalStateSnapshotProto deserializes a protobuf state snapshot envelope.
-// A nil height-sync floor means the snapshot predates the field (rebuild from the journal).
 func UnmarshalStateSnapshotProto(data []byte) (*EscrowState, map[uint64][]byte, map[uint64]uint64, *FloorIndexProto, error) {
 	msg := &StateSnapshotProto{}
 	if err := proto.Unmarshal(data, msg); err != nil {

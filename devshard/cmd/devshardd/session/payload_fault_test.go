@@ -34,9 +34,6 @@ func TestParsePayloadFault(t *testing.T) {
 	require.Equal(t, 0, status)
 }
 
-// Production builds must ignore the env entirely: the handler fails payload GETs
-// before authentication, so an accidental env var would turn a real executor
-// into a payload withholder.
 func TestPayloadFaultFromEnv_RespectsBuildTag(t *testing.T) {
 	t.Setenv(envTestenvPayloadHTTPStatus, "500")
 	t.Setenv(envTestenvPayloadFaultAddr, "gonka1validator")

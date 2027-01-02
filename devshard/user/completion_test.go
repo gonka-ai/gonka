@@ -85,9 +85,6 @@ func completionParams() InferenceParams {
 	return InferenceParams{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000}
 }
 
-// armedCompletionSession uses a 5s refusal window. Finalize's refusal is due on
-// the chain only after the floor's polled header time is that far past the
-// start stamp, so the caller covers that window before Finalize.
 func armedCompletionSession(t *testing.T) (*Session, []*signing.Secp256k1Signer, *floorRig) {
 	t.Helper()
 	signers := make([]*signing.Secp256k1Signer, 3)
@@ -236,9 +233,6 @@ func TestCompletionFinalizeExcludesActiveSendAndNewAdmission(t *testing.T) {
 	require.ErrorIs(t, s.Finalize(context.Background()), ErrInferenceCompletionPending)
 	close(holding.release)
 	<-sent
-	// The record still has its wall anchor, so Finalize would vote the timeout
-	// before it sends the finalize diff. This test is about admission during
-	// that send. Drop the journal entry so the vote is not in the way.
 	require.NoError(t, journal.DeleteInferenceCompletion("escrow-1", p.Nonce()))
 	s.clients[p.HostIdx()] = original
 	entered, release := make(chan struct{}, len(s.clients)), make(chan struct{})
@@ -316,7 +310,6 @@ func TestReceiptNotificationsRequireExecutorAuthentication(t *testing.T) {
 			notified := false
 			_, err = s.SendOnly(context.Background(), p, nil, func() { notified = true })
 			require.NoError(t, err)
-			// Legacy drops a receipt whose confirmed_at is unset. zero_time covers that.
 			require.Equal(t, mode == "valid" || mode == "canonical_duplicate", notified)
 			if mode == "canonical_duplicate" {
 				require.Empty(t, pendingConfirmStarts(s))

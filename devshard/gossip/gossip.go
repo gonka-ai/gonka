@@ -17,42 +17,37 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// nonceRecord tracks state hash seen at a given nonce.
 type nonceRecord struct {
 	stateHash   []byte
 	stateSig    []byte
 	slotID      uint32
 	seenAt      time.Time
-	rebroadcast bool // true after first rebroadcast
+	rebroadcast bool
 }
 
-// Gossip propagates nonce notifications and detects equivocation.
+// See README.md, "Channels".
 type Gossip struct {
 	mu       sync.Mutex
 	escrowID string
 	slotID   uint32
 	peers    []PeerClient
 	seen     map[uint64]*nonceRecord
-	K        int           // fanout, default 10
-	StaleTTL time.Duration // how long unapplied nonces stay before re-gossip
+	K        int
+	StaleTTL time.Duration
 
-	highestSeen uint64 // tracked O(1); the recovery target, capped by acceptWindow
+	highestSeen uint64
 
-	// recoveryFrom is the next nonce a recovery attempt will fetch.
-	// recoveryLimit is the inclusive end of that attempt. Both are zero
-	// when no attempt is in progress. An announced nonce past recoveryLimit
-	// does not extend the attempt.
 	recoveryFrom  uint64
 	recoveryLimit uint64
 
-	mempool           MempoolSink    // receives forwarded txs
-	sigAccumulator    SigAccumulator // receives sigs for applied nonces
-	diffFetcher       DiffFetcher    // fetches diffs from peers for recovery
-	stateUpdater      StateUpdater   // applies recovered diffs
-	RecoveryDelay     time.Duration  // delay before recovery triggers (default 60s)
-	RecoveryTick      time.Duration  // recovery loop interval (default 60s)
-	lastAfterReq      time.Time      // last time AfterRequest was called
-	lastAfterReqNonce uint64         // nonce from the most recent AfterRequest call
+	mempool           MempoolSink
+	sigAccumulator    SigAccumulator
+	diffFetcher       DiffFetcher
+	stateUpdater      StateUpdater
+	RecoveryDelay     time.Duration
+	RecoveryTick      time.Duration
+	lastAfterReq      time.Time
+	lastAfterReqNonce uint64
 
 	broadcastedTxs []map[uint64]bool
 	failedTxs      []gossipRetryQueue
@@ -63,8 +58,6 @@ type Gossip struct {
 	started   atomic.Bool
 }
 
-// NonceStatus is the local gossip record for a nonce. It is intended for
-// diagnostics; callers receive copies of the signature material.
 type NonceStatus struct {
 	StateHash []byte
 	StateSig  []byte
@@ -93,22 +86,18 @@ func NewGossip(escrowID string, slotID uint32, peers []PeerClient, mempool Mempo
 	return g
 }
 
-// PeerCount is the number of outbound gossip peers (not including this host).
 func (g *Gossip) PeerCount() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.peers)
 }
 
-// GossipOption configures optional Gossip behavior.
 type GossipOption func(*Gossip)
 
-// WithSigAccumulator sets the callback for accumulating gossip signatures.
 func WithSigAccumulator(acc SigAccumulator) GossipOption {
 	return func(g *Gossip) { g.sigAccumulator = acc }
 }
 
-// WithRecovery configures the recovery dependencies.
 func WithRecovery(fetcher DiffFetcher, updater StateUpdater) GossipOption {
 	return func(g *Gossip) {
 		g.diffFetcher = fetcher
@@ -116,8 +105,6 @@ func WithRecovery(fetcher DiffFetcher, updater StateUpdater) GossipOption {
 	}
 }
 
-// SetRecovery configures the recovery dependencies after construction.
-// Use WithRecovery option when deps are available at construction time.
 func (g *Gossip) SetRecovery(fetcher DiffFetcher, updater StateUpdater) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -125,8 +112,6 @@ func (g *Gossip) SetRecovery(fetcher DiffFetcher, updater StateUpdater) {
 	g.stateUpdater = updater
 }
 
-// AfterRequest is called after a successful host request.
-// It propagates the nonce+stateHash to K random peers.
 func (g *Gossip) AfterRequest(ctx context.Context, nonce uint64, stateHash, stateSig []byte) {
 	g.mu.Lock()
 	g.seen[nonce] = &nonceRecord{
@@ -146,8 +131,7 @@ func (g *Gossip) AfterRequest(ctx context.Context, nonce uint64, stateHash, stat
 	g.sendNonceToPeers(ctx, peers, nonce, stateHash, stateSig, g.slotID)
 }
 
-// OnNonceReceived handles incoming nonce notifications from peers.
-// Returns an error if equivocation is detected (same nonce, different hash).
+// See README.md, "Accept window".
 func (g *Gossip) OnNonceReceived(nonce uint64, stateHash, stateSig []byte, senderSlot uint32) error {
 	g.mu.Lock()
 
@@ -159,7 +143,6 @@ func (g *Gossip) OnNonceReceived(nonce uint64, stateHash, stateSig []byte, sende
 			return fmt.Errorf("equivocation at nonce %d: hash %x vs %x (slots %d vs %d)",
 				nonce, existing.stateHash, stateHash, existing.slotID, senderSlot)
 		}
-		// Already seen with same hash. Try to accumulate signature.
 		if g.sigAccumulator != nil {
 			acc := g.sigAccumulator
 			g.mu.Unlock()
@@ -172,9 +155,6 @@ func (g *Gossip) OnNonceReceived(nonce uint64, stateHash, stateSig []byte, sende
 		return nil
 	}
 
-	// A signed nonce needs no stored diff. One past the window is dropped:
-	// it is not stored, does not move the recovery target, and is not
-	// forwarded. A host that far behind catches up through its own requests.
 	if limit := acceptWindow(g.lastAfterReqNonce); nonce > limit {
 		g.mu.Unlock()
 		logging.Debug("gossip nonce past the accept window dropped", "subsystem", "gossip",
@@ -194,14 +174,11 @@ func (g *Gossip) OnNonceReceived(nonce uint64, stateHash, stateSig []byte, sende
 	peers := g.pickPeers()
 	g.mu.Unlock()
 
-	// Amplification: forward new nonce to K random peers.
 	go g.sendNonceToPeers(context.Background(), peers, nonce, stateHash, stateSig, senderSlot)
 
 	return nil
 }
 
-// acceptWindow is the highest gossiped nonce accepted while this host is at
-// lastApplied.
 func acceptWindow(lastApplied uint64) uint64 {
 	if lastApplied > ^uint64(0)-maxRecoverySpan {
 		return ^uint64(0)
@@ -209,7 +186,6 @@ func acceptWindow(lastApplied uint64) uint64 {
 	return lastApplied + maxRecoverySpan
 }
 
-// NonceStatus returns the local record for a gossiped nonce.
 func (g *Gossip) NonceStatus(nonce uint64) (NonceStatus, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -225,7 +201,6 @@ func (g *Gossip) NonceStatus(nonce uint64) (NonceStatus, bool) {
 	}, true
 }
 
-// OnTxsReceived handles incoming transactions from peers.
 func (g *Gossip) OnTxsReceived(txs []*types.DevshardTx) {
 	if g.mempool == nil {
 		return
@@ -235,16 +210,12 @@ func (g *Gossip) OnTxsReceived(txs []*types.DevshardTx) {
 	}
 }
 
-// HighestSeen returns the highest nonce seen via gossip or AfterRequest.
 func (g *Gossip) HighestSeen() uint64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.highestSeen
 }
 
-// PruneBelow removes seen-map entries below nonce - margin.
-// Called by the host after successful finalization. The 100-nonce margin
-// keeps a window for late-arriving equivocation evidence.
 func (g *Gossip) PruneBelow(nonce uint64) {
 	const margin = 100
 	g.mu.Lock()
@@ -260,8 +231,6 @@ func (g *Gossip) PruneBelow(nonce uint64) {
 		}
 	}
 
-	// Cap dedup map to prevent unbounded growth. Clearing causes at most
-	// one redundant broadcast per tx, which is harmless.
 	const maxBroadcastedTxs = 10000
 	for i, sent := range g.broadcastedTxs {
 		if len(sent) > maxBroadcastedTxs && !g.failedTxs[i].overflow {
@@ -274,8 +243,6 @@ func (g *Gossip) PruneBelow(nonce uint64) {
 	}
 }
 
-// BroadcastTxs sends txs to ALL peers with dedup.
-// Stale txs are rare and critical, so we broadcast to everyone (not K random).
 func (g *Gossip) BroadcastTxs(ctx context.Context, txs []*types.DevshardTx) {
 	if len(txs) == 0 {
 		g.retryBroadcasts(ctx)
@@ -525,13 +492,11 @@ func (g *Gossip) refillGossipOverflow(ctx context.Context, index int) bool {
 	return len(q.items) != 0
 }
 
-// Start begins the background re-propagation and recovery loops.
 func (g *Gossip) Start(ctx context.Context) {
 	g.started.Store(true)
 	go g.backgroundLoop(ctx)
 }
 
-// Stop halts the background loop. Safe to call multiple times.
 func (g *Gossip) Stop() {
 	g.closeOnce.Do(func() {
 		close(g.stopCh)
@@ -617,16 +582,12 @@ func (g *Gossip) rebroadcastStale(ctx context.Context) {
 	}
 }
 
-// maxRecoverySpan is how far one recovery attempt chases an announced nonce
-// past the last applied nonce. maxRecoveryPagesPerTick is how many windows
-// one tick fetches before returning.
 const (
 	maxRecoverySpan         = 4096
 	maxRecoveryPagesPerTick = 8
 )
 
-// recoveryTarget is the inclusive end of a new attempt. highestSeen can sit
-// past the span when lastApplied moved back, so the attempt stops at the span.
+// See README.md, "Recovery".
 func recoveryTarget(lastApplied, highestSeen uint64) uint64 {
 	if highestSeen <= lastApplied {
 		return lastApplied
@@ -679,15 +640,6 @@ func (g *Gossip) tryRecovery(ctx context.Context) {
 		"limit", limit,
 	)
 
-	// One nonce window per fetch, and at most maxRecoveryPagesPerTick windows
-	// per tick. The resume nonce is saved, so the next tick continues. An
-	// empty window advances the resume nonce. A failed page keeps the resume
-	// nonce on the first nonce that was not applied.
-	//
-	// The attempt ends at limit, which is at most lastApplied+maxRecoverySpan
-	// when the attempt started. Reaching it sets lastAfterReq, and the same
-	// gap is retried only after RecoveryDelay. Applied pages are published
-	// before the next page is fetched.
 	var applyErr error
 	apply := func(diffs []types.Diff) error {
 		sigs, err := updater.ApplyRecoveredDiffs(ctx, diffs)
@@ -746,9 +698,6 @@ func (g *Gossip) tryRecovery(ctx context.Context) {
 	}
 }
 
-// publishRecovered records recovered signatures, advances lastAfterReqNonce
-// to the highest recovered nonce, and rebroadcasts them. Already-applied
-// pages are published before the next page is fetched.
 func (g *Gossip) publishRecovered(ctx context.Context, sigs []GossipSig) {
 	if len(sigs) == 0 {
 		return
@@ -785,9 +734,6 @@ func (g *Gossip) publishRecovered(ctx context.Context, sigs []GossipSig) {
 	}
 }
 
-// checkStateConflict is called when two different state hashes are observed
-// for the same nonce. This means a host computed a divergent state.
-// TODO: submit slashing evidence to chain, alert operator, or trigger session abort.
 func (g *Gossip) checkStateConflict(nonce uint64, hashA, hashB []byte, slotA, slotB uint32) {
 	logging.Debug("state conflict detected",
 		"subsystem", "gossip",
@@ -813,7 +759,6 @@ func (g *Gossip) pickPeers() []PeerClient {
 	return result
 }
 
-// sendParallel sends to all peers in parallel with a per-peer timeout.
 func sendParallel(ctx context.Context, peers []PeerClient, fn func(context.Context, PeerClient) error) {
 	var wg sync.WaitGroup
 	for _, p := range peers {

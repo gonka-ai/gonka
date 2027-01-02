@@ -26,8 +26,6 @@ func (s *storageContractProbe) FatalErrors() <-chan error {
 
 func TestHostManagerStorageProofThroughObsRepairGate(t *testing.T) {
 	backend := &storageContractProbe{Storage: storage.NewMemory()}
-	// Match the production retention wrapper followed by NewHostManager's
-	// observation-repair gate. Deployment probes see only the outer store.
 	managed := storage.NewManagedStorage(backend, 3, nil)
 	mgr := NewHostManager(managed, nil, nil, nil, nil, "v5", nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -70,8 +68,6 @@ func TestHostManagerStorageFatalErrorsThroughObsRepairGate(t *testing.T) {
 	require.NotNil(t, fatalErrors, "the process shutdown watcher must receive the backend fatal channel")
 	require.Equal(t, (<-chan error)(backend.fatal), fatalErrors)
 
-	// A repair in progress must not delay the fence-loss notification that
-	// requires devshardd to exit and versiond to replace it.
 	err := mgr.obsGate.RepairValidationObs("escrow-1", func(storage.Storage) error {
 		fenceLost := errors.New("postgres fence session lost")
 		backend.fatal <- fenceLost

@@ -16,34 +16,24 @@ import (
 	"devshard/types"
 )
 
-// ErrInitializing means devshard storage is not ready to serve session state yet.
 var ErrInitializing = errors.New("devshard initializing")
 
-// SessionResolver resolves an already-bound per-escrow transport server.
-// Implementations must never CreateSession / bind a protocol version.
 type SessionResolver interface {
 	SessionServerExisting(escrowID string) (*transport.Server, error)
 }
 
-// OwnerChatBinder authenticates the escrow owner and may bind a new session.
 type OwnerChatBinder interface {
 	BindOwnerChat(c echo.Context) (*transport.Server, error)
 }
 
-// GroupPeerBinder authenticates a creator or slot member. Challenge / verify
-// may bind a new session when the body carries a gateway-signed start proof.
-// Gossip and repair must not CreateSession. Observability GETs must not.
 type GroupPeerBinder interface {
 	BindGroupPeer(c echo.Context) (*transport.Server, error)
 }
 
-// PayloadHandler serves GET /sessions/:id/payloads for a resolved session.
 type PayloadHandler interface {
 	HandlePayloads(c echo.Context, srv *transport.Server) error
 }
 
-// StaleSessionReloader evicts an in-memory session that fell behind the shared
-// store and recovers it again. HostManager implements this; tests may not.
 type StaleSessionReloader interface {
 	ReloadStaleSession(escrowID string, stale *transport.Server) (*transport.Server, error)
 	RememberStaleNonce(escrowID string)
@@ -55,10 +45,8 @@ type routeOptions struct {
 	rpcMuxOpts []rpcserver.MuxOption
 }
 
-// RouteOption configures RegisterLazySessionRoutes.
 type RouteOption func(*routeOptions)
 
-// WithPeerRPC mounts Connect handlers under /sessions/:id/rpc/*.
 func WithPeerRPC(auth *rpcserver.PeerAuthHandler, session *rpcserver.SessionHandler, muxOpts ...rpcserver.MuxOption) RouteOption {
 	return func(o *routeOptions) {
 		o.rpcAuth = auth
@@ -67,9 +55,7 @@ func WithPeerRPC(auth *rpcserver.PeerAuthHandler, session *rpcserver.SessionHand
 	}
 }
 
-// retiredPeerHTTPRoutes are the Echo session routes Phase 7 removed. They
-// stay mounted so a pre-phase-3 peer gets 410 http_session_retired, not a
-// bare 404. diffs, mempool, and signatures stay as the versionless ops GETs.
+// See README.md, "Retired peer routes".
 var retiredPeerHTTPRoutes = []struct {
 	method string
 	path   string
@@ -89,8 +75,6 @@ func retiredPeerHTTP(c echo.Context) error {
 	return transport.HTTPError(c, http.StatusGone, transport.DevshardErrorHTTPSessionRetired, transport.HTTPSessionRetiredMessage)
 }
 
-// IsRetiredPeerHTTP reports a decommissioned Echo session route. The path may
-// be the child shape (/sessions/id/...) or still carry /devshard/<version>.
 func IsRetiredPeerHTTP(method, path string) bool {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
@@ -115,9 +99,6 @@ func IsRetiredPeerHTTP(method, path string) bool {
 	return false
 }
 
-// RetiredPeerHTTPMiddleware answers 410 before drain, the HA storage guard,
-// and the canonical-id check. Those run first on the Echo instance and would
-// otherwise give an old peer a retryable 503 or a 400.
 func RetiredPeerHTTPMiddleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -130,10 +111,7 @@ func RetiredPeerHTTPMiddleware() echo.MiddlewareFunc {
 	}
 }
 
-// RegisterLazySessionRoutes mounts the devshard HTTP surface on g.
-// Observability GETs (diffs, mempool, signatures) resolve existing sessions
-// only. The applied tip is SessionService.GetState, which requires the peer
-// session. Protocol session routes answer 410; peers use Connect /rpc/.
+// See README.md, "Session resolution and binding".
 func RegisterLazySessionRoutes(g *echo.Group, resolver SessionResolver, binder OwnerChatBinder, payloadHandler PayloadHandler, opts ...RouteOption) {
 	var cfg routeOptions
 	for _, opt := range opts {
@@ -145,7 +123,6 @@ func RegisterLazySessionRoutes(g *echo.Group, resolver SessionResolver, binder O
 	g.Use(observability.EchoMiddleware())
 	g.Use(observability.RequestIDMiddleware)
 	g.Use(canonicalEscrowIDMiddleware)
-	// Before auth: the signature covers the body, not its transfer encoding.
 	g.Use(skipPeerRPC(transport.RequestDecompressionMiddleware))
 
 	for _, route := range retiredPeerHTTPRoutes {
@@ -172,9 +149,6 @@ func canonicalEscrowIDMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 		if escrowID == "" {
 			return next(c)
 		}
-		// Watch and live Attach renewals use HostRPCEscrowID so the URL
-		// still matches /sessions/:id/rpc/. It is not a real escrow; JSON
-		// session routes must keep rejecting it.
 		if escrowID == transport.HostRPCEscrowID && isPeerRPCPath(c) {
 			return next(c)
 		}
@@ -323,9 +297,6 @@ func isInvalidNonce(err error) bool {
 	return err != nil && errors.Is(err, types.ErrInvalidNonce)
 }
 
-// retryIfStale reloads a session that failed apply with ErrInvalidNonce and
-// retries the handler once. A second mismatch is treated as a bad client nonce
-// and negative-cached rather than spinning reload.
 func retryIfStale(c echo.Context, source any, stale *transport.Server, err error, retry func(*transport.Server) error) error {
 	if !isInvalidNonce(err) {
 		return err

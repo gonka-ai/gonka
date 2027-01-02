@@ -50,9 +50,6 @@ func newDropStallPeer(t *testing.T, realIP bool, floor int) *dropStallPeer {
 			return m.allowFn(ctx, e)
 		}
 		if m.stallNext.CompareAndSwap(true, false) {
-			// Hold past the client's Attach deadline regardless of ctx: a
-			// ctx.Err() here maps to "escrow is not open" and races the
-			// client's own deadline into a dead door.
 			time.Sleep(m.stallFor)
 			return true, nil
 		}
@@ -129,8 +126,6 @@ func dropStallVerdict(t *testing.T, rpc *transport.RPCClient, id string) (error,
 	return err, v != nil && !v.Valid
 }
 
-// An executor that drops every GetPayload and holds the re-Attach past the
-// retry wait is silent for the whole header budget: Valid:false.
 func TestFetchPayloads_DropThenStalledReattachVotesFalse(t *testing.T) {
 	m := newDropStallPeer(t, false, 0)
 	m.stallFor = 6 * time.Second
@@ -144,7 +139,6 @@ func TestFetchPayloads_DropThenStalledReattachVotesFalse(t *testing.T) {
 	}
 }
 
-// One dropped call followed by a re-Attach inside the budget is served.
 func TestFetchPayloads_DropOnceThenReattachServes(t *testing.T) {
 	for _, stall := range []time.Duration{time.Second, 6 * time.Second} {
 		m := newDropStallPeer(t, false, 0)
@@ -161,8 +155,6 @@ func TestFetchPayloads_DropOnceThenReattachServes(t *testing.T) {
 	}
 }
 
-// Each GetPayload alternates an error answer with a dropped call and a held
-// re-Attach, so every fetch ends in a bare not-ready with budget left.
 func TestFetchPayloads_AbortThenDropStalledVotesFalse(t *testing.T) {
 	m := newDropStallPeer(t, false, 0)
 	m.stallFor = 6 * time.Second

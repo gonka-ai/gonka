@@ -30,7 +30,7 @@ func startTestRPC(t *testing.T, interval time.Duration) (string, func()) {
 }
 
 func TestMockChainRPC_StatusAndBlock(t *testing.T) {
-	url, _ := startTestRPC(t, time.Hour) // no block ticks during HTTP-only test
+	url, _ := startTestRPC(t, time.Hour)
 
 	client, err := rpchttp.New(url, "/websocket")
 	require.NoError(t, err)
@@ -96,7 +96,6 @@ func TestMockChainRPC_ListenerEscrowCreated(t *testing.T) {
 
 	go func() { _ = l.Start(ctx) }()
 
-	// Allow websocket subscriptions to connect.
 	time.Sleep(200 * time.Millisecond)
 
 	err = svc.PutEscrowAndEmit(&inferencetypes.DevshardEscrow{

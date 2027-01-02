@@ -16,13 +16,6 @@ type heartbeatTarget struct {
 	hb    *types.MsgHeartbeat
 }
 
-// maybeAckHeartbeatsLocked emits one MsgHeightAck per newly applied heartbeat
-// addressed to a slot this host owns. Caller holds h.mu.
-//
-// The oracle is read once for the whole request so ack stamps match the
-// response-leg Anchor of this exchange (honest L4). An ack is required even
-// when Latest() fails (ORACLE_UNAVAILABLE); silence is worse for the roster.
-// After MsgFinalizeRound the host is no longer Active and must not emit acks.
 func (h *Host) maybeAckHeartbeatsLocked(diffs []types.Diff, hdr *blocks.Header, hdrErr error) {
 	if len(diffs) == 0 {
 		return
@@ -48,8 +41,6 @@ func (h *Host) maybeAckHeartbeatsLocked(diffs []types.Diff, hdr *blocks.Header, 
 					mine = append(mine, heartbeatTarget{nonce: diff.Nonce, slot: slot, hb: hb})
 				}
 			}
-			// peer_seen is claims *from* a slot (§11.2): host-signed acks and
-			// repair HEIGHT. Sequencer-composed heartbeats are not.
 			if ack := tx.GetHeightAck(); ack != nil {
 				h.peerSeen.MarkFresh(ack.SlotId, ack.ObservedHeight, now)
 			}
@@ -104,7 +95,6 @@ func headerStampTime(hdr *blocks.Header, err error) int64 {
 	return heightsync.HeaderTimeMs(hdr.Time)
 }
 
-// stampTimeSource is the host's non-fetching header-time map, if installed.
 func (h *Host) stampTimeSource() heightsync.StoredStampTime {
 	if h == nil || h.sm == nil {
 		return nil
@@ -113,9 +103,6 @@ func (h *Host) stampTimeSource() heightsync.StoredStampTime {
 	return src
 }
 
-// floorStampCandidate returns F(m).TimeMs when stamp height is exactly that
-// floor height. Optimistic ResolveObservedTimeMs candidate on map miss so a
-// floor carry does not stamp time 0.
 func (h *Host) floorStampCandidate(producingNonce, height uint64) int64 {
 	if h == nil || h.sm == nil || height == 0 {
 		return 0
@@ -127,10 +114,6 @@ func (h *Host) floorStampCandidate(producingNonce, height uint64) int64 {
 	return p.TimeMs
 }
 
-// resolveStampTime applies the optimistic map rule for a stamp the host is
-// about to sign. candidate is the tip/event time when the stamp height is that
-// tip, or floor TimeMs when carrying F without a tip time. Caller holds h.mu
-// when the map may race with apply; StoredAt itself is concurrency-safe.
 func (h *Host) resolveStampTime(height uint64, hash []byte, candidate int64) (int64, error) {
 	return heightsync.ResolveObservedTimeMs(h.stampTimeSource(), height, hash, candidate)
 }
@@ -181,20 +164,7 @@ func (h *Host) receiptWantsOracleLocked(req HostRequest) bool {
 	return h.slotIDs[executorSlot]
 }
 
-// buildHeightAckLocked produces the ack for one heartbeat addressed to this host.
-//
-// The height it puts in Diff is a *reference* height — max(own tip, floor) —
-// exactly like an executor receipt, because the log has one height semantics
-// (spec §14). The host's own oracle reading stays first-party in two places that
-// do not enter the log: the response-leg Anchor of this exchange, which L4 binds
-// to the ack through that same max(), and sync_state, which labels divergence
-// for the gateway's monitoring surface.
-//
-// The floor is read at ref_nonce+1, matching RefProducingNonce: the host has
-// applied through ref_nonce inclusive, so the soliciting heartbeat's own stamp
-// is part of the bar it must clear. Reading F(ref_nonce) instead — excluding
-// that heartbeat, since AsOf is exclusive — leaves a lagging host stamping below
-// the floor the verifier will judge it against, which is L0-invalid.
+// See docs/host.md, "Height-sync duties".
 func (h *Host) buildHeightAckLocked(item heartbeatTarget, hdr *blocks.Header, hdrErr error, now time.Time) *types.MsgHeightAck {
 	st := heightsync.EvaluateSyncStateFromHeader(h.oracle, hdr, hdrErr, item.hb.ObservedHeight, h.heartbeatCfg)
 	var height uint64
@@ -231,22 +201,7 @@ func (h *Host) buildHeightAckLocked(item heartbeatTarget, hdr *blocks.Header, hd
 	}
 }
 
-// referenceStamp is the producer side of L0: a reference height must be
-// max(own_tip, F(m)) for producing nonce m, or absent. It is never below F(m).
-//
-// Lifting to the floor is not a false claim. The floor is a height already in
-// the log, so a stamp equal to it is self-evidently a carry: the verifier can
-// see which earlier tx established that floor and who signed it, so blame for a
-// bad height stays with its originator rather than with the carrier (L6). The
-// host's own view stays first-party in the response-leg Anchor and in sync_state.
-//
-// Carrying has no plausibility escape, and used to. The rule was "omit if F is
-// more than W_conf above my own tip", which sounded like refusing to repeat a
-// poisoned height and was in practice the opposite: the first participant to
-// stamp a height nobody else could reach silenced every honest host's stamp for
-// the rest of the session, since none of them could carry a floor that far away
-// and none could lower it. A height is judged where it enters the log — envelope
-// admission, |Δ| > D, Strong (§8/§15) — not by the carriers downstream of it.
+// See docs/host.md, "Height-sync duties".
 func (h *Host) referenceStamp(producingNonce, height uint64, hash []byte) (uint64, []byte) {
 	if !h.sm.HeightSyncFloorReady() {
 		return 0, nil

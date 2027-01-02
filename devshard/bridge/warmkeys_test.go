@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeWarmKeyFetcher is a chain whose log the test edits directly.
 type fakeWarmKeyFetcher struct {
 	mu        sync.Mutex
 	logs      map[string][]WarmKeyEntry
@@ -279,9 +278,6 @@ func TestWarmKeyLogCopy_MissReloadsAreThrottledWhileTheChainFails(t *testing.T) 
 			require.NoError(t, err)
 			require.False(t, ok)
 		}
-		// The load counts as an attempt, so a reload is due six seconds
-		// after it and every six seconds from then on. The clock advances
-		// only once the reload has finished, or the next one would join it.
 		if second == 6 || second == 12 {
 			require.Eventually(t, func() bool { return chain.count() == before+1 && cp.idle() }, time.Second, time.Millisecond, "second %d", second)
 		} else {
@@ -325,7 +321,6 @@ func TestWarmKeyLogCopy_StaleRefreshesAreThrottledWhileTheChainFails(t *testing.
 	require.Equal(t, 1+2, chain.count())
 }
 
-// idle reports that no reload is in flight.
 func (c *WarmKeyLogCopy) idle() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -418,8 +413,6 @@ func TestWarmKeyLogCopy_RevokeKeepsGrantFields(t *testing.T) {
 	require.True(t, got.Ended())
 }
 
-// heldWarmKeyFetcher returns the snapshot it read on entry, after release.
-// A caller can Reset and change the chain while the first fetch is in flight.
 type heldWarmKeyFetcher struct {
 	inner   *fakeWarmKeyFetcher
 	entered chan struct{}
@@ -475,7 +468,6 @@ func TestWarmKeyLogCopy_ResetDropsInFlightLoad(t *testing.T) {
 	require.Equal(t, 2, inner.count())
 }
 
-// retryRecorder holds the retries a copy schedules until the test fires them.
 type retryRecorder struct {
 	mu     sync.Mutex
 	delays []time.Duration
@@ -504,7 +496,6 @@ func (r *retryRecorder) lastDelay() time.Duration {
 	return r.delays[len(r.delays)-1]
 }
 
-// fire runs the oldest scheduled retry on the caller's goroutine.
 func (r *retryRecorder) fire(t *testing.T) {
 	t.Helper()
 	r.mu.Lock()

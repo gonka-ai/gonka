@@ -67,10 +67,6 @@ func runGetDiffsSignaturesStayWithNonce(t *testing.T, store Storage) {
 	require.Empty(t, none)
 }
 
-// BenchmarkSQLiteGetDiffs measures one GetDiffs page: a single nonce whose
-// stored txs are about 1 MiB, with either no signatures or a full group.
-// Allocations must stay near the no-signature case. The joined query this
-// replaced repeated txs_proto once per signature row.
 func BenchmarkSQLiteGetDiffs(b *testing.B) {
 	for _, nSig := range []int{0, types.MaxGroupSize} {
 		b.Run(fmt.Sprintf("sigs_%d", nSig), func(b *testing.B) {

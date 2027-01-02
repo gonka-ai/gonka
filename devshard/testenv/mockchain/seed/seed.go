@@ -18,7 +18,6 @@ const (
 	defaultTestenvEpochLength = int64(400)
 )
 
-// Defaults returns a minimal seeded store for unit tests and local dev.
 func Defaults() *store.Store {
 	s := store.New()
 	s.ChainID = defaultChainID
@@ -99,7 +98,6 @@ func Load(path string) (*store.Store, error) {
 	return FromFile(&f)
 }
 
-// FromFile builds a store from a parsed config file.
 func FromFile(f *config.File) (*store.Store, error) {
 	if f == nil {
 		return Defaults(), nil
@@ -194,7 +192,6 @@ func FromFile(f *config.File) (*store.Store, error) {
 		}
 	}
 
-	// Seed AccountByAddress pubkeys from materialised private keys (payload auth).
 	seedPubkey := func(hexKey string) {
 		if hexKey == "" {
 			return
@@ -279,9 +276,6 @@ func boolPtrOr(v *bool, fallback bool) bool {
 	return *v
 }
 
-// ApplyHeightsyncTimeoutClock writes the clock onto params and every seeded
-// escrow. The bridge binds those escrow rows, so the flag the process was
-// given is the flag the session reads.
 func ApplyHeightsyncTimeoutClock(st *store.Store, on bool) {
 	if st == nil {
 		return

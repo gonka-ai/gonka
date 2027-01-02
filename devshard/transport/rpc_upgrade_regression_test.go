@@ -40,8 +40,6 @@ func TestRPCUpgradeActualHTTP1Response(t *testing.T) {
 		b := make([]byte, 24)
 		_, _ = io.ReadFull(c, b)
 		_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-		// Drain concurrent SETTINGS/HEADERS so close does not replace our H1
-		// response with a TCP reset caused by unread incoming bytes.
 		_ = c.(*net.TCPConn).CloseWrite()
 		_ = c.SetReadDeadline(time.Now().Add(time.Second))
 		_, _ = io.Copy(io.Discard, c)
@@ -56,9 +54,6 @@ func TestRPCUpgradeActualHTTP1Response(t *testing.T) {
 		t.Fatal("wanted error")
 	}
 	t.Logf("HTTP/1 response to H2 preface: %v", err)
-	// The HTTP/2 read loop may report the H1 frame header, or connection
-	// establishment may notice that loop has already closed. Both must allow
-	// fallback; only explicit protocol evidence earns the long cache TTL.
 	if !isRPCH2Miss(err) {
 		t.Fatalf("HTTP/1-only origin must allow fallback: %v", err)
 	}
@@ -162,8 +157,8 @@ func TestRPCUpgradeSiblingCacheClearsH2Switch(t *testing.T) {
 	pc := NewPeerConn(PeerConnConfig{BaseURL: server.URL, HostAddress: signer.Address(), Signer: signer, DirectMux: true, DoorEscrowID: "escrow-1", DialSet: PeerRPCDialSet{H2URL: server.URL}})
 	defer pc.Close()
 	pc.origin.h2 = upgradeRoundTripFunc(func(*http.Request) (*http.Response, error) { h2hits.Add(1); return nil, io.EOF })
-	pc.origin.setH2(true)         // previous successful h2 session; token already cleared by loop
-	rememberRPCH2Miss(server.URL) // sibling has observed protocol miss
+	pc.origin.setH2(true)
+	rememberRPCH2Miss(server.URL)
 	_, _, err := pc.attach()
 	if err != nil {
 		t.Fatal(err)
@@ -295,8 +290,6 @@ func TestRPCUpgradeSiblingProbeLeavesH1RenewalBudget(t *testing.T) {
 	defer pc.Close()
 	pc.publishToken([]byte("existing-token"), time.Now().Add(2*time.Minute))
 	pc.state.Store(stateReady)
-	// Hold a sibling's lease throughout renewal. Success must not depend on
-	// that sibling completing; H1 has a reserved half of the deadline.
 	key := inferenceHostKey(server.URL)
 	generation, acquired := rpch2Miss.begin(key)
 	if !acquired {

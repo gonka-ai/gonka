@@ -15,9 +15,9 @@ import (
 	_ "devshard/transport/rpcpb"
 )
 
-// AllProcedurePaths is hand-maintained and feeds the route-shape guard. If a
-// new RPC lands in the protos without being listed there, the guard silently
-// stops covering it — so derive the truth from the descriptors instead.
+// Test flow:
+// 1. Derive the procedure list from the proto descriptors.
+// 2. Require `AllProcedurePaths`, which feeds the route-shape guard, to list every one of them.
 func TestAllProcedurePathsMatchesProtos(t *testing.T) {
 	want := map[string]struct{}{}
 	protoregistry.GlobalFiles.RangeFilesByPackage("devshard.transport.v1", func(fd protoreflect.FileDescriptor) bool {

@@ -96,7 +96,6 @@ func TestRefusalJournalRequiresAContiguousRange(t *testing.T) {
 	require.Equal(t, uint64(2), gap.Expected)
 }
 
-// cursorSkipStore reports each diff as its own page and records every read.
 type cursorSkipStore struct {
 	refusalMapStore
 	sizeFrom  []uint64
@@ -165,8 +164,6 @@ func TestRefusalJournalReusesUnreadSizes(t *testing.T) {
 	for i := range recs {
 		recs[i] = types.DiffRecord{Diff: types.Diff{Nonce: uint64(i + 1)}}
 	}
-	// Each stored diff is about 40 KiB, so a 4 MiB page holds about 100 of them.
-	// The first size read covers the whole journal; later pages reuse it.
 	store := &sizeReuseStore{refusalMapStore: refusalMapStore{recs: recs}, bytes: 40 << 10}
 	journal := refusalJournal{store: store, escrowID: "escrow-1"}
 
@@ -187,8 +184,6 @@ func TestRefusalJournalShortLeftoverIsNotTheEnd(t *testing.T) {
 	for i := range recs {
 		recs[i] = types.DiffRecord{Diff: types.Diff{Nonce: uint64(i + 1)}}
 	}
-	// About 4000 rows fit a page, so the first 8192-row read leaves a short
-	// leftover that is used up while stored rows still follow it.
 	store := &sizeReuseStore{refusalMapStore: refusalMapStore{recs: recs}, bytes: 1 << 10}
 	journal := refusalJournal{store: store, escrowID: "escrow-1"}
 
@@ -208,7 +203,6 @@ func TestRefusalJournalShortLeftoverIsNotTheEnd(t *testing.T) {
 	require.Equal(t, []uint64{1, window, window}, store.from, "the first window, the one-row check past it, the next window")
 }
 
-// sizeReuseStore serves contiguous nonce rows of a fixed txs_proto length.
 type sizeReuseStore struct {
 	refusalMapStore
 	bytes int

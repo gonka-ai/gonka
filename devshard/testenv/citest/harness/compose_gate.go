@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// RequireGatewayGRPCOnlyCompose asserts gateway has gRPC chain env only (no LCD REST wiring).
 func RequireGatewayGRPCOnlyCompose(t *testing.T, composePath string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -36,7 +35,6 @@ func extractComposeServiceBlock(compose, serviceName string) string {
 		if !inBlock {
 			continue
 		}
-		// Next service under `services:` (2-space indent, not 4-space child).
 		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "    ") && strings.Contains(line, ":") {
 			break
 		}

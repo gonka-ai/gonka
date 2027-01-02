@@ -1,8 +1,3 @@
-// Protocol version link stamps (see devshard/docs/upgrade.md):
-//
-// buildStateRootProtocolVersion — baked in at build via -X (DEVSHARD_VERSION).
-// EffectiveStateRootAndProtocolVersion — resolved in init(): link stamp, or
-// DevshardStateRootAndProtocolVersion when the link stamp is "".
 package types
 
 import "strings"
@@ -19,7 +14,6 @@ func init() {
 	EffectiveStateRootAndProtocolVersion = DevshardStateRootAndProtocolVersion
 }
 
-// BuildStateRootProtocolVersion exposes the raw link-time stamp for tests and tooling.
 func BuildStateRootProtocolVersion() string {
 	return buildStateRootProtocolVersion
 }

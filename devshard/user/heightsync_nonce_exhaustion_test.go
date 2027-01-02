@@ -20,8 +20,6 @@ import (
 	"devshard/types"
 )
 
-// ackBlackholeClient delivers diffs normally but drops every height acknowledgement.
-// Other responses, signatures and host errors still reach the gateway.
 type ackBlackholeClient struct {
 	HostClient
 	limitErrors *atomic.Uint64
@@ -53,8 +51,9 @@ func (c ackBlackholeClient) Send(ctx context.Context, req host.HostRequest, stre
 	return resp, err
 }
 
-// This reproducer intentionally asserts the current vulnerable behavior. Once
-// heartbeat nonce budgeting is fixed, replace exhaustion with the desired bound.
+// Test flow:
+// 1. Recover a session and its hosts from a snapshot near the host's max nonce and run heartbeats.
+// 2. Check the host replies, the heartbeat results, and the nonce, fee and balance accounting.
 func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	const (
 		escrowID  = "escrow-1"
@@ -96,9 +95,6 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	seedFloorByInference(t, session)
 
-	// Fast-forward only the historical prefix. Keep the real bootstrap journal
-	// so recovery reconstructs its host-signed floor. The marker advances storage
-	// metadata; recovery starts after the snapshot and never applies this marker.
 	snapshot := sm.ExportState()
 	snapshot.LatestNonce = nearLimit
 	cursors := make(map[int]uint64, numHosts)
@@ -109,8 +105,6 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	require.NoError(t, writeSnapshotErr(store, escrowID, nearLimit, snapshot, cursors,
 		sm.ExportCommittedEntries(), sm.ExportSealedNonces(), sm.ExportHeightSyncFloor()))
 
-	// Recover each host from the same persisted snapshot, with the chain limit
-	// enabled. Separate state machines retain independent host state.
 	var limitErrors atomic.Uint64
 	clients = slices.Clone(clients)
 	for i := range keys {
@@ -136,7 +130,6 @@ func TestHeartbeat_NonceExhaustionFromSnapshot(t *testing.T) {
 	require.Equal(t, nearLimit+numHosts+1, session.Nonce())
 	require.Zero(t, limitErrors.Load())
 	require.Zero(t, session.HeartbeatTurnovers())
-	// Advance the injected clock instead of waiting through an idle timeout.
 	now = now.Add(session.heartbeat.Config().TurnTimeout)
 	err = session.MaybeHeartbeat(context.Background())
 	require.NoError(t, err, "heartbeat currently suppresses host send errors")

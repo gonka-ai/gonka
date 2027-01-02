@@ -1,9 +1,6 @@
 # Release guide: `devshard-0.2.14-v4`
 
-Operator-facing notes for the v4 line: multi-instance HA, Postgres storage,
-gRPC-only gateway chain transport, versionless observability, **same-name
-binary rolling updates** (blue/green + drain), and rollout constraints for
-mixed pre-v4 / v4 estates.
+Operator-facing notes for the v4 line: multi-instance HA, Postgres storage, gRPC-only gateway chain transport, versionless observability, **same-name binary rolling updates** (blue/green + drain), and rollout constraints for mixed pre-v4 / v4 estates.
 
 Detailed deploy verification: [v4-deploy-test-plan.md](./v4-deploy-test-plan.md).
 Architecture: [high-availability-architecture.md](./high-availability-architecture.md).
@@ -14,25 +11,13 @@ Rolling updates: [rolling-update.md](./rolling-update.md).
 
 ## Overview
 
-v4 is the first version intended to run **N `versiond` / `devshardd` replicas**
-behind **versiond-router** on **shared Postgres**, with sticky session routing
-and validation-lease exclusivity. Pre-v4 approved versions stay **single-host**
-(SQLite) until retired.
+v4 is the first version intended to run **N `versiond` / `devshardd` replicas** behind **versiond-router** on **shared Postgres**, with sticky session routing and validation-lease exclusivity. Pre-v4 approved versions stay **single-host** (SQLite) until retired.
 
 The gateway talks to the chain over **gRPC only** — LCD REST create/settle paths are gone.
 
-Public observability is **versionless**: dashboards scrape
-`/devshard/sessions|stats|metrics` without binding protocol version. Only the
-escrow owner binds via signed chat. Legacy `/devshard/{version}/…` obs URLs keep
-working via join-proxy internal rewrite.
+Public observability is **versionless**: dashboards scrape `/devshard/sessions|stats|metrics` without binding protocol version. Only the escrow owner binds via signed chat. Legacy `/devshard/{version}/…` obs URLs keep working via join-proxy internal rewrite.
 
-When governance publishes a **new binary under the same version name** (name
-unchanged, only `sha256` changes), `versiond` performs a **blue/green child
-swap with drain** instead of stop-then-start: the new `devshardd` must pass
-admin `/ready` and public `/healthz` before receiving traffic; already-accepted
-requests (including SSE) finish on the old generation. Overlap requires both
-binaries to report `postgres` via `--print-storage-mode`; SQLite / hybrid /
-unknown modes fall back to exclusive stop/start.
+When governance publishes a **new binary under the same version name** (name unchanged, only `sha256` changes), `versiond` performs a **blue/green child swap with drain** instead of stop-then-start: the new `devshardd` must pass admin `/ready` and public `/healthz` before receiving traffic; already-accepted requests (including SSE) finish on the old generation. Overlap requires both binaries to report `postgres` via `--print-storage-mode`; SQLite / hybrid / unknown modes fall back to exclusive stop/start.
 
 ---
 
@@ -62,8 +47,7 @@ unknown modes fall back to exclusive stop/start.
 
 edge-api, devshardd and the gateway still prefer direct chain gRPC (`:9090`), but their chain **queries** now fall back to CometBFT RPC (`:26657`) when gRPC is unreachable. This covers nodes with `:9090` not published, bound to `localhost`, or firewalled, which previously made every query fail. A node with gRPC fully disabled is covered for module queries only — see the limitation below.
 
-Only the gRPC endpoint is required. The RPC endpoint defaults to the same host on
-port `26657`, so an existing deployment gains the fallback without new settings:
+Only the gRPC endpoint is required. The RPC endpoint defaults to the same host on port `26657`, so an existing deployment gains the fallback without new settings:
 
 | Service | gRPC | CometBFT RPC |
 | --- | --- | --- |
@@ -71,43 +55,26 @@ port `26657`, so an existing deployment gains the fallback without new settings:
 | devshardd | `NODE_GRPC_URL` (default `<NODE_HOST>:9090`) | `NODE_RPC_URL` (default `http://<NODE_HOST>:26657`) |
 | gateway | `DEVSHARD_CHAIN_GRPC` / `NODE_GRPC_URL` | `DEVSHARD_CHAIN_RPC` / `NODE_RPC_URL` (default `http://<gRPC host>:26657`) |
 
-edge-api still **exits at startup** if `CHAIN_GRPC_URL` is missing. It used to
-default that endpoint to `localhost:9090`, which turned a misconfigured stack
-into a stream of connection errors at query time. A derived `CHAIN_RPC_URL` is
-logged once at startup so an unexpected host is visible in the logs.
+edge-api still **exits at startup** if `CHAIN_GRPC_URL` is missing. It used to default that endpoint to `localhost:9090`, which turned a misconfigured stack into a stream of connection errors at query time. A derived `CHAIN_RPC_URL` is logged once at startup so an unexpected host is visible in the logs.
 
 How the switch works:
 
 1. Queries start on gRPC.
-2. A transport failure (gRPC `Unavailable`, closed connection) moves queries to
-   RPC and retries that same request there, so the caller sees no error.
-3. Queries stay on RPC for 30 minutes. Application errors never trigger a
-   switch, so a `NotFound` response does not cost a probe.
-4. After 30 minutes exactly one request is routed over gRPC as a probe. If gRPC
-   answers, it becomes primary again; if not, that request retries on RPC and
-   another 30 minutes starts.
+2. A transport failure (gRPC `Unavailable`, closed connection) moves queries to RPC and retries that same request there, so the caller sees no error.
+3. Queries stay on RPC for 30 minutes. Application errors never trigger a switch, so a `NotFound` response does not cost a probe.
+4. After 30 minutes exactly one request is routed over gRPC as a probe. If gRPC answers, it becomes primary again; if not, that request retries on RPC and another 30 minutes starts.
 
-A probe that is canceled or times out proves nothing about gRPC, so it neither
-restores gRPC nor consumes the probe window: the next request probes again.
+A probe that is canceled or times out proves nothing about gRPC, so it neither restores gRPC nor consumes the probe window: the next request probes again.
 
-The recovery probe means a node that enables gRPC later is picked up without
-restarting edge-api or devshardd.
+The recovery probe means a node that enables gRPC later is picked up without restarting edge-api or devshardd.
 
-When a query fails on both transports the returned error names both causes, so a
-fully unreachable node does not look like a plain ABCI failure.
+When a query fails on both transports the returned error names both causes, so a fully unreachable node does not look like a plain ABCI failure.
 
-Transactions are unaffected: devshardd's tx manager and the gateway keep using
-the direct gRPC connection, and gRPC streams have no RPC equivalent so they
-also stay direct. Broadcasting a transaction over the *query* connection is
-rejected outright rather than served: Cosmos's `client.Context` turns a
-`BroadcastTx` into a CometBFT broadcast instead of a query, and the fallback
-retries a failed request on the other transport — which for a broadcast means
-submitting the same signed transaction twice.
+Transactions are unaffected: devshardd's tx manager and the gateway keep using the direct gRPC connection, and gRPC streams have no RPC equivalent so they also stay direct. Broadcasting a transaction over the *query* connection is rejected outright rather than served: Cosmos's `client.Context` turns a `BroadcastTx` into a CometBFT broadcast instead of a query, and the fallback retries a failed request on the other transport — which for a broadcast means submitting the same signed transaction twice.
 
 #### Seeing that a service is on the fallback
 
-Both transports are instrumented the same way, so switching changes what the
-telemetry says rather than silencing it:
+Both transports are instrumented the same way, so switching changes what the telemetry says rather than silencing it:
 
 | Signal | On gRPC | On CometBFT RPC |
 | --- | --- | --- |
@@ -115,85 +82,48 @@ telemetry says rather than silencing it:
 | `chain.query.transport.active` gauge | `grpc`=1, `comet-rpc`=0 | `grpc`=0, `comet-rpc`=1 |
 | Logs | — | one warning on the switch, then one per failed 30-min probe |
 
-The gauge is the thing to alert on: `comet-rpc`=1 held for longer than a brief
-blip means the node's `:9090` has been unreachable that whole time. The
-per-probe warning is the same signal in the logs, so a service that has been
-degraded for a week no longer looks identical to one that never fell back. Both
-report from process start, so an absent `comet-rpc` series means healthy rather
-than unreported.
+The gauge is the thing to alert on: `comet-rpc`=1 held for longer than a brief blip means the node's `:9090` has been unreachable that whole time. The per-probe warning is the same signal in the logs, so a service that has been degraded for a week no longer looks identical to one that never fell back. Both report from process start, so an absent `comet-rpc` series means healthy rather than unreported.
 
 #### Known limitation: CometBFT service queries
 
-RPC-mode queries run as ABCI queries against the node's gRPC query router.
-Module queries (inference, BLS, restrictions) are always registered there, so
-they work on any node. The CometBFT service queries (node info, blocks,
-validator sets, and the ABCI store queries behind epoch proofs) are registered
-only when the node has `grpc.enable` or `api.enable` set in `app.toml`, because
-the SDK gates `RegisterTendermintService` on those two flags.
+RPC-mode queries run as ABCI queries against the node's gRPC query router. Module queries (inference, BLS, restrictions) are always registered there, so they work on any node. The CometBFT service queries (node info, blocks, validator sets, and the ABCI store queries behind epoch proofs) are registered only when the node has `grpc.enable` or `api.enable` set in `app.toml`, because the SDK gates `RegisterTendermintService` on those two flags.
 
-`grpc.enable` defaults to **true** and nothing in this repo turns it off, so
-every deployment we ship resolves these queries normally — including the cases
-this fallback targets, where gRPC is enabled but bound to `localhost` or not
-published. A node with **both** flags disabled is the exception: module queries
-would keep working while `/v1/versions`, `/v1/epochs/{epoch}/participants`,
-`/v1/debug/verify/{height}`, `POST /v1/verify-block`, and devshardd's startup
-chain-ID lookup returned `Unimplemented`.
+`grpc.enable` defaults to **true** and nothing in this repo turns it off, so every deployment we ship resolves these queries normally — including the cases this fallback targets, where gRPC is enabled but bound to `localhost` or not published. A node with **both** flags disabled is the exception: module queries would keep working while `/v1/versions`, `/v1/epochs/{epoch}/participants`, `/v1/debug/verify/{height}`, `POST /v1/verify-block`, and devshardd's startup chain-ID lookup returned `Unimplemented`.
 
-Closing that gap means serving those methods from CometBFT's own `/status`,
-`/block`, `/validators` and `/abci_query` endpoints, which are available
-regardless of `app.toml`. That is deliberately not done here: no node we operate
-is configured that way, and the change is not worth carrying untested against a
-real gRPC-disabled node. `common/chain.newRPCQueryConn` documents the same
-constraint, and `TestRPCQueryConn_CometServiceGoesThroughTheABCIRouter` pins the
-behaviour so the limitation is visible in the test suite rather than only here.
+Closing that gap means serving those methods from CometBFT's own `/status`, `/block`, `/validators` and `/abci_query` endpoints, which are available regardless of `app.toml`. That is deliberately not done here: no node we operate is configured that way, and the change is not worth carrying untested against a real gRPC-disabled node. `common/chain.newRPCQueryConn` documents the same constraint, and `TestRPCQueryConn_CometServiceGoesThroughTheABCIRouter` pins the behaviour so the limitation is visible in the test suite rather than only here.
 
 ### Gateway status: `protocol_version` → `session_version`
 
-The gateway runtime status field **`protocol_version`** (always `"1"` from the
-removed client routing enum) is replaced by **`session_version`**.
+The gateway runtime status field **`protocol_version`** (always `"1"` from the removed client routing enum) is replaced by **`session_version`**.
 
 | Before | After |
 |--------|-------|
 | `protocol_version: "1"` | `session_version: "v2"` (example) |
 
-**`session_version`** is the session bind tag from
-`EscrowState.StateRootAndProtocolVersion` — the same value used for state-root
-hashing and on-chain settlement (`state_root_and_protocol_version`). That is
-what external tools should display or assert on, not the old `"1"` enum.
+**`session_version`** is the session bind tag from `EscrowState.StateRootAndProtocolVersion` — the same value used for state-root hashing and on-chain settlement (`state_root_and_protocol_version`). That is what external tools should display or assert on, not the old `"1"` enum.
 
-**Migration:** update any monitor, dashboard, or script that polled gateway
-`/status` (or equivalent) for `protocol_version` to read **`session_version`**
-instead.
+**Migration:** update any monitor, dashboard, or script that polled gateway `/status` (or equivalent) for `protocol_version` to read **`session_version`** instead.
 
-Gateway devshard config/API: the old **`protocol_version`** request field is
-**`route_prefix`** (e.g. `/devshard/v2`). The legacy HTTP mount
-`/v1/devshard` is no longer supported; clients must use `/devshard/<version>/`.
+Gateway devshard config/API: the old **`protocol_version`** request field is **`route_prefix`** (e.g. `/devshard/v2`). The legacy HTTP mount `/v1/devshard` is no longer supported; clients must use `/devshard/<version>/`.
 
 ### Storage backend: Postgres required for HA / multi-instance
 
-To run **more than one** `versiond` / `devshardd` instance for the same HA
-participant, you **must** use Postgres:
+To run **more than one** `versiond` / `devshardd` instance for the same HA participant, you **must** use Postgres:
 
 | Deployment | Backend |
 |------------|---------|
 | Single instance / local dev | SQLite **or** Postgres |
 | **Multiple HA versiond replicas** | **Postgres required** (`DEVSHARD_STORAGE_MODE=postgres` + `PGHOST` / `PG*`) |
 
-Why: validation leases and shared session state only work on a shared store.
-SQLite is single-writer; its lease store is a no-op under multi-instance.
+Why: validation leases and shared session state only work on a shared store. SQLite is single-writer; its lease store is a no-op under multi-instance.
 
-Set `Devshard-Ha: true` (injected by the router when multi-host HA) requires
-literal `DEVSHARD_STORAGE_MODE=postgres` and `PGHOST` or the child returns
-**503**.
+Set `Devshard-Ha: true` (injected by the router when multi-host HA) requires literal `DEVSHARD_STORAGE_MODE=postgres` and `PGHOST` or the child returns **503**.
 
-See [storage-design.md](./storage-design.md) and
-[rolling-update.md](./rolling-update.md).
+See [storage-design.md](./storage-design.md) and [rolling-update.md](./rolling-update.md).
 
 ### Rolling updates (same name, new sha256)
 
-Governance still updates `DevshardEscrowParams.ApprovedVersions` the same way
-(name + binary URL + sha256). What changes is **how versiond applies** a
-same-name SHA change:
+Governance still updates `DevshardEscrowParams.ApprovedVersions` the same way (name + binary URL + sha256). What changes is **how versiond applies** a same-name SHA change:
 
 | Storage mode (both old + new `--print-storage-mode`) | Swap behavior |
 | --- | --- |
@@ -209,17 +139,13 @@ Operator knobs (all defaulted; see [rolling-update.md](./rolling-update.md)):
 | `VERSIOND_DRAIN_KILL_GRACE` | `10m` | Legacy no-status cushion / process kill backstop |
 | `DEVSHARD_SHUTDOWN_GRACE` | `10m` | `devshardd` graceful HTTP shutdown after SIGTERM |
 
-`versiond /healthz` shows per-child `status` (`running` / `draining`), `sha256`,
-and `binary_version` during a swap. Whole-`versiond` host evacuation is a
-**separate** layer (router drain) — not part of a child SHA swap.
+`versiond /healthz` shows per-child `status` (`running` / `draining`), `sha256`, and `binary_version` during a swap. Whole-`versiond` host evacuation is a **separate** layer (router drain) — not part of a child SHA swap.
 
 Manual walkthrough: [v4-deploy-test-plan.md](./v4-deploy-test-plan.md) **§7**.
 
 ### Versionless observability (bind safety + canonical URLs)
 
-Observability GETs no longer call `CreateSession`. Unbound escrow obs returns
-**404**; the first signed owner `POST …/chat/completions` binds the chosen
-version. Prefer canonical monitor paths:
+Observability GETs no longer call `CreateSession`. Unbound escrow obs returns **404**; the first signed owner `POST …/chat/completions` binds the chosen version. Prefer canonical monitor paths:
 
 | Preferred | Legacy (still works) |
 | --- | --- |
@@ -232,9 +158,7 @@ version. Prefer canonical monitor paths:
 | `/devshard/healthz` | versiond supervisor |
 | `/devshard/{version}/healthz` | that child (not rewritten) |
 
-With Postgres, versiond routes versionless session obs via `sessions.version`
-(fan-out fallback if lookup disabled / SQLite). Join proxy rate-limits obs GETs
-separately from chat:
+With Postgres, versiond routes versionless session obs via `sessions.version` (fan-out fallback if lookup disabled / SQLite). Join proxy rate-limits obs GETs separately from chat:
 
 | Env | Where | Default |
 | --- | --- | --- |
@@ -267,13 +191,7 @@ clients / gateway
                                         └── shared Postgres
 ```
 
-**Deprecated dapi dual-serve:** New join proxies steer Tier A `/v1/` reads to
-**edge-api** (see `EDGE_API_ROUTE_PATHS` in `proxy/entrypoint.sh`). The same
-handlers (from `common/queryapi`) remain mounted on **decentralized-api** for
-operators still running **pre-v4 / old proxy** configs that forward `/v1/*` to
-dapi. Those dapi responses set `Deprecation: true` (and a `Link` successor hint);
-prefer edge-api. Also still on dapi (deprecated): `/v1/bridge/block/latest` and
-`/v1/supply/total` (not on edge-api Tier A).
+**Deprecated dapi dual-serve:** New join proxies steer Tier A `/v1/` reads to **edge-api** (see `EDGE_API_ROUTE_PATHS` in `proxy/entrypoint.sh`). The same handlers (from `common/queryapi`) remain mounted on **decentralized-api** for operators still running **pre-v4 / old proxy** configs that forward `/v1/*` to dapi. Those dapi responses set `Deprecation: true` (and a `Link` successor hint); prefer edge-api. Also still on dapi (deprecated): `/v1/bridge/block/latest` and `/v1/supply/total` (not on edge-api Tier A).
 
 | Variable | Role |
 | --- | --- |
@@ -289,52 +207,31 @@ prefer edge-api. Also still on dapi (deprecated): `/v1/bridge/block/latest` and
 
 ### HA failover and shared-Postgres diffs
 
-On multi-instance HA, sticky routing plus shared Postgres means a standby can
-have **stale in-memory** session state after the primary advanced durable
-nonces. Catch-up after `proxy_next_upstream` failover must not fail with
-Postgres unique violations (`23505`) for already-durable identical diffs.
+On multi-instance HA, sticky routing plus shared Postgres means a standby can have **stale in-memory** session state after the primary advanced durable nonces. Catch-up after `proxy_next_upstream` failover must not fail with Postgres unique violations (`23505`) for already-durable identical diffs.
 
 What operators should expect on v4:
 
-1. **Identical replay is OK** — re-persisting the same nonce/payload succeeds;
-   different bytes at the same nonce fail loudly (`diff_fork_detected` metric /
-   log). Alert if that counter is non-zero outside incident response.
-2. **Stale standby self-heals** — when catch-up skips ahead of RAM, the host
-   fast-forwards from Postgres (`reconcile_fast_forward`) then applies the tip.
-3. **Persist-first** — host and gateway validate/preview, write the diff, then
-   commit memory. A Postgres blip retries briefly (`diff_persist_retry`); hard
-   failure leaves in-memory nonce unchanged (no permanent “RAM ahead of PG”
-   hole). Retry the request after PG recovers.
-4. **Gateway catch-up API unchanged** — still `hostSyncNonce`-driven toward
-   group slots; no per-versiond-replica addressing from the gateway.
+1. **Identical replay is OK** — re-persisting the same nonce/payload succeeds; different bytes at the same nonce fail loudly (`diff_fork_detected` metric / log). Alert if that counter is non-zero outside incident response.
+2. **Stale standby self-heals** — when catch-up skips ahead of RAM, the host fast-forwards from Postgres (`reconcile_fast_forward`) then applies the tip.
+3. **Persist-first** — host and gateway validate/preview, write the diff, then commit memory. A Postgres blip retries briefly (`diff_persist_retry`); hard failure leaves in-memory nonce unchanged (no permanent “RAM ahead of PG” hole). Retry the request after PG recovers.
+4. **Gateway catch-up API unchanged** — still `hostSyncNonce`-driven toward group slots; no per-versiond-replica addressing from the gateway.
 
-Automated coverage: `TestHAStaleStandbyCatchupIdempotent` in testenv citest
-(see [testenv/docs/scenarios.md](../testenv/docs/scenarios.md)). Manual
-walkthrough: [v4-deploy-test-plan.md](./v4-deploy-test-plan.md) **§3.6**.
+Automated coverage: `TestHAStaleStandbyCatchupIdempotent` in testenv citest (see [testenv/docs/scenarios.md](../testenv/docs/scenarios.md)). Manual walkthrough: [v4-deploy-test-plan.md](./v4-deploy-test-plan.md) **§3.6**.
 
 #### Crash recovery vs ML execution
 
-Persist-first and durable diff replay cover the **journal / state machine**
-only. After a crash (or failover onto a cold process), recovery **replays
-diffs**; it does **not** re-run ML automatically.
+Persist-first and durable diff replay cover the **journal / state machine** only. After a crash (or failover onto a cold process), recovery **replays diffs**; it does **not** re-run ML automatically.
 
 | Recovered protocol state | What happens on a later client request |
 | --- | --- |
 | Inference still `Pending` in the SM, this host is the executor, client retries with payload | Host **can execute again** (same reconnect behaviour as before persist-first). Dedup of in-flight / cached bodies is **in-process** (`executing` / `completedResponses`), not durable across restart. |
 | Inference already `Finished` or timed out in later diffs | `signReceipt` will **not** start execution again. |
 
-In-flight payload, live ML job attachment, and on-disk `CachedResponseBody`
-across `devshardd` instances are **not** solved in this release. Work to
-restore interrupted inferences (decouple ML from the user stream, same-nonce
-gateway reconnect, durable executor state for HA) is tracked in
-[gonka-ai/gonka#1466](https://github.com/gonka-ai/gonka/issues/1466).
+In-flight payload, live ML job attachment, and on-disk `CachedResponseBody` across `devshardd` instances are **not** solved in this release. Work to restore interrupted inferences (decouple ML from the user stream, same-nonce gateway reconnect, durable executor state for HA) is tracked in [gonka-ai/gonka#1466](https://github.com/gonka-ai/gonka/issues/1466).
 
 ### Join docker-compose (must bump for v4)
 
-Production join stack lives under **`deploy/join/`**. Operators must pull/update
-these files (or equivalent k8s manifests) when rolling v4 — image tags, the
-**edge-api** service, edge **proxy** `EDGE_API_*` / `VERSIOND_SERVICE_NAME`, and
-the HA overlays.
+Production join stack lives under **`deploy/join/`**. Operators must pull/update these files (or equivalent k8s manifests) when rolling v4 — image tags, the **edge-api** service, edge **proxy** `EDGE_API_*` / `VERSIOND_SERVICE_NAME`, and the HA overlays.
 
 | File | Role |
 | --- | --- |
@@ -421,9 +318,7 @@ docker compose -f docker-compose.yml -f docker-compose.edge-api-multi.yml up -d
       - EDGE_API_SERVICE_NAME=edge-api-router
 ```
 
-Bump image tags (`edge-api`, `proxy`, `versiond`, `versiond-router`, …) to the
-v4 release tag when publishing. Full file contents: see the paths in the table
-above (do not edit only env without refreshing compose from the release branch).
+Bump image tags (`edge-api`, `proxy`, `versiond`, `versiond-router`, …) to the v4 release tag when publishing. Full file contents: see the paths in the table above (do not edit only env without refreshing compose from the release branch).
 
 ### Images / release tooling note (`edge-api`)
 
@@ -455,20 +350,15 @@ VERSION=<tag> make release
 | Listed in `VERSIOND_NON_HA_VERSIONS` (e.g. v1–v3) | **`VERSIOND_LEGACY_HOST` only** | Local SQLite |
 | Any other (v4+, future) | Sticky hash across **all** healthy `VERSIOND_HOSTS` | Shared Postgres; `Devshard-Ha: true` |
 
-Pre-v4 binaries do **not** implement fail-closed Postgres + boot migrate for
-already-deployed data dirs. Do **not** put `< v4` in the multi-instance pool.
-Flipping `DEVSHARD_STORAGE_MODE=postgres` does **not** migrate sessions owned by
-old binaries — only the v4 (or newer) child’s own data dir can boot-migrate.
+Pre-v4 binaries do **not** implement fail-closed Postgres + boot migrate for already-deployed data dirs. Do **not** put `< v4` in the multi-instance pool. Flipping `DEVSHARD_STORAGE_MODE=postgres` does **not** migrate sessions owned by old binaries — only the v4 (or newer) child’s own data dir can boot-migrate.
 
-Debug headers: `X-Upstream-Addr`, `X-Versiond-Backend`
-(`versiond_legacy` vs `versiond_ha_pool`).
+Debug headers: `X-Upstream-Addr`, `X-Versiond-Backend` (`versiond_legacy` vs `versiond_ha_pool`).
 
 ### Rollout phases (summary)
 
 **Phase A — Single-instance baseline**
 
-1. Refresh `deploy/join/` compose; deploy v4 images (`proxy` / edge, `edge-api`,
-   `versiond`, `versiond-router`, gateway, …).
+1. Refresh `deploy/join/` compose; deploy v4 images (`proxy` / edge, `edge-api`, `versiond`, `versiond-router`, gateway, …).
 2. Pin pre-HA versions: `VERSIOND_NON_HA_VERSIONS=v1 v2 v3`.
 3. Bring up shared Postgres; set `postgres` mode on HA-capable children.
 4. Approve/force **v4**; leave pre-v4 on the legacy host’s SQLite volumes.
@@ -477,16 +367,13 @@ Debug headers: `X-Upstream-Addr`, `X-Versiond-Backend`
 
 1. Add versiond-1…N with the same Postgres credentials and **same `KEY_NAME`**.
 2. Keep NON_HA pin; confirm HA paths show `versiond_ha_pool` + multi upstream.
-3. Exercise stickiness, kill-one-host failover (§3), the optional lease race (§2),
-   and a same-name SHA rolling update on a Postgres HA version (§7).
+3. Exercise stickiness, kill-one-host failover (§3), the optional lease race (§2), and a same-name SHA rolling update on a Postgres HA version (§7).
 
 **Phase C — Retire pre-v4 (later)**
 
-Drain old version paths; remove from `VERSIOND_NON_HA_VERSIONS` only when idle
-(or after an out-of-band migrate tool exists).
+Drain old version paths; remove from `VERSIOND_NON_HA_VERSIONS` only when idle (or after an out-of-band migrate tool exists).
 
-Full checklists and negative proofs (multi-host + sqlite → 503, migrate inventory):
-[v4-deploy-test-plan.md](./v4-deploy-test-plan.md) §1.
+Full checklists and negative proofs (multi-host + sqlite → 503, migrate inventory): [v4-deploy-test-plan.md](./v4-deploy-test-plan.md) §1.
 
 ### Operator test plans (same doc)
 
@@ -504,30 +391,21 @@ Full checklists and negative proofs (multi-host + sqlite → 503, migrate invent
 
 ## Upgrade / rollout checklist
 
-- [ ] Refresh **`deploy/join/`** compose from the release branch (base + versiond /
-      edge-api overlays); bump image tags including **edge-api** and **proxy**
-- [ ] Edge proxy: `EDGE_API_SERVICE_NAME` / `EDGE_API_PORT` set; HA overlay sets
-      `VERSIOND_SERVICE_NAME=versiond-router`
-- [ ] Publish / pull `ghcr.io/product-science/edge-api:<tag>` via
-      `VERSION=<tag> make edge-api-release` (or full `make release`)
-- [ ] Gateway: replace `--chain-rest` / `DEVSHARD_CHAIN_REST` with `--chain-grpc` /
-      `DEVSHARD_CHAIN_GRPC`
+- [ ] Refresh **`deploy/join/`** compose from the release branch (base + versiond / edge-api overlays); bump image tags including **edge-api** and **proxy**
+- [ ] Edge proxy: `EDGE_API_SERVICE_NAME` / `EDGE_API_PORT` set; HA overlay sets `VERSIOND_SERVICE_NAME=versiond-router`
+- [ ] Publish / pull `ghcr.io/product-science/edge-api:<tag>` via `VERSION=<tag> make edge-api-release` (or full `make release`)
+- [ ] Gateway: replace `--chain-rest` / `DEVSHARD_CHAIN_REST` with `--chain-grpc` / `DEVSHARD_CHAIN_GRPC`
 - [ ] Shared Postgres up; `DEVSHARD_STORAGE_MODE=postgres` + `PGHOST` on HA children
 - [ ] `VERSIOND_NON_HA_VERSIONS` set for every still-deployed pre-HA version
 - [ ] HA replicas share one `KEY_NAME` / keyring for the participant
 - [ ] Per-versiond SQLite volumes remain **distinct**; Postgres is shared
 - [ ] Monitors read `session_version`, not `protocol_version`
-- [ ] Prefer versionless obs URLs (`/devshard/sessions|stats|metrics`); confirm
-      legacy `/devshard/{v}/…` still 200 with no public redirect
+- [ ] Prefer versionless obs URLs (`/devshard/sessions|stats|metrics`); confirm legacy `/devshard/{v}/…` still 200 with no public redirect
 - [ ] Join proxy: set/tune `DEVSHARD_OBS_RATE_LIMIT_RPS` / `DEVSHARD_OBS_BURST` if needed
 - [ ] Smoke: chat/settle on a NON_HA path and on v4 HA path; Tier A `/v1/` via edge-api
-- [ ] Confirm old proxies (no `EDGE_API_SERVICE_NAME`) still reach Tier A via
-      deprecated dapi dual-serve; new proxies should use edge-api
-- [ ] Optional: run §2 lease race, §3 kill/restart (incl. **§3.6** stale-standby
-      catch-up / persist hole), §4 versionless obs, and **§7 rolling update**
-      (same-name SHA with a long stream) from the deploy test plan
-- [ ] Confirm HA children report `postgres` via `devshardd --print-storage-mode`
-      before expecting blue/green overlap on a governance SHA bump
+- [ ] Confirm old proxies (no `EDGE_API_SERVICE_NAME`) still reach Tier A via deprecated dapi dual-serve; new proxies should use edge-api
+- [ ] Optional: run §2 lease race, §3 kill/restart (incl. **§3.6** stale-standby catch-up / persist hole), §4 versionless obs, and **§7 rolling update** (same-name SHA with a long stream) from the deploy test plan
+- [ ] Confirm HA children report `postgres` via `devshardd --print-storage-mode` before expecting blue/green overlap on a governance SHA bump
 
 ---
 
@@ -535,23 +413,13 @@ Full checklists and negative proofs (multi-host + sqlite → 503, migrate invent
 
 ### Interrupted inference resume across crash / HA
 
-Durable diffs make protocol status (`Pending` / `Finished` / timeout)
-recoverable, but executor proof path after drop, reboot, or failover still
-depends on process-local state. See
-[gonka-ai/gonka#1466](https://github.com/gonka-ai/gonka/issues/1466) for the
-intended fixes (shared accept/execute path, ML lifetime independent of the
-client stream, same-nonce gateway reconnect, durable payload / receipt /
-cached body for cross-instance resume).
+Durable diffs make protocol status (`Pending` / `Finished` / timeout) recoverable, but executor proof path after drop, reboot, or failover still depends on process-local state. See [gonka-ai/gonka#1466](https://github.com/gonka-ai/gonka/issues/1466) for the intended fixes (shared accept/execute path, ML lifetime independent of the client stream, same-nonce gateway reconnect, durable payload / receipt / cached body for cross-instance resume).
 
 ### Escrow ID: `string` vs `uint64`
 
-On this branch, devshard keeps **`escrowID` as `string`** in the bridge API,
-session storage keys, HTTP paths, and devshard protocol messages. On-chain
-`DevshardEscrow.id` remains **`uint64`**; adapters parse/format at the chain
-boundary.
+On this branch, devshard keeps **`escrowID` as `string`** in the bridge API, session storage keys, HTTP paths, and devshard protocol messages. On-chain `DevshardEscrow.id` remains **`uint64`**; adapters parse/format at the chain boundary.
 
-Unifying to **`uint64` throughout** is a protocol / wire contract change — bundle
-with larger protocol bumps rather than a standalone migration.
+Unifying to **`uint64` throughout** is a protocol / wire contract change — bundle with larger protocol bumps rather than a standalone migration.
 
 ---
 

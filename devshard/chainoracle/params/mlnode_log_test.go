@@ -24,8 +24,6 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-// captureHandler records slog attributes so tests can assert on the structured
-// fields Loki will index, instead of on rendered text.
 type captureHandler struct {
 	mu      sync.Mutex
 	records []map[string]string
@@ -60,9 +58,6 @@ func (h *captureHandler) withStage(stage string) []map[string]string {
 	return out
 }
 
-// captureStageLogs installs a JSON-mode logger that records into the returned
-// handler. JSON mode is what makes common/observability.Stage emit structured
-// attrs; request_id stamping is registered in common/observability itself.
 func captureStageLogs(t *testing.T) *captureHandler {
 	t.Helper()
 	previousLogger := slog.Default()
@@ -119,9 +114,6 @@ func useTracing(t *testing.T) {
 	})
 }
 
-// TestAcquireMLNode_LogsCarryCallerTraceAndRequestID is the unit-level form of
-// C8: the node-selection log lines must join on the caller's ids, not on a
-// context the server invented.
 func TestAcquireMLNode_LogsCarryCallerTraceAndRequestID(t *testing.T) {
 	useTracing(t)
 	capture := captureStageLogs(t)
@@ -187,9 +179,6 @@ func TestAcquireMLNode_LogsExhaustedPool(t *testing.T) {
 	require.Equal(t, "1", acquires[0]["pool_size"])
 }
 
-// TestReleaseMLNode_LogsUnknownLockUnderCancelledContext covers the two ways a
-// release arrives degraded: the lock is already gone, and the caller's context
-// is cancelled. Neither may panic or skip the audit line.
 func TestReleaseMLNode_LogsUnknownLockUnderCancelledContext(t *testing.T) {
 	useTracing(t)
 	capture := captureStageLogs(t)
@@ -199,7 +188,6 @@ func TestReleaseMLNode_LogsUnknownLockUnderCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(commonobs.SetRequestID(context.Background(), "req-cancelled"))
 	cancel()
 
-	// Call the server directly: a cancelled context never reaches the wire.
 	_, err := srv.ReleaseMLNode(ctx, &gen.ReleaseMLNodeRequest{LockId: "missing-lock"})
 	require.NoError(t, err)
 

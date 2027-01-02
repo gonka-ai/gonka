@@ -15,11 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// peerRPCEndpoints is the §8.2 "RPC on" set (HTTP/1.1, no proxy).
 const peerRPCEndpoints = "signatures,mempool,diffs,gossip,repair,height-sync,verify-timeout,verify-error-miss,challenge-receipt,payload,chat"
 
-// h2UpgradeOff is DEVSHARD_RPC_H2_UPGRADE=false: Connect over HTTP/1.1 only.
-// Unset is on: HTTP/2 first, HTTP/1.1 when the origin does not speak it.
 func h2UpgradeOff() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("DEVSHARD_RPC_H2_UPGRADE"))) {
 	case "0", "false", "no", "off":
@@ -48,9 +45,6 @@ func requireNoProxyRPC(t *testing.T) {
 	}
 }
 
-// requireNoProxyGRPC is the current-image no-proxy dial: native gRPC over
-// prior-knowledge HTTP/2 on versiond-router:8080, the same listen that
-// serves JSON. No proxy container.
 func requireNoProxyGRPC(t *testing.T) {
 	t.Helper()
 	got := os.Getenv("DEVSHARD_RPC_ENDPOINTS")
@@ -112,8 +106,6 @@ func postGatewayChats(t *testing.T, client *http.Client, eps harness.Endpoints, 
 	harness.RequireMockOpenAIContent(t, stream)
 }
 
-// hostMetricBodies scrapes each versiond's /{version}/metrics through that
-// host's own :8080 (not the sticky router).
 func hostMetricBodies(t *testing.T, stack *harness.Stack, cfg *config.File) map[string]string {
 	t.Helper()
 	version := cfg.Versiond.VersionName

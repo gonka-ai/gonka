@@ -29,9 +29,6 @@ type versiondRollingTestStack struct {
 	hosts      []string
 }
 
-// TestVersiondRollingUpdateSameVersionSHA verifies that a same-name sha
-// change through the real oracle path keeps already accepted work alive while
-// versiond swaps traffic to the newly downloaded devshardd archive.
 func TestVersiondRollingUpdateSameVersionSHA(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -126,11 +123,6 @@ func exerciseVersiondRollingFlip(
 	requireNoOldDraining(t, env.stack, []string{overlapHost}, env.cfg.Versiond.VersionName, fromVersion.SHA256)
 }
 
-// TestVersiondRollingUpdateHybridFallback verifies that the same sha-flip
-// does not overlap old and new children when devshardd storage is not Postgres.
-// Hybrid is not fail-closed multi-instance, so the running version is pinned to
-// the legacy (single-host) router pool. Otherwise HA /healthz 503s with
-// "DEVSHARD_STORAGE_MODE=postgres (got hybrid)" and the stack never becomes ready.
 func TestVersiondRollingUpdateHybridFallback(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -284,8 +276,6 @@ func requireVersiondFallbackWithoutOverlap(t *testing.T, stack *harness.Stack, h
 			}
 			newRunning := harness.HasVersiondHealthEntry(entries, versionName, "running", newSHA)
 			oldDraining := harness.HasVersiondHealthEntry(entries, versionName, "draining", oldSHA)
-			// Exclusive stop/start reports the old child as draining while it
-			// exits. That is not overlap; overlap is new running *and* old draining.
 			if newRunning && oldDraining {
 				t.Fatalf("hybrid fallback overlapped: running new sha %s and draining old sha %s on host %s",
 					newSHA, oldSHA, host)

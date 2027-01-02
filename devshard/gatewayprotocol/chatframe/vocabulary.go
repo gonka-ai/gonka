@@ -2,7 +2,7 @@ package chatframe
 
 import "devshard/types"
 
-// Defaults, caps, and the unset sentinel for a chat-frame schedule; they match types so a host that never imports this package still applies the same numbers.
+// Unset, the defaults and the caps: see README.md, "What it owns".
 const (
 	Unset            = types.ChatFrameUnset
 	DefaultJoin      = types.DefaultChatFrameJoin

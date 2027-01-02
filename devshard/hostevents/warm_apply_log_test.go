@@ -30,7 +30,6 @@ func TestApplyWarm_CometDebugDAPIInfo(t *testing.T) {
 			logWarmABCI("warm_key_granted", "cold", "new", "2", "10", ""),
 		}},
 	}}}
-	// Each warm-key query delivers the same transaction.
 	for range WarmKeyQueries() {
 		p.OfferCometWarm(WarmKeysFromResult(replace))
 	}

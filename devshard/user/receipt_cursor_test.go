@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stateReceiptClient answers a receipt that carries the host's applied nonce and state root, then holds the stream open.
 type stateReceiptClient struct {
 	holdingClient
 	appliedNonce uint64

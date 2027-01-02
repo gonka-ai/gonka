@@ -22,9 +22,8 @@ import (
 
 var errChallengeEnvelopeSent = errors.New("challenge envelope already encoded")
 
-// challengeBody is a ChallengeReceiptRequest whose diffs are stored wires.
-// Each diff's txs is the nonce field followed by the stored blob, the same
-// bytes DiffWireTxs builds. The encoding equals proto.Marshal of that request.
+// See devshard/docs/transport-streams.md, "Decoding within budget".
+// See devshard/docs/transport-streams.md, "Stored wires and challenge pages".
 type challengeBody struct {
 	inferenceID uint64
 	payload     []byte
@@ -76,9 +75,6 @@ func (b challengeBody) size() int {
 	return n
 }
 
-// parts passes the body to emit in order. Framing bytes share one scratch
-// buffer, so emit must consume each part before it returns. Stored bytes are
-// passed as they are.
 func (b challengeBody) parts(emit func([]byte)) {
 	var scratch [64]byte
 	h := scratch[:0]
@@ -132,9 +128,6 @@ func (b challengeBody) appendTo(dst []byte) []byte {
 	return dst
 }
 
-// challengeEnvelope is a SignedEnvelope around a challengeBody. challengeCodec
-// writes it into Connect's send buffer, so the body is not built on its own.
-// The wires are dropped once encoded; the envelope encodes once.
 type challengeEnvelope struct {
 	escrowID string
 	body     challengeBody
@@ -144,7 +137,6 @@ type challengeEnvelope struct {
 	encoded  bool
 }
 
-// signatureMessage is signatureMessage(escrowID, body, ts) without the body bytes.
 func (e *challengeEnvelope) signatureMessage() []byte {
 	var ts [8]byte
 	binary.BigEndian.PutUint64(ts[:], uint64(e.ts))
@@ -234,8 +226,6 @@ func newChallengeClient(httpClient connect.HTTPClient, base string, opts []conne
 	)
 }
 
-// challengePage hands the page to the first send attempt. With a reload, a
-// later attempt reads the page again, so only the request in flight holds it.
 type challengePage struct {
 	wires  []types.DiffWire
 	reload host.WireReload
@@ -254,8 +244,6 @@ func (p *challengePage) take() ([]types.DiffWire, error) {
 	return wires, nil
 }
 
-// sendChallenge sends body with the page as its diffs. Each attempt signs the
-// page and encodes it into Connect's send buffer.
 func (c *RPCClient) sendChallenge(ctx context.Context, client challengeClient, body challengeBody, page *challengePage) (*rpcpb.ChallengeReceiptResponse, error) {
 	var out *rpcpb.ChallengeReceiptResponse
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceChallengeReceiptProcedure, func() error {

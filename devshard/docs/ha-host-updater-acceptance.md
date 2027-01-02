@@ -1,19 +1,8 @@
 # HA host updater acceptance gate
 
-This document is the release gate for changes to the join host updater,
-router fleet, public proxy cutover, and bundled PostgreSQL migration. It is a
-scenario contract, not an implementation description. A change is acceptable
-only when every required invariant below has evidence from the named gate.
+This document is the release gate for changes to the join host updater, router fleet, public proxy cutover, and bundled PostgreSQL migration. It is a scenario contract, not an implementation description. A change is acceptable only when every required invariant below has evidence from the named gate.
 
-The supported scope is the release's local host update and router-fleet
-workflow, bundled PostgreSQL migration, and the documented manual admission
-of remote versiond replicas. PostgreSQL TLS setup and candidate certificate
-mount validation (`PG-12`) are outside the mandatory gate for this PR. The
-updater rejects explicit TLS settings; adding TLS to bundled PostgreSQL is
-not a requirement here. See the release guide for supported database settings.
-Shared database settings and rejection of implicit destinations remain required;
-the updater tests cover database mismatch, legacy port changes, `PGSERVICE`
-and `PGHOSTADDR` refusals, and rejection of explicit TLS configuration.
+The supported scope is the release's local host update and router-fleet workflow, bundled PostgreSQL migration, and the documented manual admission of remote versiond replicas. PostgreSQL TLS setup and candidate certificate mount validation (`PG-12`) are outside the mandatory gate for this PR. The updater rejects explicit TLS settings; adding TLS to bundled PostgreSQL is not a requirement here. See the release guide for supported database settings. Shared database settings and rejection of implicit destinations remain required; the updater tests cover database mismatch, legacy port changes, `PGSERVICE` and `PGHOSTADDR` refusals, and rejection of explicit TLS configuration.
 
 Related documents:
 
@@ -26,28 +15,18 @@ Related documents:
 
 The PR is accepted only when all of the following are true:
 
-1. Every `Automated` scenario below exits zero using its named command;
-   regression harnesses are always run in gate mode. A passing
-   bug-reproduction mode is evidence of a bug, not acceptance evidence.
-2. Every `Manual` scenario has an attached run log from the candidate commit.
-   A manual result may not waive an automated failure.
-3. The complete gate is run three consecutive times without a retry or an
-   intermittent failure.
-4. The test environment starts without updater/fleet containers, networks,
-   images, or rollback tags left by a previous run, except where cached state
-   is the explicit test input.
-5. Failure cases assert both the command status and post-failure state. Merely
-   matching an error message is insufficient.
+1. Every `Automated` scenario below exits zero using its named command; regression harnesses are always run in gate mode. A passing bug-reproduction mode is evidence of a bug, not acceptance evidence.
+2. Every `Manual` scenario has an attached run log from the candidate commit. A manual result may not waive an automated failure.
+3. The complete gate is run three consecutive times without a retry or an intermittent failure.
+4. The test environment starts without updater/fleet containers, networks, images, or rollback tags left by a previous run, except where cached state is the explicit test input.
+5. Failure cases assert both the command status and post-failure state. Merely matching an error message is insufficient.
 6. There are no `xfail`, ignored failures, or `--repro` invocations in CI.
 
 Evidence/status labels in the scenario tables are normative:
 
-- `Automated` or `Automated regression` means the named executable gate must
-  exist, run in CI, and be green.
-- `Automated test required` means coverage is not implemented yet and the
-  acceptance gate is therefore red.
-- `Manual` means a candidate-specific run log is required in addition to the
-  automated coverage; it is not a permanent substitute for automatable work.
+- `Automated` or `Automated regression` means the named executable gate must exist, run in CI, and be green.
+- `Automated test required` means coverage is not implemented yet and the acceptance gate is therefore red.
+- `Manual` means a candidate-specific run log is required in addition to the automated coverage; it is not a permanent substitute for automatable work.
 
 The regression harnesses have deliberately different modes:
 
@@ -64,9 +43,7 @@ deploy/join/versiond-router-fleet-regression_test.sh --gate
 deploy/join/devshard-postgres-provenance_acceptance_test.sh --gate
 ```
 
-Two whole-path gates complement the scenario harnesses. They are the answer
-to the bug class the harnesses were written against: fakes that encode the
-author's assumptions about Docker, Compose DNS and the shell tools.
+Two whole-path gates complement the scenario harnesses. They are the answer to the bug class the harnesses were written against: fakes that encode the author's assumptions about Docker, Compose DNS and the shell tools.
 
 ```bash
 # Every host name a service resolves (environment, URLs) must be published by
@@ -85,8 +62,7 @@ deploy/join/update-devshard-e2e_test.sh
 
 ### Baseline when this gate was introduced
 
-At commit `1eebd4768` on 2026-09-02 the focused suites establish this starting
-point:
+At commit `1eebd4768` on 2026-09-02 the focused suites establish this starting point:
 
 | Harness | `--repro` | `--gate` | Meaning |
 | --- | --- | --- | --- |
@@ -94,48 +70,23 @@ point:
 | `deploy/join/versiond-router-fleet-regression_test.sh` | PASS, 7/7 | RED, 7/7 | Zero-ready admission, PG/maintenance races, interrupted recovery, tag isolation, and offline recovery remain open. (The harness has since grown to 19 scenarios against an in-memory Docker model; the tag scenarios became record scenarios when the previous generation of a slot became a stopped container instead of an image tag.) |
 | `deploy/join/devshard-postgres-provenance_acceptance_test.sh` | PASS, 2/2 | RED, 2/2 | Divergent same-system-ID histories and stale sibling markers remain open. |
 
-This historical baseline explains why the gate exists. Acceptance evidence
-must be produced from the final candidate commit and must show green gate
-mode; changing this table is not a substitute for fixing a scenario.
+This historical baseline explains why the gate exists. Acceptance evidence must be produced from the final candidate commit and must show green gate mode; changing this table is not a substitute for fixing a scenario.
 
-The three harnesses run in gate mode in CI (`verify.yml`: the join update
-script job, the versiond-router configuration job and the PostgreSQL
-migration job) together with the two whole-path gates, so a regression in any
-scenario fails the pull request.
+The three harnesses run in gate mode in CI (`verify.yml`: the join update script job, the versiond-router configuration job and the PostgreSQL migration job) together with the two whole-path gates, so a regression in any scenario fails the pull request.
 
 ## 2. Hard invariants
 
 These invariants apply to every scenario, including retry and rollback:
 
-- **Routability:** the updater never exits successfully while any required
-  static, pinned, or admitted catalog route has zero ready routers or zero
-  ready upstreams. An absent fleet is not an exception.
-- **Continuity:** replacing versiond replicas or router slots preserves
-  accepted HTTP/SSE requests and the configured ready router reserve. Replacing
-  the single public listener is a maintenance operation; seamless connections
-  across that replacement are outside this PR’s acceptance scope.
-- **Storage lineage:** no successful run silently changes database history.
-  The host updater checks running local writers before replacement. Remote
-  replacements are checked on their hosts with `--check-storage` against an
-  independent reference database before pool admission, as required by the
-  multi-host procedure. Every checked generation must write to that database.
-- **Fail closed:** an unavailable, malformed, timed-out, or unauthorized
-  dependency is never treated as an absent optional dependency.
-- **Retry convergence:** after updater `SIGKILL`, container death, Docker
-  restart, or host reboot, rerunning the same command converges either to the
-  complete candidate state or the exact previous state. It never reports
-  success for a mixed state.
-- **Rollback fidelity:** rollback restores image, command, environment,
-  mounts, networks, endpoint membership, route contract, and scale. An image
-  tag alone is not a complete rollback record.
-- **Rollback isolation:** every recovery artifact is scoped by deployment and
-  fleet identity; two installations on one Docker daemon cannot overwrite or
-  consume each other's anchors.
-- **Bounded failure:** Docker, registry, DNS, and PostgreSQL hangs are bounded
-  by documented timeouts and leave enough durable state for retry.
-- **No early cleanup:** legacy containers/data and previous-generation
-  recovery artifacts are retained until route-aware public E2E verification
-  succeeds.
+- **Routability:** the updater never exits successfully while any required static, pinned, or admitted catalog route has zero ready routers or zero ready upstreams. An absent fleet is not an exception.
+- **Continuity:** replacing versiond replicas or router slots preserves accepted HTTP/SSE requests and the configured ready router reserve. Replacing the single public listener is a maintenance operation; seamless connections across that replacement are outside this PR’s acceptance scope.
+- **Storage lineage:** no successful run silently changes database history. The host updater checks running local writers before replacement. Remote replacements are checked on their hosts with `--check-storage` against an independent reference database before pool admission, as required by the multi-host procedure. Every checked generation must write to that database.
+- **Fail closed:** an unavailable, malformed, timed-out, or unauthorized dependency is never treated as an absent optional dependency.
+- **Retry convergence:** after updater `SIGKILL`, container death, Docker restart, or host reboot, rerunning the same command converges either to the complete candidate state or the exact previous state. It never reports success for a mixed state.
+- **Rollback fidelity:** rollback restores image, command, environment, mounts, networks, endpoint membership, route contract, and scale. An image tag alone is not a complete rollback record.
+- **Rollback isolation:** every recovery artifact is scoped by deployment and fleet identity; two installations on one Docker daemon cannot overwrite or consume each other's anchors.
+- **Bounded failure:** Docker, registry, DNS, and PostgreSQL hangs are bounded by documented timeouts and leave enough durable state for retry.
+- **No early cleanup:** legacy containers/data and previous-generation recovery artifacts are retained until route-aware public E2E verification succeeds.
 
 ## 3. Baseline and topology scenarios
 
@@ -184,8 +135,7 @@ These invariants apply to every scenario, including retry and rollback:
 | `PG-10` | Run two `--check` commands concurrently and run `--check` alongside an update. | Checks cannot overwrite a singleton nonce or produce a false clone alarm; check has no undocumented persistent side effect, or participates in the same lock. | Shared-lock contention: `python3 deploy/join/updater-rollback_test.py`; writes documented in the release guide. A concurrent real PostgreSQL challenge run remains required. |
 | `PG-11` | Set the documented emergency database-change override while any local or remote writer remains running. | Updater refuses until every writer is stopped and the operator explicitly acknowledges the identity change. | Automated: `deploy/join/update-devshard_test.sh` (live-writer refusal even with probes disabled, stopped-writer acceptance); explicit remote membership is refused because the host updater cannot prove remote writers stopped. |
 
-The storage challenge must exercise the full matrix, not only the first proof
-or `.targets[0]`:
+The storage challenge must exercise the full matrix, not only the first proof or `.targets[0]`:
 
 ```text
 for every running/declaratively configured writer W:
@@ -195,8 +145,7 @@ for every running/declaratively configured writer W:
         read that nonce through every target T
 ```
 
-All identities and snapshots must remain stable for the duration of the
-matrix. A disappeared writer or changed snapshot is a failed gate.
+All identities and snapshots must remain stable for the duration of the matrix. A disappeared writer or changed snapshot is a failed gate.
 
 ## 6. Router, catalog, and rollback scenarios
 
@@ -247,10 +196,7 @@ matrix. A disappeared writer or changed snapshot is a failed gate.
 
 ## 8. Fault-injection phase matrix
 
-The named scenarios above cover known failures. The following matrix prevents
-the same class of bug from moving to a different line or phase. Tests should
-use deterministic hooks immediately before and after each durable mutation;
-timing-only sleeps are not sufficient.
+The named scenarios above cover known failures. The following matrix prevents the same class of bug from moving to a different line or phase. Tests should use deterministic hooks immediately before and after each durable mutation; timing-only sleeps are not sufficient.
 
 Phases:
 
@@ -282,8 +228,7 @@ Required fault matrix:
 Every automated failpoint walk must record:
 
 - updater/fleet exit status and elapsed time;
-- service/container IDs, health, images, full effective configuration, and
-  deployment/fleet labels before failure and after retry;
+- service/container IDs, health, images, full effective configuration, and deployment/fleet labels before failure and after retry;
 - ready counts for every required route sampled throughout the run;
 - public HTTP status and routing headers plus completion of open streams;
 - PostgreSQL identity, recovery state, migration markers, and sentinel rows;
@@ -316,6 +261,4 @@ make -C versiond-router test-fleet
 deploy/join/versiond-router-fleet-regression_test.sh --gate
 ```
 
-The report must list the candidate commit, Docker/Compose/PostgreSQL versions,
-the topology and environment used, start/end timestamps, and links to manual
-evidence. A generic “CI is green” statement does not replace this report.
+The report must list the candidate commit, Docker/Compose/PostgreSQL versions, the topology and environment used, start/end timestamps, and links to manual evidence. A generic “CI is green” statement does not replace this report.

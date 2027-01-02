@@ -12,11 +12,9 @@ import (
 
 const (
 	streamBoundEscrowID = "escrow-stream-bound"
-	// sseTerminator is the frame a host ends an answer with.
-	sseTerminator = "data: [DONE]\n\n"
+	sseTerminator       = "data: [DONE]\n\n"
 )
 
-// sseFrames renders frames without the terminator, so a bound can sit between.
 func sseFrames(frameCount, contentBytes int) string {
 	var frames strings.Builder
 	for i := 0; i < frameCount; i++ {
@@ -31,7 +29,9 @@ func streamBoundClient(limit int64) *HTTPClient {
 	return &HTTPClient{escrowID: streamBoundEscrowID, config: config}
 }
 
-// The per-line cap misses a stream that stays small per line and never ends.
+// Test flow:
+// 1. Serve a stream of short lines that never ends.
+// 2. Require the total-stream bound to abort it, which the per-line cap misses.
 func TestParseSSE_StreamPastTheTotalBoundAborts(t *testing.T) {
 	stream := sseFrames(8, 64) + sseTerminator
 	client := streamBoundClient(int64(len(stream)) - 1)
@@ -50,7 +50,9 @@ func TestParseSSE_StreamAtTheTotalBoundCompletes(t *testing.T) {
 	require.NoError(t, err, "a stream that lands exactly on the bound is within it")
 }
 
-// The crossing line arrived whole; dropping it would lose a meta tail.
+// Test flow:
+// 1. Serve a stream whose crossing line arrives whole.
+// 2. Require that line to be delivered, so a meta tail is not lost.
 func TestParseSSE_StreamDeliversTheLineThatCrossesTheBound(t *testing.T) {
 	frames := sseFrames(8, 64)
 	client := streamBoundClient(int64(len(frames)))
@@ -63,7 +65,9 @@ func TestParseSSE_StreamDeliversTheLineThatCrossesTheBound(t *testing.T) {
 		"the frame that crossed the bound was complete and must still be handled")
 }
 
-// A committed-but-empty compressed response reads as unexpected EOF.
+// Test flow:
+// 1. Serve one event, then end the stream with an unexpected EOF.
+// 2. Require the unexpected EOF to be reported as a truncated stream.
 func TestParseSSE_UnexpectedEOFIsATruncatedStream(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 
@@ -73,7 +77,6 @@ func TestParseSSE_UnexpectedEOFIsATruncatedStream(t *testing.T) {
 	require.ErrorIs(t, err, ErrSSEStreamTruncated)
 }
 
-// resetReader ends with a transport error that is not an EOF.
 type resetReader struct{ remaining string }
 
 func (r *resetReader) Read(p []byte) (int, error) {
@@ -85,7 +88,9 @@ func (r *resetReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Only an EOF-shaped end is a truncation.
+// Test flow:
+// 1. End a stream with an error that is not EOF-shaped.
+// 2. Require it to keep its own name.
 func TestParseSSE_NonEOFErrorKeepsItsOwnName(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 
@@ -96,7 +101,9 @@ func TestParseSSE_NonEOFErrorKeepsItsOwnName(t *testing.T) {
 	require.NotErrorIs(t, err, ErrSSEStreamTruncated)
 }
 
-// A stream we cancelled is ours, meta tail or not.
+// Test flow:
+// 1. Cancel a stream that already carried a meta tail.
+// 2. Require the cancellation to be blamed on the caller.
 func TestParseSSE_CancelledStreamWithMetaBlamesTheCaller(t *testing.T) {
 	client := streamBoundClient(DefaultMaxSSEStreamBytes)
 	body := receiptOnlySSE + "data: [DONE]\n\n" + sseMetaWithFinish(t, 1)

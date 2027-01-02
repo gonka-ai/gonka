@@ -6,8 +6,7 @@ import (
 	"devshard/types"
 )
 
-// timeoutTookEffect also accepts a record already timed out: a peer's diff may have carried the
-// timeout before ours was composed.
+// See devshard/docs/user-timeouts.md, "Outcomes a caller must distinguish".
 func (s *Session) timeoutTookEffect(diff types.Diff, nonce uint64) bool {
 	if HasMsgTimeout(diff.Txs, nonce) {
 		return true
@@ -16,8 +15,6 @@ func (s *Session) timeoutTookEffect(diff types.Diff, nonce uint64) bool {
 	return found && record.Status == types.StatusTimedOut
 }
 
-// timeoutSettledError names what a sent diff did to the nonce. A diff the group carried without the
-// timeout leaves the vote unposted, and the sentinel is what separates that from a settled one.
 func timeoutSettledError(nonce uint64, reason types.TimeoutReason, applied bool) error {
 	if applied {
 		return fmt.Errorf("inference %d timed out: %s", nonce, reason)

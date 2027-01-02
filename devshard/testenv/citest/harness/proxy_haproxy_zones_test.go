@@ -27,7 +27,6 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// rpcProxySession is the session prefix the rpc_h2 allowlist requires.
 const rpcProxySession = "/v1/sessions/1/rpc"
 
 func TestRewriteRPCProxyForTestKeepsIndependentZones(t *testing.T) {
@@ -54,7 +53,6 @@ func TestRewriteRPCProxyForTestKeepsIndependentZones(t *testing.T) {
 	require.Contains(t, got, "server router versiond-router:19081\n")
 	require.NotContains(t, got, "server router versiond-router:19081 proto h2")
 	require.NotContains(t, got, "server router versiond-router:19081 resolvers docker")
-	// Production mempool ceiling stays; only GetDiffs is rewritten.
 	require.Contains(t, got, "if is_mempool { sc_http_req_rate(1) gt 400 }")
 }
 
@@ -213,8 +211,6 @@ func TestEnableRPCProxyProtocolExpectsPreamble(t *testing.T) {
 	require.Contains(t, got, "tcp-request connection expect-proxy layer4 if trusted_external_proxy")
 	require.Contains(t, got, "tcp-request content track-sc0 src,ipmask(32,64) table rpc_h2 if peer_rpc_h2c\n")
 	require.NotContains(t, got, "src 0.0.0.0/32")
-	// The preamble is consumed at accept on the public port, so the content
-	// rule that keys the connection sees the client it named.
 	require.True(t, strings.Index(got, "expect-proxy") < strings.Index(got, "track-sc0 src,ipmask(32,64) table rpc_h2"))
 }
 
@@ -289,14 +285,8 @@ func TestProxyHAProxy_ConnCapIsPerSrc(t *testing.T) {
 	require.Contains(t, codeB, "200", "second src must not share the first src's conn cap, got %q", codeB)
 }
 
-// h2Preface is what the public port keys the hand-off to rpc_h2 on. A
-// socket that never sends it stays in the inspect delay and then goes to
-// the JSON passthrough; it is never in rpc_h2's conn_cur.
 const h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
-// dialIdle opens a TCP conn, sends only the h2 preface (no SETTINGS), keeps
-// it open until the test ends, and reports whether the proxy closed it
-// within 1s.
 func dialIdle(t *testing.T, addr string) (net.Conn, bool) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
@@ -312,10 +302,6 @@ func dialIdle(t *testing.T, addr string) (net.Conn, bool) {
 
 var proxyHeaderPort atomic.Int32
 
-// enableRPCProxyProtocol turns the public port's no-op trusted-proxy ACL
-// into a real one and requires a PROXY preamble from those sources. The
-// hand-off to rpc_h2 then carries the address in that preamble, and the
-// session rules there key it.
 func enableRPCProxyProtocol(cfg, trusted string) (string, error) {
 	const noop = "\n    acl trusted_external_proxy src 0.0.0.0/32\n"
 	if !strings.Contains(cfg, noop) {
@@ -326,9 +312,6 @@ func enableRPCProxyProtocol(cfg, trusted string) (string, error) {
 	return strings.Replace(cfg, noop, repl, 1), nil
 }
 
-// dialProxyIdle writes a PROXY v1 header advertising clientIP and the h2
-// preface, then holds the socket. closed is true when the proxy resets the
-// connection.
 func dialProxyIdle(t *testing.T, addr, clientIP string) (net.Conn, bool) {
 	t.Helper()
 	conn, closed, err := openProxyIdle(addr, clientIP, 400*time.Millisecond)
@@ -407,8 +390,6 @@ func TestProxyHAProxy_MoreThan100StreamsShareOneTCP(t *testing.T) {
 	started := make(chan struct{}, n)
 	release := make(chan struct{})
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Hold is a session RPC path the allowlist admits and no zone
-		// counts, so the burst is one TCP rather than a 429.
 		if strings.HasSuffix(r.URL.Path, "/Hold") {
 			started <- struct{}{}
 			<-release
@@ -419,10 +400,6 @@ func TestProxyHAProxy_MoreThan100StreamsShareOneTCP(t *testing.T) {
 
 	var dials atomic.Int32
 	client := newH2CClientOnDial(t, func() { dials.Add(1) })
-	// golang.org/x/net/http2 uses initialMaxConcurrentStreams=100 until it
-	// sees the server SETTINGS frame. One RPC on this client first so the
-	// 101-stream burst is judged against HAProxy's advertised 4096, not
-	// the library default (which would dial a second TCP at stream 101).
 	require.Equal(t, http.StatusOK, mustProxyRPCStatus(t, client, fx.url, rpcProxySession+"/devshard.transport.v1.SessionService/Chat"))
 	require.Equal(t, int32(1), dials.Load(), "warmup must open the mux")
 
@@ -493,8 +470,6 @@ func startRPCProxyHAProxyOnNetwork(t *testing.T, lim rpcProxyTestLimits) *rpcPro
 	return startRPCProxyHAProxyOpt(t, lim, true, "")
 }
 
-// startRPCProxyHAProxyTrusted requires a PROXY preamble from every IPv4 and
-// IPv6 source, which is what a published Docker port looks like to HAProxy.
 func startRPCProxyHAProxyTrusted(t *testing.T, lim rpcProxyTestLimits) *rpcProxyFixture {
 	t.Helper()
 	return startRPCProxyHAProxyOpt(t, lim, false, "0.0.0.0/0 ::/0")
@@ -539,8 +514,6 @@ func startRPCProxyHAProxyHandler(t *testing.T, lim rpcProxyTestLimits, userNet b
 
 	src, err := os.ReadFile(filepath.Join("..", "..", "proxy", "haproxy-rpc.cfg"))
 	require.NoError(t, err)
-	// host-gateway extra_hosts prefer IPv6 on Docker Desktop; HAProxy then
-	// cannot reach a tcp4 httptest. Pin the IPv4 gateway in the server line.
 	backendAddr := net.JoinHostPort(dockerHostIPv4(t), port)
 	cfg := rewriteRPCProxyForTest(string(src), backendAddr, lim)
 	if trustedProxy != "" {
@@ -592,8 +565,6 @@ func startRPCProxyHAProxyHandler(t *testing.T, lim rpcProxyTestLimits, userNet b
 
 	fx.url = "http://" + fx.hostAddr
 	if trustedProxy != "" {
-		// The HTTP probe has no PROXY preamble. A held proxied socket is
-		// enough to know the frontend accepted the header and tracked it.
 		waitHAProxyReady(t, name, func() (int, error) {
 			conn, closed, err := openProxyIdle(fx.hostAddr, "10.255.0.1", 400*time.Millisecond)
 			if conn != nil {
@@ -614,7 +585,6 @@ func startRPCProxyHAProxyHandler(t *testing.T, lim rpcProxyTestLimits, userNet b
 	waitHAProxyReady(t, name, func() (int, error) {
 		return proxyRPCStatus(client, fx.url, rpcProxySession+"/devshard.transport.v1.SessionService/Chat")
 	})
-	// The probe's pooled conn would otherwise hold one sc_conn_cur slot.
 	client.CloseIdleConnections()
 	fx.chat.Store(0)
 	return fx

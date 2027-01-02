@@ -10,7 +10,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// requireMetrics matches on the TYPE line: a histogram never appears under its bare name, only as _bucket/_sum/_count.
 func requireMetrics(t *testing.T, scrape string, families []string) {
 	t.Helper()
 	for _, family := range families {

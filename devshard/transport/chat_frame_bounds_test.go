@@ -49,9 +49,8 @@ func TestChatFrameVerifier_CapsPendingEventCounts(t *testing.T) {
 }
 
 // Test flow:
-//  1. Send one gzip chunk that yields a decompressed byte.
-//  2. Send sixty-four empty frames after it.
-//  3. Assert the stream fails closed even though each empty frame resets the consecutive counter.
+// 1. Send a gzip header and one decompressed byte, then sixty-four empty frames.
+// 2. Assert the chat stream fails with ErrSSEStreamTooLarge.
 func TestParseChatStream_AbortsEmptyFrameAmplification(t *testing.T) {
 	gzipHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
 	oneByte := append(append([]byte{}, gzipHeader...), 0x00, 0x01, 0x00, 0xfe, 0xff, ':')
@@ -124,8 +123,9 @@ func (o *observingCountingReader) NoteEvent(ev []byte) {
 }
 
 // Test flow:
-//  1. Note 20,000 events on an unsigned stream, then on a signed stream that settles each window.
-//  2. Assert the unsigned stream stays valid and both streams keep the event slices within the window cap.
+// 1. Note 20,000 events on an unsigned stream and assert its event slices stay within the window cap.
+// 2. Run a signed stream of 500 tokens that settles each window and assert its event slices stay below 50 entries.
+// 3. Send a signature after an event window overflow and assert it is invalid and leaves no pending slices.
 func TestChatFrameVerifier_BoundsUnsignedAndSettledEventSlices(t *testing.T) {
 	const limit = int(types.MaxChatFrameSignEvery) * 4
 
@@ -223,9 +223,7 @@ func startScriptChatServer(t *testing.T, send func(ctx context.Context, stream *
 //  1. Send a gzip header, then thousands of empty deflate stored-block frames.
 //  2. Assert the chat stream fails closed instead of accepting the flood.
 func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
-	// Valid 10-byte RFC 1952 gzip header (CM=8 deflate, FLG=0, OS=unknown).
 	gzipHeader := []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff}
-	// Non-final empty RFC 1951 DEFLATE stored block (BFINAL=0, BTYPE=00, LEN=0, NLEN=0xffff).
 	emptyStoredBlock := []byte{0x00, 0x00, 0x00, 0xff, 0xff}
 
 	t.Run("five-byte empty deflate stored block frames", func(t *testing.T) {
@@ -261,7 +259,6 @@ func TestParseChatStream_AbortsEmptyDeflateFrameFlood(t *testing.T) {
 	})
 
 	t.Run("compressed bytes ceiling with one-byte progress per frame", func(t *testing.T) {
-		// One stored block of 1 byte (':') followed by 2048 empty stored blocks (~10 KiB compressed per 1 byte output).
 		var paddedFrame bytes.Buffer
 		paddedFrame.Write([]byte{0x00, 0x01, 0x00, 0xfe, 0xff, ':'})
 		for i := 0; i < 2048; i++ {
@@ -324,8 +321,9 @@ func TestParseSSEResponse_RejectsOversizedMultiLineEvent(t *testing.T) {
 }
 
 // Test flow:
-//  1. Sign many tiny events, queue signatures ahead of the stream, and present a 4097th signature on a long stream.
-//  2. Assert the cadence budget, the pending cap, and the 4096-signature stream cap each fail closed.
+// 1. Sign fifty tiny events, queue their signatures ahead of the stream, and replay the events.
+// 2. Assert the cadence check marks the queued signatures invalid and verifies none of them.
+// 3. Present a 4097th signature with 4096 signatures already verified, and assert it is invalid and the verified count stays at 4096.
 func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 	t.Run("tiny signed events hit cadence ceiling early", func(t *testing.T) {
 		key := testutil.MustGenerateKey(t)
@@ -354,8 +352,6 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 			})
 		}
 
-		// Streaming delivery: verifier verifies only within initial slack and
-		// stops verifying before spending CPU on the remaining 40+ signatures.
 		vStream := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
 			return addr == key.Address()
 		})
@@ -372,8 +368,6 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 		require.LessOrEqual(t, checkStream.Signed, uint64(10))
 		require.LessOrEqual(t, len(checkStream.TokenCounts), 10)
 
-		// Queued-ahead delivery: cadence rejection happens in Frame before any
-		// signature is verified, leaving Signed == 0 and verified == 0.
 		vQueued := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
 			return addr == key.Address()
 		})
@@ -441,11 +435,8 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 		sig, err := signing.CompactSignature(full)
 		require.NoError(t, err)
 
-		// Byte-rate budget at 5,000,000 bytes is 4 + 5_000_000/512 = 9769 >> 4097,
-		// isolating the absolute 4096-signature stream cap.
 		const hugeStreamBytes uint64 = 5_000_000
 
-		// Frame rejects the 4097th signature before queueing or verifying.
 		vFrame := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
 			return addr == key.Address()
 		})
@@ -466,7 +457,6 @@ func TestChatFrameVerifier_CapsSignatureCadenceAndCount(t *testing.T) {
 		require.Empty(t, vFrame.pending)
 		require.Zero(t, checkFrame.Signed)
 
-		// verify also enforces the cap before running secp256k1 recovery/verify.
 		vVerify := NewChatFrameVerifier("escrow-1", 1, testPromptHash, func(addr string) bool {
 			return addr == key.Address()
 		})

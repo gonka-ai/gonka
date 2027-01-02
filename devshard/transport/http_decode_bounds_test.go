@@ -21,8 +21,6 @@ import (
 	"devshard/types"
 )
 
-// keyedBody is a JSON object whose key (written as is, escapes included) holds
-// a JSON array of n empty items.
 func keyedBody(key string, n int) []byte {
 	var b bytes.Buffer
 	b.WriteString(`{"inference_id":1,"reason":"refused","` + key + `":`)
@@ -31,7 +29,6 @@ func keyedBody(key string, n int) []byte {
 	return b.Bytes()
 }
 
-// emptyTxsJSONBody is {key:[...]} with n empty base64 txs.
 func emptyTxsJSONBody(key string, n int) []byte {
 	var b bytes.Buffer
 	b.WriteString(`{"` + key + `":[`)
@@ -45,14 +42,10 @@ func emptyTxsJSONBody(key string, n int) []byte {
 	return b.Bytes()
 }
 
-// emptyTxs is a DiffContent of n empty txs, 2 bytes each.
 func emptyTxs(n int) []byte {
 	return bytes.Repeat([]byte{0x12, 0x00}, n)
 }
 
-// diffsKeySpellings are keys that a JSON decoder maps onto the "diffs" field:
-// ASCII case, \u escapes, and U+017F (long s), which encoding/json folds to
-// "s" and goccy/go-json does not.
 var diffsKeySpellings = []string{
 	"diffs", "DIFFS", "Diffs",
 	`diffs`, `DIFFS`,
@@ -62,7 +55,6 @@ var diffsKeySpellings = []string{
 func TestCheckDiffsJSONBody(t *testing.T) {
 	over := CatchUpMaxDiffs + 1
 	for _, key := range diffsKeySpellings {
-		// encoding/json fills Diffs under this key, so the probe must count it.
 		var std VerifyTimeoutRequest
 		require.NoError(t, json.Unmarshal(keyedBody(key, over), &std), key)
 		require.Len(t, std.Diffs, over, "encoding/json maps %s onto Diffs", key)
@@ -72,8 +64,6 @@ func TestCheckDiffsJSONBody(t *testing.T) {
 	}
 	require.NoError(t, CheckDiffsJSONBody(keyedBody("diffs", over), PageLimits))
 
-	// Every occurrence of a repeated key is counted: the decoder fills the
-	// earlier array before a later key replaces it.
 	for _, other := range []string{"diffs", "DIFFS", "diffſ"} {
 		dup := []byte(`{"diffs":` + string(emptyRecordsJSON(over)) + `,"` + other + `":[]}`)
 		require.ErrorIs(t, CheckDiffsJSONBody(dup, CatchUpLimits), types.ErrDecodeLimit, other)
@@ -88,7 +78,6 @@ func TestCheckDiffsJSONBody(t *testing.T) {
 	} {
 		require.NoError(t, CheckDiffsJSONBody([]byte(body), CatchUpLimits), body)
 	}
-	// Malformed bodies are left to the real decode.
 	for _, body := range []string{`{"diffs":[`, `{"diffs":7}`, `[]`, `not json`, ``} {
 		require.NoError(t, CheckDiffsJSONBody([]byte(body), CatchUpLimits), body)
 	}
@@ -99,7 +88,6 @@ func TestCheckDiffsJSONBodyCountsBeforeDecode(t *testing.T) {
 	var err error
 	alloc := totalAlloc(func() { err = CheckDiffsJSONBody(body, PageLimits) })
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
-	// One DiffJSON per record would be ~80 MiB.
 	require.Less(t, alloc, uint64(16<<20))
 }
 
@@ -121,12 +109,10 @@ func TestDiffsFromJSONCountsExtraTxs(t *testing.T) {
 	require.NoError(t, err)
 	_, err = DiffsFromJSON(djs, CatchUpLimits, []byte{})
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
-	// The extra txs are counted with no diffs at all.
 	over, err := proto.Marshal(timeoutVotes(types.MaxGroupSize + 1))
 	require.NoError(t, err)
 	_, err = DiffsFromJSON(nil, CatchUpLimits, over)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
-	// A malformed extra tx is left to its decode.
 	_, err = DiffsFromJSON(nil, CatchUpLimits, []byte{0xff})
 	require.NoError(t, err)
 }
@@ -140,8 +126,6 @@ func TestCheckDiffsJSONLimitOnly(t *testing.T) {
 	require.ErrorIs(t, CheckDiffsJSON(make([]DiffJSON, PageLimits.Diffs+1), PageLimits), types.ErrDecodeLimit)
 }
 
-// splitTxs is two diffs whose empty txs total exactly total, and the same
-// with one more tx in the second.
 func splitTxs(total int) (at, over []DiffJSON) {
 	a, b := total/2, total-total/2
 	at = []DiffJSON{{Nonce: 1, Txs: emptyTxs(a)}, {Nonce: 2, Txs: emptyTxs(b)}}
@@ -149,8 +133,6 @@ func splitTxs(total int) (at, over []DiffJSON) {
 	return at, over
 }
 
-// entriesContent is a DiffContent of n timeout txs, each with a full votes
-// list, plus one tx with extra votes when extra > 0.
 func entriesContent(t *testing.T, n, extra int) []byte {
 	t.Helper()
 	txs := make([]*types.DevshardTx, n, n+1)
@@ -165,8 +147,9 @@ func entriesContent(t *testing.T, n, extra int) []byte {
 	return b
 }
 
-// The HTTP twins of the SessionService verify and challenge RPCs apply the
-// same per-request budgets.
+// Test flow:
+// 1. Send over-budget bodies to the HTTP twins of the verify and challenge RPCs.
+// 2. Require the same per-request budgets as `SessionService`.
 func TestServer_HTTPVerifyAndChallengeBudgets(t *testing.T) {
 	env := setupServerEnv(t)
 	type route struct {
@@ -216,7 +199,6 @@ func TestServer_HTTPVerifyAndChallengeBudgets(t *testing.T) {
 			per := r.lim.Entries / types.MaxGroupSize
 			refused(post(r.body([]DiffJSON{{Nonce: 1, Txs: entriesContent(t, per, 1)}})))
 
-			// Malformed bodies keep the existing decode error.
 			for _, body := range []string{`{"diffs":[`, `{"diffs":7}`} {
 				rec := postRaw([]byte(body))
 				require.Equal(t, http.StatusBadRequest, rec.Code, body)
@@ -267,8 +249,6 @@ func TestPeekStartProofBounded(t *testing.T) {
 	require.Len(t, diffs, 2)
 }
 
-// pagedTxsServer serves GET .../diffs for any window with one record per
-// nonce carrying txsAt(nonce) empty txs, and records the windows asked.
 func pagedTxsServer(t *testing.T, txsAt func(uint64) int) (*HTTPClient, func() []string) {
 	t.Helper()
 	type wire struct {
@@ -302,8 +282,9 @@ func pagedTxsServer(t *testing.T, txsAt func(uint64) int) (*HTTPClient, func() [
 	}
 }
 
-// A page that is over the tx budget only in sum shrinks to windows that fit.
-// The order of the narrower requests is not part of the contract.
+// Test flow:
+// 1. Serve a page over the tx budget only in sum.
+// 2. Require the walk to shrink to windows that fit, delivering diffs in nonce order.
 func TestHTTPClient_GetDiffPages_ShrinksOverBudgetWindow(t *testing.T) {
 	per := types.MaxDecodedTxs/2 + 1
 	client, asked := pagedTxsServer(t, func(uint64) int { return per })
@@ -321,8 +302,9 @@ func TestHTTPClient_GetDiffPages_ShrinksOverBudgetWindow(t *testing.T) {
 	require.Contains(t, asked(), "1..1")
 }
 
-// A singleton that is still over the budget fails the walk instead of
-// shrinking forever or reaching the caller.
+// Test flow:
+// 1. Serve a single diff that is over the budget.
+// 2. Require the walk to fail instead of shrinking forever or delivering it.
 func TestHTTPClient_GetDiffPages_SingletonOverBudgetFails(t *testing.T) {
 	client, asked := pagedTxsServer(t, func(n uint64) int {
 		if n == 1 {
@@ -348,8 +330,6 @@ func TestCheckDiffPageTxs(t *testing.T) {
 	err := check(emptyTxs(a), emptyTxs(b+1))
 	require.ErrorIs(t, err, storage.ErrDiffPageLimit)
 	require.ErrorIs(t, err, types.ErrDecodeLimit)
-	// A single record is left to DecodeDiffWire, which holds it to the same
-	// budget.
 	require.NoError(t, check(emptyTxs(types.MaxDecodedTxs+1)))
 
 	half := types.MaxDecodedTxEntries / types.MaxGroupSize / 2
@@ -357,13 +337,12 @@ func TestCheckDiffPageTxs(t *testing.T) {
 	require.NoError(t, check(full, full))
 	require.ErrorIs(t, check(full, entriesContent(t, half, 1)), types.ErrDecodeLimit)
 
-	// A malformed record is left to its decode.
 	require.NoError(t, check([]byte{0xff}, []byte{0xff}))
 }
 
-// An honest full page or catch-up of heartbeats carries one heartbeat per
-// diff, with one sync_vector entry per slot. The budgets must hold that floor
-// for the current MaxGroupSize.
+// Test flow:
+// 1. Read the page and catch-up budget constants.
+// 2. Require each to admit one heartbeat per diff, with a full sync_vector entry per slot at MaxGroupSize.
 func TestDecodeBudgetsFitHonestHeartbeats(t *testing.T) {
 	for _, lim := range []struct {
 		name  string
@@ -379,8 +358,9 @@ func TestDecodeBudgetsFitHonestHeartbeats(t *testing.T) {
 	}
 }
 
-// A busy escrow's catch-up chunk averages more txs per diff than a budget
-// scaled down from the page allows (~8); the verify routes admit it.
+// Test flow:
+// 1. Build a catch-up chunk with more txs per diff than a scaled page budget allows.
+// 2. Require the verify routes to admit it.
 func TestCatchUpAdmitsBusyChunk(t *testing.T) {
 	scaled := types.PageDecodeLimits.Scaled(CatchUpMaxDiffs, MaxDecodedDiffs).Txs
 	perDiff := 2*scaled/CatchUpMaxDiffs + 1

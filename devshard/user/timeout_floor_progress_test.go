@@ -12,10 +12,10 @@ import (
 	"devshard/types"
 )
 
-// The gateway opens an execution challenge from the confirm stamp's header
-// time. It does not advance the floor while it waits. The chain still
-// requires that floor time before the timeout transaction lands, so this
-// test raises the floor first, with the quiet-session cadence off.
+// Test flow:
+// 1. Open an execution challenge with the quiet-session cadence off.
+// 2. Raise the floor past the stamp.
+// 3. Require the timeout transaction to apply.
 func TestExecutionTimeoutAppliesAfterTheFloorCoversTheStamp(t *testing.T) {
 	saved := TimeoutBuffer
 	TimeoutBuffer = 10 * time.Millisecond

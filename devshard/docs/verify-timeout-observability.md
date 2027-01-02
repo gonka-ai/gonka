@@ -1,7 +1,7 @@
 # VerifyTimeout observability — proposal
 
 **Component:** gateway only (`devshard/user`, `logging.Stage`). No host change.
-**Status:** implemented (see `devshard/docs/verify-timeout-observability-plan.md`)
+**Status:** implemented
 **Related incident:** escrow `65405` nonce `12707` — `timeout_vote_queue_expired` on 4 verifiers after 120s, then `errors=4` / insufficient votes. A request-filtered dump could not show who held `SharedVerifierQueue`.
 
 Execution-timeout verify is a FinishInference mempool probe (`host.VerifyExecutionTimeout`). The queue still serializes those POSTs per verifier address (`MaxConcurrentVerifierRPCs`, default 10). When acquire fails, today's expire line includes who is in flight. Occupying RPCs live under **other** `request=` IDs; `inflight_snapshot` copies them onto the blocked request.
@@ -52,7 +52,7 @@ type inflightVerify struct {
 }
 ```
 
-`release` removes that entry. Tests inject `WithVerifierQueue(newVerifierHostQueue())`; occupancy is on the same queue instance.
+`endInflight` removes that entry when the call returns; `release` only gives the slot back. A queue injected with `WithVerifierQueue` holds its own occupancy: it is recorded on the same queue instance.
 
 `acquire` stays `(ctx, addr)`. A follow-up `beginInflight(addr, rec)` / `endInflight(addr, rec)` keeps the semaphore ignorant of metadata. `snapshot(addr) (inflight []inflightVerify, waiters int)`.
 
@@ -148,20 +148,14 @@ Do not start inflight until after the parent-ctx check that skips the RPC (other
 
 ---
 
-## Tests (`devshard/user`)
+## Required behaviour (`devshard/user`)
 
-Reuse `concurrencyMockVerifier` / dual `CollectTimeoutVotes` from `session_test.go`.
-
-| Test | Assert |
-|---|---|
-| `TestQueueExpired_LogsInflightSnapshot` | First collection holds VerifyTimeout; second expires; `snapshot` contains first’s escrow/nonce; expire log fields include `inflight=1` and the holder nonce |
-| `TestTimeoutVoteSent_OnlyAfterAcquire` | No `timeout_vote_sent` when wait expires |
-| `TestVerifyTimeout_SlowLog` | Mock sleeps 16ms with `VerifyTimeoutSlowLog` overridden to 10ms; slow stage fires on accept |
-| `TestVerifyTimeout_RPCTimeoutLog` | Mock returns `context.DeadlineExceeded` after “send”; `timeout_vote_rpc_timeout`; not `queue_expired` |
-| `TestClassifyVoteError_QueueExpired` | acquire deadline → `queue_expired`; post-send deadline → `rpc_timeout` |
-| Error-miss | expire path logs `timeout_vote_queue_expired` (today silent) |
-
-Capture stages with a test logger, or assert `snapshot()` directly plus a `bytes.Buffer` on `log.SetOutput` if Stage still uses `log.Print`.
+- While one collection holds a verifier's only slot and a second expires in the queue, `snapshot` contains the first one's escrow and nonce, and the expire log fields include `inflight=1` and the holder nonce.
+- No `timeout_vote_sent` is logged when the wait for a slot expires.
+- A call that runs longer than `VerifyTimeoutSlowLog` logs the slow stage, including when the verifier accepts.
+- An RPC that returns `context.DeadlineExceeded` after the send logs `timeout_vote_rpc_timeout`, not `timeout_vote_queue_expired`.
+- A deadline while acquiring the slot classifies as `verifier_queue_expired`; a deadline after the send classifies as `verifier_rpc_timeout`.
+- The error-miss expire path must log `timeout_vote_queue_expired` too. This is not implemented: when a wait for a slot expires, `CollectErrorMissVotes` only logs `timeout_vote_result` with the error.
 
 ---
 
@@ -176,11 +170,10 @@ Capture stages with a test logger, or assert `snapshot()` directly plus a `bytes
 
 ## Implementation order
 
-1. Occupancy on `verifierHostQueue` + unit tests for snapshot/begin/end.
+1. Occupancy on `verifierHostQueue`: snapshot, begin and end.
 2. `timeout_vote_sent` + inflight begin/end in both collect paths.
 3. Enrich `timeout_vote_queue_expired` (and add it on error-miss).
 4. `timeout_vote_rpc_timeout` + `timeout_vote_slow` after the RPC.
 5. `classifyVoteError` split + `error_classes` on tally.
-6. Tests in the table above.
 
 Each step is greppable on its own in a gateway dump.

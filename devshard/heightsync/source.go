@@ -8,24 +8,20 @@ import (
 	"common/chainoracle/blocks"
 )
 
-// OracleSource supplies Anchor sections for AnchorScheduler.Decide.
 type OracleSource interface {
 	LatestSection(ctx context.Context) (*HeightSyncSection, error)
 	Stale() bool
 }
 
-// PeerTipCache is the peer-tip store used by courier-mode users.
 type PeerTipCache interface {
 	MaxFresh(now time.Time, freshness time.Duration) *HeightSyncSection
 }
 
-// LocalOracleSource wraps a host-side block oracle (failover.Oracle).
 type LocalOracleSource struct {
 	oracle blocks.BlockOracle
 	now    func() time.Time
 }
 
-// NewLocalOracleSource adapts a BlockOracle for AnchorScheduler.
 func NewLocalOracleSource(oracle blocks.BlockOracle) *LocalOracleSource {
 	return &LocalOracleSource{oracle: oracle, now: time.Now}
 }
@@ -64,14 +60,12 @@ func (s *LocalOracleSource) LatestSection(ctx context.Context) (*HeightSyncSecti
 	}, nil
 }
 
-// PeerTipOracleSource reads the highest fresh cached host Anchor (courier user).
 type PeerTipOracleSource struct {
 	cache     PeerTipCache
 	freshness time.Duration
 	now       func() time.Time
 }
 
-// NewPeerTipOracleSource constructs a courier-mode oracle from a peer-tip cache.
 func NewPeerTipOracleSource(cache PeerTipCache, freshness time.Duration) *PeerTipOracleSource {
 	if freshness <= 0 {
 		freshness = DefaultOriginatorFreshness

@@ -2,23 +2,16 @@ package harness
 
 import "strings"
 
-// LogValueKind is how slog encodes a field in JSON stage logs.
 type LogValueKind int
 
 const (
-	// LogString is a JSON string ("mode":"anchor") or text mode=anchor.
 	LogString LogValueKind = iota
-	// LogBool is a JSON boolean ("aggregate_spilled":true), not a quoted "true".
 	LogBool
-	// LogNumber is an unquoted JSON number ("inference_id":8).
 	LogNumber
 )
 
-// LogField is one key/value to find on a compose log line.
 type LogField struct {
-	Key string
-	// Value is the decimal or literal text. For a number prefix (delta of a
-	// negative height) it is the leading text, such as "-".
+	Key    string
 	Value  string
 	Kind   LogValueKind
 	Prefix bool
@@ -40,14 +33,10 @@ func LogNumberField(key, decimal string) LogField {
 	return LogField{Key: key, Value: decimal, Kind: LogNumber}
 }
 
-// LogNumberPrefixField matches a number that starts with prefix, such as "-"
-// for any negative delta.
 func LogNumberPrefixField(key, prefix string) LogField {
 	return LogField{Key: key, Value: prefix, Kind: LogNumber, Prefix: true}
 }
 
-// LogsContainFields reports whether one log line carries every field, either
-// as a slog JSON attr or as text key=value.
 func LogsContainFields(logs string, fields ...LogField) bool {
 	if len(fields) == 0 {
 		return false

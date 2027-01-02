@@ -7,23 +7,18 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Service is the public façade. Use Default in code that doesn't have DI.
 type Service struct {
 	request *RequestTracer
 }
 
-// Default is the process-wide Service instance.
 var Default = NewService()
 
-// Request is a shorthand for Default.Request().
 var Request = Default.Request()
 
-// NewService constructs a fresh Service.
 func NewService() *Service {
 	return &Service{request: &RequestTracer{}}
 }
 
-// Request returns the request tracer.
 func (s *Service) Request() *RequestTracer {
 	if s == nil {
 		return (&Service{request: &RequestTracer{}}).request
@@ -31,12 +26,8 @@ func (s *Service) Request() *RequestTracer {
 	return s.request
 }
 
-// RequestTracer instruments inbound HTTP and downstream ML calls. Methods are
-// nil-receiver-safe.
 type RequestTracer struct{}
 
-// StartRequest opens the server-side span around an inbound HTTP request.
-// route is the parametrised route (e.g. "/sessions/:id/inference").
 func (*RequestTracer) StartRequest(ctx context.Context, method, route string) (context.Context, *Operation) {
 	return StartOperation(
 		ctx,
@@ -51,7 +42,6 @@ func (*RequestTracer) StartRequest(ctx context.Context, method, route string) (c
 	)
 }
 
-// StartInference opens the span around HandleInference processing.
 func (*RequestTracer) StartInference(ctx context.Context, sessionID, model string) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{}
 	if sessionID != "" {
@@ -70,7 +60,6 @@ func (*RequestTracer) StartInference(ctx context.Context, sessionID, model strin
 	)
 }
 
-// StartMLNodeCall opens the client-side span around the ML node HTTP call.
 func (*RequestTracer) StartMLNodeCall(ctx context.Context, model, nodeURL string) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{}
 	if model != "" {
@@ -89,9 +78,6 @@ func (*RequestTracer) StartMLNodeCall(ctx context.Context, model, nodeURL string
 	)
 }
 
-// StartMLNodeAcquire opens the client-side span around the NodeManager
-// AcquireMLNode gRPC call. This is the parent of the dapi server span, so the
-// node-selection hop shows up on the request's trace (T5a).
 func (*RequestTracer) StartMLNodeAcquire(ctx context.Context, model string, excludedCount int) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{
 		attribute.Int("mlnode.excluded_count", excludedCount),
@@ -109,7 +95,6 @@ func (*RequestTracer) StartMLNodeAcquire(ctx context.Context, model string, excl
 	)
 }
 
-// StartMLNodeRelease opens the client-side span around ReleaseMLNode.
 func (*RequestTracer) StartMLNodeRelease(ctx context.Context, nodeID, lockID, outcome string) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{}
 	if nodeID != "" {
@@ -131,7 +116,6 @@ func (*RequestTracer) StartMLNodeRelease(ctx context.Context, nodeID, lockID, ou
 	)
 }
 
-// SetMLNode tags a span with the node dapi handed back.
 func (*RequestTracer) SetMLNode(op *Operation, nodeID, endpoint, lockID string) {
 	attrs := make([]attribute.KeyValue, 0, 3)
 	if nodeID != "" {
@@ -146,7 +130,6 @@ func (*RequestTracer) SetMLNode(op *Operation, nodeID, endpoint, lockID string) 
 	op.SetAttributes(attrs...)
 }
 
-// StartValidation opens the span around validation re-execution.
 func (*RequestTracer) StartValidation(ctx context.Context, inferenceID, model string) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{}
 	if inferenceID != "" {
@@ -165,13 +148,10 @@ func (*RequestTracer) StartValidation(ctx context.Context, inferenceID, model st
 	)
 }
 
-// SetHTTPStatus tags the span with the HTTP response status.
 func (*RequestTracer) SetHTTPStatus(op *Operation, status int) {
 	op.SetAttributes(attribute.Int("http.status_code", status))
 }
 
-// StartHandler opens a generic internal span around handler logic. Use this
-// for transport handlers without a dedicated span constructor.
 func (*RequestTracer) StartHandler(ctx context.Context, handlerName, sessionID string) (context.Context, *Operation) {
 	attrs := []attribute.KeyValue{
 		attribute.String("devshard.handler", handlerName),
@@ -189,8 +169,6 @@ func (*RequestTracer) StartHandler(ctx context.Context, handlerName, sessionID s
 	)
 }
 
-// SetHTTPRequest tags the active span with inbound HTTP request metadata.
-// Safe to call with empty values; missing fields are skipped.
 func (*RequestTracer) SetHTTPRequest(op *Operation, method, route, target, peerAddr string, contentLength int64) {
 	attrs := make([]attribute.KeyValue, 0, 5)
 	if method != "" {
@@ -211,7 +189,6 @@ func (*RequestTracer) SetHTTPRequest(op *Operation, method, route, target, peerA
 	op.SetAttributes(attrs...)
 }
 
-// SetSender tags the span with the request sender address.
 func (*RequestTracer) SetSender(op *Operation, sender string) {
 	if sender == "" {
 		return
@@ -219,7 +196,6 @@ func (*RequestTracer) SetSender(op *Operation, sender string) {
 	op.SetAttributes(attribute.String("sender", sender))
 }
 
-// SetEscrowID tags the span with the active escrow id.
 func (*RequestTracer) SetEscrowID(op *Operation, escrowID string) {
 	if escrowID == "" {
 		return
@@ -227,7 +203,6 @@ func (*RequestTracer) SetEscrowID(op *Operation, escrowID string) {
 	op.SetAttributes(AttrEscrowID.String(escrowID))
 }
 
-// SetModel tags the span with the inference model name.
 func (*RequestTracer) SetModel(op *Operation, model string) {
 	if model == "" {
 		return
@@ -235,22 +210,18 @@ func (*RequestTracer) SetModel(op *Operation, model string) {
 	op.SetAttributes(AttrModel.String(model))
 }
 
-// SetInferenceID tags the span with the host-assigned inference id.
 func (*RequestTracer) SetInferenceID(op *Operation, inferenceID uint64) {
 	op.SetAttributes(attribute.Int64("inference.id", int64(inferenceID)))
 }
 
-// SetNonce tags the span with the request nonce.
 func (*RequestTracer) SetNonce(op *Operation, nonce uint64) {
 	op.SetAttributes(AttrNonce.Int64(int64(nonce)))
 }
 
-// SetSlotID tags the span with the validator slot id.
 func (*RequestTracer) SetSlotID(op *Operation, slotID uint32) {
 	op.SetAttributes(AttrSlotID.Int(int(slotID)))
 }
 
-// SetStateHash tags the span with the hex-encoded state hash.
 func (*RequestTracer) SetStateHash(op *Operation, stateHashHex string) {
 	if stateHashHex == "" {
 		return
@@ -258,17 +229,14 @@ func (*RequestTracer) SetStateHash(op *Operation, stateHashHex string) {
 	op.SetAttributes(attribute.String("devshard.state_hash", stateHashHex))
 }
 
-// SetDiffsCount tags the span with the number of diffs in the request.
 func (*RequestTracer) SetDiffsCount(op *Operation, count int) {
 	op.SetAttributes(attribute.Int("devshard.diffs_count", count))
 }
 
-// SetSignaturesReturned tags a get_signatures span with the response size.
 func (*RequestTracer) SetSignaturesReturned(op *Operation, count int) {
 	op.SetAttributes(attribute.Int("devshard.signatures_returned", count))
 }
 
-// SetDiffsRange tags a get_diffs span with the requested nonce window.
 func (*RequestTracer) SetDiffsRange(op *Operation, from, to uint64) {
 	op.SetAttributes(
 		attribute.Int64("devshard.from", int64(from)),
@@ -276,37 +244,30 @@ func (*RequestTracer) SetDiffsRange(op *Operation, from, to uint64) {
 	)
 }
 
-// SetDiffsReturned tags a get_diffs span with the response size.
 func (*RequestTracer) SetDiffsReturned(op *Operation, count int) {
 	op.SetAttributes(attribute.Int("devshard.diffs_returned", count))
 }
 
-// SetMempoolSize tags a get_mempool span with the number of txs returned.
 func (*RequestTracer) SetMempoolSize(op *Operation, count int) {
 	op.SetAttributes(attribute.Int("devshard.mempool_size", count))
 }
 
-// SetResponseContentLength tags the span with the outbound response size.
 func (*RequestTracer) SetResponseContentLength(op *Operation, length int) {
 	op.SetAttributes(attribute.Int("http.response_content_length", length))
 }
 
-// SetGossipTxsBytes tags a gossip_txs span with raw payload size.
 func (*RequestTracer) SetGossipTxsBytes(op *Operation, length int) {
 	op.SetAttributes(attribute.Int("devshard.txs_bytes", length))
 }
 
-// SetGossipTxsCount tags a gossip_txs span with the number of decoded txs.
 func (*RequestTracer) SetGossipTxsCount(op *Operation, count int) {
 	op.SetAttributes(attribute.Int("devshard.txs_count", count))
 }
 
-// SetInferenceBodyBytes tags the inference span with the raw request body size.
 func (*RequestTracer) SetInferenceBodyBytes(op *Operation, length int) {
 	op.SetAttributes(attribute.Int("http.body_bytes", length))
 }
 
-// SetInferenceResponse tags the inference span with host response metadata.
 func (*RequestTracer) SetInferenceResponse(op *Operation, responseNonce uint64, executionExpected, cachedResponse bool) {
 	op.SetAttributes(
 		attribute.Int64("devshard.response_nonce", int64(responseNonce)),

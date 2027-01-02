@@ -1,6 +1,3 @@
-// Phase 7 acceptance tests (session-config-flow-plan.md):
-// VoteThreshold is owned by the state machine; bind-time freeze and legacy fee defaults.
-
 package state
 
 import (
@@ -40,8 +37,8 @@ func TestNewStateMachine_BindVoteThreshold_GovernanceFactor67(t *testing.T) {
 func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 	const (
 		groupSize     = 6
-		voteThreshold = uint32(4) // floor(6 * 67 / 100)
-		acceptsNeeded = 5         // need > voteThreshold for timeout
+		voteThreshold = uint32(4)
+		acceptsNeeded = 5
 	)
 	hosts := make([]*signing.Secp256k1Signer, groupSize)
 	for i := range hosts {
@@ -58,7 +55,6 @@ func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 
 	require.Equal(t, voteThreshold, sm.VoteThreshold())
 
-	// Pending inference; executor slot = group[1 % 6].SlotID.
 	diff := testutil.SignDiff(t, user, "escrow-1", 1, []*types.DevshardTx{txStart(&types.MsgStartInference{
 		InferenceId: 1, PromptHash: []byte("p"), Model: "m",
 		InputLength: 10, MaxTokens: testutil.TestMaxTokens,
@@ -67,7 +63,6 @@ func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, voteThreshold, sm.VoteThreshold())
 
-	// Four accept timeout votes: weight 4 is not > threshold 4.
 	votes := make([]*types.TimeoutVote, 4)
 	for i := uint32(0); i < 4; i++ {
 		v := testutil.SignTimeoutVote(t, hosts[i], "escrow-1", 1, types.TimeoutReason_TIMEOUT_REASON_REFUSED, true)
@@ -82,7 +77,6 @@ func TestVoteThreshold_StableAcrossValidationAndTimeout(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrInsufficientVotes)
 	require.Equal(t, voteThreshold, sm.VoteThreshold())
 
-	// Fifth accept vote resolves timeout; threshold unchanged.
 	v5 := testutil.SignTimeoutVote(t, hosts[4], "escrow-1", 1, types.TimeoutReason_TIMEOUT_REASON_REFUSED, true)
 	v5.VoterSlot = 4
 	votes = append(votes, v5)
@@ -109,9 +103,6 @@ func TestNewStateMachine_LegacyZeroFeePerNonceUsesCompiledDefault(t *testing.T) 
 	require.Equal(t, uint64(1_000), sm.SnapshotState().Config.FeePerNonce)
 }
 
-// TestVoteThreshold_ConfigFieldNotUsedOutsideStatePackage ensures consensus code
-// does not read SessionConfig.VoteThreshold directly outside devshard/state.
-// Bind (types/config.go, bridge/config.go) is allowlisted.
 func TestVoteThreshold_ConfigFieldNotUsedOutsideStatePackage(t *testing.T) {
 	root := repoRoot(t)
 	allowSubstrings := []string{
@@ -168,6 +159,5 @@ func repoRoot(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	require.True(t, ok)
-	// devshard/state/vote_threshold_freeze_test.go -> repo root (gonka module).
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }

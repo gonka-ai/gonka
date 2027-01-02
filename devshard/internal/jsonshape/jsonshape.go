@@ -1,4 +1,3 @@
-// Package jsonshape measures and reads JSON without decoding it; it assumes input encoding/json.Valid accepts.
 package jsonshape
 
 import (
@@ -8,15 +7,12 @@ import (
 )
 
 const (
-	// MaxDepth is the nesting every Check refuses past, whatever the Limits.
-	MaxDepth = 128
-	// Unlimited is the Limits value that sets no bound.
+	MaxDepth  = 128
 	Unlimited = 0
 
 	notFound = -1
 )
 
-// ErrLimit is wrapped by every error Check returns.
 var ErrLimit = errors.New("json shape exceeds limit")
 
 var (
@@ -27,7 +23,6 @@ var (
 	errNodes           = fmt.Errorf("%w: nodes", ErrLimit)
 )
 
-// Limits bounds what Check accepts; a field left at Unlimited sets no bound.
 type Limits struct {
 	RootMembers     int
 	RootKeyElements map[string]int
@@ -35,7 +30,6 @@ type Limits struct {
 	Nodes           int
 }
 
-// Stats is what Check counted before it stopped.
 type Stats struct {
 	RootMembers      int
 	MaxObjectMembers int
@@ -76,7 +70,7 @@ var byteClass = func() [256]uint8 {
 	return t
 }()
 
-// Check scans raw once without allocating and returns an error wrapping ErrLimit at the first bound it passes.
+// See README.md, "jsonshape".
 func Check(raw []byte, l Limits) (Stats, error) {
 	var s scanner
 	s.limits = l

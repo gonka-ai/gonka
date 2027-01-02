@@ -18,10 +18,7 @@ type chainEventBridge struct {
 	phase    *chain.Phase
 }
 
-// bootstrapPhase fetches the current epoch from the chain and seeds phase
-// before runtime-config OnEpochChange starts firing (initial snapshot apply
-// does not emit OnEpochChange). A failure is returned so startup fails:
-// phase left at 0 would store payloads under an epoch validators never ask.
+// See devshard/docs/devshardd.md#startup-order.
 func bootstrapPhase(ctx context.Context, query chain.InferenceClient, phase *chain.Phase) error {
 	epochResp, err := query.GetCurrentEpoch(ctx, &chaintypes.QueryGetCurrentEpochRequest{})
 	if err != nil {
@@ -59,8 +56,6 @@ func (b *chainEventBridge) Phase() *chain.Phase {
 	return b.phase
 }
 
-// OnNewBlock registers an additional new-block handler on the underlying listener.
-// Must be called before Start. Used for height-sync headers, not epoch/prune.
 func (b *chainEventBridge) OnNewBlock(h events.NewBlockHandler) {
 	b.listener.OnNewBlock(h)
 }
@@ -69,8 +64,6 @@ func (b *chainEventBridge) OnReady(h func(bool)) {
 	b.listener.OnReady(h)
 }
 
-// ListenWarmKeys adds the warm-key queries to the listener devshardd already
-// uses for NewBlock and escrow. Call it before Start.
 func (b *chainEventBridge) ListenWarmKeys(p *hostevents.Poller) {
 	if b == nil || b.listener == nil {
 		return

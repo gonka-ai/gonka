@@ -12,8 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGatewayChatGRPCOnly exercises chat with a gRPC-only gateway
-// chain transport — compose must not wire DEVSHARD_CHAIN_REST / DEVSHARD_TX_QUERY_REST.
 func TestGatewayChatGRPCOnly(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

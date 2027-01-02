@@ -106,9 +106,6 @@ func baseState(t *testing.T, n int) (heightsync.LogPlaneState, []*signing.Secp25
 	}, signers
 }
 
-// seedFloor puts one *host* signer's claim into the floor. Sequencer heartbeats
-// do not establish F (spec §14 rule 3), so fixtures that need a floor must go
-// through a host claim.
 func seedFloor(f *heightsync.FloorIndex, nonce, height uint64, hash []byte) {
 	f.Observe(nonce, []heightsync.FloorClaim{{Signer: 0, Height: height, Hash: hash}})
 }
@@ -131,7 +128,6 @@ func finishTxAt(id, height uint64, hash []byte) *types.DevshardTx {
 	}}}
 }
 
-// ackTxAt builds an unsigned ack. Use where the test drives L0 rather than L2.
 func ackTxAt(refNonce uint64, slot uint32, height uint64, hash []byte) *types.DevshardTx {
 	return signedAckTx(&types.MsgHeightAck{
 		RefNonce: refNonce, SlotId: slot,
@@ -253,8 +249,6 @@ func TestLogPlane_AckCausalityRejected(t *testing.T) {
 	require.ErrorIs(t, res.Err, heightsync.ErrAckCausality)
 	require.Equal(t, "ack_causality", res.Reason)
 
-	// An ack naming a turn other than its ref_nonce's used to be the second half
-	// of this check. It is unexpressible now: the turn follows from ref_nonce.
 	ack2 := signedAck(t, signers[0], 1, 0, 50, hash, types.SyncState_SYNCED)
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 2,
@@ -279,11 +273,6 @@ func TestLogPlane_TwoHeartbeatsInDiffAckOfFirstAccepted(t *testing.T) {
 	require.NoError(t, res.Err, "L3 must accept an ack of the first heartbeat's nonce")
 }
 
-// TestLogPlane_TurnIdentityIsLogAssigned pins the property that replaced the
-// stay-or-next framing rule: a turn is named by the nonce its span opens at, so
-// a heartbeat has no field with which to claim one. The bound L1 used to enforce
-// (reject a jump such as turn 2^60, which would have pruned the retain window)
-// is not needed, because the identity is no longer the sender's to choose.
 func TestLogPlane_TurnIdentityIsLogAssigned(t *testing.T) {
 	hash := []byte{0xaa}
 
@@ -313,9 +302,6 @@ func TestLogPlane_TurnIdentityIsLogAssigned(t *testing.T) {
 	})
 
 	t.Run("turn_ids_stay_inside_the_nonce_chain", func(t *testing.T) {
-		// The old attack wrote turn_seq = 1<<60 and emptied the retain window.
-		// A turn id is a nonce now, and applyCore only admits LatestNonce+1, so
-		// the ids the tracker can ever hold are bounded by the log's own length.
 		st, _ := baseState(t, 3)
 		for nonce := uint64(1); nonce <= 10; nonce++ {
 			st.Tracker.Observe(nonce, []*types.DevshardTx{hbTx(50, 3, hash, nil)}, 50)
@@ -341,8 +327,6 @@ func TestLogPlane_TurnIdentityIsLogAssigned(t *testing.T) {
 func TestLogPlane_LateAckAfterTurnPruneAccepted(t *testing.T) {
 	st, signers := baseState(t, 3)
 	const n = heightsync.DefaultTurnRetain + 5
-	// One turn per span of 3, so turn starts are 1, 4, 7, ... — enough turns to
-	// push the first one out of the retain window.
 	for i := uint64(1); i <= n; i++ {
 		nonce := 1 + (i-1)*3
 		st.Tracker.Observe(nonce, []*types.DevshardTx{hbTx(0, 3, nil, nil)}, 0)
@@ -377,9 +361,6 @@ func TestCheckDiffLogPlane_LongOpenSessionBounded(t *testing.T) {
 }
 
 func TestLogPlane_RefStampBelowFloorRejected(t *testing.T) {
-	// L0 on a reference height: the floor as of the producing nonce is 80, so a
-	// confirm claiming 50 is a regression no honest producer could author — it
-	// had the log and could have carried 80 or omitted the stamp.
 	st, _ := baseState(t, 3)
 	hash := []byte{0xaa}
 	seedFloor(st.Floor, 1, 80, hash)
@@ -392,11 +373,6 @@ func TestLogPlane_RefStampBelowFloorRejected(t *testing.T) {
 }
 
 func TestLogPlane_AckBelowFloorRejectedAndLiftAccepted(t *testing.T) {
-	// The log has one height semantics, so an ack is under L0 exactly like an
-	// executor receipt: below F(m) is a regression, and a lagging host clears the
-	// bar by lifting to the floor rather than by writing a lower number. Its real
-	// follower tip is reported in the response-leg Anchor and sync_state instead,
-	// where divergence is monitored (spec §14).
 	st, signers := baseState(t, 3)
 	hash := []byte{0xaa}
 	seedFloor(st.Floor, 1, 80, hash)
@@ -418,7 +394,6 @@ func TestLogPlane_AckBelowFloorRejectedAndLiftAccepted(t *testing.T) {
 	require.NoError(t, res.Err,
 		"lifting to the floor is always available, so a lagging host is never forced into an invalid diff")
 
-	// A heartbeat below the floor is the same violation, one signer over.
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 4,
 		Txs:   []*types.DevshardTx{hbTx(50, 3, hash, nil)},
@@ -426,16 +401,6 @@ func TestLogPlane_AckBelowFloorRejectedAndLiftAccepted(t *testing.T) {
 	require.ErrorIs(t, res.Err, heightsync.ErrHeightRegression)
 }
 
-// TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected pins §10.3.1 on the
-// receiving verifier: a user-signed stamp above F(m) is a height the user could
-// not have read, so it is recorded and logged — and the diff still applies.
-//
-// A MARK and not an INVALID for two reasons. The claim is already inert: rule 3
-// keeps it out of F and the turn clock reads host stamps only, so rejecting the
-// diff buys no protection the log does not already have. And the cost of getting
-// it wrong is asymmetric — one verifier lagging on the floor would refuse a diff
-// the rest accept, which is an escrow split over a claim that changes nothing.
-// The dispute signal this deserves is §18 work.
 func TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected(t *testing.T) {
 	st, signers := baseState(t, 3)
 	hash := []byte{0xaa}
@@ -466,9 +431,6 @@ func TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected(t *testing.T) {
 	require.NoError(t, res.Err)
 	require.Empty(t, res.Marks, "carrying F exactly is the only stamp a user owes")
 
-	// Host stamps have no upper bound here: a host's own reading is what
-	// establishes logical time, and admission (|Δ| > D, Strong) is where a
-	// fabricated one is caught.
 	st.Tracker.Observe(2, []*types.DevshardTx{hbTx(80, 3, hash, nil)}, 80)
 	ack := signedAck(t, signers[0], 2, 0, 1<<40, hash, types.SyncState_SYNCED)
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
@@ -488,11 +450,6 @@ func TestLogPlane_SequencerStampAboveFloorIsMarkedNotRejected(t *testing.T) {
 		"no floor yet: there is nothing to compare against, and the producer rule stops the stamp being composed at all")
 }
 
-// TestLogPlane_UnbackedStampIsLoggedAtErrorLevel: until disputes land (§18) the
-// log line is the entire signal an operator gets, so it must not be a debug line
-// among the ordinary marks. Marks that fire on honest lag (L5a, L6) stay at debug;
-// this one cannot fire on honest lag, because the producer had the log in front of
-// it and F is in the log.
 func TestLogPlane_UnbackedStampIsLoggedAtErrorLevel(t *testing.T) {
 	capLog := &levelCaptureLogger{}
 	logging.SetLogger(capLog)
@@ -562,11 +519,6 @@ func pairs(kv []any) map[string]any {
 }
 
 func TestLogPlane_AckJudgedAgainstRefNonceFloor(t *testing.T) {
-	// The ack half of the producing-nonce rule, and what makes bringing acks
-	// under L0 safe at all. The ack answers the heartbeat at nonce 2, where the
-	// floor was 80. It lands at nonce 6, by which time another party pushed the
-	// floor to 100. Judged against the landing floor an honest ack would fail
-	// whenever the pipeline was busy — and late acks (§10.6) always would.
 	st, signers := baseState(t, 3)
 	hash := []byte{0xaa}
 	seedFloor(st.Floor, 1, 80, hash)
@@ -598,8 +550,6 @@ func TestLogPlane_UnstampedLegIsNotRegression(t *testing.T) {
 	}, st)
 	require.NoError(t, res.Err)
 
-	// Same for a reference leg: absence is always legal, at any floor. Otherwise
-	// a present-then-absent pair reads as a regression on every verifier.
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 6,
 		Txs:   []*types.DevshardTx{confirmTxAt(5, 0, nil)},
@@ -608,12 +558,6 @@ func TestLogPlane_UnstampedLegIsNotRegression(t *testing.T) {
 }
 
 func TestLogPlane_ConfirmJudgedAgainstProducingNonce(t *testing.T) {
-	// The pipelining case, and the reason the basis is the producing nonce rather
-	// than the landing nonce. The confirm for inference 3 was made when the floor
-	// was 80; it lands at nonce 6, by which time another party has pushed the
-	// floor to 100. Judging it against the landing floor would reject a stamp
-	// whose producer could not possibly have known 100 — which is exactly the
-	// failure the E2E courier scenarios hit.
 	st, _ := baseState(t, 3)
 	hash := []byte{0xaa}
 	seedFloor(st.Floor, 1, 80, hash)
@@ -629,7 +573,6 @@ func TestLogPlane_ConfirmJudgedAgainstProducingNonce(t *testing.T) {
 	}, st)
 	require.NoError(t, res.Err, "90 >= F(3)=80; the landing floor of 100 is not its basis")
 
-	// Below its own producing floor is still a regression.
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 6,
 		Txs:   []*types.DevshardTx{confirmTxAt(3, 79, hash)},
@@ -641,9 +584,6 @@ func TestLogPlane_PerInferenceHeightOrder(t *testing.T) {
 	st, _ := baseState(t, 3)
 	hash := []byte{0xaa}
 
-	// start is user-signed and carries the roster maximum; confirm is the
-	// executor's own view. An executor legitimately behind that maximum is not a
-	// regression, so this cross-signer pair is deliberately not compared.
 	res := heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 1,
 		Txs: []*types.DevshardTx{
@@ -653,8 +593,6 @@ func TestLogPlane_PerInferenceHeightOrder(t *testing.T) {
 	}, st)
 	require.NoError(t, res.Err, "confirm below start across signers is honest lag, not a regression")
 
-	// confirm and finish are both executor-signed, so this pair is genuine
-	// per-signer monotonicity and stays enforced.
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 1,
 		Txs: []*types.DevshardTx{
@@ -701,7 +639,7 @@ func TestLogPlane_HistoricalReplayNoInvalidation(t *testing.T) {
 	res := heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce:        2,
 		Txs:          []*types.DevshardTx{signedAckTx(ack)},
-		LocalAligned: 50_000, // far ahead of stamps; no envelope
+		LocalAligned: 50_000,
 	}, st)
 	require.NoError(t, res.Err)
 	require.False(t, hasMark(res.Marks, heightsync.MarkAdmissionDelta))
@@ -772,15 +710,6 @@ func TestHeightAck_FalseSyncedDeferredFail(t *testing.T) {
 	require.False(t, hasMark(res.Marks, heightsync.MarkDeferredFail))
 }
 
-// TestLogPlane_L6BlamesTheFloorsAuthorForACarriedPair: when a producer carries
-// F(m), an unreconcilable pair must blame the floor's author, not every carrier.
-//
-// The producer rule gives a party behind the floor one legal value — F(m) — so
-// an unreconcilable pair does not stay with its author: every honest carrier
-// repeats it and would otherwise collect an L6 mark for it. That is only
-// acceptable if the mark says where the pair came from, which the log can always
-// answer, because a carry is by construction identical to a floor entry and the
-// floor records who set it.
 func TestLogPlane_L6BlamesTheFloorsAuthorForACarriedPair(t *testing.T) {
 	st, signers := baseState(t, 3)
 	dead, live := []byte{0xde}, []byte{0xad}
@@ -807,7 +736,6 @@ func TestLogPlane_L6BlamesTheFloorsAuthorForACarriedPair(t *testing.T) {
 		"blame for the pair itself follows the floor's author")
 	require.Equal(t, uint64(1), res.DeferredFails[0].OriginNonce)
 
-	// A pair the signer chose itself has no origin to point at.
 	own := signedAck(t, signers[1], 2, 1, 90, dead, types.SyncState_SYNCED)
 	res = heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce:  3,
@@ -855,8 +783,6 @@ func TestLogPlane_L7SameDiffAckSatisfiesVector(t *testing.T) {
 	vec := []*types.SyncVectorEntry{{
 		SlotId: 0, Status: types.AckStatus_ACKED, ObservedHeight: 50, AckNonce: 4,
 	}}
-	// The next turn opens at 4: nonces 1..3 belong to the span already open, so a
-	// heartbeat inside them would join that turn instead of starting one.
 	res := heightsync.CheckDiffLogPlane(context.Background(), heightsync.LogPlaneInput{
 		Nonce: 4,
 		Txs: []*types.DevshardTx{
@@ -914,11 +840,6 @@ func hasMark(marks []heightsync.AttributableMark, kind heightsync.MarkKind) bool
 	return false
 }
 
-// TestTurnComplete_IsNotAHeightCertificate pins the soundness argument that
-// withdrew (C-turn): a complete turn is a reachability certificate, not a
-// height certificate. Every ack carries a reference height, so a host whose
-// follower never reached 500 still acks 500 by lifting to a floor another party
-// set. Counting Q of those must not be treated as Q independent height witnesses.
 func TestTurnComplete_IsNotAHeightCertificate(t *testing.T) {
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{hbTx(500, 4, []byte{1}, nil)}, 500)
@@ -947,13 +868,6 @@ func TestLogPlane_CheckEnvelopeBindingIndependent(t *testing.T) {
 	require.True(t, hasMark(marks, heightsync.MarkDisputeCarrier))
 }
 
-// TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding is the request-leg mirror
-// of TestLogPlane_AckLiftDoesNotTripEnvelopeBinding. The section carries the
-// sequencer's own oracle read and the heartbeat carries a reference height, so a
-// lagging sequencer writes 50 in the log and 40 on the wire — the producer rule
-// obliging it to lift to F(m). Strict equality named all of them carriers of a
-// dispute while catching no attacker: a sequencer inventing a height simply puts
-// the same lie in both fields.
 func TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding(t *testing.T) {
 	hash := []byte{0xaa}
 	sec := &heightsync.HeightSyncSection{
@@ -981,18 +895,12 @@ func TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding(t *testing.T) {
 	require.True(t, hasMark(check(30, floor), heightsync.MarkDisputeCarrier),
 		"a heartbeat under the height its own signed envelope reports is the contradiction L4 exists for")
 
-	// Transport-edge callers hold no floor, so the exact bound degrades to the
-	// half that is checkable without one — exactly as the ack leg degrades.
 	require.False(t, hasMark(check(51, nil), heightsync.MarkDisputeCarrier),
 		"without a floor a lift is indistinguishable from an honest one")
 	require.True(t, hasMark(check(30, nil), heightsync.MarkDisputeCarrier),
 		"understatement needs no floor to detect")
 }
 
-// TestLogPlane_CarryForwardSectionSkipsHeartbeatBinding pins the scope of the
-// request leg. A carried peer tip is nobody's first-party read, so there is no
-// self-contradiction available to detect and binding the heartbeat to it would
-// blame the relayer for the originator's number.
 func TestLogPlane_CarryForwardSectionSkipsHeartbeatBinding(t *testing.T) {
 	hash := []byte{0xaa}
 	marks := heightsync.CheckEnvelopeBinding(heightsync.LogPlaneInput{
@@ -1011,16 +919,6 @@ func TestLogPlane_CarryForwardSectionSkipsHeartbeatBinding(t *testing.T) {
 		"a relayed tip is not the sequencer's own claim to contradict")
 }
 
-// TestLogPlane_AckLiftDoesNotTripEnvelopeBinding is the honest path of L4's
-// asymmetric rule. The ack's Diff height is a reference height and the
-// response-leg Anchor is the host's raw reading, so on a lagging host the two
-// legitimately differ: 50 in the log, 40 on the wire. Requiring them equal would
-// mark every honest lagging host as disputing itself. The heartbeat leg is bound
-// the same way for the same reason — see
-// TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding.
-//
-// The bound is still exact, so the one-block lie L4 exists to catch is caught:
-// 51 clears neither the anchor nor the floor and is marked.
 func TestLogPlane_AckLiftDoesNotTripEnvelopeBinding(t *testing.T) {
 	_, signers := baseState(t, 3)
 	hash := []byte{0xaa}
@@ -1031,7 +929,7 @@ func TestLogPlane_AckLiftDoesNotTripEnvelopeBinding(t *testing.T) {
 		Direction:           "response",
 	}
 	floor := heightsync.NewFloorIndex()
-	seedFloor(floor, 10, 50, hash) // the heartbeat this ack answers carried 50
+	seedFloor(floor, 10, 50, hash)
 
 	check := func(ackHeight uint64) []heightsync.AttributableMark {
 		ack := signedAck(t, signers[0], 10, 0, ackHeight, hash, types.SyncState_CATCHING_UP)
@@ -1054,7 +952,7 @@ func TestLogPlane_AckLiftDoesNotTripEnvelopeBinding(t *testing.T) {
 func TestMarks_RequestLegEvidenceVerifiesOffline(t *testing.T) {
 	user := testutil.MustGenerateKey(t)
 	body := []byte(`{"nonce":1,"height_sync":{"mainnet_height":40}}`)
-	const ts int64 = 1_700_000_000 // 2023 — years outside the ±30s admission window
+	const ts int64 = 1_700_000_000
 	digest := heightsync.CanonicalRequestLegBytes("escrow-1", body, ts)
 	sig, err := user.Sign(digest)
 	require.NoError(t, err)
@@ -1178,8 +1076,6 @@ func TestLogPlane_OversizedFieldsRejected(t *testing.T) {
 	require.ErrorIs(t, res.Err, heightsync.ErrBadFraming)
 }
 
-// A diff that never passed an inbound budget (replay, stored) still yields at
-// most MaxDiffLogPlaneMarks marks; the rest are counted, not kept.
 func TestCheckDiffLogPlane_MarksCapped(t *testing.T) {
 	st, _ := baseState(t, 3)
 	hash := []byte{0xaa}

@@ -14,7 +14,6 @@ import (
 )
 
 func TestTopHeapIsBounded(t *testing.T) {
-	// Touch the profile so the current test allocation can appear.
 	buf := make([]byte, 8<<20)
 	runtime.KeepAlive(buf)
 

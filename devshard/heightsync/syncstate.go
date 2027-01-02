@@ -16,9 +16,7 @@ func oracleStale(oracle blocks.BlockOracle) bool {
 	return false
 }
 
-// EvaluateSyncState is the spec §11.2 table as one pure function.
-// CATCHING_UP is reported; requiring Strong on the next heartbeat is spec §8 / §15.
-// Hash-only oracles (empty Commit) are enough for SYNCED.
+// See devshard/docs/height-sync-implementation.md#sync-state-and-sync-vector.
 func EvaluateSyncState(ctx context.Context, oracle blocks.BlockOracle, hRef uint64, cfg HeartbeatConfig) types.SyncState {
 	cfg = cfg.withDefaults()
 	if oracle == nil {
@@ -28,8 +26,6 @@ func EvaluateSyncState(ctx context.Context, oracle blocks.BlockOracle, hRef uint
 	return evaluateSyncState(oracleStale(oracle), hdr, err, hRef, cfg)
 }
 
-// EvaluateSyncStateFromHeader is EvaluateSyncState using an already-fetched
-// header so the ack stamp matches the response-leg Anchor of this exchange.
 func EvaluateSyncStateFromHeader(oracle blocks.BlockOracle, hdr *blocks.Header, latestErr error, hRef uint64, cfg HeartbeatConfig) types.SyncState {
 	cfg = cfg.withDefaults()
 	if oracle == nil {
@@ -45,8 +41,6 @@ func evaluateSyncState(stale bool, hdr *blocks.Header, latestErr error, hRef uin
 	if stale {
 		return types.SyncState_ORACLE_STALE
 	}
-	// A heartbeat with no stamp is not a height to catch up to. A host that
-	// has a header is synced; the ack then carries max(tip, F).
 	if hRef == 0 {
 		return types.SyncState_SYNCED
 	}

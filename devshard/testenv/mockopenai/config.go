@@ -15,7 +15,6 @@ import (
 	"devshard/testenv/replay"
 )
 
-// Config wires the mock OpenAI HTTP server.
 type Config struct {
 	Addr        string
 	Faults      FaultConfig
@@ -27,7 +26,6 @@ type Config struct {
 	RequestLog io.Writer
 }
 
-// Stats is the test-only request outcome snapshot exposed by a Mock ML node.
 type Stats struct {
 	RequestsReceived    uint64 `json:"requests_received"`
 	SuccessfulResponses uint64 `json:"successful_responses"`
@@ -40,7 +38,6 @@ type Stats struct {
 	ValidationReplays   uint64 `json:"validation_replays"`
 }
 
-// DefaultConfig returns local dev defaults.
 func DefaultConfig() Config {
 	return Config{
 		Addr: ":8088",
@@ -50,44 +47,24 @@ func DefaultConfig() Config {
 	}
 }
 
-// FaultConfig holds runtime fault-injection knobs (env or POST /testenv/fault).
-//
-// Latency delays Validate only (non-stream JSON or an enforced-token replay). StreamFirstTokenDelay delays
-// the first SSE chunk (Execute TTFT). StreamChunkDelay sleeps after each
-// flushed chunk, so the first token stays immediate when StreamFirstTokenDelay
-// is zero. Do not put Validate latency in front of the first stream chunk.
 type FaultConfig struct {
 	Latency               time.Duration
 	StreamFirstTokenDelay time.Duration
-	HTTPStatus            int // 0 = OK
+	HTTPStatus            int
 	FailureRate           float64
-	Hang                  bool // accept the request and wait for its context to be cancelled
+	Hang                  bool
 	DropFirstChunk        bool
-	PartialStream         bool   // omit final chunk + [DONE]
-	SSEErrorMessage       string // if set: HTTP 200 stream with OpenAI/vLLM error event + [DONE]
+	PartialStream         bool
+	SSEErrorMessage       string
 	StreamChunkDelay      time.Duration
-	// PauseStream holds the stream after two content tokens until testenv release.
-	// A signed host forwards the first token only when the next one arrives, so
-	// pausing after one token never produces a chunk the client can see.
-	PauseStream bool
-	// StreamErrorEnvelope returns HTTP 200 text/event-stream with an OpenAI
-	// error envelope and [DONE], matching vLLM EngineCore failures. Distinct
-	// from HTTPStatus >= 400, which is a JSON 5xx with no Finish.
-	StreamErrorEnvelope bool
-	// EmptyStream answers a stream with a role delta, finish_reason stop and
-	// [DONE] but no content, like a backend that accepted and produced nothing.
-	EmptyStream bool
-	// StreamFirstTokenP99 and StreamChunkP99 turn the fixed delays into
-	// lognormal draws with the fixed value as median. Zero or <= median keeps
-	// the delay fixed. JitterSeed mixes with the request body per request.
-	StreamFirstTokenP99 time.Duration
-	StreamChunkP99      time.Duration
-	JitterSeed          uint64
+	PauseStream           bool
+	StreamErrorEnvelope   bool
+	EmptyStream           bool
+	StreamFirstTokenP99   time.Duration
+	StreamChunkP99        time.Duration
+	JitterSeed            uint64
 }
 
-// ShouldFail deterministically selects requests for a configured failure
-// rate. The request body includes the load-generator request ID, so a fixed
-// scenario seed produces the same failure pattern on every run.
 func (f FaultConfig) ShouldFail(body []byte) bool {
 	if f.FailureRate <= 0 {
 		return false
@@ -100,19 +77,14 @@ func (f FaultConfig) ShouldFail(body []byte) bool {
 	return float64(sample)/float64(^uint64(0)) < f.FailureRate
 }
 
-// z99 is the standard normal quantile at 0.99.
 const z99 = 2.3263478740408408
 
-// StreamJitter draws per-request stream delays. It is seeded from JitterSeed
-// and the request body, so a given request gets the same delays on every run
-// regardless of arrival order.
 type StreamJitter struct {
 	firstToken, firstTokenP99 time.Duration
 	chunk, chunkP99           time.Duration
 	rng                       *rand.Rand
 }
 
-// NewStreamJitter builds the delay source for one request.
 func (f FaultConfig) NewStreamJitter(body []byte) *StreamJitter {
 	h := fnv.New64a()
 	_, _ = h.Write(body)
@@ -125,12 +97,10 @@ func (f FaultConfig) NewStreamJitter(body []byte) *StreamJitter {
 	}
 }
 
-// FirstToken returns the delay before the first SSE chunk.
 func (j *StreamJitter) FirstToken() time.Duration {
 	return j.draw(j.firstToken, j.firstTokenP99)
 }
 
-// Chunk returns the delay after one flushed SSE chunk.
 func (j *StreamJitter) Chunk() time.Duration {
 	return j.draw(j.chunk, j.chunkP99)
 }
@@ -143,7 +113,6 @@ func (j *StreamJitter) draw(median, p99 time.Duration) time.Duration {
 	return time.Duration(float64(median) * math.Exp(sigma*j.rng.NormFloat64()))
 }
 
-// FaultPatch is the JSON body for POST /testenv/fault.
 type FaultPatch struct {
 	LatencyMs           *int    `json:"latency_ms,omitempty"`
 	StreamTTFTMs        *int    `json:"stream_ttft_ms,omitempty"`
@@ -194,7 +163,6 @@ func (p FaultPatch) apply(dst *FaultConfig) {
 	}
 }
 
-// OpenAIErrorBody is the nested OpenAI/vLLM error JSON shape.
 func OpenAIErrorBody(status int, message string) map[string]any {
 	if message == "" {
 		message = "mock-openai fault injection"
@@ -213,7 +181,6 @@ func OpenAIErrorBody(status int, message string) map[string]any {
 	}
 }
 
-// ChatRequest is the subset of OpenAI chat completion we care about.
 type ChatRequest struct {
 	Model       string          `json:"model"`
 	Messages    []ChatMessage   `json:"messages"`
@@ -238,12 +205,6 @@ func replayMessages(messages []ChatMessage) []replay.Message {
 	return out
 }
 
-// completionText derives deterministic assistant text from model + messages.
-// stream / stream_options are excluded so a forced-upstream streaming request
-// yields the same seed as the equivalent non-streaming request.
-//
-// The text is cut or padded to max_tokens, one token per rune, so an honest replay never has more
-// positions than max_tokens and citest can force aggregate spill / oversize without a real long generation.
 func completionText(body []byte) string {
 	var req struct {
 		Model     string        `json:"model"`
@@ -282,14 +243,6 @@ func promptTokenEstimate(body []byte) int {
 	return n
 }
 
-// buildLogprobContent returns OpenAI-shaped logprobs.content entries for text.
-// topN mirrors the request's top_logprobs (gateway forces 5 upstream).
-//
-// "token" is a numeric token ID (decimal string), matching vLLM after
-// gm/enforced-str. The position's decoded text lives in "bytes" (UTF-8 code units as
-// []int — []byte would JSON-encode as base64 and break completionapi.Response).
-// Validators reject decoded-text tokens via HasNonNumericTokens before the
-// ML replay; citest SlowMockOpenAI needs that replay so leases stay pending.
 func buildLogprobContent(text string, topN int) []map[string]any {
 	if topN < 0 {
 		topN = 0
@@ -313,7 +266,6 @@ func buildLogprobContent(text string, topN int) []map[string]any {
 				alt = tok + string(rune('a'+i-1))
 			}
 			altID := mockTokenID(alt)
-			// vLLM spells an alternative's bytes from its id string, which the compressor checks.
 			tops = append(tops, map[string]any{
 				"token":   altID,
 				"logprob": -0.1 - float64(i),
@@ -326,8 +278,6 @@ func buildLogprobContent(text string, topN int) []map[string]any {
 	return out
 }
 
-// mockTokenID maps token text to a stable non-negative decimal id so executor
-// and validator logprobs compare equal, and HasNonNumericTokens stays false.
 func mockTokenID(s string) string {
 	const replayTokenIDLimit = 9_000_000
 

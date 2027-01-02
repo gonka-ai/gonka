@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// IntervalForHeight returns a deterministic block interval with symmetric jitter,
-// matching devshard/chainoracle/blocks/observer.Mock (heightsyncd reference).
 func IntervalForHeight(base, delta time.Duration, seed, height int64) time.Duration {
 	if delta <= 0 {
 		return base

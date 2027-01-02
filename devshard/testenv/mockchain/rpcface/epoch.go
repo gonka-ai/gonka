@@ -7,8 +7,6 @@ import (
 	"devshard/testenv/mockchain/adminface"
 )
 
-// AdvanceEpoch fast-forwards CometBFT blocks to the next PoC start height, then commits
-// the epoch transition on the shared store (simulates chain catching up to epoch boundary).
 func (s *Service) AdvanceEpoch(_ context.Context) (*adminface.EpochAdvanceResponse, error) {
 	if s == nil || s.store == nil {
 		return nil, fmt.Errorf("mockchain rpc: nil service")
@@ -43,5 +41,4 @@ func (s *Service) fastForwardBlocks(fromHeight, toHeight int64) (int64, error) {
 	return published, nil
 }
 
-// Ensure Service implements adminface.EpochAdvancer.
 var _ adminface.EpochAdvancer = (*Service)(nil)

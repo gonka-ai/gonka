@@ -27,14 +27,10 @@ func batchRecs(from, to uint64) []types.DiffRecord {
 	return recs
 }
 
-// scriptedBatchStore fails AppendDiffBatch with the scripted errors in order,
-// then writes through to Memory.
 type scriptedBatchStore struct {
 	*Memory
 	errs  []error
 	calls atomic.Int32
-	// block, when set, makes each call wait for ctx like a pool with no free
-	// connection.
 	block bool
 }
 

@@ -10,13 +10,6 @@ import (
 	"testing"
 )
 
-// TestNoOrphanReasonsAndWheres asserts that every declared Reason* and Where*
-// constant is referenced somewhere under devshard/ outside its declaration.
-// This protects against dead-constant accumulation after observability wiring
-// moves fully into the devshard module.
-//
-// New constants must either be wired into a call site or removed; the test
-// fails fast so the maintainer notices at PR time.
 func TestNoOrphanReasonsAndWheres(t *testing.T) {
 	repoRoot := findRepoRootForOrphanScan(t)
 	devshardDir := filepath.Join(repoRoot, "devshard")
@@ -28,9 +21,6 @@ func TestNoOrphanReasonsAndWheres(t *testing.T) {
 
 	used := collectIdentifierReferences(t, devshardDir, declared)
 
-	// Anything declared but never referenced outside its own decl is orphan.
-	// (Each declaration counts as one occurrence of the identifier; we accept
-	// >=2 as "used somewhere".)
 	var orphans []string
 	for name, count := range used {
 		if count < 2 {
@@ -42,8 +32,6 @@ func TestNoOrphanReasonsAndWheres(t *testing.T) {
 	}
 }
 
-// findRepoRootForOrphanScan walks up from cwd until it finds a directory that
-// contains devshard/.
 func findRepoRootForOrphanScan(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -64,9 +52,6 @@ func findRepoRootForOrphanScan(t *testing.T) string {
 	return ""
 }
 
-// collectReasonAndWhereDecls parses every .go file under root and returns the
-// set of identifier names declared as `Reason* Reason = "..."` or
-// `Where* Where = "..."`.
 func collectReasonAndWhereDecls(t *testing.T, root string) map[string]struct{} {
 	t.Helper()
 	out := make(map[string]struct{})
@@ -80,7 +65,7 @@ func collectReasonAndWhereDecls(t *testing.T, root string) map[string]struct{} {
 		}
 		f, perr := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if perr != nil {
-			return nil // skip non-parseable
+			return nil
 		}
 		for _, decl := range f.Decls {
 			gd, ok := decl.(*ast.GenDecl)
@@ -115,9 +100,6 @@ func collectReasonAndWhereDecls(t *testing.T, root string) map[string]struct{} {
 	return out
 }
 
-// collectIdentifierReferences counts occurrences of each declared identifier
-// across all .go files in the module (including tests). Returns a map
-// name -> count. A declaration itself counts as one reference.
 func collectIdentifierReferences(t *testing.T, root string, names map[string]struct{}) map[string]int {
 	t.Helper()
 	counts := make(map[string]int, len(names))
@@ -150,9 +132,6 @@ func collectIdentifierReferences(t *testing.T, root string, names map[string]str
 	return counts
 }
 
-// countWordOccurrences returns the number of times `word` appears in `text`
-// surrounded by non-identifier characters (so ReasonOK does not match
-// ReasonOKExtended).
 func countWordOccurrences(text, word string) int {
 	var n int
 	for i := 0; ; {

@@ -40,12 +40,6 @@ type floorRig struct {
 	lastMs  atomic.Int64
 }
 
-// floorStepMs ages the mock chain one second per height when a raise jumps
-// many heights at once. TimeoutDue ages against the floor's carried block
-// time, so a raise of N heights must move that clock at least the timeout
-// window past the anchor; the wall clock alone advances only the test's own
-// runtime. The wall clock still wins when it is ahead (coverTimeout sleeps
-// the window first), so single-height raises keep wall-paced stamps.
 const floorStepMs = 1000
 
 func (r *floorRig) set(h uint64) {
@@ -92,8 +86,6 @@ func (r *floorRig) heightSynced(h uint64) bool {
 	return true
 }
 
-// headerStampMs is the map time of a stamp. Timeout decisions read this, not
-// the record's legacy time fields.
 func headerStampMs(t *testing.T, sm *state.StateMachine, height uint64, hash []byte) int64 {
 	t.Helper()
 	ms, ok := sm.StampHeaderTime(height, hash)
@@ -101,9 +93,6 @@ func headerStampMs(t *testing.T, sm *state.StateMachine, height uint64, hash []b
 	return ms
 }
 
-// coverTimeout waits out window after stampMs, then moves the floor to a new
-// height. The new header time is the wall clock at that progress, so the
-// chain's timeout check and the gateway's wall clock agree.
 func (r *floorRig) coverTimeout(t *testing.T, session *Session, stampMs int64, window time.Duration) {
 	t.Helper()
 	if stampMs <= 0 {
@@ -223,16 +212,12 @@ func armedSessionWithSM(t *testing.T, group []types.SlotAssignment, signers []*s
 	return session, user, rig
 }
 
-// polledHeaders is the header-time map for heartbeat and recovery fixtures.
-// The first claim for a height progresses the mock chain at that claim's hash.
-// HeaderTimeMs returns the stamp only after the production poller has stored it,
-// which is before the state machine keeps the confirm or ack.
 type polledHeaders struct {
 	mu  sync.Mutex
 	rig *floorRig
 }
 
-var polledByTest sync.Map // *testing.T -> *polledHeaders
+var polledByTest sync.Map
 
 func polledSource(t *testing.T) *polledHeaders {
 	t.Helper()
@@ -240,9 +225,6 @@ func polledSource(t *testing.T) *polledHeaders {
 		return v.(*polledHeaders)
 	}
 	p := &polledHeaders{rig: openPollFeed(t)}
-	// testTip stamps height 100. Settlement reads that height from the map
-	// and does not ask the poller to catch up, so the row has to be there
-	// before the first finalize.
 	p.rig.progress(t, 100)
 	polledByTest.Store(t, p)
 	t.Cleanup(func() { polledByTest.Delete(t) })
@@ -280,8 +262,6 @@ func (p *polledHeaders) HeaderTimeMs(height uint64, hash []byte) (int64, error) 
 	return p.rig.gateway.HeaderTimeMs(height, hash)
 }
 
-// StoredAt is the height-keyed read the execution deadline uses. It does not
-// progress the chain. A height the poller has not stored yet stays a miss.
 func (p *polledHeaders) StoredAt(height uint64) (headertime.Record, bool) {
 	if p == nil || p.rig == nil || p.rig.gateway == nil {
 		return headertime.Record{}, false
@@ -289,8 +269,6 @@ func (p *polledHeaders) StoredAt(height uint64) (headertime.Record, bool) {
 	return p.rig.gateway.StoredAt(height)
 }
 
-// EnsureFrom asks the gateway map to catch up from height toward the tip.
-// Recovery calls this after replay so unfinished start heights are polled.
 func (p *polledHeaders) EnsureFrom(height uint64) {
 	if p == nil || p.rig == nil || p.rig.gateway == nil {
 		return
@@ -298,8 +276,6 @@ func (p *polledHeaders) EnsureFrom(height uint64) {
 	p.rig.gateway.EnsureFrom(height)
 }
 
-// StoredHash is the polled hash already stored. It does not progress the chain.
-// A miss means the poller has not reached that height, and the ack still applies.
 func (p *polledHeaders) StoredHash(height uint64) ([]byte, bool) {
 	if p == nil || p.rig == nil || p.rig.gateway == nil {
 		return nil, false
@@ -307,7 +283,6 @@ func (p *polledHeaders) StoredHash(height uint64) ([]byte, bool) {
 	return p.rig.gateway.StoredHash(height)
 }
 
-// HostAckHash is a hash already accepted from a host ack.
 func (p *polledHeaders) HostAckHash(height uint64) ([]byte, bool) {
 	if p == nil || p.rig == nil || p.rig.gateway == nil {
 		return nil, false
@@ -315,7 +290,6 @@ func (p *polledHeaders) HostAckHash(height uint64) ([]byte, bool) {
 	return p.rig.gateway.HostAckHash(height)
 }
 
-// NoteHostAck records an accepted host hash on the gateway map.
 func (p *polledHeaders) NoteHostAck(height uint64, hash []byte) {
 	if p == nil || p.rig == nil || p.rig.gateway == nil {
 		return
@@ -323,8 +297,6 @@ func (p *polledHeaders) NoteHostAck(height uint64, hash []byte) {
 	p.rig.gateway.NoteHostAck(height, hash)
 }
 
-// openPollFeed is a single Source filled by the production poller. Tests that
-// apply chain timeouts without a session use it so the map is the poll's stamp.
 func openPollFeed(t *testing.T) *floorRig {
 	t.Helper()
 	rig := &floorRig{feed: mockdapi.NewHeightFeed(), gateway: headertime.New()}
@@ -433,8 +405,6 @@ func stampedReceiptResponse(t *testing.T, session *Session, signer signing.Signe
 	confirmedAt := time.Now().Unix()
 	stamp.StartedAt = rec.StartedAt
 	stamp.ConfirmedAt = confirmedAt
-	// A real host signs the map time of its stamp into the receipt; the
-	// carried time is the record's timeout anchor.
 	if stamp.Height > 0 {
 		if ms, ok := session.StateMachine().StampHeaderTime(stamp.Height, stamp.Hash); ok {
 			stamp.TimeMs = ms

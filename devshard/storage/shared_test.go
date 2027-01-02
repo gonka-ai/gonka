@@ -122,11 +122,9 @@ func runCreateSession_Idempotent(t *testing.T, store Storage) {
 	err := store.CreateSession(defaultParams())
 	require.NoError(t, err)
 
-	// Second call with same params must not error.
 	err = store.CreateSession(defaultParams())
 	require.NoError(t, err)
 
-	// Data from first call must be intact.
 	meta, err := store.GetSessionMeta("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, "escrow-1", meta.EscrowID)
@@ -161,8 +159,6 @@ func runCreateSession_ConflictingVersion(t *testing.T, store Storage) {
 	require.Equal(t, storageTestVersion, meta.Version)
 }
 
-// runCreateSession_EmptyVersionRejected pins the storage-boundary contract:
-// CreateSession must reject an empty Version tag.
 func runCreateSession_EmptyVersionRejected(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -197,13 +193,11 @@ func runAppendDiff_GetDiffs(t *testing.T, store Storage) {
 	require.Equal(t, uint64(3), diffs[1].Nonce)
 	require.Equal(t, uint64(4), diffs[2].Nonce)
 
-	// Verify latest_nonce updated.
 	meta, err := store.GetSessionMeta("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), meta.LatestNonce)
 }
 
-// runGetDiffWires pins the encoded read to the same transactions GetDiffs decodes.
 func runGetDiffWires(t *testing.T, store Storage) {
 	t.Helper()
 	require.NoError(t, store.CreateSession(defaultParams()))
@@ -240,8 +234,6 @@ func runGetDiffWires(t *testing.T, store Storage) {
 	}
 }
 
-// runDiffSizes pins DiffSizes to the stored txs_proto length, ascending
-// order, the limit, and a hole resolved by the first returned nonce.
 func runDiffSizes(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -339,7 +331,6 @@ func runGetSignatures(t *testing.T, store Storage) {
 	require.Equal(t, []byte("sig-0"), sigs[0])
 	require.Equal(t, []byte("sig-2"), sigs[2])
 
-	// Mutating returned map should not affect storage.
 	sigs[99] = []byte("bad")
 	sigs2, err := store.GetSignatures("escrow-1", 1)
 	require.NoError(t, err)
@@ -352,26 +343,22 @@ func runMarkFinalized_LastFinalized(t *testing.T, store Storage) {
 	err := store.CreateSession(defaultParams())
 	require.NoError(t, err)
 
-	// Initially zero.
 	last, err := store.LastFinalized("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(0), last)
 
-	// Mark nonce 3 finalized.
 	err = store.MarkFinalized("escrow-1", 3)
 	require.NoError(t, err)
 	last, err = store.LastFinalized("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), last)
 
-	// Mark nonce 5 finalized.
 	err = store.MarkFinalized("escrow-1", 5)
 	require.NoError(t, err)
 	last, err = store.LastFinalized("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), last)
 
-	// Idempotent: marking 3 again doesn't regress.
 	err = store.MarkFinalized("escrow-1", 3)
 	require.NoError(t, err)
 	last, err = store.LastFinalized("escrow-1")
@@ -433,7 +420,6 @@ func runSealedInferenceLifecycle(t *testing.T, store Storage) {
 	require.True(t, ok)
 	require.Equal(t, row, got)
 
-	// Upsert updates the same inference id (e.g. challenged before seal, then sealed).
 	row.SealedStatus = 5
 	require.NoError(t, store.InsertSealedInference("escrow-1", row))
 	got, ok, err = store.GetSealedInference("escrow-1", 1)
@@ -463,9 +449,6 @@ func runSealedInferenceLifecycle(t *testing.T, store Storage) {
 	require.Empty(t, ids)
 }
 
-// runSealedInferenceBatchInsert pins the set-at-a-time upsert against the
-// row-at-a-time form it replaced: every column round-trips, an existing row is
-// overwritten, and an id repeated inside one batch keeps the last value.
 func runSealedInferenceBatchInsert(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -495,7 +478,6 @@ func runSealedInferenceBatchInsert(t *testing.T, store Storage) {
 	bare := InferenceRow{InferenceID: 8, SealedNonce: 12}
 	require.NoError(t, store.InsertSealedInference("escrow-1", InferenceRow{InferenceID: 8, SealedNonce: 1}))
 
-	// Inference 9 appears twice in the same batch; the later row must win.
 	first := InferenceRow{InferenceID: 9, SealedNonce: 13}
 	last := InferenceRow{InferenceID: 9, SealedNonce: 14, ObsPresent: true, SealedModel: "mistral"}
 
@@ -525,10 +507,6 @@ func runSealedInferenceBatchInsert(t *testing.T, store Storage) {
 	require.NoError(t, store.InsertSealedInferences("escrow-1", nil))
 }
 
-// runSealedInferenceBulkInsert pins the post-wipe load path: it must be
-// indistinguishable from the upsert to callers, including when its "no rows
-// exist yet" precondition turns out to be false, since Postgres reaches that
-// case only through a COPY error and a retry.
 func runSealedInferenceBulkInsert(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -551,8 +529,6 @@ func runSealedInferenceBulkInsert(t *testing.T, store Storage) {
 	require.NoError(t, err)
 	require.Equal(t, map[uint64]uint64{7: rich.SealedNonce, 8: 12}, ids)
 
-	// Precondition violated: the rows are already there. The load must still
-	// end with the new values rather than failing the rebuild.
 	rich.SealedNonce = 99
 	rich.SealedModel = "mistral"
 	require.NoError(t, store.BulkInsertSealedInferences("escrow-1", []InferenceRow{rich}))
@@ -562,9 +538,6 @@ func runSealedInferenceBulkInsert(t *testing.T, store Storage) {
 	require.Equal(t, rich, got)
 }
 
-// runValidationObsBatchDrain pins the batch drain against the per-id form it
-// replaced in the rebuild: same sealed totals, live rows gone, ids with nothing
-// live tolerated, and accumulate onto an existing sealed row.
 func runValidationObsBatchDrain(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -576,8 +549,6 @@ func runValidationObsBatchDrain(t *testing.T, store Storage) {
 			{InferenceID: id, SlotID: 1},
 		}))
 	}
-	// Inference 2 drains twice, so its sealed row is accumulated onto rather
-	// than inserted; ids 4 and 5 have no live rows at all.
 	require.NoError(t, store.DrainInferenceValidationObs("escrow-1", 2))
 	require.NoError(t, store.RecordValidationsAppliedOnce("escrow-1", []ValidationObsEntry{
 		{InferenceID: 2, SlotID: 0},
@@ -596,7 +567,6 @@ func runValidationObsBatchDrain(t *testing.T, store Storage) {
 	require.Equal(t, uint32(3), bySlot[1].CompletedValidations)
 	require.Equal(t, uint32(3), bySlot[1].RequiredValidations)
 
-	// A second batch drain is a no-op: the live rows are already gone.
 	require.NoError(t, store.DrainInferenceValidationObsBatch("escrow-1", []uint64{1, 2, 3}))
 	again, err := store.GetValidationObservability("escrow-1")
 	require.NoError(t, err)
@@ -605,9 +575,6 @@ func runValidationObsBatchDrain(t *testing.T, store Storage) {
 	require.NoError(t, store.DrainInferenceValidationObsBatch("escrow-1", nil))
 }
 
-// runValidationObsRebuildPending pins the durable rebuild mark: absent on a new
-// session, set and cleared on the session row, and an error for an unknown
-// escrow rather than a silent false.
 func runValidationObsRebuildPending(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -674,7 +641,6 @@ func runWarmKeyDelta(t *testing.T, store Storage) {
 	})
 	require.NoError(t, err)
 
-	// Append a diff without warm keys.
 	err = store.AppendDiff("escrow-1", types.DiffRecord{
 		Diff: types.Diff{
 			Nonce:   2,
@@ -709,9 +675,6 @@ func runMarkSettled(t *testing.T, store Storage) {
 	require.NoError(t, err)
 	require.Equal(t, "settled", meta.Status)
 
-	// Settlement arrives for escrows this host never bound (chain events and
-	// the dapi long-poll are both broadcast-ish). Callers distinguish that from
-	// a real write failure with errors.Is, so the sentinel must survive.
 	err = store.MarkSettled("escrow-never-bound")
 	require.ErrorIs(t, err, ErrSessionNotFound)
 }
@@ -735,7 +698,6 @@ func runListActiveSessions(t *testing.T, store Storage) {
 
 	for _, a := range active {
 		require.NotEqual(t, "escrow-2", a.EscrowID)
-		// Each ActiveSession must carry its epoch back.
 		switch a.EscrowID {
 		case "escrow-1":
 			require.Equal(t, uint64(7), a.EpochID)
@@ -745,19 +707,14 @@ func runListActiveSessions(t *testing.T, store Storage) {
 	}
 }
 
-// runPruneEpoch_RemovesOnlyTarget verifies the core promise of partitioned
-// storage: prune deletes every session in the target epoch and leaves all
-// other epochs byte-for-byte intact.
 func runPruneEpoch_RemovesOnlyTarget(t *testing.T, store Storage) {
 	t.Helper()
 
-	// Two sessions in epoch 7, one in epoch 8, one in epoch 9.
 	require.NoError(t, store.CreateSession(paramsForEpoch("e7a", 7)))
 	require.NoError(t, store.CreateSession(paramsForEpoch("e7b", 7)))
 	require.NoError(t, store.CreateSession(paramsForEpoch("e8", 8)))
 	require.NoError(t, store.CreateSession(paramsForEpoch("e9", 9)))
 
-	// Add diffs + signatures so we can verify they survive.
 	for _, esc := range []string{"e7a", "e7b", "e8", "e9"} {
 		require.NoError(t, store.AppendDiff(esc, types.DiffRecord{
 			Diff:       types.Diff{Nonce: 1, UserSig: []byte("sig")},
@@ -768,16 +725,13 @@ func runPruneEpoch_RemovesOnlyTarget(t *testing.T, store Storage) {
 		require.NoError(t, store.MarkFinalized(esc, 1))
 	}
 
-	// Drop epoch 7.
 	require.NoError(t, store.PruneEpoch(7))
 
-	// Both epoch-7 sessions must be gone from meta and from active list.
 	for _, esc := range []string{"e7a", "e7b"} {
 		_, err := store.GetSessionMeta(esc)
 		require.Error(t, err, "session %s should be gone", esc)
 	}
 
-	// Epoch 8 and 9 are intact: meta, diffs, signatures, last_finalized.
 	for _, esc := range []string{"e8", "e9"} {
 		meta, err := store.GetSessionMeta(esc)
 		require.NoError(t, err, "session %s should survive prune", esc)
@@ -794,7 +748,6 @@ func runPruneEpoch_RemovesOnlyTarget(t *testing.T, store Storage) {
 		require.Equal(t, uint64(1), last)
 	}
 
-	// Active list should now show two entries: e8 and e9.
 	active, err := store.ListActiveSessions()
 	require.NoError(t, err)
 	require.Len(t, active, 2)
@@ -806,20 +759,15 @@ func runPruneEpoch_RemovesOnlyTarget(t *testing.T, store Storage) {
 	require.Equal(t, []string{"e8", "e9"}, ids)
 }
 
-// runPruneEpoch_Idempotent: pruning the same epoch twice, or pruning an epoch
-// with no sessions, must not error.
 func runPruneEpoch_Idempotent(t *testing.T, store Storage) {
 	t.Helper()
 
 	require.NoError(t, store.CreateSession(paramsForEpoch("e7", 7)))
 
-	// Prune unknown epoch — no-op.
 	require.NoError(t, store.PruneEpoch(99))
 
-	// Prune real epoch.
 	require.NoError(t, store.PruneEpoch(7))
 
-	// Second prune of the same epoch — no-op.
 	require.NoError(t, store.PruneEpoch(7))
 
 	active, err := store.ListActiveSessions()
@@ -827,9 +775,6 @@ func runPruneEpoch_Idempotent(t *testing.T, store Storage) {
 	require.Empty(t, active)
 }
 
-// runPruneEpoch_WriteAfter: after pruning an epoch, new sessions in that same
-// epoch number must be writable again. Verifies the partition was fully torn
-// down (no leftover unique-key collisions or partition state).
 func runPruneEpoch_WriteAfter(t *testing.T, store Storage) {
 	t.Helper()
 
@@ -838,8 +783,6 @@ func runPruneEpoch_WriteAfter(t *testing.T, store Storage) {
 
 	require.NoError(t, store.PruneEpoch(7))
 
-	// Recreate a session with the SAME escrow id in the SAME epoch number
-	// after the prune. Must succeed and behave as a fresh session.
 	require.NoError(t, store.CreateSession(paramsForEpoch("alpha", 7)))
 	meta, err := store.GetSessionMeta("alpha")
 	require.NoError(t, err)

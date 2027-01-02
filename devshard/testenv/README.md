@@ -50,7 +50,7 @@ Build devshardd with **both** flags so versiond’s protocol check and log prefi
 
 ## Config
 
-Skeleton: [`config/config.yaml`](config/config.yaml).
+Skeleton: `config/config.yaml` (git-ignored).
 
 | Section | Purpose |
 |---------|---------|
@@ -79,37 +79,21 @@ versiond:
   mode: single   # or multi
 ```
 
-`gencompose` trims or pads the `hosts` list to match. **Multi versiond without
-Postgres is rejected** at validate time. Compose also sets
-`DEVSHARD_STORAGE_MODE=postgres` on versiond services so devshardd boots in
-Postgres-only mode: boot fails if Postgres is down, and any local SQLite
-sessions are batch-migrated into Postgres once at startup.
+`gencompose` trims or pads the `hosts` list to match. **Multi versiond without Postgres is rejected** at validate time. Compose also sets `DEVSHARD_STORAGE_MODE=postgres` on versiond services so devshardd boots in Postgres-only mode: boot fails if Postgres is down, and any local SQLite sessions are batch-migrated into Postgres once at startup.
 
 ### Three versiond instances (multi mode)
 
-The default skeleton defines **three** hosts (`versiond-0`, `versiond-1`, `versiond-2`).
-`gencompose` emits one compose service per host and puts `versiond-0` and
-`versiond-1` behind the `versiond-pool` network alias:
+The default skeleton defines **three** hosts (`versiond-0`, `versiond-1`, `versiond-2`). `gencompose` emits one compose service per host and puts `versiond-0` and `versiond-1` behind the `versiond-pool` network alias:
 
 ```text
 VERSIOND_POOL_HOST="versiond-pool"     # on versiond-router
 ```
 
-The router resolves that name to whichever pool members are running and
-health-checks each address. `versiond-2` is a **solo** participant reached via
-direct `inference_url` (`http://versiond-2:8080`), not the HA pool. Escrow slots round-robin
-across the HA identity (`hosts[0]`) and solo hosts (`hosts[2+]`). Solo uses **sqlite**
-storage so it does not multi-write the HA pair’s shared Postgres diffs; the HA pair keeps
-`DEVSHARD_STORAGE_MODE=postgres` (leases + sticky single-writer).
+The router resolves that name to whichever pool members are running and health-checks each address. `versiond-2` is a **solo** participant reached via direct `inference_url` (`http://versiond-2:8080`), not the HA pool. Escrow slots round-robin across the HA identity (`hosts[0]`) and solo hosts (`hosts[2+]`). Solo uses **sqlite** storage so it does not multi-write the HA pair’s shared Postgres diffs; the HA pair keeps `DEVSHARD_STORAGE_MODE=postgres` (leases + sticky single-writer).
 
 ### Shared keyring
 
-All versiond containers mount the **same** `./keyring/` directory at `/keyring`. `gencompose`
-imports one Cosmos key per host (key name = host id). In **multi/HA** mode the HA pair
-(`hosts[0]`, `hosts[1]`) sets `KEY_NAME` to the HA participant (`versiond-0`) — join-style
-same-identity HA. Solo hosts (`hosts[2+]`) keep their own `KEY_NAME`. Escrow slots alternate
-HA + solo so validations (and lease races) can run; a host never validates its own executions.
-Passphrase is `versiond.keyring_password` in config (default `testenv1`).
+All versiond containers mount the **same** `./keyring/` directory at `/keyring`. `gencompose` imports one Cosmos key per host (key name = host id). In **multi/HA** mode the HA pair (`hosts[0]`, `hosts[1]`) sets `KEY_NAME` to the HA participant (`versiond-0`) — join-style same-identity HA. Solo hosts (`hosts[2+]`) keep their own `KEY_NAME`. Escrow slots alternate HA + solo so validations (and lease races) can run; a host never validates its own executions. Passphrase is `versiond.keyring_password` in config (default `testenv1`).
 
 To **recreate** the keyring after a failed or stale materialize:
 
@@ -118,8 +102,7 @@ make clean-keyring    # rm -rf ./keyring
 make gen-compose      # rewrites keyring/, docker-compose.yml, .env
 ```
 
-Do not run `gen-compose` in a half-written keyring state — delete `keyring/` first if
-materialize failed or you changed `keyring_password`.
+Do not run `gen-compose` in a half-written keyring state — delete `keyring/` first if materialize failed or you changed `keyring_password`.
 
 ## Build
 
@@ -133,8 +116,7 @@ make gen-compose
 make build-devshardd
 ```
 
-`build-devshardd` runs at the repo root via Docker and produces `../../build/devshardd` (linux,
-mounted into versiond). **Start Docker Desktop** before this step.
+`build-devshardd` runs at the repo root via Docker and produces `../../build/devshardd` (linux, mounted into versiond). **Start Docker Desktop** before this step.
 
 To only check version stamps on your Mac (no Docker):
 
@@ -210,13 +192,7 @@ go test ./testenv/... -count=1
 
 ### Stack citest (Docker)
 
-The stack suite covers smoke, routing, runtime updates, gateway behavior,
-versiond lifecycle, storage migration, validation leases, rolling updates, and
-router-observed host evacuation. The evacuation scenario verifies SSE
-continuity, graceful exit, survivor recovery and readiness-gated rejoin.
-Tests use behavior-oriented names and isolated stacks on dedicated subnets with
-Docker-assigned localhost ports, so they can run while a dev `make up` stack is
-active.
+The stack suite covers smoke, routing, runtime updates, gateway behavior, versiond lifecycle, storage migration, validation leases, rolling updates, and router-observed host evacuation. The evacuation scenario verifies SSE continuity, graceful exit, survivor recovery and readiness-gated rejoin. The stacks are isolated on dedicated subnets with Docker-assigned localhost ports, so they can run while a dev `make up` stack is active.
 
 ```bash
 cd devshard/testenv
@@ -229,9 +205,7 @@ make citest-versiond-host-evacuation
 # or: ./scripts/run-stack-citest.sh
 ```
 
-Peer-RPC Phase 6 keeps **this** gateway and `devshardd` and swaps only
-`versiond` / `versiond-router`. Previous participant images (HTTP/1.1) come from
-branch `devshard-0.2.15-v5`. **Existing `citest-*` stay without `proxy`.**
+Peer-RPC Phase 6 keeps **this** gateway and `devshardd` and swaps only `versiond` / `versiond-router`. Previous participant images (HTTP/1.1) come from branch `devshard-0.2.15-v5`. **Existing `citest-*` stay without `proxy`.**
 
 ```bash
 make build-baseline-infra
@@ -240,32 +214,21 @@ make citest-stack \
   TESTENV_VERSIOND_ROUTER_IMAGE=devshard-versiond-router:0.2.15-v5
 ```
 
-Join-parity (HTTP/2, native gRPC, hop rate limits) is a later **proxy overlay** and
-`citest-peerrpc-parity`. Checklist:
-[`../docs/grpc-transport-phase6-plan.md`](../docs/grpc-transport-phase6-plan.md).
+Join-parity (HTTP/2, native gRPC, hop rate limits) is a later **proxy overlay** and `citest-peerrpc-parity`.
 
-`TestRouterStickiness` checks that repeated requests to
-`/<version>/sessions/<id>/…` land on the same versiond upstream.
+Repeated requests to `/<version>/sessions/<id>/…` land on the same versiond upstream.
 
-`TestParamsLongPoll` updates mock-dapi params while `GetRuntimeConfig` is blocked
-and requires the poll to wake with the new values.
+A `GetRuntimeConfig` long-poll blocked while mock-dapi params are updated wakes with the new values.
 
-`TestEpochSwitch` advances the mock-chain epoch and requires runtime config to
-report the higher epoch.
+After the mock-chain epoch advances, runtime config reports the higher epoch.
 
-`TestGatewayChat` exercises non-streaming and SSE chat through the full stack.
+Non-streaming and SSE chat work through the full stack.
 
-`TestVersiondStickySessionFailover` stops one versiond and requires affected
-sessions to fail over on the first upstream connection failure.
+When one versiond stops, affected sessions fail over on the first upstream connection failure.
 
-`TestValidationLeaseRace*` exercises lease exclusivity across a same-key HA pair
-and a solo executor. `TestVersiondRollingUpdate*` separately checks same-version
-sha replacement with Postgres overlap and the hybrid stop-then-start fallback.
+Validation leases are exclusive across a same-key HA pair and a solo executor. A same-version sha replacement overlaps old and new children with Postgres, and falls back to stop-then-start in hybrid mode.
 
-`TestVersiondHostEvacuation` stops one versiond while an SSE response is active,
-requires HAProxy to withdraw it before listener shutdown, verifies survivor
-recovery through shared Postgres, and admits the host again only after it
-converges.
+When a versiond is stopped while an SSE response is active, HAProxy withdraws it before listener shutdown, the survivor recovers the session through shared Postgres, and the host is admitted again only after it converges.
 
 **Phase 9 adversarial** (`make citest-adversarial`): A1 lost first SSE chunk, A2 ML 503, A3 stale escrow on chain gRPC, A4 bad warm-key grantees, A5 streamed HTTP 200 SSE error envelope accounted as `MsgErrorMiss` (companion to A2; 3-host stack). Fault hooks: `mock-openai` `/testenv/fault`, mock-chain `/testenv/escrow` + `/testenv/grantees` (via mock-dapi).
 
@@ -279,12 +242,11 @@ TESTENV_PROXY_OVERLAY=1 make gen-compose
 docker compose -f docker-compose.yml -f docker-compose.proxy.yml up -d
 ```
 
-There is no dial override: a peer tries prior-knowledge HTTP/2 on its peer's InferenceUrl and drops to Connect over HTTP/1.1 on the same port when that origin does not answer it (`DEVSHARD_RPC_H2_UPGRADE=false` forces HTTP/1.1). `TestPeerRPCOverlayHop` covers both: the HTTP/2 hop, then the same stack with the proxy resetting the preface (`harness.RejectProxyH2`).
+There is no dial override: a peer tries prior-knowledge HTTP/2 on its peer's InferenceUrl and drops to Connect over HTTP/1.1 on the same port when that origin does not answer it (`DEVSHARD_RPC_H2_UPGRADE=false` forces HTTP/1.1). `make citest-peerrpc-overlay` runs both: the HTTP/2 hop, then the same stack with the proxy resetting the preface (`harness.RejectProxyH2`).
 
 ### Phase 10 / T2 observability overlay (optional)
 
-Default profile is **`tempo-alloy`**: Alloy receives OTLP + docker logs; Tempo stores traces; Loki/Prometheus/Grafana stay shared.
-Legacy **`jaeger-promtail`** remains available for C7 regression.
+Default profile is **`tempo-alloy`**: Alloy receives OTLP + docker logs; Tempo stores traces; Loki/Prometheus/Grafana stay shared. Legacy **`jaeger-promtail`** remains available for C7 regression.
 
 Host ports (offset from join defaults): Grafana **13000**, Loki **13101**, Prometheus **19099**, Tempo **13200**, Alloy UI **12345**, Jaeger UI **11686** (legacy profile only).
 
@@ -328,19 +290,10 @@ curl -sG 'http://127.0.0.1:13101/loki/api/v1/query_range' \
 curl -sf http://127.0.0.1:18080/v2/metrics | grep devshardd_request_duration_seconds | head
 ```
 
-**Automated citest** (O1 + TraceLogCorrelation on tempo-alloy, plus jaeger-promtail C7)
-uses a **copy** of this overlay in the stack workdir:
-bind-mounted empty `./data/{jaeger,loki,…}` (not the named `testenv_*_data`
-volumes), random host ports (discovered with `docker compose port`), Promtail
-kept to this compose project, Loki queried with `{compose_project=…}`, and
-histogram samples scraped **inside each versiond host** (`wget /{version}/metrics`).
-Sticky `GET {router}/{version}/metrics` can land on the idle replica and omit
-`HistogramVec` names until the first Observe.
+**Automated citest** (O1 + TraceLogCorrelation on tempo-alloy, plus jaeger-promtail C7) uses a **copy** of this overlay in the stack workdir: bind-mounted empty `./data/{jaeger,loki,…}` (not the named `testenv_*_data` volumes), random host ports (discovered with `docker compose port`), Promtail kept to this compose project, Loki queried with `{compose_project=…}`, and histogram samples scraped **inside each versiond host** (`wget /{version}/metrics`). Sticky `GET {router}/{version}/metrics` can land on the idle replica and omit `HistogramVec` names until the first Observe.
 
 ```bash
 make citest-observability
-# or: TESTENV_CITEST=1 go test -tags=testenvci ./citest/ \
-#   -run 'TestObservabilitySmoke|TestTraceLogCorrelation|TestJaegerPromtailRegression' -v
 ```
 
 Compose images are reused by default (Makefile runs `citest-images` first). For local gateway-image iteration without a separate `make citest-images`, set `TESTENV_CITEST_BUILD=1` so `docker compose up` passes `--build`.
@@ -362,7 +315,7 @@ Full path: `gateway` → `versiond-router` → `devshardd` → `mock-openai`.
 ```bash
 cd devshard/testenv
 make gen-compose && make build-devshardd
-TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run TestGatewaySingleHostSmoke -count=1 -v
+TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run 'Gateway.*Smoke' -count=1 -v
 ```
 
 Quick gateway checks after `make up`:
@@ -414,3 +367,7 @@ mock-openai models a vLLM-style prefix cache when `MOCK_OPENAI_CACHE_TOKENS` is 
 | Protocol mismatch in versiond logs | Rebuild: `DEVSHARD_VERSION=v2 DEVSHARD_BINARY_VERSION=0.2.13-v2-r2` |
 | devshardd keyring error | Re-run `make gen-compose`; shared `./keyring/keyhash` exists |
 | compose config fails | `make test-compose` |
+
+## Config and compose generation
+
+`KEY_NAME` decides identity: hosts sharing one are replicas of a single participant. The rules `gencompose` must keep are in [testenv constraints](../docs/testenv.md#identity-replicas-and-slots).

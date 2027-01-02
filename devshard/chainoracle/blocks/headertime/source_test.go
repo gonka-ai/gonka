@@ -878,8 +878,6 @@ func TestSourceCatchUpAppliesABatch(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
-// missGate holds each fill until release. fails is how many times that height
-// returns not found before a later fill returns the header.
 type missGate struct {
 	started chan int64
 	mu      sync.Mutex

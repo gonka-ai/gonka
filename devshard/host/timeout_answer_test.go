@@ -19,20 +19,17 @@ import (
 	"devshard/types"
 )
 
-// scriptMap is a verifier map whose clock and timer the test drives.
 type scriptMap struct {
-	mu       sync.Mutex
-	now      time.Time
-	missing  bool
-	stamp    time.Time
-	interval time.Duration
-	afters   []time.Duration
-	timers   []chan time.Time
-	watches  []func()
-	marks    map[deferralKey]answerMark
-	asked    []uint64
-	// legacyClock selects HeightsyncTimeoutClock=false. Zero value keeps
-	// existing stamp-script behaviour (header mode).
+	mu          sync.Mutex
+	now         time.Time
+	missing     bool
+	stamp       time.Time
+	interval    time.Duration
+	afters      []time.Duration
+	timers      []chan time.Time
+	watches     []func()
+	marks       map[deferralKey]answerMark
+	asked       []uint64
 	legacyClock bool
 	mismatch    map[deferralKey]struct{}
 }
@@ -353,9 +350,6 @@ func TestVerifierFeedArrivesDuringTheWait(t *testing.T) {
 	require.Equal(t, 1, m.afterCount(), "the remaining feed wait is not armed again")
 }
 
-// Issue 12.5: journal floor is at F; the verifier map still lacks F (one block
-// behind). Within AnswerWait there is no vote; after F arrives and is past the
-// window, the verifier votes for the refusal.
 func TestIssue12_VerifierOneBlockBehindFloor_NoVoteThenAccept(t *testing.T) {
 	now := time.UnixMilli(time.Now().UnixMilli())
 	const floorHeight uint64 = 100
@@ -755,7 +749,6 @@ func TestVerifierExecutionRejectsForkHashAtConfirmHeight(t *testing.T) {
 	require.Zero(t, ms)
 }
 
-// Issue 11: early cancel of waitAnswer must return promptly (NewTimer is Stop'd).
 func TestIssue11_WaitAnswerCancelReturnsPromptly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -772,7 +765,6 @@ func TestIssue11_WaitAnswerCancelReturnsPromptly(t *testing.T) {
 	}
 }
 
-// Issue 11: answer memory is dropped when the inference leaves the live map.
 func TestIssue11_ForgetAnswersWhenInferenceLeavesLive(t *testing.T) {
 	h := &Host{}
 	sig := []byte{0x11}
@@ -788,8 +780,6 @@ func TestIssue11_ForgetAnswersWhenInferenceLeavesLive(t *testing.T) {
 	require.False(t, ok)
 }
 
-// Issue 11: past maxConcurrentAnswers, beginAnswer returns ErrAnswerBusy
-// (accept=false, no vote) rather than starting another wait.
 func TestIssue11_AnswerCapacityRejectsExtraCheck(t *testing.T) {
 	h := &Host{}
 	releases := make([]func(bool), 0, maxConcurrentAnswers)
@@ -801,7 +791,6 @@ func TestIssue11_AnswerCapacityRejectsExtraCheck(t *testing.T) {
 	_, err := h.TryHold(uint64(maxConcurrentAnswers+1), types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	require.ErrorIs(t, err, ErrAnswerBusy)
 
-	// Voted entries do not count toward the concurrent cap.
 	releases[0](true)
 	_, err = h.TryHold(uint64(maxConcurrentAnswers+1), types.TimeoutReason_TIMEOUT_REASON_REFUSED)
 	require.NoError(t, err)

@@ -36,7 +36,7 @@ func TestHost_MaxNonce_RejectsActiveWorkPastCap(t *testing.T) {
 		testutil.MustGenerateKey(t),
 	}
 	user := testutil.MustGenerateKey(t)
-	const maxNonce uint32 = 8 // reserve 4 => active cap 4
+	const maxNonce uint32 = 8
 	h := newTestHostWithMaxNonce(t, 0, hosts, user, maxNonce)
 
 	ctx := context.Background()

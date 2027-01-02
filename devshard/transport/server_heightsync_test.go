@@ -149,10 +149,9 @@ func warnsContain(warns []string, substr string) bool {
 	return false
 }
 
-// TestServer_Inference_HeightSync_ForceAnchor_OnInferenceRequest covers spec §9
-// forced turns on the host side: InferenceRequest.force_height_sync_anchor
-// drives DecideHints.ForceAnchor on the outbound receipt so the host emits
-// Anchor even when responseNonce falls outside the sync-turn cadence.
+// Test flow:
+// 1. Send `force_height_sync_anchor` with an inference whose response nonce is outside the sync-turn cadence.
+// 2. Require the host to emit an anchor on the receipt.
 func TestServer_Inference_HeightSync_ForceAnchor_OnInferenceRequest(t *testing.T) {
 	or := &heightSyncTestOracle{hdr: &blocks.Header{
 		Height:    77,
@@ -482,10 +481,9 @@ func installWarnCapture(t *testing.T) *warnCaptureLogger {
 	return capLog
 }
 
-// TestServer_Inference_HeightSync_UntrustedHashKnownHeight is the live-chain
-// window citest actually hits: the fabricated pair arrives at or behind local
-// Latest(), or pending is held while Latest() jumps past H. Warn via Latest()
-// or Oracle.At(H); honest hashes at a lagging height must not warn.
+// Test flow:
+// 1. Deliver a fabricated height and hash at or behind local `Latest()`, and one held pending while `Latest()` jumps past it.
+// 2. Require a warning through `Latest()` or `Oracle.At`, and none for honest hashes at a lagging height.
 func TestServer_Inference_HeightSync_UntrustedHashKnownHeight(t *testing.T) {
 	fake := bytes.Repeat([]byte{0xbb}, 32)
 	canon11 := bytes.Repeat([]byte{0xcc}, 32)
@@ -594,18 +592,10 @@ func TestServer_Inference_HeightSync_UntrustedHashKnownHeight(t *testing.T) {
 	})
 }
 
-// TestServer_Inference_HeightSync_ForcedTurn_HostAnchorsEvenIfRequestOmits
-// covers the malicious-user variant of the forced sync turn (spec §9):
-//
-//   - The trigger diff carries MsgForceHeightSyncTurn at nonce 2; the host
-//     applies it via catch-up and its escrow state opens a forced window.
-//   - The user's HTTP envelope at nonce 2 is plain JSON (no height_sync).
-//   - The server MUST still process the request and emit Anchor on the SSE
-//     receipt (response side is normatively bound by the host's own state).
-//   - The server MUST log a "heightsync: force_request_anchor_missing" warn
-//     entry and append a TrustForceRequestAnchorMissing audit-ring entry
-//     against the inbound peer id (request side is best-effort + dispute
-//     evidence, not a rejection).
+// Test flow:
+// 1. Apply a diff carrying `MsgForceHeightSyncTurn`, then send a plain JSON request without a height-sync section.
+// 2. Require the request to be processed and the receipt to carry an anchor.
+// 3. Require the `force_request_anchor_missing` warning and audit entry.
 func TestServer_Inference_HeightSync_ForcedTurn_HostAnchorsEvenIfRequestOmits(t *testing.T) {
 	capLog := &warnCaptureLogger{}
 	logging.SetLogger(capLog)
@@ -616,9 +606,6 @@ func TestServer_Inference_HeightSync_ForcedTurn_HostAnchorsEvenIfRequestOmits(t 
 		ChainID:   "chain-x",
 		BlockHash: bytes.Repeat([]byte{0xa1}, 32),
 	}}
-	// K=10, slots=1: cadence anchors at nonces 1 and 10. Nonce 2 would
-	// normally Omit, so any Anchor at nonce 2 is attributable to the
-	// forced turn alone.
 	sched := heightsync.MustNewAnchorSchedulerFromOracle(10, 1, or)
 	env := setupServerEnv(t, WithHeightSync(sched, or))
 
@@ -637,9 +624,6 @@ func TestServer_Inference_HeightSync_ForcedTurn_HostAnchorsEvenIfRequestOmits(t 
 		env.server.host.HeightSyncEscrowHints(10, 1).ForcedEnd != 0,
 		"sanity: no forced turn before trigger diff is applied")
 
-	// Trigger diff at nonce 2: MsgForceHeightSyncTurn opens window [2,2]
-	// (single-host group → slots=1). The matching StartInference covers the
-	// inference path so the request still produces a normal receipt.
 	forceTx := &types.DevshardTx{Tx: &types.DevshardTx_ForceHeightSyncTurn{
 		ForceHeightSyncTurn: &types.MsgForceHeightSyncTurn{
 			TriggerNonce: 2,
@@ -654,8 +638,6 @@ func TestServer_Inference_HeightSync_ForcedTurn_HostAnchorsEvenIfRequestOmits(t 
 	dj2, err := DiffToJSON(diff2)
 	require.NoError(t, err)
 
-	// Plain-JSON envelope — no height_sync section. Simulates a malicious
-	// user that signed the trigger diff but strips the Anchor on the wire.
 	ir2 := InferenceRequest{Diffs: []DiffJSON{dj2}, Nonce: 2, Payload: payload}
 	body2, err := json.Marshal(ir2)
 	require.NoError(t, err)
@@ -732,7 +714,9 @@ func postProtobufInference(t *testing.T, env *serverTestEnv, nonce uint64, hs *h
 	return env.doPost(t, "/devshard/v2/sessions/escrow-1/chat/completions", body)
 }
 
-// TestServer_LazyAnchorAcceptedOutsideSyncTurn covers spec §16: VALID_LAZY_ANCHOR on omit-window nonces.
+// Test flow:
+// 1. Send a lazy anchor on a nonce outside the sync turn.
+// 2. Require `VALID_LAZY_ANCHOR`.
 func TestServer_LazyAnchorAcceptedOutsideSyncTurn(t *testing.T) {
 	or := &mutableTestOracle{hdr: &blocks.Header{
 		Height:    10,
@@ -760,7 +744,9 @@ func TestServer_LazyAnchorAcceptedOutsideSyncTurn(t *testing.T) {
 	require.True(t, sawLazy, "omit-window carry-forward must be audit-tagged lazy")
 }
 
-// TestServer_StaleOriginRejected covers the spec §16 freshness gate (reason=stale_origin).
+// Test flow:
+// 1. Send a carried-forward anchor whose origin is older than the freshness bound.
+// 2. Require the request to succeed, a `stale_origin` warning, and a dispute_carrier audit entry, with no lazy-tagged accepted anchor.
 func TestServer_StaleOriginRejected(t *testing.T) {
 	capLog := &warnCaptureLogger{}
 	logging.SetLogger(capLog)
@@ -804,7 +790,9 @@ func TestServer_StaleOriginRejected(t *testing.T) {
 	require.True(t, sawDispute, "audit ring must record dispute_carrier for stale origin")
 }
 
-// TestServer_LazyAnchorInsideSyncTurn_IsCadenceAnchor covers spec §9 / §16: carry-forward inside sync turn is cadence, not lazy.
+// Test flow:
+// 1. Send a carried-forward anchor inside a sync turn.
+// 2. Require it to count as cadence, not lazy.
 func TestServer_LazyAnchorInsideSyncTurn_IsCadenceAnchor(t *testing.T) {
 	or := &mutableTestOracle{hdr: &blocks.Header{
 		Height:    10,
@@ -911,7 +899,6 @@ func TestServer_RequestLeg_DoesNotVerifyOriginSig(t *testing.T) {
 	sched := heightsync.MustNewAnchorSchedulerFromOracle(8, 4, or)
 	env := setupServerEnv(t, WithHeightSync(sched, or))
 
-	// Unsigned carry-forward from user is accepted on sync-turn nonce 1.
 	hs := courierCarryForwardHS(44, "gonka1external", time.Now())
 	require.Empty(t, hs.SenderSignature)
 	rec := postProtobufInference(t, env, 1, hs)
@@ -956,10 +943,9 @@ func TestHeightAck_EnvelopeBindingMismatch(t *testing.T) {
 	require.True(t, env.server.HeightSyncMarks().HasKind(heightsync.MarkDisputeOriginator))
 }
 
-// TestHeartbeat_RequestLegBindingMismatch is the understatement half of L4's
-// request leg: the sequencer signs an envelope saying it sees 900 and writes 77
-// into the log under the same identity. The lift direction is legal and is
-// covered by TestLogPlane_HeartbeatLiftDoesNotTripEnvelopeBinding.
+// Test flow:
+// 1. Sign an envelope that says 900 and write 77 into the log under the same identity.
+// 2. Require the request-leg binding mismatch; the lifting direction is legal and covered elsewhere.
 func TestHeartbeat_RequestLegBindingMismatch(t *testing.T) {
 	or := &heightSyncTestOracle{hdr: &blocks.Header{
 		Height:    77,

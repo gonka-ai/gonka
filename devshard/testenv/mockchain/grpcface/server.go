@@ -17,11 +17,10 @@ import (
 	"devshard/testenv/mockchain/txledger"
 )
 
-// Deps configures which gRPC services mock-chain exposes.
 type Deps struct {
 	Store  *store.Store
-	RPC    *rpcface.Service // required for tx broadcast
-	Ledger *txledger.Ledger // required for tx broadcast; created when nil and RPC is set
+	RPC    *rpcface.Service
+	Ledger *txledger.Ledger
 }
 
 func (d Deps) ledger() *txledger.Ledger {
@@ -34,8 +33,6 @@ func (d Deps) ledger() *txledger.Ledger {
 	return nil
 }
 
-// Register mounts inference Query + cmtservice on srv. When deps.RPC is set, also
-// registers auth and bank Query and tx Service.
 func Register(srv *grpc.Server, deps Deps) {
 	if deps.Store == nil {
 		panic("mockchain grpc: nil store")
@@ -50,7 +47,6 @@ func Register(srv *grpc.Server, deps Deps) {
 	}
 }
 
-// Serve listens on addr until ctx is cancelled, then graceful-stops.
 func Serve(ctx context.Context, addr string, deps Deps) error {
 	if deps.Store == nil {
 		return fmt.Errorf("mockchain grpc: nil store")
@@ -79,8 +75,6 @@ func Serve(ctx context.Context, addr string, deps Deps) error {
 	}
 }
 
-// NewInProcessServer starts a gRPC server on a random localhost port for tests.
-// Pass deps.RPC to enable auth + tx services.
 func NewInProcessServer(deps Deps) (*grpc.Server, net.Listener, error) {
 	if deps.Store == nil {
 		return nil, nil, fmt.Errorf("mockchain grpc: nil store")

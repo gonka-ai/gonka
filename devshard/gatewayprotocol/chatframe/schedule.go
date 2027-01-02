@@ -6,7 +6,7 @@ import (
 	"devshard/types"
 )
 
-// Schedule fills unset join and sign-every with the defaults, then clamps join to its cap and sign-every into [MinSignEvery, MaxSignEvery].
+// See devshard/docs/gateway-protocol-library.md, "Chat frame schedule".
 func Schedule(join, signEvery uint32) host.ChatFrameSchedule {
 	join, signEvery = types.NormalizeChatFrameSchedule(join, signEvery)
 	return host.ChatFrameSchedule{Join: join, SignEvery: signEvery}

@@ -30,10 +30,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// grpcTracerName is the instrumentation scope for mock-dapi server spans.
 const grpcTracerName = "mock-dapi.nodemanager"
 
-// Service runs mock-dapi gRPC + HTTP (chainoracle + /testenv fault proxy).
+// See devshard/docs/testenv.md#block-feed-and-headers.
 type Service struct {
 	cfg            Config
 	paramsSrc      *params.CachedSource
@@ -61,7 +60,6 @@ type mlNodeStats struct {
 	Error               string `json:"error,omitempty"`
 }
 
-// New connects to mock-chain gRPC and prepares chainoracle surfaces.
 func New(ctx context.Context, cfg Config) (*Service, error) {
 	if cfg.ChainGRPCAddr == "" {
 		return nil, errors.New("mockdapi: ChainGRPCAddr is required")
@@ -161,7 +159,6 @@ func newBlockMock(cfg Config) (*observer.Mock, error) {
 	return mock, nil
 }
 
-// Run starts gRPC, HTTP, background poll loops until ctx ends.
 func (s *Service) Run(ctx context.Context) error {
 	grpcAddr := s.cfg.GRPCAddr
 	if grpcAddr == "" {
@@ -182,7 +179,6 @@ func (s *Service) Run(ctx context.Context) error {
 	return s.RunOn(ctx, grpcL, httpL)
 }
 
-// RunOn serves on pre-bound listeners (tests).
 func (s *Service) RunOn(ctx context.Context, grpcL, httpL net.Listener) error {
 	if s == nil {
 		return errors.New("mockdapi: nil service")
@@ -221,8 +217,6 @@ func (s *Service) runChainPoll(ctx context.Context) error {
 }
 
 func (s *Service) serveGRPCOn(ctx context.Context, lis net.Listener) error {
-	// Continue the caller's trace so AcquireMLNode/ReleaseMLNode logs join the
-	// gateway → host → dapi chain on one trace_id / request_id.
 	gs := grpc.NewServer(
 		grpc.ChainUnaryInterceptor(commonobs.UnaryServerTraceInterceptor(grpcTracerName)),
 	)
@@ -337,8 +331,6 @@ func mountBinaryFiles(g *echo.Group, dir string) {
 	})
 }
 
-// gatewayPhaseState reads the live epoch from mock-chain gRPC and the
-// participant list from its admin API, which is optional.
 func (s *Service) gatewayPhaseState(ctx context.Context) (gatewayphase.State, error) {
 	info, err := s.chainClient.InferenceQueryClient().EpochInfo(ctx, &inferencetypes.QueryEpochInfoRequest{})
 	if err != nil {
@@ -362,7 +354,6 @@ func (s *Service) gatewayPhaseState(ctx context.Context) (gatewayphase.State, er
 	return st, nil
 }
 
-// ParamsSource exposes the cached params source for tests.
 func (s *Service) ParamsSource() *params.CachedSource {
 	if s == nil {
 		return nil
@@ -370,7 +361,6 @@ func (s *Service) ParamsSource() *params.CachedSource {
 	return s.paramsSrc
 }
 
-// BlockOracle returns the mock block observer for tests.
 func (s *Service) BlockOracle() *observer.Mock {
 	if s == nil {
 		return nil

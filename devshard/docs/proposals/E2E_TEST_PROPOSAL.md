@@ -2,23 +2,15 @@
 
 ## Goal
 
-Build a real integration test layer for devshard that runs from Go tests but
-validates the system across Docker containers, real HTTP networking, real
-process boundaries, and real storage.
+Build a real integration test layer for devshard that runs from Go tests but validates the system across Docker containers, real HTTP networking, real process boundaries, and real storage.
 
-This suite should complement the existing unit, package, and `httptest` tests.
-Those tests remain the fast correctness layer. The E2E suite verifies that the
-same protocol works when the pieces are started, wired, restarted, and failed
-like real services.
+This suite should complement the existing unit, package, and `httptest` tests. Those tests remain the fast correctness layer. The E2E suite verifies that the same protocol works when the pieces are started, wired, restarted, and failed like real services.
 
 ## Scope
 
 The test runner is Go. The runtime is Docker.
 
-The suite should not depend on a live Cosmos chain, Testermint, or
-`decentralized-api`. Chain-facing metadata is served by a local mock service.
-Inference and validation use deterministic stub engines unless a scenario
-explicitly opts into a different backend.
+The suite should not depend on a live Cosmos chain, Testermint, or `decentralized-api`. Chain-facing metadata is served by a local mock service. Inference and validation use deterministic stub engines unless a scenario explicitly opts into a different backend.
 
 Out of scope for the first version:
 
@@ -28,8 +20,7 @@ Out of scope for the first version:
 - real ML model execution
 - full versiond governance flow
 
-Those can be added later as separate profiles once the core protocol E2E layer
-is stable.
+Those can be added later as separate profiles once the core protocol E2E layer is stable.
 
 ## Test Tools And Frameworks
 
@@ -51,29 +42,15 @@ Recommended tools:
 
 Tools to avoid in the first version:
 
-- Python scenario runners: Go keeps the scenarios close to devshard types,
-  signing helpers, storage helpers, and existing assertions. Adding Python
-  would create a second test runtime before the E2E contract is stable.
-- Docker Compose as the primary test orchestrator: `testcontainers-go` gives
-  each Go test direct control over networks, containers, ports, logs, restarts,
-  and cleanup. Compose is acceptable as a thin outer wrapper for the Go test
-  runner container, but it should not start the devshard services under test.
-- live Cosmos chain or Testermint: the first suite should isolate devshard
-  protocol and transport behavior from chain startup, block production,
-  governance, and unrelated node failures. `mock-chain` covers the bridge
-  contract needed by devshard.
-- real ML model execution: deterministic stub inference keeps tests fast,
-  reproducible, and focused on protocol behavior rather than GPU/model
-  availability or generation quality.
-- browser/UI automation: devshard E2E validates HTTP APIs and protocol state.
-  Browser automation would add slow UI concerns that are not part of this
-  proposal.
+- Python scenario runners: Go keeps the scenarios close to devshard types, signing helpers, storage helpers, and existing assertions. Adding Python would create a second test runtime before the E2E contract is stable.
+- Docker Compose as the primary test orchestrator: `testcontainers-go` gives each Go test direct control over networks, containers, ports, logs, restarts, and cleanup. Compose is acceptable as a thin outer wrapper for the Go test runner container, but it should not start the devshard services under test.
+- live Cosmos chain or Testermint: the first suite should isolate devshard protocol and transport behavior from chain startup, block production, governance, and unrelated node failures. `mock-chain` covers the bridge contract needed by devshard.
+- real ML model execution: deterministic stub inference keeps tests fast, reproducible, and focused on protocol behavior rather than GPU/model availability or generation quality.
+- browser/UI automation: devshard E2E validates HTTP APIs and protocol state. Browser automation would add slow UI concerns that are not part of this proposal.
 
 ## Test Environment Structure
 
-Each test starts an isolated Docker network through `testcontainers-go`. The
-Go test process controls the environment through Docker APIs and mapped service
-ports.
+Each test starts an isolated Docker network through `testcontainers-go`. The Go test process controls the environment through Docker APIs and mapped service ports.
 
 For local and CI consistency, `docker-compose.e2e.yml` may run only the Go test runner container. That container mounts the repository and Docker socket, sets the `DEVSHARD_E2E_*` image names, and invokes `go test ./e2e`. It must not define `mock-chain`, `devshard-host`, `gateway`, Postgres, MySQL, or any other service under test. Those containers are created by the Go tests with `testcontainers-go`.
 
@@ -84,9 +61,7 @@ The default smoke environment should spin up:
 - one `gateway` container
 - one `postgres` container
 
-The first E2E environment includes only the storage backends named in this
-proposal: Postgres for smoke/recovery coverage and SQLite volumes for local
-restart scenarios.
+The first E2E environment includes only the storage backends named in this proposal: Postgres for smoke/recovery coverage and SQLite volumes for local restart scenarios.
 
 Storage and fault scenarios add containers or volumes as needed:
 
@@ -152,26 +127,17 @@ Container inventory:
 | `postgres` | yes | 1 | Provides the default smoke storage backend and production-like recovery coverage. |
 | SQLite volumes | no | 1 per host | Preserve host-local state across container restarts in SQLite recovery scenarios. |
 
-The first implementation should standardize on a three-host group because many
-protocol behaviors need a majority-like shape: executor rotation, timeout
-votes, signature accumulation, and gossip convergence. The harness can expose
-`Hosts: N` later for stress or edge-case tests.
+The first implementation should standardize on a three-host group because many protocol behaviors need a majority-like shape: executor rotation, timeout votes, signature accumulation, and gossip convergence. The harness can expose `Hosts: N` later for stress or edge-case tests.
 
 ## Runtime Services
 
-Each E2E environment starts an isolated Docker network and a small set of
-services.
+Each E2E environment starts an isolated Docker network and a small set of services.
 
 ### `mock-chain`
 
-`mock-chain` is a local metadata service that implements the subset of mainnet
-bridge behavior needed by devshard.
+`mock-chain` is a local metadata service that implements the subset of mainnet bridge behavior needed by devshard.
 
-The first implementation should match the current REST bridge shape exactly.
-That keeps E2E focused on validating the bridge contract devshard already uses
-instead of adding a second mock-only API. A cleaner internal control API can be
-added alongside the REST-compatible endpoints later, but protocol setup and
-recovery should continue to exercise the same paths as production code.
+The first implementation should match the current REST bridge shape exactly. That keeps E2E focused on validating the bridge contract devshard already uses instead of adding a second mock-only API. A cleaner internal control API can be added alongside the REST-compatible endpoints later, but protocol setup and recovery should continue to exercise the same paths as production code.
 
 It serves deterministic local config for:
 
@@ -198,8 +164,7 @@ It should also expose a dev-only control API for test scenarios:
 
 ### `devshard-host-N`
 
-Each host container runs one participant. The process should use the real
-devshard host, transport, signing, storage, gossip, and state machine code.
+Each host container runs one participant. The process should use the real devshard host, transport, signing, storage, gossip, and state machine code.
 
 Configurable inputs:
 
@@ -214,8 +179,7 @@ Configurable inputs:
 - stub inference behavior
 - stub validation behavior
 
-The host should expose the standard devshard transport routes, mounted under
-either the legacy route prefix or a versioned prefix:
+The host should expose the standard devshard transport routes, mounted under either the legacy route prefix or a versioned prefix:
 
 ```text
 /v1/devshard/*
@@ -234,9 +198,7 @@ Some lower-level scenarios can talk directly to host transport endpoints when th
 
 ### `postgres`
 
-Postgres is part of the smoke environment and should be the default storage
-backend for CI smoke tests. SQLite remains useful for local restart tests and
-single-host persistence edge cases.
+Postgres is part of the smoke environment and should be the default storage backend for CI smoke tests. SQLite remains useful for local restart tests and single-host persistence edge cases.
 
 Storage scenarios should cover:
 
@@ -247,16 +209,11 @@ Storage scenarios should cover:
 - session version conflict
 - session epoch conflict where applicable
 
-SQLite restart scenarios should be separate from the smoke path. They should
-attach one persistent Docker volume per host, run a session, restart containers
-with the same volumes, continue the session, and then finalize. This keeps the
-fast smoke suite focused on Postgres while still validating host-local
-persistence behavior.
+SQLite restart scenarios should be separate from the smoke path. They should attach one persistent Docker volume per host, run a session, restart containers with the same volumes, continue the session, and then finalize. This keeps the fast smoke suite focused on Postgres while still validating host-local persistence behavior.
 
 ## Test Binaries
 
-The E2E suite needs runnable commands that are small wrappers around existing
-devshard packages.
+The E2E suite needs runnable commands that are small wrappers around existing devshard packages.
 
 Recommended commands:
 
@@ -272,10 +229,7 @@ devshard/cmd/mock-chain/
 
 `devshardd` runs one host participant.
 
-For the first E2E implementation, `devshardd` should be an E2E-only command.
-It should not be treated as a production binary yet. This keeps the first
-iteration focused on integration validation, while leaving room to harden and
-promote the command later if it becomes the right production shape.
+For the first E2E implementation, `devshardd` should be an E2E-only command. It should not be treated as a production binary yet. This keeps the first iteration focused on integration validation, while leaving room to harden and promote the command later if it becomes the right production shape.
 
 It should wire:
 
@@ -290,20 +244,15 @@ It should wire:
 - readiness endpoint
 - dev-only control endpoint when explicitly enabled
 
-For E2E, `devshardd` can start with stub inference and validation engines.
-The important point is that the protocol runtime itself is real.
+For E2E, `devshardd` can start with stub inference and validation engines. The important point is that the protocol runtime itself is real.
 
 ### `mock-chain`
 
-`mock-chain` serves local metadata and deterministic control behavior. It
-should start as a simple HTTP server matching the current REST bridge shape. If
-devshard later moves to a different chain client protocol, the mock should
-follow that boundary.
+`mock-chain` serves local metadata and deterministic control behavior. It should start as a simple HTTP server matching the current REST bridge shape. If devshard later moves to a different chain client protocol, the mock should follow that boundary.
 
 ## Fault Injection
 
-Deterministic fault injection should be part of the test design from the
-beginning. Without it, timeout and recovery tests become slow and flaky.
+Deterministic fault injection should be part of the test design from the beginning. Without it, timeout and recovery tests become slow and flaky.
 
 The first control surface should support:
 
@@ -320,8 +269,7 @@ The first control surface should support:
 - advance mock epoch
 - change approved versions
 
-Fault controls must be disabled unless the process is started in explicit test
-mode.
+Fault controls must be disabled unless the process is started in explicit test mode.
 
 ## Scenario Set
 
@@ -339,45 +287,33 @@ Smoke scenarios should be reliable and fast enough for every CI run.
 
 3. **Auth rejection**
 
-   Send a protected host request signed by an unauthorized key. Assert the
-   request is rejected with an authorization error.
+   Send a protected host request signed by an unauthorized key. Assert the request is rejected with an authorization error.
 
 ### Protocol Scenarios
 
 4. **Gossip convergence**
 
-   Submit work while all hosts are running. Assert every participant observes
-   the same signed nonce and state hash through gossip. The first scenario uses
-   an E2E-only gossip diagnostic on `devshard-host` for this assertion.
+   Submit work while all hosts are running. Assert every participant observes the same signed nonce and state hash through gossip. The first scenario uses an E2E-only gossip diagnostic on `devshard-host` for this assertion.
 
-   Mempool broadcast is exercised separately with a partial/failure flow: a
-   successful inference gossips its signed nonce, while transaction broadcast
-   is only emitted when the host returns mempool work without a state
-   signature.
+   Mempool broadcast is exercised separately with a partial/failure flow: a successful inference gossips its signed nonce, while transaction broadcast is only emitted when the host returns mempool work without a state signature.
 
 5. **Host catch-up**
 
-   Let one host miss earlier diffs, then send it a later request with catch-up
-   diffs. Assert it reaches the same state root as the rest of the group.
+   Let one host miss earlier diffs, then send it a later request with catch-up diffs. Assert it reaches the same state root as the rest of the group.
 
 6. **Executor failure and timeout**
 
-   Configure the selected executor to fail or hang. Assert timeout votes are
-   collected, the timeout transaction is applied, and the session can continue
-   or finalize according to protocol rules.
+   Configure the selected executor to fail or hang. Assert timeout votes are collected, the timeout transaction is applied, and the session can continue or finalize according to protocol rules.
 
 7. **Receipt challenge**
 
-   Withhold or lose the executor response path, then challenge the executor for
-   a receipt. Assert the receipt is valid and the user session can process it.
+   Withhold or lose the executor response path, then challenge the executor for a receipt. Assert the receipt is valid and the user session can process it.
 
 ### Recovery Scenarios
 
 8. **SQLite host restart**
 
-   Run several inferences, restart one host container with its SQLite volume
-   preserved, continue the session, and finalize. Assert there is no nonce
-   regression and the restarted host signs the final state.
+   Run several inferences, restart one host container with its SQLite volume preserved, continue the session, and finalize. Assert there is no nonce regression and the restarted host signs the final state.
 
    Test flow:
 
@@ -387,74 +323,58 @@ Smoke scenarios should be reliable and fast enough for every CI run.
    4. Start a replacement host container with the same SQLite volume and config.
    5. Continue sending requests through `gateway`.
    6. Finalize the session.
-   7. Assert nonce monotonicity, stable state root agreement, final signatures,
-      and settlement `host_stats`.
+   7. Assert nonce monotonicity, stable state root agreement, final signatures, and settlement `host_stats`.
 
 9. **SQLite all-host restart**
 
-   Run several inferences, stop every host, restart every host with its
-   original SQLite volume, continue the session, and finalize. Assert that the
-   group recovers without state root divergence or duplicate nonce handling.
+   Run several inferences, stop every host, restart every host with its original SQLite volume, continue the session, and finalize. Assert that the group recovers without state root divergence or duplicate nonce handling.
 
    Test flow:
 
    1. Start the default three-host environment with persistent SQLite volumes.
    2. Send several requests through `gateway`.
    3. Stop all `devshard-host-N` containers.
-   4. Restart all hosts with the same SQLite volumes, signer keys, peer URLs,
-      and mock-chain metadata.
+   4. Restart all hosts with the same SQLite volumes, signer keys, peer URLs, and mock-chain metadata.
    5. Wait for health checks and gossip/catch-up to settle.
    6. Continue sending requests through `gateway`.
    7. Finalize the session.
-   8. Assert no nonce regression, no version/epoch conflict, enough final
-      signatures, and a valid settlement contract.
+   8. Assert no nonce regression, no version/epoch conflict, enough final signatures, and a valid settlement contract.
 
 10. **Postgres recovery**
 
-   Run the happy path with Postgres storage enabled. Restart all hosts and
-   continue the session. Assert state recovery from Postgres works and
-   finalization succeeds.
+   Run the happy path with Postgres storage enabled. Restart all hosts and continue the session. Assert state recovery from Postgres works and finalization succeeds.
 
 10. **All-host restart before finalization**
 
-    Run several inferences, stop every host, restart them, then finalize.
-    Assert persisted diffs and signatures are sufficient to recover.
+    Run several inferences, stop every host, restart them, then finalize. Assert persisted diffs and signatures are sufficient to recover.
 
 ### Version And Routing Scenarios
 
 11. **Legacy route prefix**
 
-    Run a session through `/v1/devshard/*` and assert the stored session version
-    is `v1`.
+    Run a session through `/v1/devshard/*` and assert the stored session version is `v1`.
 
 12. **Versioned route prefix**
 
-    Run a session through `/devshard/<version>/*` and assert the stored session
-    version is the selected version.
+    Run a session through `/devshard/<version>/*` and assert the stored session version is the selected version.
 
 13. **Version conflict**
 
-    Create or recover the same escrow under one version, then attempt to attach
-    the same escrow under a different version. Assert storage rejects the
-    conflict.
+    Create or recover the same escrow under one version, then attempt to attach the same escrow under a different version. Assert storage rejects the conflict.
 
 ### Chain Metadata Scenarios
 
 14. **Warm key authorization**
 
-    Configure a warm key grant in `mock-chain`. Assert the warm key can
-    authenticate where allowed and is rejected after the grant is removed or
-    when used for the wrong participant.
+    Configure a warm key grant in `mock-chain`. Assert the warm key can authenticate where allowed and is rejected after the grant is removed or when used for the wrong participant.
 
 15. **Bridge metadata failure**
 
-    Inject a bridge metadata error during session creation or recovery. Assert
-    the host fails ready or returns the expected service-unavailable response.
+    Inject a bridge metadata error during session creation or recovery. Assert the host fails ready or returns the expected service-unavailable response.
 
 ## Assertions
 
-E2E tests should avoid asserting only HTTP status codes. Useful protocol-level
-assertions include:
+E2E tests should avoid asserting only HTTP status codes. Useful protocol-level assertions include:
 
 - expected OpenAI-compatible response shape
 - expected SSE stream shape
@@ -470,8 +390,7 @@ assertions include:
 
 ## Settlement Contract
 
-Until the E2E suite submits settlement to a live chain, the stable settlement
-contract should be the protocol commitment needed for chain-side verification.
+Until the E2E suite submits settlement to a live chain, the stable settlement contract should be the protocol commitment needed for chain-side verification.
 
 Baseline settlement assertions should cover:
 
@@ -486,17 +405,11 @@ Baseline settlement assertions should cover:
 - each signature maps to a valid slot in the session group
 - duplicate slot signatures are not counted twice
 
-Economic fields such as token accounting, fees, remaining balance, host costs,
-missed counts, and validation penalties should be asserted only in dedicated
-accounting scenarios. They should not be part of the baseline smoke settlement
-contract until the chain submission path is part of the E2E suite.
+Economic fields such as token accounting, fees, remaining balance, host costs, missed counts, and validation penalties should be asserted only in dedicated accounting scenarios. They should not be part of the baseline smoke settlement contract until the chain submission path is part of the E2E suite.
 
 ## CI Tiers
 
-Use focused `go test` runs rather than one large undifferentiated suite.
-CI should build the required Docker images through explicit `make` targets
-before running the E2E suite. The Go tests should select already-built images
-rather than building images per test run.
+Use focused `go test` runs rather than one large undifferentiated suite. CI should build the required Docker images through explicit `make` targets before running the E2E suite. The Go tests should select already-built images rather than building images per test run.
 
 Example targets:
 
