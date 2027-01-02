@@ -25,65 +25,45 @@ func (s *Server) getNodes(ctx echo.Context) error {
 func (s *Server) deleteNode(ctx echo.Context) error {
 	nodeId := ctx.Param("id")
 	logging.Info("Deleting node", types.Nodes, "node", nodeId)
-	response := make(chan bool, 2)
-
-	err := s.nodeBroker.QueueMessage(broker.RemoveNode{
-		NodeId:   nodeId,
-		Response: response,
-	})
+	node, err := s.removeNode(nodeId)
 	if err != nil {
 		logging.Error("Error deleting node", types.Nodes, "error", err)
 		return err
 	}
-	node := <-response
-	if err := syncNodesWithConfig(ctx.Request().Context(), s.nodeBroker, s.configManager); err != nil {
+	if err := flushConfig(ctx.Request().Context(), s.configManager); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to persist node configuration: %v", err))
 	}
 
 	return ctx.JSON(http.StatusOK, node)
 }
 
-func syncNodesWithConfig(ctx context.Context, nodeBroker *broker.Broker, config *apiconfig.ConfigManager) error {
-	nodes, err := nodeBroker.GetNodes()
-	if err != nil {
-		return err
-	}
-	iNodes := make([]apiconfig.InferenceNodeConfig, len(nodes))
-	for i, n := range nodes {
-		node := n.Node
+// removeNode removes a node from the broker and then from the saved config. It reports whether the broker had the node.
+func (s *Server) removeNode(nodeID string) (bool, error) {
+	s.nodeChanges.Lock()
+	defer s.nodeChanges.Unlock()
 
-		models := make(map[string]apiconfig.ModelConfig)
-		for model, cfg := range node.Models {
-			models[model] = apiconfig.ModelConfig{
-				Args:          append([]string(nil), cfg.Args...),
-				ModelOverride: copyModelOverride(cfg.ModelOverride),
-			}
-		}
-
-		iNodes[i] = apiconfig.InferenceNodeConfig{
-			Host:             node.Host,
-			InferenceSegment: node.InferenceSegment,
-			InferencePort:    node.InferencePort,
-			PoCSegment:       node.PoCSegment,
-			PoCPort:          node.PoCPort,
-			Models:           models,
-			Id:               node.Id,
-			MaxConcurrent:    node.MaxConcurrent,
-			Hardware:         node.Hardware,
-		}
+	response := make(chan bool, 2)
+	if err := s.nodeBroker.QueueMessage(broker.RemoveNode{NodeId: nodeID, Response: response}); err != nil {
+		return false, err
 	}
-	if err := config.SetNodes(iNodes); err != nil {
-		return err
-	}
-	return flushConfig(ctx, config)
+	removed := <-response
+	s.configManager.DeleteNode(nodeID)
+	return removed, nil
 }
 
-func copyModelOverride(override *apiconfig.ModelOverride) *apiconfig.ModelOverride {
-	if override == nil {
-		return nil
+// applyNodeCommand runs a register or update command in the broker and puts the node it returns into the saved config.
+func (s *Server) applyNodeCommand(command broker.Command, responses <-chan broker.NodeCommandResponse) (broker.NodeCommandResponse, error) {
+	s.nodeChanges.Lock()
+	defer s.nodeChanges.Unlock()
+
+	if err := s.nodeBroker.QueueMessage(command); err != nil {
+		return broker.NodeCommandResponse{}, err
 	}
-	copy := *override
-	return &copy
+	response := <-responses
+	if response.Error == nil && response.Node != nil {
+		s.configManager.UpsertNode(*response.Node)
+	}
+	return response, nil
 }
 
 func flushConfig(ctx context.Context, config *apiconfig.ConfigManager) error {
@@ -177,11 +157,10 @@ func (s *Server) createNewNode(ctx echo.Context) error {
 
 	if exists {
 		command := broker.NewUpdateNodeCommand(newNode)
-		err := s.nodeBroker.QueueMessage(command)
+		response, err := s.applyNodeCommand(command, command.Response)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to queue update command: %v", err))
 		}
-		response := <-command.Response
 		if response.Error != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to update node: %v", response.Error))
 		}
@@ -190,8 +169,7 @@ func (s *Server) createNewNode(ctx echo.Context) error {
 			// Model check failed - validation already passed above
 			return echo.NewHTTPError(http.StatusBadRequest, "failed to update node: one or more models are not valid governance models. Check logs for details.")
 		}
-		// sync config file with updated node list
-		if err := syncNodesWithConfig(ctx.Request().Context(), s.nodeBroker, s.configManager); err != nil {
+		if err := flushConfig(ctx.Request().Context(), s.configManager); err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to persist node configuration: %v", err))
 		}
 		return ctx.JSON(http.StatusOK, node)
@@ -207,12 +185,11 @@ func (s *Server) createNewNode(ctx echo.Context) error {
 func (s *Server) addNode(ctx context.Context, newNode apiconfig.InferenceNodeConfig) (apiconfig.InferenceNodeConfig, error) {
 	// Validate before queuing to provide clear error messages to API users
 	cmd := broker.NewRegisterNodeCommand(newNode)
-	err := s.nodeBroker.QueueMessage(cmd)
+	response, err := s.applyNodeCommand(cmd, cmd.Response)
 	if err != nil {
 		return apiconfig.InferenceNodeConfig{}, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to queue register command: %v", err))
 	}
 
-	response := <-cmd.Response
 	if response.Error != nil {
 		logging.Error("Error creating new node", types.Nodes, "error", response.Error, "node_id", newNode.Id)
 		status := http.StatusBadRequest
@@ -229,12 +206,6 @@ func (s *Server) addNode(ctx context.Context, newNode apiconfig.InferenceNodeCon
 		return apiconfig.InferenceNodeConfig{}, echo.NewHTTPError(http.StatusBadRequest, "failed to create node: one or more models are not valid governance models. Check logs for details.")
 	}
 
-	newNodes := append(s.configManager.GetNodes(), *node)
-	err = s.configManager.SetNodes(newNodes)
-	if err != nil {
-		logging.Error("Error writing config", types.Config, "error", err, "node", newNode.Id)
-		return apiconfig.InferenceNodeConfig{}, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to save node configuration: %v", err))
-	}
 	if err := flushConfig(ctx, s.configManager); err != nil {
 		return apiconfig.InferenceNodeConfig{}, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to persist node configuration: %v", err))
 	}

@@ -19,7 +19,7 @@ import (
 type NodesConfigManagerInterface interface {
 	GetNodes() []apiconfig.InferenceNodeConfig
 	GetCurrentNodeVersion() string
-	SetNodes(nodes []apiconfig.InferenceNodeConfig) error
+	SetNodeHardware(nodeID string, hardware []apiconfig.Hardware) error
 }
 
 // PhaseTrackerInterface defines the minimal interface needed from PhaseTracker
@@ -243,17 +243,8 @@ func formatURLWithVersion(host string, port int, version string, segment string)
 
 // checkAndUpdateGPUs fetches GPU info from all nodes and updates hardware
 func (m *MLNodeBackgroundManager) checkAndUpdateGPUs(ctx context.Context) {
-	nodes := m.configManager.GetNodes()
-	updatedNodes := make([]apiconfig.InferenceNodeConfig, 0, len(nodes))
-
-	for _, node := range nodes {
-		updatedNodes = append(updatedNodes, node.DeepCopy())
-	}
-
-	for i := range updatedNodes {
-		node := &updatedNodes[i]
-
-		hardware, err := m.fetchNodeGPUHardware(ctx, node)
+	for _, node := range m.configManager.GetNodes() {
+		hardware, err := m.fetchNodeGPUHardware(ctx, &node)
 		if err != nil {
 			var apiNotImplemented *mlnodeclient.ErrAPINotImplemented
 			if errors.As(err, &apiNotImplemented) {
@@ -269,7 +260,9 @@ func (m *MLNodeBackgroundManager) checkAndUpdateGPUs(ctx context.Context) {
 		}
 
 		// Update config
-		node.Hardware = hardware
+		if err := m.configManager.SetNodeHardware(node.Id, hardware); err != nil {
+			logging.Warn("Failed to save GPU hardware to config", types.Nodes, "node_id", node.Id, "error", err)
+		}
 
 		// Update broker (for immediate chain sync)
 		responseChan := make(chan error, 1)
@@ -289,11 +282,6 @@ func (m *MLNodeBackgroundManager) checkAndUpdateGPUs(ctx context.Context) {
 		} else {
 			logging.Info("Updated GPU hardware", types.Nodes, "node_id", node.Id, "hardware_count", len(hardware))
 		}
-	}
-
-	// Persist all changes to config
-	if err := m.configManager.SetNodes(updatedNodes); err != nil {
-		logging.Error("Failed to persist GPU hardware to config", types.Nodes, "error", err.Error())
 	}
 }
 

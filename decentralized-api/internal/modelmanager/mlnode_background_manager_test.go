@@ -15,9 +15,9 @@ import (
 
 // Mock ConfigManager
 type mockConfigManager struct {
-	nodes              []apiconfig.InferenceNodeConfig
-	currentNodeVersion string
-	setNodesError      error
+	nodes                []apiconfig.InferenceNodeConfig
+	currentNodeVersion   string
+	setNodeHardwareError error
 }
 
 func (m *mockConfigManager) GetNodes() []apiconfig.InferenceNodeConfig {
@@ -28,11 +28,15 @@ func (m *mockConfigManager) GetCurrentNodeVersion() string {
 	return m.currentNodeVersion
 }
 
-func (m *mockConfigManager) SetNodes(nodes []apiconfig.InferenceNodeConfig) error {
-	if m.setNodesError != nil {
-		return m.setNodesError
+func (m *mockConfigManager) SetNodeHardware(nodeID string, hardware []apiconfig.Hardware) error {
+	if m.setNodeHardwareError != nil {
+		return m.setNodeHardwareError
 	}
-	m.nodes = nodes
+	for i := range m.nodes {
+		if m.nodes[i].Id == nodeID {
+			m.nodes[i].Hardware = hardware
+		}
+	}
 	return nil
 }
 
@@ -947,7 +951,7 @@ func TestCheckAndUpdateGPUs(t *testing.T) {
 			nodes: []apiconfig.InferenceNodeConfig{
 				{Id: "node1", Host: "localhost", PoCPort: 8080, PoCSegment: "/api"},
 			},
-			setNodesError: errors.New("disk full"),
+			setNodeHardwareError: errors.New("disk full"),
 		}
 
 		broker := &mockBroker{}

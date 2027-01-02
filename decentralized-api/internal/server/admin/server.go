@@ -9,6 +9,7 @@ import (
 	"decentralized-api/payloadstorage"
 	"net/http"
 	_ "net/http/pprof"
+	"sync"
 
 	"github.com/cosmos/cosmos-sdk/x/feegrant"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
@@ -26,6 +27,7 @@ import (
 	restrictionstypes "github.com/productscience/inference/x/restrictions/types"
 )
 
+// Server serves the admin API. It holds nodeChanges while a request changes a node in the broker and in the saved config, so both apply concurrent requests in the same order.
 type Server struct {
 	e              *echo.Echo
 	nodeBroker     *broker.Broker
@@ -34,6 +36,7 @@ type Server struct {
 	cdc            *codec.ProtoCodec
 	blockQueue     *pserver.BridgeQueue
 	payloadStorage payloadstorage.PayloadStorage
+	nodeChanges    sync.Mutex
 }
 
 func NewServer(

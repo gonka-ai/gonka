@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ type ConfigManager struct {
 	epochOnChange             EpochChangeListener // optional; set once at process startup
 	configDumpPath            string
 	sqlitePath                string
+	flushMutex                sync.Mutex
 }
 
 type WriteCloserProvider interface {
@@ -561,14 +564,59 @@ func (cm *ConfigManager) GetUpcomingSeed() SeedInfo {
 	return cm.currentConfig.UpcomingSeed
 }
 
-// Called from:
-// 1. syncNodesWithConfig periodic routine
-// 2. admin API when nodes are added/removed
+// SetNodes replaces the whole saved node list; only tests call it. To change one node use UpsertNode, SetNodeHardware or DeleteNode, so that a concurrent change of another node is kept.
 func (cm *ConfigManager) SetNodes(nodes []InferenceNodeConfig) error {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
 	cm.currentConfig.Nodes = nodes
 	logging.Info("Setting nodes", types.Config, "nodes", nodes)
+	return nil
+}
+
+// UpsertNode saves node in place of every saved node that has its id or endpoint and keeps the others.
+func (cm *ConfigManager) UpsertNode(node InferenceNodeConfig) {
+	cm.mutex.Lock()
+	defer cm.mutex.Unlock()
+	nodes := make([]InferenceNodeConfig, 0, len(cm.currentConfig.Nodes)+1)
+	for _, saved := range cm.currentConfig.Nodes {
+		if saved.Id == node.Id {
+			continue
+		}
+		if saved.sharesEndpoint(node) {
+			logging.Warn("Removing saved node, another node now uses its endpoint", types.Config, "removed_node_id", saved.Id, "node_id", node.Id, "host", node.Host)
+			continue
+		}
+		nodes = append(nodes, saved)
+	}
+	cm.currentConfig.Nodes = append(nodes, node)
+	logging.Info("Saving node", types.Config, "node", node)
+}
+
+// DeleteNode removes the saved node with this id, if there is one.
+func (cm *ConfigManager) DeleteNode(nodeID string) {
+	cm.mutex.Lock()
+	defer cm.mutex.Unlock()
+	nodes := make([]InferenceNodeConfig, 0, len(cm.currentConfig.Nodes))
+	for _, saved := range cm.currentConfig.Nodes {
+		if saved.Id != nodeID {
+			nodes = append(nodes, saved)
+		}
+	}
+	cm.currentConfig.Nodes = nodes
+	logging.Info("Deleting saved node", types.Config, "node_id", nodeID)
+}
+
+// SetNodeHardware saves the hardware of one node and returns an error when no saved node has this id.
+func (cm *ConfigManager) SetNodeHardware(nodeID string, hardware []Hardware) error {
+	cm.mutex.Lock()
+	defer cm.mutex.Unlock()
+	nodes := slices.Clone(cm.currentConfig.Nodes)
+	index := slices.IndexFunc(nodes, func(saved InferenceNodeConfig) bool { return saved.Id == nodeID })
+	if index < 0 {
+		return fmt.Errorf("node %s is not in the saved config", nodeID)
+	}
+	nodes[index].Hardware = hardware
+	cm.currentConfig.Nodes = nodes
 	return nil
 }
 
@@ -1032,7 +1080,9 @@ func (cm *ConfigManager) StartAutoFlush(ctx context.Context, interval time.Durat
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				_ = cm.flushToDB(ctx)
+				if err := cm.flushToDB(ctx); err != nil {
+					logging.Error("Failed to flush dynamic config to DB", types.Config, "error", err)
+				}
 			}
 		}
 	}()
@@ -1050,6 +1100,9 @@ func (cm *ConfigManager) flushToDB(ctx context.Context) error {
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	// One flush at a time, so an older copy of the config is never written over a newer one
+	cm.flushMutex.Lock()
+	defer cm.flushMutex.Unlock()
 	if err := cm.ensureDbReady(ctx); err != nil {
 		return err
 	}
