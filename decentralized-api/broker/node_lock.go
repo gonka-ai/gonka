@@ -12,6 +12,11 @@ import (
 
 var ErrLockNotFound = errors.New("lock not found")
 
+// lockTTLMargin covers the time between the end of an execution and its Release.
+const lockTTLMargin = time.Minute
+
+const raisedLockTTLMessage = "ML node lock TTL raised above the configured value"
+
 func (b *Broker) queueReleaseNode(nodeId string, registrationSeq uint64, outcome InferenceResult, prefixHashes []uint64) {
 	queueErr := b.QueueMessage(ReleaseNode{
 		NodeId:          nodeId,
@@ -81,15 +86,34 @@ func (b *Broker) ReleaseMLNode(lockID string, outcome InferenceResult) (nodeID s
 	return entry.nodeID, nil
 }
 
+// lockTTL returns the configured TTL, raised when needed so that a lock outlasts the longest devshard execution.
+// The default timeout is a floor: the param is 0 until the first sync, and an escrow created with the default keeps it after the param is lowered.
+func lockTTL(configuredSeconds int, executionTimeoutSeconds int64) time.Duration {
+	longestExecution := time.Duration(max(executionTimeoutSeconds, types.DefaultDevshardExecutionTimeout)) * time.Second
+	return max(time.Duration(configuredSeconds)*time.Second, longestExecution+lockTTLMargin)
+}
+
+// logRaisedLockTTL logs an effective TTL above the configured one, once for each effective value, because evictions run every reconciliationInterval.
+func (b *Broker) logRaisedLockTTL(configuredSeconds int, effective time.Duration) {
+	if configuredSeconds <= 0 || effective <= time.Duration(configuredSeconds)*time.Second {
+		return
+	}
+	b.lockMapMu.Lock()
+	alreadyLogged := b.loggedLockTTL == effective
+	b.loggedLockTTL = effective
+	b.lockMapMu.Unlock()
+	if !alreadyLogged {
+		logging.Info(raisedLockTTLMessage, types.Nodes, "configured_seconds", configuredSeconds, "effective_seconds", int64(effective/time.Second))
+	}
+}
+
 // evictExpiredLocks is called from reconcilerLoop to release locks held longer than the TTL.
 // It collects expired entries without holding lockMapMu while calling QueueMessage,
 // to avoid a deadlock if the queue is momentarily full.
 func (b *Broker) evictExpiredLocks() {
-	ttlSeconds := b.configManager.GetApiConfig().NodeManagerLockTTLSeconds
-	if ttlSeconds <= 0 {
-		ttlSeconds = 1200 // 20 minutes defensive fallback
-	}
-	ttl := time.Duration(ttlSeconds) * time.Second
+	configuredSeconds := b.configManager.GetApiConfig().NodeManagerLockTTLSeconds
+	ttl := lockTTL(configuredSeconds, b.configManager.GetDevshardVersions().ExecutionTimeout)
+	b.logRaisedLockTTL(configuredSeconds, ttl)
 
 	now := time.Now()
 	b.lockMapMu.Lock()
