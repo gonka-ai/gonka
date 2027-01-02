@@ -513,6 +513,9 @@ jobs:
       - name: Check signed proto preimages are not interchangeable
         run: go test ./types/ -run 'TestAllDevshardProtoMessagesClassified|TestSignedProtoPreimagesAreNotInterchangeable|TestCanonicalSignedBytesRejects|TestSignedPreimageDomainsAreUnique' -count=1 -v
 
+      - name: Verify devshard settlement encoding against inference-chain
+        run: go test -tags settlementintegration -v ./gatewayprotocol/settlementwire
+
       - name: Run devshardd lifecycle tests with race detector
         run: go test -race -tags devshard_test ./cmd/devshardd
 
