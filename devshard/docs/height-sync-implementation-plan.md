@@ -300,7 +300,7 @@ Makefile target `citest-height-sync` (auto-discovered by `list-citest-targets`):
 
 | ID | Scenario (from catalog §5) | On this branch |
 | -- | -------------------------- | -------------- |
-| A | Cadence logs on real compose | mock-dapi `/block/latest` live; first chat is a sync-turn Anchor (`heightsync: emit` `mode=anchor` in compose logs) |
+| A | Cadence logs on real compose | mock-dapi `/block/:height` live; first chat is a sync-turn Anchor (`heightsync: emit` `mode=anchor` in compose logs) |
 | B | Lost first response / force turn / cheating trail | Lost-first: same mock-openai fault as A1, with height-sync on. Force/session-start: covered by A (nonce 1). Cheating-trail mutate hooks stay in-process e2e (`testenv/scenarios`, catalog §4) — production binaries have no response-mutate hook |
 | C | Feed stop → Omit / degraded; recover → Anchor | `docker compose pause mock-dapi` after a live Anchor; next chat is `mode=omit` or `tip_stale_after_ms`; unpause recovers. mock-chain does not serve Comet `/block`, so failover cannot Anchor while mock-dapi is paused (D10 covers a live chain). |
 
@@ -1294,7 +1294,7 @@ Metrics/logs from §8.12 (`heightsync: logplane`), plus the four gateway-collect
 
 Pure transport work — no proto change, no version bump, no verifier rule. Landed before E7 so the first heartbeat (and, once stamps exist, the first `MsgStartInference`) can carry a height.
 
-**Covers:** H34–H38. **Landed.** H34 covers the seeded height on nonce 1's `MsgHeartbeat`; `MsgStartInference` stamps are E7.
+**Covers:** H34–H38. **Landed.** H34: the seed warms only the envelope cache. It stamps nothing in the log and opens no turn, so nonce 1 is never a heartbeat; `MsgStartInference` stamps are E7.
 
 Stay out of E: Strong / `light_block` / `Prove()`, evidence packets, on-chain dispute, cross-session equivocation, cPoC skip carriers, flipping timeouts onto heights, changing default compose, floor garbage cleanup after L6.
 

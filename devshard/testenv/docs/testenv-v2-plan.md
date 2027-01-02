@@ -712,7 +712,7 @@ cd devshard && go test ./testenv/cmd/gencompose/... ./testenv/citest/... ./teste
 
 ```bash
 cd devshard && go test ./testenv/gatewayphase/... ./testenv/citest/... -count=1
-make -C testenv test-gateway-smoke
+TESTENV_GATEWAY_SMOKE=1 go test ./testenv/citest/ -run 'Gateway.*Smoke' -count=1
 ```
 
 **Exit:** ✅ gateway status + chat completion through router to devshardd; create escrow via `POST /v1/admin/escrows` (smoke test).

@@ -146,14 +146,14 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | ------ | ------------------ | ------------------------------------------------------------------------------ | ------ |
 | **G1** | gRPC escrow create | Gateway creates escrow via gRPC tx only; visible on gRPC query                 | ✅      |
 | **G2** | gRPC escrow read   | Gateway reads escrow via gRPC bridge (no LCD)                                  | ✅      |
-| **G3** | Chat without LCD   | Full chat path with compose **without** `DEVSHARD_CHAIN_REST` / mock REST port | ⬜      |
+| **G3** | Chat without LCD   | Full chat path with a gateway service that has neither `DEVSHARD_CHAIN_REST` nor `DEVSHARD_TX_QUERY_REST` | ✅      |
 
 
 Detail: `[scenarios.md](./scenarios.md)` § Phase 12 transport scenarios.
 
 **Makefile target:** `make citest-grpc-transport`.
 
-Fold **G3** into `make citest-stack` once the gateway chat scenario is gRPC-only.
+**G3** runs only in `make citest-grpc-transport`; `make citest-stack` does not include it.
 
 ---
 

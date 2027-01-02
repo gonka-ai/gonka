@@ -315,7 +315,7 @@ Full path: `gateway` → `versiond-router` → `devshardd` → `mock-openai`.
 ```bash
 cd devshard/testenv
 make gen-compose && make build-devshardd
-make test-gateway-smoke
+TESTENV_GATEWAY_SMOKE=1 go test ./citest/ -run 'Gateway.*Smoke' -count=1 -v
 ```
 
 Quick gateway checks after `make up`:

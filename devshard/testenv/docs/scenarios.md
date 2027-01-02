@@ -48,6 +48,8 @@ Or run a single scenario:
 TESTENV_CITEST=1 go test -tags=testenvci ./citest/ -run "$SCENARIO_PATTERN" -v -timeout 30m
 ```
 
+Set `SCENARIO_PATTERN` to a regular expression that matches the scenario you want; an empty value runs them all.
+
 | Variable / tag | Purpose |
 |----------------|---------|
 | `TESTENV_CITEST=1` | Opt-in gate (`harness.SkipUnlessEnv`) |

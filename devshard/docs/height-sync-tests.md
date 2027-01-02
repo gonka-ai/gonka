@@ -98,7 +98,7 @@ Slow-running tests check `testing.Short()` and skip under `-short`.
 - ✅ `R_max` is a per-`Interval` budget measured in elapsed time, not in blocks.
 - ✅ H68 unit: one HEIGHT per `(turn, requester)`, `R_max` per window, already-served pairs survive a refill.
 - ✅ H1, H3, H4, H6, H7, H24 in-process: `MaybeHeartbeat` span, host mempool acks, quorum complete, blind hosts carrying the floor. Fixtures bootstrap with one inference so `F` is host-seeded before the cadence is exercised (§10.3.1).
-- ✅ H73–H75: cadence loop without the test calling `MaybeHeartbeat`; concurrent non-aborting span; `Close` cancels the ticker.
+- ✅ H73–H75: the cadence loop opens turns without any caller invoking `MaybeHeartbeat`; concurrent non-aborting span; `Close` cancels the ticker.
 - ✅ H5–H8, H24: turn record, reachability quorum, late acks, `ORACLE_UNAVAILABLE`.
 - ✅ Ingest may tick; lateness is `observed_height > h_req + D_ack` on the ack's own stamp.
 - ✅ H59: a four-slot span dispatched across three block boundaries completes with no `late` ack and no probe due, and the same span degrades under the pre-step-4 one-block window — so the regression cannot return quietly.
@@ -130,7 +130,7 @@ Slow-running tests check `testing.Short()` and skip under `-short`.
 - ✅ E3: ack only for this host's slot; one `Latest()` per exchange; no heartbeat means no ack, and an already applied one does not reread the oracle; `ORACLE_UNAVAILABLE` is still required, including when the oracle errors, and a host that is catching up still acks; the producer's floor basis is `F(ref_nonce + 1)`; `peer_seen` from Diff acks and repair HEIGHT, not sequencer heartbeats.
 - ✅ H100: `HReq + D_ack` saturates; an honest ack at `HReq+1` is not `late`.
 - ✅ H101: two heartbeats in one Diff; L3 accepts an ack of the first heartbeat's nonce.
-- ✅ H102: `GetDiffs` error on restore keeps snapshot `h_last`.
+- ✅ H102: `GetDiffs` error on restore keeps snapshot `h_last` and falls back to the snapshot floor; with no snapshot floor the restore fails closed.
 - ❌ Removed: Envelope `(C-quorum)` / `ConfirmationIndex` withdrawn (spec §17); use local oracle.
 - ❌ Removed: Envelope confirmation index withdrawn (spec §17).
 - ❌ Removed: H98 was (C-quorum)-only; freshness still enforced on inbound carry (`inbound.go`).
@@ -145,7 +145,7 @@ Slow-running tests check `testing.Short()` and skip under `-short`.
 - ✅ Backwards compatibility: legacy bodies parse; deprecated JSON envelopes are rejected.
 - ✅ `MaxFresh` honours `F`.
 - ✅ `ShouldPropagateTo` / `MarkPropagated` are per-recipient and monotonic.
-- ✅ Carrier never overwrites cached originator metadata: carry-forward puts the cached originator and timestamp on the outbound section, replacing any the carrier set. An update without originator metadata is still accepted.
+- ✅ Carrier never overwrites cached originator metadata: when the cached tip is at least as high as the outbound section, carry-forward puts the cached originator and timestamp on it, replacing any the carrier set. An update without originator metadata is still accepted.
 - ✅ Verified response blob is cached verbatim.
 - ✅ H76: production `NewHeightSyncPeerTips()` ignores `RecordOrigin` in `MaxFresh` / `Carry`.
 - ✅ H77: a cached origin with both timestamps zero is not fresh.
@@ -210,10 +210,9 @@ Shared cadence: four hosts, `K = 8`, `slots_num = 4`. Initial sync turn `1..4`, 
 
 ### Confirmation
 
-- ✅ E5: Three honest hosts at `H_new`, one cheater at `H_new` with bad hash: confirmation stays at the agreed max height; a single dishonest vote cannot un-confirm.
-- ✅ E6: Stale shared oracle ⇒ confirmation returns `stale` for every height; downstream consumer treats verdict as `Inconclusive`.
-- ✅ E11 phases A/B/C: Late follower host A: user reaches `confirmed` against B/C/D; A is `pending`; courier lazily delivers three distinct originators via a strictly-increasing height ladder; A reaches `confirmed` without its follower advancing.
-- ✅ Same setup, without propagating to A ⇒ A stays `pending`.
+- ❌ Removed: E5 (a dishonest hash among agreeing hosts). Withdrawn with the envelope `(C-quorum)` (spec §17); each verifier reads its own local oracle instead.
+- ❌ Removed: E6 (confirmation over a stale shared oracle). Withdrawn with the envelope `(C-quorum)` (spec §17); each verifier reads its own local oracle instead.
+- ❌ Removed: E11 (a late follower host confirmed, or left pending, through the courier). Withdrawn with the envelope `(C-quorum)` (spec §17); each verifier reads its own local oracle instead.
 - ❌ Removed: E4: Envelope `(C-quorum)` withdrawn; local-oracle readiness replaces it for cPoC.
 
 ### Response-leg origin signatures (PoC v2.1)
@@ -226,18 +225,18 @@ Shared cadence: four hosts, `K = 8`, `slots_num = 4`. Initial sync turn `1..4`, 
 
 ## 5. Container e2e — `citest-height-sync`
 
-On `devshard-testenv` these lived under `testenv/scenarios/container` against `heightsyncd`. On this branch they are the Makefile target `citest-height-sync`, against **mock-dapi** `GET /block/latest` (no `heightsyncd`). Default compose does not set `DEVSHARD_CHAINORACLE_URL`; the citest harness patches only the generated compose file.
+On `devshard-testenv` these lived under `testenv/scenarios/container` against `heightsyncd`. On this branch they are the Makefile target `citest-height-sync`, against **mock-dapi**, which serves `GET /block/:height` (no `heightsyncd`). Default compose does not set `DEVSHARD_CHAINORACLE_URL`; the citest harness patches only the generated compose file.
 
 | Phase | Status | Behaviour |
 | ----- | ------ | --------- |
-| Phase A | ✅ | First chat is a sync-turn / session-start Anchor (`heightsync: emit` `mode=anchor` in compose logs). `/block/latest` is live (see D6). |
+| Phase A | ✅ | First chat is a sync-turn / session-start Anchor (`heightsync: emit` `mode=anchor` in compose logs). `/block/:height` is live (see D6). |
 | Phase B | ✅ | Lost first SSE chunk still completes with height-sync wired; force and session-start are covered by Phase A. Cheating-trail mutate hooks remain in-process e2e (catalog §4) — production binaries have no response-mutate hook. |
 | Phase C | ✅ | `docker compose pause mock-dapi` → Omit or degraded Anchor (`tip_stale_after_ms`); unpause recovers a live Anchor. |
 | Phase D | ✅ | D1–D11 (D9 is the hash-only heartbeat turn). In containers, D6 runs against dapi with `/block/*` (0.2.15-v5) and D7 against dapi without it (0.2.15). Hash-only observer + direct chain + host failover against old dapi (404) and dapi-down (transport). The dapi HTTP mount lives on `ak/height-sync-protocol-dapi`. |
 | Phase E | ⏳ | Container ports of the Strong-mode scenarios (S1..S12, §8): real `LightBlock` proofs + `D` band against multi-process oracles. |
 | — | ✅ | D7 (§6): chat completes against a simulated **old** dapi with no `/block/*`. D6 (current mock-dapi) is ✅ too. |
 | — | ✅ | H26, H27 (§7.6): Two chats seed `F` (§10.3.1; confirm/finish ride the next nonce), then a quiet `Interval` shows heartbeat cadence (`/v1/debug/heightsync` shows the peer rows and the sealed-height counters, H44/H45). Seed does not raise `F`; a session that never infers never heartbeats. After cadence is live, stopping one host yields degraded turns with bounded probe traffic (the abandoned or degraded turn count shows on `/v1/debug/heightsync`, H43). |
-| — | ✅ | Host claims A/B/C, with a solo `Latest()` overlay (`DEVSHARD_TESTENV_ORACLE_*`, `devshard_testenv`): a lower height auto-aligns (Δ=`-20`), a future height beyond `D` (Δ=`+10`, fabricate) and a fabricated hash inside `D` (Δ=`+1`, fabricate). Chat 200; spread / `untrusted_peer` / reconcile warn. |
+| — | ✅ | Host claims A/B/C, with a solo `Latest()` overlay (`DEVSHARD_TESTENV_ORACLE_*`, `devshard_testenv`): a lower height auto-aligns (Δ=`-20`), a future height beyond `D` (Δ=`+10`, fabricate) and a fabricated hash inside `D` (Δ=`+1`, fabricate). Chat 200; spread / `untrusted_peer` / reconcile warn. Scenario text: `testenv/scenarios/heightsync_host_claims.feature`. |
 
 ---
 
@@ -249,15 +248,15 @@ Plan: [`height-sync-implementation-plan.md`](./height-sync-implementation-plan.m
 | -- | ------- | --------- |
 | ✅ D1 | `chainoracle/blocks/observer` | Fixture `ResultBlock` maps to `Header` with `BlockHash == Block.Hash()` and an **empty** `Commit.Signatures`. |
 | ✅ D2 | `chainoracle/blocks/direct` | Adapter over stub gRPC + Comet RPC sets `Latest().BlockHash`, leaves `Commit` empty, prefers gRPC, uses RPC when gRPC is down. |
-| ✅ D3 | `chainoracle/blocks/failover`, `heightsync` | With `/block/latest` returning 200 the host uses the chainoracle client and never touches Comet RPC; Anchor still emits. |
-| ✅ D4 | `chainoracle/blocks/failover`, `heightsync` | Capability miss (old dapi) falls back to direct chain; the scheduler still emits Anchor. |
-| ✅ D5 | `chainoracle/blocks/failover`, `heightsync` | Both sources gone ⇒ Omit; local oracle unavailable for consumers. |
+| ✅ D3 | `chainoracle/blocks/failover`, `heightsync` | With no fresh Comet tip (connected and at most 20 s old) the host takes the header from dapi's NodeManager `GetBlockHeader`, and does not ask the direct chain while that answers; Anchor still emits. |
+| ✅ D4 | `chainoracle/blocks/failover`, `heightsync` | Capability miss (an old dapi answers `GetBlockHeader` with `Unimplemented`) falls back to direct chain and is probed again every 5 min; the scheduler still emits Anchor. |
+| ✅ D5 | `chainoracle/blocks/failover`, `heightsync` | Every source gone ⇒ Omit; local oracle unavailable for consumers. |
 | ✅ D6 | `testenv/citest` | Current mock-dapi (has `/block/*`, stand-in for `api:0.2.15-v5`) serves advancing heights; v5 stack green without heightsyncd. |
 | ✅ D7 | `chainoracle/blocks/failover`, `testenv/citest` | Simulated old dapi (no `/block/*`, stand-in for `api:0.2.15` from this branch): chat completes; Strong never claimed. |
 | ✅ D8 | `chainoracle/blocks/failover` | `/block/:height/prove` absent or 501 leaves the Anchor path untouched. |
 | ✅ D9 | `devshard/heightsync` | A heartbeat turn (§7) over a hash-only direct-chain oracle reaches `complete` without requesting Strong. |
-| ✅ D10 | `chainoracle/blocks/failover` | dapi answered 200, then refuses connections: the next `Latest()` uses direct chain, Anchor still emits, no host restart. |
-| ✅ D11 | `chainoracle/blocks/failover` | After the probe interval the next `Latest()` is back on the chainoracle client, again with no restart. |
+| ✅ D10 | `chainoracle/blocks/failover` | dapi answered, then refuses connections: the next `Latest()` uses direct chain, Anchor still emits, no host restart. dapi is skipped for 1 min after the first failure and 5 min after each further one. |
+| ✅ D11 | `chainoracle/blocks/failover` | After that backoff the next `Latest()` asks dapi again and stays on it once it answers, again with no restart. |
 
 ---
 
@@ -298,13 +297,13 @@ This is the plane that survives replay: `observed_height` inside `DiffContent`, 
 | ✅ H85 | `heightsync` | A mark log of capacity N retains the newest N after N+1 appends. |
 | ✅ H86 | `state` | `ValidateDiff` of a log-plane-OK diff that then fails `applyTx` leaves marks unchanged; a successful trial flushes only on `CommitValidated`. |
 | ✅ H87 | `heightsync` | Request-leg L4 stores `CanonicalRequestLegBytes` (32 bytes) regardless of HTTP body size. |
-| ✅ H88 | `user` | After three turns, snapshot, and `RecoverSession`, the recovered state still names the third turn by its span-start nonce and the next heartbeat opens a turn past it, with `sync_vector` describing the third. An empty recovered session still opens the first turn. |
+| ✅ H88 | `user` | After three turns, snapshot, and `RecoverSession`, the recovered state still names the third turn by its span-start nonce and the next heartbeat opens a turn past it, with `sync_vector` describing the third. An empty recovered log has no `F`, so it opens no turn until the first host stamp arrives. |
 | ✅ H92 | `host` + `heightsync` | A blocked `Latest()` does not hold `host.mu` or the scheduler mutex. |
 | ✅ H96 | `transport` | Hex longer than 64 chars is rejected before `DecodeString`. |
 | ✅ H97 | `transport` | Field-8 longer than 65 bytes is dropped at unwrap. |
 | ✅ H100 | `heightsync` | `HReq = MaxUint64-1`, `D_ack = 10`: honest ack at `HReq+1` is not `late`. |
 | ✅ H101 | `heightsync` | Two heartbeats in one Diff; L3 accepts an ack of the first heartbeat's nonce. |
-| ✅ H102 | `state` | `GetDiffs` error on restore keeps snapshot `HeightSyncLastCompletedHeight`. |
+| ✅ H102 | `state` | `GetDiffs` error on restore keeps snapshot `HeightSyncLastCompletedHeight` and falls back to the snapshot floor. With no snapshot floor the restore fails with `ErrFloorNotRestored`, because an empty floor would skip L0. |
 | ✅ H66 | `heightsync` | A heartbeat for turn `S` and an ack for `S-1` in the same diff satisfy L7 without cloning the tracker. |
 | ✅ H67 | `heightsync` | A carry-forward with originator id set and both timestamps zero is `INVALID(stale_origin)`. |
 | ✅ H76 | `transport` | Production-shaped `NewHeightSyncPeerTips()` ignores unverified `RecordOrigin` entries in `MaxFresh` and `Carry`. |
@@ -437,7 +436,7 @@ Strong mode adds `LightBlock`-equivalent proofs (validator-quorum binding), the 
 - ⏳ `mainnet_block_hash` must match `hdr.BlockID`.
 - ⏳ `validators_hash` must match the validator-set Merkle root.
 - ⏳ Accumulated power must be strictly `> 2/3` of total.
-- ⏳ `|H − local_aligned|> D` Anchor ⇒ INVALID (`strong_required`).
+- ⏳ `|H − local_aligned| > D` Anchor ⇒ INVALID (`strong_required`).
 - ⏳ Bad `LightBlock` ⇒ INVALID (`strong_proof_invalid`).
 - ⏳ Carry-forward outside `D` is always INVALID.
 - ⏳ Producer-side escalation table: Strong above `D`, Anchor within `D`, and forced Strong overrides `D`.
@@ -479,14 +478,14 @@ Strong mode adds `LightBlock`-equivalent proofs (validator-quorum binding), the 
 
 | Attack | Mitigation in protocol | Scenarios |
 | ------ | ---------------------- | --------- |
-| Host signs wrong `(H, hash)` | Audit + deferred-hash check; `DISPUTE_ORIGINATOR` evidence; cPoC slash via verifier vote quorum on local oracles | ⏳ S11 |
+| Host signs wrong `(H, hash)` | Audit + deferred-hash check; `DISPUTE_ORIGINATOR` evidence; cPoC slash via verifier vote quorum on local oracles | ✅ §4 cheating trail; ⏳ S11 |
 | Carrier strips originator metadata | Sync-turn receiver expects originator on cadence; freshness gate forces fresh attestation; carrier becomes the cryptographic signer (DISPUTE_CARRIER) | E1 |
 | Carrier replays old originator section | Freshness gate `F` rejects with `stale_origin`, including a missing timestamp on carry-forward; metric + audit dispute_carrier | E3, E8, H67, H77 |
-| Carrier sends bogus hash with valid framing | Audit ring keeps verbatim bytes; quorum cannot include the cheater; eventually DISPUTE_ORIGINATOR with stored signed blob | E5, E10 |
+| Carrier sends bogus hash with valid framing | Audit ring keeps verbatim bytes; eventually DISPUTE_ORIGINATOR with stored signed blob | E10, §4 cheating trail |
 | Host returns invalid `sender_signature` on response | Drop tip + `origin_sig_invalid_total`; no cache, no carry, no slash (reputation handles persistent offenders) | E9 |
-| User claims height well above its true follower (light path only) | Receiver classifies via `InboundTrust`; without Strong, audited as `untrusted_peer`; with Strong, `\|Δ\| > D` ⇒ INVALID(`strong_required`) | ⏳ S1, S8 |
-| Cross-session originator equivocation | Per-`V` audit ring + downstream dispute layer; full dispute wiring deferred | — |
-| Lost mainnet feed mid-session | `Latest()` fails ⇒ sync-turn **Omit**; recovery resumes; never crashes. Long block time alone ⇒ **degraded Anchor** (`tip_stale_after_ms`), not Omit | E6 |
+| User claims height well above its true follower (light path only) | Receiver classifies via `InboundTrust`; without Strong, audited as `untrusted_peer`; with Strong, `\|Δ\| > D` ⇒ INVALID(`strong_required`) | ✅ §3 (peer tip ahead of the oracle is held pending); ⏳ S1, S8 |
+| Cross-session originator equivocation | Per-`V` audit ring + downstream dispute layer; full dispute wiring deferred | ✅ §4 cheating trail (audit ring only) |
+| Lost mainnet feed mid-session | `Latest()` fails ⇒ sync-turn **Omit**; recovery resumes; never crashes. Long block time alone ⇒ **degraded Anchor** (`tip_stale_after_ms`), not Omit | ✅ §4 feed stop and recovery, ✅ §2 quiet oracle |
 | Validator-set rotation (Strong) | Pinned + epoch-bound check (Step 3b); monotonic `confirmed` does not regress | ⏳ S7, S9 |
 | Tampered `LightBlock` on the wire | Step 2/3/5/6 of CometBFT verification | ⏳ S4 |
 | User never heartbeats on a quiet session (spec attack 14) | Heartbeat is mandatory in *height* cadence; after `T_idle` served-nothing hosts arm close-ready and finalization closes via `USER_TIMEOUT` | ✅ H1, H21 |
@@ -502,13 +501,13 @@ Strong mode adds `LightBlock`-equivalent proofs (validator-quorum binding), the 
 | Stamp regression to widen a band or backdate a duration (24) | L0 against `F(m)` for every Diff-resident height, L0b within one executor; both pure functions of `Diff` | ✅ H13d, ✅ H13f, ✅ H13g, ✅ H13h, ✅ H30 |
 | Floor poisoning — an implausibly high reference height no honest producer can clear (24b) | The defence is **who signed**, not how far: a self-signed sequencer stamp never becomes logical time (`MARK(height_unbacked)`, §10.3.1), and a host-signed height had to clear `\|Δ\| > D` ⇒ Strong at envelope admission, which is far tighter than any log-side distance bound could be. The old `W_conf` raise cap, its `Q` corroboration, the `FLOOR_OUT_OF_BAND` mark, and the producer's omit escape are all **removed** — they broke honest repair worse than they slowed the attack. The diff itself still applies: L0 asks only `≥ F(m)`. A host-signed lie that does become `F` is 24f | ✅ H54, ✅ H55, ✅ H56, ✅ H13h, ✅ H13g, ✅ H12 |
 | Dirty floor after L6 — a garbage host-signed pair became `F`; L6 later fails it (24f) | L6 names the originator and does **not** rewind `F` (lagging oracles must not split). Producers keep carrying it at any distance, so the escrow stays live while logical time stays dirty. **Phase F** MUST clean the floor without `INVALID` | ⏳ H109 |
-| Divergence itself used as a liveness weapon — a lagging host makes every diff carrying its stamp INVALID (24c) | The producer rule is always satisfiable (`F(m)` is already in the log), so a diverged host can serve without lying; `sync_state` and the envelope anchors record the gap, and no log-plane verdict rests on it. A verdict that a lagging host cannot avoid would be a DoS against the escrow | ✅ H50, ✅ H52 |
+| Divergence itself used as a liveness weapon — a lagging host makes every diff carrying its stamp INVALID (24c) | The producer rule is always satisfiable (`F(m)` is already in the log), so a diverged host can serve without lying; `sync_state` and the envelope anchors record the gap, and no log-plane verdict rests on it. A verdict that a lagging host cannot avoid would be a DoS against the escrow | ✅ H50, ✅ H52, ✅ §4 courier mode (roster `1000/998/500/5`) |
 | Reorg wedge — the chain reorgs below the floor, so nobody holds a first-party height that clears it (24d) | The floor never falls, and does not need to: carriers keep the escrow applying diffs while the live branch is below it, L6 attributes the stale pair to the floor's author rather than to the carriers, and stamping is first-party again once the live branch passes it. Depth is irrelevant — carrying has no distance escape, so a deep reorg does not stall stamping either | ✅ H57 |
 | Splitting the floor by refusing a diff at admission (24e) | The floor folds applied diffs and nothing else, so an L5a refusal — which the same diff would not even face when it arrives by catch-up — cannot make two verifiers disagree about `F(m)` or about any later L0 verdict | ✅ H58 |
 | Pre-signing a future height (25) | `observed_block_hash` cannot be produced for an unmined block; L6 never confirms the pair | ✅ H13e |
 | Replay-time invalidation of an honest session (26) | Only pure-`Diff` checks may invalidate; L5a is admission-only and L4 is skipped without an envelope | ✅ H13a, H13c |
 | Gateway mints `(H, hash)` from its own chain read (27) | Courier scheduler (`PeerTipOracleSource`); `DEVSHARD_GATEWAY_CHAIN_ORACLE` default off and log-oracle only; seed still required so disputes name a host | ✅ H105, H106, H107, H108 |
-| dapi unavailable or too old to serve `/block/*` | Failover to the direct-chain adapter (hash-only); a missing or down dapi degrades capability and never fails a session | ⏳ D4, D5, D7, D10, D11 |
+| dapi unavailable or too old to serve `/block/*` | Failover to the direct-chain adapter (hash-only); a missing or down dapi degrades capability and never fails a session | ✅ D4, ✅ D5, ✅ D7, ✅ D10, ✅ D11 |
 
 ---
 

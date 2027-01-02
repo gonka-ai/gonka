@@ -39,6 +39,8 @@ DEVSHARD_E2E_DEBUG=1 docker compose -f devshard/docker-compose.e2e.yml run --rm 
   go test ./e2e -run "$SCENARIO_PATTERN" -count=1 -v
 ```
 
+Set `SCENARIO_PATTERN` to a regular expression that matches the scenario you want; an empty value runs them all.
+
 ## Debug Output
 
 Enable debug logs with:
@@ -67,7 +69,7 @@ CI uploads this report as `devshard-e2e-junit-report` and publishes it as the `D
 - Persistence across a restart on a SQLite volume.
 - Signature quorum and signed-nonce gossip convergence.
 - Refused-executor timeout votes, application of the timeout transaction, recovery and finalization.
-- A host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. This holds only if a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
+- A host that comes back with an empty store must be taught the escrow again in time to sign a finalize sent right after. Slot 1's votes finish while it is down, and no completion is sent after the restart, so a verifier reading tip 0 cannot send the journal. The code does not meet this yet, and the scenario is expected to fail until a host pulls the diffs it is missing as soon as it meets the gap: the gateway pushes only what follows its catch-up cursor, the host answers that it cannot reconcile the gap below it, and gossip recovery fetches that gap only on its 60 s tick, after finalize has returned.
 - Chain-backed runtime configuration wiring.
 
 `startGatewayEnv` is the entry point every scenario starts its stand with; the ledger readers the scenarios share sit beside it. `testutil/` holds HTTP clients, request helpers, assertions and env defaults.
