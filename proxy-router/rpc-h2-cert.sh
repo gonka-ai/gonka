@@ -92,6 +92,18 @@ reload_rpc_h2_cert() {
     printf '%s\n' "$seen"
 }
 
+# enable_rpc_h2_tls renders the configuration again, with the TLS bind, and reloads the HAProxy master. A pair that HAProxy rejects changes nothing in the running process.
+enable_rpc_h2_tls() {
+    entrypoint=$1
+    master_pid=$2
+    if ! PROXY_ROUTER_RENDER_ONLY=true "$entrypoint"; then
+        echo "proxy-router: cannot enable peer RPC on :443 with the new certificate; will retry" >&2
+        return 1
+    fi
+    kill -USR2 "$master_pid" || return 1
+    echo "proxy-router: certificate found; enabled peer RPC on :443" >&2
+}
+
 watch_rpc_h2_cert() {
     cert="${RPC_H2_CERT_DIR}/cert.pem"
     key="${RPC_H2_CERT_DIR}/private.key"
@@ -100,6 +112,15 @@ watch_rpc_h2_cert() {
     seen=$(rpc_h2_bundle_hash "$cert" "$key")
     while [ ! -S "$sock" ]; do
         sleep 1
+    done
+    # The entrypoint execs HAProxy, so $$ is the HAProxy master.
+    while [ "$RPC_TLS_MODE" = pending ]; do
+        seen=$(rpc_h2_bundle_hash "$cert" "$key")
+        if [ "$seen" != missing ] && enable_rpc_h2_tls "$0" "$$"; then
+            RPC_TLS_MODE=$NGINX_MODE
+        else
+            sleep "$interval"
+        fi
     done
     while :; do
         seen=$(reload_rpc_h2_cert "$cert" "$key" "$RPC_H2_PEM" "$sock" "$seen")

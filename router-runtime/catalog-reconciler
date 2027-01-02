@@ -466,7 +466,17 @@ repair_accepted_projection() {
         [ -n "$version" ] || continue
         encoded=$(router_urlencode "$version")
         backend=$(printf '%s\n' "$slot_state" | slot_for_encoded_version "$encoded")
-        [ -n "$backend" ] || return 1
+        if [ -z "$backend" ]; then
+            # A HAProxy reload renders from the catalog cache read before it, which can miss the newest accepted version.
+            backend=$(printf '%s\n' "$slot_state" | awk -v prefix="$backend_prefix" '
+                index($2, prefix) == 1 && $3 == "__unassigned__" { print $2; exit }
+            ')
+            [ -n "$backend" ] || return 1
+            # Enabled before assigned: a pass that stops between the two picks the slot again.
+            enable_slot "$backend" || return 1
+            assign_slot "$backend" "$encoded" || return 1
+            slot_state=$(map_snapshot "$slot_map") || return 1
+        fi
         current=$(printf '%s\n' "$projection_state" | mapped_backend "$version")
         [ "$current" = "$backend" ] && continue
 
