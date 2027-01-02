@@ -16,7 +16,6 @@ const (
 
 var digestSecret = newDigestSecret()
 
-// KeyFor derives the key of one request: the client's prompt_cache_key when it sent one, else the leading messages, always under the caller's own namespace and the model. See routing.md, "Host affinity".
 func KeyFor(namespace, model, promptCacheKey string, leadingMessages []byte) Key {
 	switch {
 	case len(promptCacheKey) > 0:
@@ -27,12 +26,10 @@ func KeyFor(namespace, model, promptCacheKey string, leadingMessages []byte) Key
 	return NoKey
 }
 
-// NewSession mints a session key for a client that sent none: crypto/rand.Text, at least 128 bits. See routing.md, "Host affinity".
 func NewSession() string {
 	return rand.Text()
 }
 
-// Hex is the key as a host is told it: the digest in hex, never a client string.
 func (k Key) Hex() string {
 	return hex.EncodeToString([]byte(k))
 }

@@ -18,7 +18,6 @@ import (
 	"devshard/testenv/sessionload"
 )
 
-// result is everything one run measured; the aggregate step reads only this file.
 type result struct {
 	Gateway  gatewayConfig `json:"gateway"`
 	Scenario string        `json:"scenario"`
@@ -105,7 +104,6 @@ func percentile(values []float64, p float64) float64 {
 	return sorted[max(0, int(math.Ceil(float64(len(sorted))*p/100))-1)]
 }
 
-// split is the host-side result for one kind of conversation: those that send prompt_cache_key or those keyed by the gateway.
 type split struct {
 	Prompt    uint64  `json:"prompt_tokens"`
 	Cached    uint64  `json:"cached_tokens"`
@@ -130,7 +128,6 @@ type execution struct {
 	fp                         string
 }
 
-// collectHosts reads each mock host's own counters and request log: the hit rate and the landing share come from the hosts, not the gateway.
 func collectHosts(r *result, spec runSpec, ports portSet, keyed map[string]bool) error {
 	var all []execution
 	for i := 0; i < spec.Scenario.Hosts; i++ {
@@ -225,7 +222,6 @@ type turnKey struct {
 	msgs int
 }
 
-// landing compares, per conversation, the host of each turn with the host of the turn before it; a turn executed twice counts once, at its first execution.
 func landing(all []execution) (followUps, sameHost, duplicates int) {
 	first := map[turnKey]execution{}
 	for _, e := range all {
@@ -279,7 +275,6 @@ func collectGateway(r *result, ports portSet) error {
 	return nil
 }
 
-// ledgerTotals sums chain_cost, reserved_cost and assigned_nonces over the epoch summaries the ledger serves.
 func ledgerTotals(raw json.RawMessage) (cost, reserved, nonces float64) {
 	var doc any
 	if json.Unmarshal(raw, &doc) != nil {

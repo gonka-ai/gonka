@@ -22,8 +22,7 @@ type Config struct {
 	Queue       int
 	ReplayFile  string
 	PrefixCache PrefixCacheConfig
-	// RequestLog receives one JSON line per execution when the prefix cache is on: conversation fingerprint, message count and cache result.
-	RequestLog io.Writer
+	RequestLog  io.Writer
 }
 
 type Stats struct {

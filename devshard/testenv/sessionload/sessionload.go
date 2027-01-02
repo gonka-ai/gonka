@@ -1,4 +1,3 @@
-// Package sessionload drives multi-turn conversations through a gateway: each turn resends the whole conversation, so the prompt grows and a host's prefix cache can pay off.
 package sessionload
 
 import (
@@ -17,7 +16,6 @@ import (
 	"devshard/testenv/mockopenai"
 )
 
-// Config is one run: Sessions conversations run at once, each ends after Turns turns and a fresh one starts until Duration is over.
 type Config struct {
 	URL           string
 	APIKey        string
@@ -35,7 +33,6 @@ type Config struct {
 	MaxRetries    int
 }
 
-// Turn is the outcome of one request of a conversation.
 type Turn struct {
 	Conversation string        `json:"conversation"`
 	Fingerprint  string        `json:"fingerprint"`
@@ -50,7 +47,6 @@ type Turn struct {
 	Error        string        `json:"error,omitempty"`
 }
 
-// CancelledAtRunEnd is the Error of a turn the run ended on while it waited to retry; it is neither a served turn nor a failure of the system under test.
 const CancelledAtRunEnd = "cancelled before retry"
 
 type message struct {
@@ -58,7 +54,6 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// Run returns every turn of every conversation once Duration is over and the turns in flight have finished.
 func Run(ctx context.Context, cfg Config) []Turn {
 	ctx, stop := context.WithTimeout(ctx, cfg.Duration)
 	defer stop()
@@ -87,13 +82,11 @@ func Run(ctx context.Context, cfg Config) []Turn {
 	return turns
 }
 
-// startDelay staggers the first conversations over half a conversation's length, so the run does not open with every session cold at once.
 func startDelay(cfg Config, slot int) time.Duration {
 	rng := rand.New(rand.NewPCG(cfg.Seed, ^uint64(slot)))
 	return time.Duration(rng.Float64() * float64(cfg.Turns) * float64(cfg.Think) / 2)
 }
 
-// conversation seeds its own generator from the run seed, slot and round, so a scenario replays the same prompts whatever the timing.
 func conversation(ctx context.Context, client *http.Client, cfg Config, slot, round int) []Turn {
 	rng := rand.New(rand.NewPCG(cfg.Seed, uint64(slot)<<32|uint64(round)))
 	id := fmt.Sprintf("s%d-%d-%d", cfg.Seed, slot, round)
@@ -135,7 +128,6 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// send retries 429 and 5xx up to MaxRetries; a turn that ends in an error ends its conversation.
 func send(ctx context.Context, client *http.Client, cfg Config, id string, index int, keyed bool, history []message) (Turn, string) {
 	payload := map[string]any{"model": cfg.Model, "stream": true, "max_tokens": cfg.MaxTokens, "messages": history}
 	if keyed {
@@ -164,7 +156,6 @@ func send(ctx context.Context, client *http.Client, cfg Config, id string, index
 	}
 }
 
-// attemptOnce streams one answer and times the first non-empty content delta from the turn's first send.
 func attemptOnce(ctx context.Context, client *http.Client, cfg Config, body []byte, started time.Time) (answer string, status int, ttft time.Duration, err error) {
 	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.RequestLimit)
 	defer cancel()

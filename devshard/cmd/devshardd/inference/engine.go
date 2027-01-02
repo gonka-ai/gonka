@@ -153,7 +153,6 @@ func (e *Engine) executeMLRequest(ctx context.Context, model, escrowID, sessionK
 }
 
 // See devshard/docs/devshardd-inference.md#node-acquisition-and-fallback.
-// route carries the session key and prompt prefix hashes for node affinity.
 func (e *Engine) doWithLockedNode(
 	ctx context.Context,
 	path observability.Path,

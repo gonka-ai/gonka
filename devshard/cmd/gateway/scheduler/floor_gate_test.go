@@ -14,8 +14,7 @@ import (
 )
 
 const (
-	floorWait = 10 * time.Second
-	// goroutineWait bounds a wait on a scheduler goroutine; a passing test never uses it.
+	floorWait     = 10 * time.Second
 	goroutineWait = 2 * time.Second
 )
 

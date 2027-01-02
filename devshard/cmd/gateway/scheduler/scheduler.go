@@ -13,7 +13,7 @@ import (
 // idleDispatcherGrace is how long an escrow's actor stays alive with an empty queue. See routing.md, "Idle dispatchers are reaped".
 const idleDispatcherGrace = 5 * time.Minute
 
-// Deps wires the runtime facts routing reads; Observer, Shadow, Now, AffinityMaxBurns, OnEscrowExhausted, OnReserveTaken and OnMoneyShort are optional. AffinityMaxBurns is the burn budget of a targeted request, read per request; nil means no cap.
+// Deps wires the runtime facts routing reads; Observer, Shadow, Now, AffinityMaxBurns, OnEscrowExhausted, OnReserveTaken and OnMoneyShort are optional.
 type Deps struct {
 	Escrows           escrowSource
 	Capacity          escrowWeights

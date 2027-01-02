@@ -70,7 +70,6 @@ func ClientForTest(client gen.NodeManagerClient) *Client {
 // Acquire reserves an available ML node for the given model.
 // excludedNodeIDs contains node IDs that failed earlier in the same retry loop.
 // escrowID (optional) is forwarded so dapi can attribute per-escrow load.
-// sessionKey and prefixHashes (both optional) are routing hints for the node choice; dapi in this tree does not read them.
 //
 // On failure the returned error wraps a sentinel and preserves the gRPC status
 // code so callers can branch with IsNoNodesAvailable / IsUnavailable (or

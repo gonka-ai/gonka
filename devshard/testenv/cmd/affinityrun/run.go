@@ -38,7 +38,6 @@ type runSpec struct {
 	Load     loadShape
 }
 
-// loadShape sizes the conversations; prompts grow by userBytes every turn.
 type loadShape struct {
 	Sessions      int
 	Turns         int
@@ -49,7 +48,6 @@ type loadShape struct {
 
 var defaultLoad = loadShape{Sessions: 40, Turns: 8, CacheKeyShare: 0.5, SystemBytes: 2000, UserBytes: 2400}
 
-// runOnce brings up a fresh stack, drives the load, writes <OutDir>/result.json and stops everything it started.
 func runOnce(ctx context.Context, spec runSpec) (err error) {
 	if err := os.MkdirAll(spec.OutDir, 0o755); err != nil {
 		return err
@@ -94,7 +92,6 @@ func runOnce(ctx context.Context, spec runSpec) (err error) {
 	return os.WriteFile(filepath.Join(spec.OutDir, "result.json"), data, 0o644)
 }
 
-// clearRunState removes what an earlier, failed run of the same directory left, so a fresh chain never meets old gateway or host databases.
 func clearRunState(dir string) error {
 	stale, err := filepath.Glob(filepath.Join(dir, "data-h*"))
 	if err != nil {
@@ -138,7 +135,6 @@ func allocPorts(hosts int) (portSet, error) {
 	return p, err
 }
 
-// prepareChain runs gencompose for keys and the seed, then points every participant at its own loopback port and lays out the escrow groups.
 func prepareChain(ctx context.Context, spec runSpec, s *stack) (*config.File, portSet, error) {
 	ports, err := allocPorts(spec.Scenario.Hosts)
 	if err != nil {
@@ -269,7 +265,6 @@ func startGateway(ctx context.Context, spec runSpec, s *stack, cfg *config.File,
 	return s.waitHTTP(ctx, "gateway", "http://127.0.0.1:"+strconv.Itoa(ports.gateway)+"/healthz", readyLimit)
 }
 
-// warmUp sends one request until it is served, so every escrow has been taught to its group before the clock starts.
 func warmUp(ctx context.Context, url, model string) error {
 	body := fmt.Sprintf(`{"model":%q,"max_tokens":8,"messages":[{"role":"user","content":"warm up"}]}`, model)
 	deadline := time.Now().Add(readyLimit)

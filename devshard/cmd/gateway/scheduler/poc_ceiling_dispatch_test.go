@@ -11,7 +11,6 @@ import (
 	"devshard/cmd/gateway/limits"
 )
 
-// ceilingFleet is a scheduler over the real limiter, some of whose hosts are held at their PoC ceiling.
 type ceilingFleet struct {
 	scheduler *Scheduler
 	limiter   *limits.ParticipantLimiter

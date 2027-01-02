@@ -7,13 +7,11 @@ import (
 	"strings"
 )
 
-// MaxAffinityLeadingBytes caps the prompt_cache_key and the leading messages a host-affinity key reads, and appendBounded stops there, so a huge system prompt is not marshalled whole; NoPromptCacheKey is what a request without a usable prompt_cache_key reads as.
 const (
 	MaxAffinityLeadingBytes = 64 << 10
 	NoPromptCacheKey        = ""
 )
 
-// AffinityMaterial is what a host-affinity key is derived from: the client's prompt_cache_key, else the leading messages.
 type AffinityMaterial struct {
 	PromptCacheKey  string
 	LeadingMessages []byte

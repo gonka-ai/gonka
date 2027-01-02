@@ -40,6 +40,8 @@ The only package that speaks HTTP to a client, and the one that decides what a f
 
 `Journal` receives the request lines. The boundary builds a `journal.RequestLine` on the handler goroutine, reading the client stream's byte count under the stream's mutex (`api/stream.go`), because attempt goroutines can still write the stream, and the [`journal`](../journal/) renders it.
 
+`IssuedSessions` answers the session key issued with a conversation's last win; `*affinity.Tracker` satisfies it.
+
 ## Authentication and the kill switch
 
 `credentials` is one request's resolved identity, computed only where an answer is used: `resolveCredentials` returns an empty value when no `Authorization` header was sent, so an unauthenticated request never reaches a key comparison at all, and a route that needs neither answer never compares a key.

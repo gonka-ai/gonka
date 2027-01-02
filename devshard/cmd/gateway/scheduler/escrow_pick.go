@@ -220,7 +220,7 @@ func (s *Scheduler) rankCandidates(candidates []Escrow, ranking escrowRanking, r
 	reaching, reachingThin, reachingUnopened, reachingUnopenedThin := newReachTier(), newReachTier(), newReachTier(), newReachTier()
 	result := rankedPick{picked: -1}
 	var closedFound targetFound
-	// A closed escrow's result is merged into the pick's only when the pick falls to the closed tiers. See routing.md, "Picking an escrow".
+	// See README.md, "Picking an escrow".
 	recordFound := func(found targetFound, floorOpen bool) {
 		if floorOpen {
 			result.target = max(result.target, found)

@@ -15,18 +15,14 @@ const (
 	CachedTokensHeader = "X-Mock-Cached-Tokens"
 )
 
-// PrefixCacheConfig models a vLLM-style automatic prefix cache for one host; the zero value turns it off.
-// Prefill cost applies to the uncached prompt tokens and is added to the stream first-token delay.
 type PrefixCacheConfig struct {
 	CapacityTokens  int
 	PrefillPerToken time.Duration
-	// IgnoreReplays keeps validation replays out of the cache, so only executions warm it.
-	IgnoreReplays bool
+	IgnoreReplays   bool
 }
 
 func (c PrefixCacheConfig) enabled() bool { return c.CapacityTokens > 0 }
 
-// prefixCache is an LRU of prompt blocks chained by their prefix hash, so a block is a hit only when every block before it is.
 type prefixCache struct {
 	mu       sync.Mutex
 	capacity int
@@ -42,10 +38,8 @@ func newPrefixCache(capacityTokens int) *prefixCache {
 	}
 }
 
-// renderedTokens is the token count the cache and the prefill cost use: bytes over four, like promptTokenEstimate.
 func renderedTokens(rendered string) int { return len(rendered) / cacheBytesPerTok }
 
-// renderPrompt is the byte string a conversation's turns share as a prefix; a later turn's rendering starts with an earlier turn's prompt plus its reply.
 func renderPrompt(messages []ChatMessage, reply string) string {
 	var b strings.Builder
 	for _, m := range messages {
@@ -80,7 +74,6 @@ func blockChain(rendered string) []uint64 {
 	return chain
 }
 
-// lookup returns how many leading prompt tokens are resident, then stores the prompt and reply blocks.
 func (p *prefixCache) lookup(prompt, reply string) (cached, total int) {
 	chain := blockChain(prompt)
 	full := blockChain(prompt + replySuffix(reply))
@@ -104,7 +97,7 @@ func replySuffix(reply string) string {
 	return renderPrompt(nil, reply)
 }
 
-// store touches blocks deepest first so a prefix outlives its tail under eviction.
+// See README.md.
 func (p *prefixCache) store(chain []uint64) {
 	for i := len(chain) - 1; i >= 0; i-- {
 		if el, ok := p.blocks[chain[i]]; ok {

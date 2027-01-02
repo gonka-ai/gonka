@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// servePrefixProxy stands in for versiond's route: the gateway calls /devshard/<version>/..., a bare devshardd serves the same routes without that prefix.
 func (s *stack) servePrefixProxy(listenPort, backendPort int) error {
 	target := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(backendPort)}
 	proxy := httputil.NewSingleHostReverseProxy(target)

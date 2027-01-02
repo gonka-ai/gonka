@@ -12,12 +12,10 @@ import (
 	"time"
 )
 
-// probeClient bounds every poll and scrape, so a process that accepts a connection and never answers cannot hang a run.
 var probeClient = &http.Client{Timeout: 10 * time.Second}
 
 const oneShotLimit = time.Minute
 
-// stack owns every process one run starts and stops them all, newest first.
 type stack struct {
 	dir     string
 	procs   []*proc
@@ -54,7 +52,6 @@ func (s *stack) start(name, bin string, env []string, args ...string) error {
 	return nil
 }
 
-// runToEnd runs a one-shot command and fails with its log name when it exits non-zero.
 func (s *stack) runToEnd(ctx context.Context, name, bin string, args ...string) error {
 	if err := s.start(name, bin, nil, args...); err != nil {
 		return err
@@ -81,7 +78,6 @@ func (s *stack) runToEnd(ctx context.Context, name, bin string, args ...string) 
 	return nil
 }
 
-// stop sends SIGTERM to each process group and kills what is still up after the grace.
 func (s *stack) stop(grace time.Duration) {
 	for _, closeFn := range s.closers {
 		closeFn()
@@ -101,7 +97,6 @@ func (s *stack) stop(grace time.Duration) {
 	s.procs = nil
 }
 
-// exited names the first process that is no longer running, for a failed readiness wait.
 func (s *stack) exited() string {
 	for _, p := range s.procs {
 		select {
@@ -113,7 +108,6 @@ func (s *stack) exited() string {
 	return ""
 }
 
-// waitHTTP polls url until it answers 200; the wait is bounded and the error names what it waited for.
 func (s *stack) waitHTTP(ctx context.Context, what, url string, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {

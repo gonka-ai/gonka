@@ -213,7 +213,6 @@ type Participants struct {
 	Unthrottled []string
 }
 
-// Affinity bounds the host-affinity mode; MaxBurns caps the nonces a targeted request may burn on its host, and a MinCachedTokens of 0 turns the threshold off. See routing.md, "Host affinity".
 type Affinity struct {
 	Enabled         bool
 	TTLMS           int64

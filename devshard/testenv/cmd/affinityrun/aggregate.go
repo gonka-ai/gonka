@@ -12,7 +12,6 @@ import (
 	"devshard/testenv/sessionload"
 )
 
-// aggregate prints one table per scenario: a row per gateway config, each cell the mean over the seeds with the min and max beside it.
 func aggregate(dir string, out io.Writer) error {
 	paths, err := filepath.Glob(filepath.Join(dir, "*", "*", "*", "result.json"))
 	if err != nil {
@@ -43,7 +42,6 @@ func aggregate(dir string, out io.Writer) error {
 	return nil
 }
 
-// recompute rebuilds the fields that come from a run's saved turns and request logs with the current code, so runs made by an earlier build read alike.
 func recompute(dir string, r *result) error {
 	data, err := os.ReadFile(filepath.Join(dir, "turns.json"))
 	if err != nil {

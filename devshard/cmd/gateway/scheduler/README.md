@@ -47,6 +47,12 @@ A request that names no escrow is scored across the candidates for its model; a 
 
 See routing.md, "Picking an escrow".
 
+What a pick found about a request's target host is merged across the escrows it reads. The finding of an escrow whose chat floor is closed is set aside, and merged only when the pick falls to the closed tiers (`escrow_pick.go`).
+
+The dispatcher reports a landing or an affinity exception to its observer just after it wakes the picker, so a caller that has its pick may not see the report yet.
+
+`Deps.AffinityMaxBurns` is the burn budget of a targeted request, read per request; nil means no cap. A request that is not pinned to a host has the target `NoTarget`.
+
 ## The drain
 
 One pass of `drain` assigns nonces until the queue empties, a nonce is held, or the burn budget trips. The freeze and the budget are what bound its cost in nonces; the budget is `groupSize × (waiting + 1)`. It returns with a waiter still queued **only** when it reports a held nonce — the one exit the loop arms a timer for — so nothing is ever parked unwoken.

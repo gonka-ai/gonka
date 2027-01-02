@@ -60,6 +60,7 @@ Each package has a `README.md` that states what the package owns, its contract w
 | Package | What it owns |
 | --- | --- |
 | [`filters/`](./filters/README.md) | the request and response boundary: parameter rules, model profiles, response folding and stripping |
+| [`affinity/`](./affinity/README.md) | which participant holds a conversation's prefix, and the bounds on sending the next turn back to it |
 | [`api/`](./api/README.md) | HTTP: routes, auth, admission, cache, the client writer, error mapping, the admin surface |
 | [`scheduler/`](./scheduler/README.md) | which escrow, which host, which nonce — and burning the nonces nobody can serve |
 | [`engine/`](./engine/README.md) | the speculative race: attempts, escalation, crowning, streaming, and the votes the losers owe |

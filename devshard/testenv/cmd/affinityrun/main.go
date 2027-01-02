@@ -1,4 +1,3 @@
-// Command affinityrun starts a GPU-free local stack (mock chain, five mock hosts with prefix caches, the gateway) as native processes and measures session affinity under multi-turn load.
 package main
 
 import (

@@ -34,7 +34,7 @@ func (t tracedDispatches) GhostBurned(escrowID string, burned scheduler.Burn) {
 	t.events.GhostBurned(escrowID, burned)
 }
 
-// AffinityLanded and AffinityException are counted by model and reason only: a key, a caller or a host would grow without end.
+// See docs/observability.md, "Cardinality rules".
 func (t tracedDispatches) AffinityLanded(_, model string) { t.recorder.AffinityLanded(model) }
 
 func (t tracedDispatches) AffinityException(_, model string, reason affinity.Exception) {

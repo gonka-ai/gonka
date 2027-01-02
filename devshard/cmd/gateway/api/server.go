@@ -217,7 +217,6 @@ type RequestJournal interface {
 	ReplyNotCached(line journal.RequestLine)
 }
 
-// IssuedSessions answers the session key issued with a conversation's last win; *affinity.Tracker satisfies it.
 type IssuedSessions interface {
 	Session(key affinity.Key) string
 }

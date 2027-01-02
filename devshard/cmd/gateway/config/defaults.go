@@ -13,8 +13,8 @@ const (
 	processorsPerPromptCount = 2
 )
 
-// The affinity defaults are also the upper bounds validate.go enforces, except max burns and min cached tokens, which have their own ceilings there.
 const (
+	// See README.md.
 	defaultAffinityTTLMS           = 600_000
 	defaultAffinityMaxEntries      = 100_000
 	defaultAffinityMaxPinAgeMS     = 3_600_000

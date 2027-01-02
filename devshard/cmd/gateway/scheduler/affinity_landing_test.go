@@ -57,7 +57,6 @@ func (h *schedulerHarness) pickAll(jobs []affinityJob) []affinityOutcome {
 	return outcomes
 }
 
-// awaitAffinityReports waits for the observer to hold a report for every bound request: the dispatcher reports a landing just after it wakes the picker.
 func (h *schedulerHarness) awaitAffinityReports(t *testing.T, bound int) {
 	t.Helper()
 	eventually(t, fmt.Sprintf("the observer to record all %d bound requests", bound), func() bool {

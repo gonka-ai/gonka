@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// promptPrefixHashes hashes a request body through the same decode and hashing the engine uses.
 func promptPrefixHashes(body []byte) []uint64 {
 	var requestMap map[string]interface{}
 	if err := json.Unmarshal(body, &requestMap); err != nil {

@@ -142,6 +142,10 @@ What the gateway forces, and what it strips:
 
 Reasoning fields are left out: templates differ on whether they render a past turn's reasoning, and the check that reads this text ([`docs/request.md`](../docs/request.md), "Step 6 in detail: the context check") must not count what a host may drop, since an over-count refuses a request a host would serve while an under-count only leaves it unchecked. It decodes the body a second time, and only for a model with a loaded tokenizer; a string value is decoded straight into a string, and only a value that is not one goes through the generic decode and re-encoding.
 
+## Affinity material
+
+`AffinityMaterial` is what a host-affinity key is derived from: the client's `prompt_cache_key`, else the leading messages. A request without a usable `prompt_cache_key` reads as `NoPromptCacheKey`. `MaxAffinityLeadingBytes` caps both, and `appendBounded` stops there, so a huge system prompt is not marshalled whole.
+
 ## Stop token ids
 
 `stop_token_ids` reach the engine only when every id is an integer inside the routed model's vocabulary (`validateStopTokenIDs`, through `completionapi.ValidateStopTokenIDs`): an out-of-vocabulary id asserts on the node. The document decodes numbers as `json.Number`, so an id written with a fraction, even an integral one like `1.0`, is refused here although the host, decoding it as a float, would accept it. The size comes from `Options.StopTokenVocabulary`, which the package calls only when the request carries a non-empty list, since the lookup can block on the chain. An unknown size — no function wired, or one that answers 0 — refuses the field with a 400, because no id can be proven safe without it. The check runs after the pre-validation stage, so a request another field's rule refuses fails there first.

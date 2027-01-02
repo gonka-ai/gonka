@@ -1,5 +1,3 @@
-// Package affinity remembers which participant last won each conversation, so its next turn can be sent back to the host whose prefix cache holds it.
-// See devshard/docs/proposals/gateway-prefix-affinity.md
 package affinity
 
 import (
@@ -10,8 +8,6 @@ import (
 
 const shareFloor = 8
 
-// Limits bound the tracker; all are read on every use, so a change reaches a running tracker.
-// ShareCap is a percentage of a participant's slot share of the pins; MinCachedTokens is the expected cached prefix below which a hit is not worth burning nonces for, and 0 turns it off.
 type Limits struct {
 	TTL             time.Duration
 	MaxEntries      int
@@ -20,7 +16,6 @@ type Limits struct {
 	MinCachedTokens uint64
 }
 
-// Weights answers how many slots each participant holds in the groups the gateway routes over, read-only.
 type Weights func() map[string]int
 
 type entry struct {
@@ -33,7 +28,7 @@ type entry struct {
 	capped       bool
 }
 
-// Tracker maps a key to the participant that last won it, newest first, within the bounds of Limits. See routing.md, "Host affinity".
+// See README.md.
 type Tracker struct {
 	limits  func() Limits
 	weights Weights
@@ -46,12 +41,10 @@ type Tracker struct {
 	pinned  int
 }
 
-// NewTracker builds a tracker; without weights the share cap is not applied.
 func NewTracker(limits func() Limits, weights Weights, now func() time.Time) *Tracker {
 	return &Tracker{limits: limits, weights: weights, now: now, entries: map[Key]*list.Element{}, order: list.New(), held: map[string]int{}}
 }
 
-// Lookup answers the participant that last won the key; an entry that is expired, aged out or a tombstone is dropped on the way.
 func (t *Tracker) Lookup(key Key, promptTokens uint64) (string, Status) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -78,7 +71,6 @@ func (t *Tracker) Lookup(key Key, promptTokens uint64) (string, Status) {
 	return found.participant, StatusHit
 }
 
-// Session answers the session key the gateway issued with the key's last win, NoSession when it holds none; it leaves an expired entry for Lookup to count.
 func (t *Tracker) Session(key Key) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -89,7 +81,6 @@ func (t *Tracker) Session(key Key) string {
 	return element.Value.(*entry).session
 }
 
-// Record makes the participant the key's last winner under the session key the gateway issued for it and remembers the prompt it won with, unless that would take it past its share, and sheds what has expired or no longer fits.
 func (t *Tracker) Record(key Key, participant, session string, promptTokens uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -114,7 +105,6 @@ func (t *Tracker) Record(key Key, participant, session string, promptTokens uint
 	t.shed(now, bounds)
 }
 
-// Alias gives the pin that key holds a second name, so a conversation reached by either is counted once; any pin the alias held by itself is dropped.
 func (t *Tracker) Alias(key, alias Key) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -207,7 +197,6 @@ func (t *Tracker) remove(element *list.Element) {
 	}
 }
 
-// Len is the number of keys held, aliases included.
 func (t *Tracker) Len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()

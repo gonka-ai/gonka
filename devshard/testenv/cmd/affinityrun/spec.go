@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// gatewayConfig is one affinity setting of the gateway under test; the limit fields are the three added bounds.
 type gatewayConfig struct {
 	Name       string `json:"name"`
 	Affinity   bool   `json:"affinity"`
@@ -18,14 +17,12 @@ type gatewayConfig struct {
 	ExtraNotes string `json:"-"`
 }
 
-// The three bounds at their largest accepted values are the closest this build gets to PR 34, which has no bounds.
 const (
 	boundsOffPinAgeMS = 604_800_000
 	boundsOffShareCap = 10_000
 	boundsOffBurns    = 1000
 )
 
-// affinityOn builds one affinity-on setting; only the burns and the share cap vary between most of them.
 func affinityOn(name string, burns, shareCap int64, describe string) gatewayConfig {
 	return gatewayConfig{Name: name, Affinity: true, MaxPinAge: 3_600_000, ShareCap: shareCap, MaxBurns: burns, TTLMS: 600_000, Describe: describe}
 }
@@ -53,21 +50,18 @@ func (g gatewayConfig) env() []string {
 	}
 }
 
-// scenario is the hosts and the load a gateway config is measured under; the same seed gives the same prompts.
 type scenario struct {
-	Name     string `json:"name"`
-	Hosts    int    `json:"hosts"`
-	Escrows  int    `json:"escrows"`
-	BigHost  bool   `json:"big_host"`
-	Duration time.Duration
-	Think    time.Duration
-	// Sessions and CacheTokens of 0 keep the defaults; IgnoreReplays stops validation replays from warming the host caches.
+	Name          string `json:"name"`
+	Hosts         int    `json:"hosts"`
+	Escrows       int    `json:"escrows"`
+	BigHost       bool   `json:"big_host"`
+	Duration      time.Duration
+	Think         time.Duration
 	Sessions      int
 	CacheTokens   int
 	IgnoreReplays bool
 }
 
-// hostSlots is how many slots of each escrow group host i holds; the big host holds four and has four times the workers and cache.
 func (s scenario) hostSlots(i int) int {
 	if s.BigHost && i == 0 {
 		return 4
@@ -83,7 +77,6 @@ var scenarios = map[string]scenario{
 	"pinage":   {Name: "pinage", Hosts: 5, Escrows: 2, Duration: 45 * time.Second, Think: 2 * time.Second},
 }
 
-// hostModel is the mock-openai cost model of every host.
 type hostModel struct {
 	TTFT            time.Duration
 	TokenInterval   time.Duration

@@ -148,10 +148,8 @@ type AcquireMLNodeRequest struct {
 	ExcludedNodes []string               `protobuf:"bytes,2,rep,name=excluded_nodes,json=excludedNodes,proto3" json:"excluded_nodes,omitempty"`
 	// Escrow that triggered this acquire (optional). Used by dapi to attribute
 	// per-escrow mlnode load for the capacity-fallback divisor.
-	EscrowId string `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
-	// Conversation key (optional): a routing hint for the mlnode choice. dapi in this tree does not read it.
-	SessionKey string `protobuf:"bytes,4,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
-	// Chained block hashes of the prompt prefix (optional, at most 512): a routing hint for the mlnode choice. dapi in this tree does not read them.
+	EscrowId          string   `protobuf:"bytes,3,opt,name=escrow_id,json=escrowId,proto3" json:"escrow_id,omitempty"`
+	SessionKey        string   `protobuf:"bytes,4,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
 	PrefixBlockHashes []uint64 `protobuf:"fixed64,5,rep,packed,name=prefix_block_hashes,json=prefixBlockHashes,proto3" json:"prefix_block_hashes,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache

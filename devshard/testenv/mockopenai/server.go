@@ -261,8 +261,6 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 	return nil
 }
 
-// applyPrefixCache reports the cached prompt tokens in a header and returns the prefill time of the uncached rest.
-// Only executions (streamed, not a validation replay) count in the stats and pay prefill; a validation replay just warms the cache.
 func (s *Server) applyPrefixCache(c echo.Context, req ChatRequest, reply string, validation bool) time.Duration {
 	if validation {
 		s.stats.validationReplays.Add(1)
@@ -281,7 +279,6 @@ func (s *Server) applyPrefixCache(c echo.Context, req ChatRequest, reply string,
 	return time.Duration(total-cached) * s.prefill
 }
 
-// ConversationFingerprint names a conversation by its first message, the part every turn of it repeats.
 func ConversationFingerprint(role, content string) string {
 	sum := sha256.Sum256([]byte(role + "\x1f" + content))
 	return hex.EncodeToString(sum[:6])

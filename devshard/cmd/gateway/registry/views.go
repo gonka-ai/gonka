@@ -24,7 +24,6 @@ func (r *Registry) Candidates(model string) []scheduler.Escrow {
 	return candidates
 }
 
-// SlotsByParticipant counts each participant's slots over the groups of every accepting escrow.
 func (r *Registry) SlotsByParticipant() map[string]int {
 	slots := map[string]int{}
 	for _, entries := range r.live.Load().byModel {

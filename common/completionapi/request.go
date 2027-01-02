@@ -19,7 +19,7 @@ const ForcedTopLogprobs = 5
 type ModifiedRequest struct {
 	NewBody         []byte
 	AsksForLogprobs bool
-	// RequestMap equals json.Unmarshal of NewBody into a map, so a caller that reads fields need not decode NewBody again. Treat it as read-only.
+	// See README.md.
 	RequestMap map[string]interface{}
 }
 
@@ -92,7 +92,6 @@ func ModifyRequestBodyWithLogprobsMode(requestBytes []byte, defaultSeed int32, l
 	}, nil
 }
 
-// normalizeNumbers turns the ints this package stored (seed, n, top_logprobs, token limits) into the float64 a decode of the body gives.
 func normalizeNumbers(requestMap map[string]interface{}) {
 	for key, value := range requestMap {
 		switch number := value.(type) {

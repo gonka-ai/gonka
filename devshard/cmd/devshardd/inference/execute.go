@@ -45,7 +45,6 @@ func executeInference(
 		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, err)
 	}
 
-	// The prefix hashes come from the map the modify step built, so the request is parsed once.
 	resp, err := execute(withPrefixHashes(ctx, messagesPrefixHashes(modified.RequestMap)), req.Model, modified.NewBody)
 	if err != nil {
 		return nil, err

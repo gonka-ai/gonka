@@ -4,7 +4,7 @@ package api
 // the verdict a finished request is logged under, and the trigger a capture file is named for. Declared
 // here so a rename reaches the log, the tests and the docs through the compiler.
 
-// Headers a client can read off a chat reply; the session key only on a reply the gateway issued one for.
+// Headers a client can read off a chat reply.
 const (
 	EscrowHeader     = "X-Devshard-ID"
 	RequestIDHeader  = "X-Request-Id"

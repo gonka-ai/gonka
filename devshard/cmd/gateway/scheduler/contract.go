@@ -7,7 +7,6 @@ import (
 	"devshard/cmd/gateway/limits"
 )
 
-// NoTarget is the Target of a request that is not pinned to a host.
 const NoTarget = ""
 
 // RequestProfile is one request as routing reads it; RequestID only names it on the burns it causes, and Params must be exactly devshard/user.InferenceParams. See README, "The boundary types".
