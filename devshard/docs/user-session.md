@@ -14,8 +14,6 @@ All URL lookups run at once and opening waits at most `hostLookupOpenWait`. A pa
 
 `NewSession` fills `participantKeys` with each slot's gonka validator address, the key chain-side state and the transport admission controller use, so any override (`SetParticipantKeys`) must keep the same scheme. A validator with several slots repeats: `ParticipantKeys` de-duplicates, `HostParticipantKeyList` keeps one per slot, and `HostParticipantKey` returns the same key for all of them.
 
-Tests: `TestNewHTTPSession_HungHostInfoDoesNotBlockOpen`, `TestNewHTTPSession_ParticipantNotFoundOpensWithLazyHost`, `TestNewHTTPSession_HostAbsentFromChainLeavesADeadSlot`, `TestLazyHostClient_AdmissionViewBeforeResolve`.
-
 ## Locks and published state
 
 `s.mu` guards the sequencer state. A method whose name ends in `Locked` requires the caller to hold it. `s.mu` is held across durable writes, so some readers must never take it.
@@ -24,14 +22,12 @@ Tests: `TestNewHTTPSession_HungHostInfoDoesNotBlockOpen`, `TestNewHTTPSession_Pa
 
 `PublishedNonce`, `WaitFloorChat` and `HeightSeedStatus`, `CachedHeightSyncView`, `HostCatchingUp` and `OtherHostReady` read atomics. The session picker calls the last two from its chooser, which runs under `s.mu`, and the gateway's scrape and debug handler read the height-sync view, which must not stall behind a persist retry. `MemoryCounts` does take `s.mu`, but only to read lengths; the `catchingUp` slice it reads the same way the picker does, without the lock. A published height-sync view is immutable and shared: treat it as read-only.
 
-Tests: `TestSession_CatchUpStoreReadDoesNotHoldTheSessionLock`.
-
 ### Lock order
 
 - `heightSyncPublishMu` is never taken while holding `s.mu`; publishing runs after `s.mu` is released.
 - The header map lock must not nest under `s.mu`. The legacy timeout shadow copies its inputs under `s.mu` and calls `StoredAt` after releasing it.
 - `diffRange` reads nonces below the retained suffix without `s.mu`: such a diff was persisted before it was retained and is never rewritten. Root checks (`expectedStateRootLocked`) and `inlineCatchUpLocked` can still read the store while holding the lock.
-- `TimeoutDeadline` reads `nonceStates`, so it takes `s.mu` (`TestSession_TimeoutDeadlineWaitsForTheSessionLock`).
+- `TimeoutDeadline` reads `nonceStates`, so it takes `s.mu`.
 
 ### The chooser runs under s.mu
 
@@ -66,8 +62,6 @@ Tests: `TestSession_CatchUpStoreReadDoesNotHoldTheSessionLock`.
 - A nil response is `ErrNilHostResponse`; treating it as success would hide a bug on the streaming path.
 - `ErrLocalRootUnavailable` means the gateway cannot read its own root for a nonce and says nothing about the host. A root that is missing from the store or cannot be read is this error, never "no root". Without a store, `lastDropped` keeps the newest diff the prefix drop removed: that is the slowest cursor's nonce, and a receipt can move that cursor before the host's final response has been checked.
 
-Tests: `TestProcessResponse_AnUnverifiedReceiptIsNotBelieved`, `TestSession_LateResponseForATrimmedNonceIsVerifiedFromTheStore`, `TestSession_LateResponseForATrimmedNonceWithAWrongRootIsRejected`.
-
 ### Receipts
 
 A receipt is queued as `ConfirmStart` as soon as it arrives, not when the stream ends (`confirmStartOnReceipt`). A host holding an empty stream open could otherwise outlast every other nonce on the escrow, leave no later diff for the confirm to ride, and keep the nonce `Pending`, the one state whose execution timeout cannot be voted.
@@ -79,8 +73,6 @@ A receipt is queued as `ConfirmStart` as soon as it arrives, not when the stream
 - In legacy (pre-v7) mode a receipt with no `confirmed_at` is dropped; header mode accepts a stamp-only receipt.
 - A queued receipt wakes every refusal wait (`wakeConfirmWaitLocked`); a wait for another nonce looks again and goes back to sleep.
 
-Tests: `TestTheExecutorReceiptIsQueuedWhileTheStreamIsStillOpen`, `TestTheSameReceiptSeenAgainIsNotVerifiedAgain`, `TestAReceiptWithAMatchingStateRootMovesTheHostCursor`, `TestAReceiptWithAForeignStateRootLeavesTheHostCursor`, `TestLegacyReceiptWithoutConfirmedAtIsRejected`.
-
 ### Chat frame signers
 
 Chat frames may be signed by the host's cold key or a warm key bound to it, the rule used for its state signatures (`frameSignerAllowedAny`). All candidates are checked locally first (cold key, bound warm key, cached positive), which avoids `CheckWarmKey` calls for the non-signing recovery-id candidate. The chain lookup runs only after that, never on a cancelled attempt, and skips cached negatives. A caller that can be cancelled lets the lookup outlive it so the answer is cached. A lookup error is not a denial and is not cached. Negative entries are capped at `maxWarmCheckNegatives` (256): expired first, then oldest; positive and in-flight entries are never evicted.
@@ -88,8 +80,6 @@ Chat frames may be signed by the host's cold key or a warm key bound to it, the 
 ### In-process client
 
 `InProcessClient` behaves like a vLLM backend: it calls the receipt handler once `HandleRequest` returns, writes a stream-shaped chunk (role, one stub content delta, `[DONE]`) on both the fresh and the reconnect path, re-reads the mempool after execution, and implements `SignatureFetcher`. It does not wrap the canonical non-streaming `ResponseBody`, which has the `message` shape, is hashed on chain and would be rejected by the proxy's content detector.
-
-Tests: `TestWaitRouterCatalog_InProcessSkips`.
 
 ## Pending transactions
 
@@ -118,8 +108,6 @@ Compose sorts the pending transactions with `txPriority` into the order the stat
 
 Gossiped mempools can carry finishes for other nonces. `markFinishedLocked` marks a nonce finished only when its record is already closed (`nonceClosed`: finished or timed out) or the finish would apply; one that apply would reject must not make the gateway skip the timeout. A `Pending` record is checked behind the queued `ConfirmStart` (`pendingConfirmForLocked`). The decision is `CheckEvidenceCached`, the checks verifiers run, without the warm-key resolver, so a host response never waits on a chain query; an unbound warm key does not close the nonce, and the timeout vote asks the resolver instead. `closedByPendingFinish` publishes a queued finish and reports whether the record then closed; a failed send leaves it queued for the check after the deadline.
 
-Tests: `TestUnboundSlotFinishFromUnknownKeyDoesNotMarkFinished`, `TestProcessResponse_FinishWithUnknownFieldAddedAfterSigningIsQueuedClean`.
-
 ### Height claims from the log
 
 Any host-signed stamp in the log counts as that slot's heartbeat claim (an ack, or a stamped confirm or finish attributed by the executor rule), so an exchange whose response was lost but whose leg arrived through a peer's mempool does not still owe a heartbeat. `sync_state` is not consulted, and the signatures were already verified by the state machine. Counting an exchange twice is harmless because `claimed` is a set keyed by slot. A stamp on the host's own HTTP reply is credited the same way (`noteResponseClaimLocked`), which is why a busy session owes no heartbeat.
@@ -127,8 +115,6 @@ Any host-signed stamp in the log counts as that slot's heartbeat claim (an ack, 
 ### Pinned finishes
 
 `PinPendingFinish` holds a pending `MsgFinishInference` out of composing so that a heartbeat or catch-up cannot apply it as a normal finish before `HandleErrorMiss` runs, and the finish and miss land in one diff. The confirm is published first, because `VerifyErrorMiss` rejects a `Pending` record as `no_finish_tx` and a second in-flight nonce may leave no heartbeat to drain the receipt. `IsNonceCanonicalFinished` reports canonical status only and is the timeout gate. `IsNonceFinished` is also true while a queued `Finish` that would apply waits, so it is not proof the finish was sequenced, and a raw mempool advertisement is proof of neither.
-
-Tests: `TestHandleErrorMiss_PinnedFinishSurvivesConcurrentCompose`, `TestPinPendingFinish_ConcurrentComposeLeavesFinish`, `TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm`.
 
 ## Signatures and finalize
 
@@ -138,23 +124,17 @@ Tests: `TestHandleErrorMiss_PinnedFinishSurvivesConcurrentCompose`, `TestPinPend
 
 With a completion store (`SetInferenceCompletionStore`) each non-probe inference is journalled before its nonce is committed and the entry is deleted once a finish or timeout applies, or once finalize finds that it can never grow a timeout. `guardCompletion` refuses to finalize while sends are active, then works through the journal first, because a seal generated by settlement does not prove execution completed. An entry whose nonce was never committed is an orphan and is cleared before the nonce is reused. The store requires durable session commits.
 
-Tests: `TestFinalize_ResumeRefreshBypassesAdmission`, `TestFinalize_ResumesAfterRecoveryWithLiarStillPresent`, `TestCompletionFinalizeExcludesActiveSendAndNewAdmission`, `TestCompletionRestartClearsOrphanBeforeDrainOrProbe`.
-
 ## Quiet settle
 
 A queued receipt and `Finish` normally ride the next inference's start diff, at no extra nonce. Composing them right away would charge a second `FeePerNonce` for the same inference, so a completed request does not drain. `ArmQuietSettle` composes unpinned pending transactions only when no `PrepareInference` follows within `DefaultQuietSettleDelay` (5 min; testenv and e2e use `TestQuietSettleDelay`, 5 s, set from `DEVSHARD_QUIET_SETTLE_DELAY`), and the next start cancels the timer. A change must not turn this timer into the per-inference composer. Heartbeat on and off share the path, since the cadence drains only when a span is due. `fireQuietSettle` takes the timer by address because it can fire before `AfterFunc` returns, and only under `s.mu` is the assignment visible.
 
 `DrainUnpinnedPending` commits before it sends, so a silent host still leaves the ledger updated and the next catch-up carries the diff. Pinned finishes stay queued and an empty queue does not advance the nonce. `sendDrainedDiff` walks hosts like `SendPendingDiff` and ignores heartbeat backoff: a host skipped for a quiet-session span must still accept a settlement.
 
-Tests: `TestQuietSettle_SuccessorStartCarriesTheFinish`, `TestQuietSettle_PublishesLeftoverWithoutASuccessor`, `TestQuietSettle_PinnedFinishStaysQueued`, `TestDrainUnpinnedPending_PublishesReceiptAndFinish`.
-
 ## Admission-free paths
 
 Catch-up, signature collection, host pending-transaction refresh and the sending of pending or drained diffs use clients with admission control stripped (`getFinalizeClients`, `finalizeClient`): the diffs are already composed and group-signed, and a participant budget refusing them would throw that work away at no benefit to the host. Finalize round sends and timeout votes use the ordinary clients. A stripped RPC client holds the escrow's door on the shared peer connection, so the caller calls `release` when done; a copy left open keeps a closed escrow on that connection for good. The slice is rebuilt per call on purpose: it is small, both callers are network-bound, and a cache would need invalidating on every client swap.
 
 `Close` stops the heartbeat loop and timers, releases every host client and then closes the store. It is safe to call more than once; only `RPCClient` has a `Close`, and closing one shared between slots twice is harmless.
-
-Tests: `TestTheCatchUpBypassesTheParticipantBudget`, `TestCatchUp_ReleasesTheAdmissionStrippedClientsItTook`.
 
 ## Diagnostics and other entry points
 

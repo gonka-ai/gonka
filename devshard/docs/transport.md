@@ -12,8 +12,6 @@ Outbound calls carry W3C `traceparent` and `X-Request-Id` (`observability.Inject
 
 The base URL is a peer address that a participant controls. Every dial goes through `common/httpguard`, which refuses private and internal ranges; only an explicit dev or test opt-out turns that off. Redirects are not followed (`noFollowRedirects`), so `Authorization` and session headers never reach another host. Transports are shared per base URL (`sharedTransports`) for connection pooling.
 
-Tests: `TestHTTPClient_RetiredSessionDoesNotPost`.
-
 ## Client clones
 
 `WithoutAdmission`, `ClearAdmission` and `CloneWithSigner` share the transport, the height-sync collaborators and the one-shot hooks (`oneShot`), so a hook consumed through one clone is consumed for all of them. `cloneSharing` copies fields one by one because `HTTPClient` holds a mutex and an atomic that must not be copied by value. Disabling admission is an atomic flag, is one-way per client, and clones start from the parent's value; the config is read without a lock on every request, so it is never mutated to turn admission off.
@@ -36,8 +34,6 @@ An HTTP `CloneWithSigner` is a new client and simply re-signs JSON POSTs. An RPC
 
 Over Connect, `connectAdmissionPath` maps a procedure to the HTTP path the limiter already classifies, so both transports are limited alike.
 
-Tests: `TestHTTPClient_Send_UsesAdmissionController`, `TestHTTPClient_Send_ObservesUpstream503`.
-
 ## Signatures and authentication
 
 A signed request is `sha256(escrow_id || body || timestamp_be8)` in `X-Devshard-Signature` and `X-Devshard-Timestamp`; a timestamp more than `MaxTimestampDrift` (30 s) off is rejected. A Connect call carries the same bytes in a `SignedEnvelope`, so historical HTTP signatures stay valid. The `signature` field of a payload request is the HTTP `Authorization` header value (base64 text) as UTF-8 bytes, not the raw ECDSA bytes, because the server adapter base64-decodes that string.
@@ -58,30 +54,24 @@ Non-inference calls retry 429, 503 and transient dial failures with exponential 
 - A `ResourceExhausted` from a configured message size cap is not retryable (`isConnectMessageTooLarge`). connect-go has no code for oversize and uses the same code as a real rate limit, so the message text decides; do not remap it to `InvalidArgument`, which would tell callers and metrics the request was malformed.
 - `escrow_lookup_limited` is not retried inside the 5 s budget, because the host's unknown-escrow lookup budget refills over a minute.
 
-Tests: `TestHTTPClient_SeedHeightSync_DoesNotRetry503`, `TestHTTPClient_Post_StaysUncompressedUntilItIsTurnedOn`.
-
 ## Retries over Connect
 
 The Connect policy matches HTTP: `Unavailable` and quota-style `ResourceExhausted` share the 5 s budget. `Unauthenticated` gets one extra attempt for a token rotation: the client waits `unauthenticatedRetryDelay` (200 ms) for the apply lag, and if `Watch` cleared the token during that pause it waits for the next `Attach` inside the same budget instead of failing with `ErrPeerNotReady`. A stable unauthenticated session fails fast. The caller's deadline still applies.
 
 A chat attempt is retried only when it delivered nothing to the client and spent nothing (`chatAttemptEffects`). The retry must not spend a second limiter token, and the token-race retry runs before the attempt takes peer budget. A mid-stream `Unauthenticated` already wrote to the client, so it is not retried and its budget stays spent. A server quota rejection arrives on the first stream `Receive` and is refunded.
 
-Tests: `TestRPCClient_GetSignaturesUnauthenticatedWaitsForReattach`.
-
 ## Grading a failure
 
 The host sets `X-Devshard-Error`, so nothing that reduces a penalty may trust it.
 
 - A non-OK status on the height-sync seed path is not reported to the participant limiter (`IsHeightSyncSeedPath`): the seed is the gateway's own liveness probe.
-- A router `undeclared_version` 503 for a catalog miss is exempt (`SkipCatalogQuarantine`) only on non-inference paths and only through `X-Devshard-Router-Error`. The host-settable header and the body phrase do not count, and `/chat/completions` always records the 503, so a host cannot buy inference-path immunity.
+- A router `undeclared_version` 503 for a catalog miss is exempt (`SkipCatalogQuarantine`) only on non-inference paths and only through `X-Devshard-Router-Error`. The host-settable header and the body phrase do not count, versiond-router deletes `X-Devshard-Router-Error` from every backend response (`pool-backend.cfg.template`) and must keep doing so, and `/chat/completions` always records the 503, so a host cannot buy inference-path immunity.
 - `IsUpstreamRequestFault` is a 5xx that blames what the gateway sent; it must not be penalised. See [The outcome](../cmd/gateway/docs/race.md#the-outcome).
 - `IsUpstreamEscrowNotFound` is a host that cannot find the escrow on chain (HTTP 500 with that phrase; Connect `FailedPrecondition` with `escrow_not_found`). `IsSessionNotFound` is a host that does not hold the escrow at all (404 and "session not found"), as opposed to holding it and disagreeing about a nonce. `IsTransientWriteError` is a request the peer never answered, whether or not it saw it.
 - `storage_busy` means the host could not persist the diffs in time and applied none, so the same request may be resent. `header_pending` is a legacy code that servers no longer send.
 - `invalid_session_token` marks a presented token the child rejected; versiond counts it like an unknown-escrow `Attach`. A missing header is not this code.
 
 Over Connect, `ConnectApplicationStatus` and `connectResultStatus` map a `*connect.Error` back to the HTTP status and `X-Devshard-Error` the server started from. A dial, reset, EOF or HTTP/2 framing error with no status is a transport failure (`isChatTransportFault`); a cancellation or deadline is not a host fault; a size-cap `ResourceExhausted` maps to 413.
-
-Tests: `retry_test.go`.
 
 ## Serving peer requests
 
@@ -99,8 +89,6 @@ Tests: `retry_test.go`.
 - `ServeSeedHeightSync`, `ServeHeightSyncRepair` and `HandleHeightSyncRepair` are described under [height sync at the transport](#height-sync-at-the-transport). `RequestDecompressionMiddleware` removes `Content-Encoding` and the length header once the encoding is consumed.
 - `RateLimitMiddleware` limits requests per sender (default 100 per second, burst 200). It belongs inside `AuthMiddleware`, which sets the sender; a throttled chat request is recorded as a terminal `no_receipt_interrupted` outcome, so it does not fail silently.
 
-Tests: `TestSetPeerClients_ReleasesReplacedLookup`, `TestCloseOutbound_ClosesResolvedClients`.
-
 ## Timeout and error-miss verification
 
 `ServeVerifyTimeout` and `ServeVerifyErrorMiss` are for the escrow owner only; `ServeChallengeReceipt` is for the owner or a group member. A host that does not hold the session creates it only from a creator-signed start in the diffs (`PeekStartProof`, which bounds the page before decoding).
@@ -112,11 +100,9 @@ Tests: `TestSetPeerClients_ReleasesReplacedLookup`, `TestCloseOutbound_ClosesRes
 - A challenge-receipt with a nil payload and diffs is a catch-up whose mempool the verifier discards, and building it takes the host lock, so it is built only when the request has a payload or no diffs. An execution vote sends no diffs and reads that mempool.
 - For a refused timeout the verifier reads the executor's tip, then challenges with the diffs after it one page at a time, within `RefusalVerifyBudget` even when the client allows a longer vote. A gap in the stored journal is an error, and the page already built is not delivered.
 - The executor counts as unreachable on a missing peer session, a 429, a timeout, a cancellation or network failure, and Connect `Canceled`, `DeadlineExceeded`, `Unavailable`, `Unknown` or a `ResourceExhausted` that is not a size refusal. `storage_busy`, header-pending, message-size refusals and other HTTP statuses, 404 and 500 included, mean it answered.
-- - `PeekStartProof` runs for any group peer before a session exists, on every challenge and verify route. It counts the body under `PageLimits`, the widest of their budgets, and each route applies its own after binding.
+- `PeekStartProof` runs for any group peer before a session exists, on every challenge and verify route. It counts the body under `PageLimits`, the widest of their budgets, and each route applies its own after binding.
 - The refusal journal reads pages lazily: a cursor jump leaves rows behind the nonce, while a hole leaves the next stored nonce ahead of it and is reported.
 - A verify-timeout message carries the prompt only for a refused vote, which hashes it against the start diff and challenges the executor with it; an execution vote checks status and mempool.
-
-Tests: `TestClassifyPayloadFetchError_ReleasedPeersWithRateLimitDoesNotVote` (`cmd/devshardd`), `refusal_rpc_test.go`.
 
 ## Height sync at the transport
 
@@ -138,9 +124,7 @@ An inbound anchor is checked against `Latest()` when that is already the claimed
 
 A request whose nonce is inside an active forced sync turn and carries no anchor section is logged, recorded in the audit ring as dispute evidence and processed normally, never rejected. The diff that opened the turn is the only trigger: a user who strips the section violates its own signed diff.
 
-The seed route (`POST …/height-sync`, owner only) is on whenever height sync is, unless `WithHeightSyncSeedRPC(false)` follows; off leaves the host correct but unseedable. A repair probe is answered with its height by any reachable group member (`ServeHeightSyncRepair` authorises group members only); only the requester decides that a peer is unreachable. `RepairProbe` gives the probe `DefaultRepairTimeout` (3 s) when the caller has no deadline, and a timeout, missing or bad signature is an error that the host records as unreachable. It re-signs with the host key, so the peer client must have attached as that signer. Answering a probe reads the oracle but must not advance the responder's height tracker with that tip: hosts that applied the same diffs would then disagree about whether a turn is still open (`TestRepairProbe_OracleAheadDoesNotDegradeOpenTurn`).
-
-Tests: `TestHTTPClient_ParseSSE_InboundHeightSyncAudit`.
+The seed route (`POST …/height-sync`, owner only) is on whenever height sync is, unless `WithHeightSyncSeedRPC(false)` follows; off leaves the host correct but unseedable. A repair probe is answered with its height by any reachable group member (`ServeHeightSyncRepair` authorises group members only); only the requester decides that a peer is unreachable. `RepairProbe` gives the probe `DefaultRepairTimeout` (3 s) when the caller has no deadline, and a timeout, missing or bad signature is an error that the host records as unreachable. It re-signs with the host key, so the peer client must have attached as that signer. Answering a probe reads the oracle but must not advance the responder's height tracker with that tip: hosts that applied the same diffs would then disagree about whether a turn is still open.
 
 ## Rate limits and traffic statistics
 
@@ -155,8 +139,6 @@ The Connect limits and environment variables are in [rate limits](./grpc-transpo
 `GET /stats/rpc` reports the last closed minute per host, escrow shard, endpoint, zone, peer and client IP. `RPCTraffic` shards by peer or IP so requests do not share one mutex, and `Attach`, which has no key, is spread round-robin. Only live local sessions create a shard row, and `EnsureShard` adds an empty row for a served escrow. Named peers and IPs are capped per minute and the rest fold into `other`; a key already named this minute is allowed on every shard. The host warns once per closed minute without holding shard locks, with at most `RPCStatsBannedIdentityLogCap` (32) banned identities, tagged `rpc_stats` with an `rpc_stats_join` key of host and minute. The host connection tracker counts TCP connections, so over HTTP/2 it does not count streams.
 
 `PeerRPCAdoption` (gateway only) records which path an escrow uses per host: an escrow counts once per host, the path is `h2` while any connection of that child is ready, and releasing an escrow removes idle host series without decrementing the counter.
-
-Tests: `TestPeerRPCAdoption_ReleaseLastJSONPeerDeletesHostRPC`, `TestPeerRPCAdoption_ReleaseKeepsReadyPeerConn`.
 
 ## Test and testenv hooks
 

@@ -26,8 +26,6 @@ A verifying child accepts a token up to `sessionTokenSkew` (5 s) past expiry, wh
 
 The default lifetime is 2 minutes. A token alone is enough for reads; `Chat`, gossip and height sync also require the peer's envelope signature.
 
-Tests: `TestPeerAuth_ForeignTokenRenewalOnHostURLIsRefused`, `TestPeerAuth_TokenWorksOnOtherEscrow`, `TestPeerAuth_ReplayReturnsTheSameToken`, `TestPeerAuth_ReplicaAdmitsTheOtherChildsToken`, `TestPeerAuth_CloseEndsWatchAndStopsAdmitting`, `TestHandshakeGate_InvalidTokenSetsDevshardError`.
-
 ## Attach budgets
 
 `VerifyAttach` is ECDSA on an unauthenticated path, so it is bounded before it runs. `peer_address` is unsigned at that point and is never a budget key.
@@ -42,8 +40,6 @@ Without a live token the order is the origin bucket (`X-Real-IP` set by nginx or
 An `Attach` that presents a live token spends that peer's renewal bucket instead (`renewalBurst` 4, `renewalPerMin` 4; a healthy client refreshes at 75% of a two-minute TTL). The bucket bounds the ECDSA one peer can buy without the anonymous floor. Skipping the anonymous buckets is conditional: a signature that does not verify, or that recovers a peer other than the token's, spends one process token after the fact (`takeAttachToken`), and if the bucket is empty the request is not admitted. A bad signature still returns its auth error; a peer mismatch with an empty bucket returns the process-floor refusal.
 
 The origin refusal message contains the process refusal message (`attachProcessLimitMessage`) as a prefix, because retrying clients match that substring. Code that classifies refusals must test the origin message first.
-
-Tests: `TestPeerAuth_AttachFloorBeforeVerify`, `TestPeerAuth_MissingOriginUsesProcessFloorOnly`, `TestOriginShareStaysUnderProcessCap`, `TestOriginAttachTableKeepsInFlight`, `TestPeerAuth_LiveTokenWrongPeerChargesBucket`, `TestHandshakeGate_OversizedAttachDoesNotConsumeFloor`.
 
 ## Streams and Chats
 
@@ -64,8 +60,6 @@ Three counters are independent, so a full roster of one kind cannot refuse anoth
 - Pending Chats hold an HTTP/2 stream and a goroutine but no slot, and `ChatReadTimeout` ends each one.
 
 `ChatReadTimeout` (15 s) bounds reading an envelope of at most 10 MiB; the child has no server `ReadTimeout` and the proxy streams the body, so without it an unread `Chat` waits for the proxy's client timeout. A `Chat` that never reached the handler after its deadline is counted as a read timeout. The read deadline can stay armed after the envelope is read, since it only fails reads of a body already at EOF. `ChatSendTimeout` (30 s) bounds one `ChatFrame` send; it is cleared after each send so waiting on the model is not counted. A failed send releases the slot. The `Watch` write deadline is absolute and is cleared after each heartbeat: the next one is later than `WatchWriteTimeout`, so leaving it armed resets the HTTP/2 stream in the idle gap.
-
-Tests: `TestChannelLimit_WatchCapIsSeparateFromStreams`, `TestChannelLimit_WatchCapPerPeerAcrossTokens`, `TestChannelLimit_ChatReservesWatchSlot`, `TestChat_NonOwnerStalledEnvelopeTakesNoSlot`, `TestChat_ReadDeadlineEndsUnreadEnvelope`, `TestChat_ReadDeadlineDoesNotEndLiveStream`, `TestChat_SendDeadlineFreesSlotWhenGatewayStopsReading`.
 
 ## Weight and unknown peers
 
@@ -92,8 +86,6 @@ A change that creates a session for anyone else lets a stranger make the host bu
 - `GetPayload` on a host with no session row loads the chain roster (`SetUnboundGetPayload`) and never creates a session.
 - `checkDiffsPayload` and `checkTxsPayload` run before `unmarshalPayload`, so an over-count request is refused before its objects are allocated.
 
-Tests: `TestSessionHandler_OwnerVsGroup`, `TestChat_NoReceiptBeforeServeInference`, `TestRPCTraffic_ShardRowsOnlyForLiveSession`.
-
 ## Session errors
 
 `MapSessionError` is the Connect form of the JSON `sessionHTTPError`. A storage index rebuild (`storage.ErrStorageIndexRebuilding`) is unavailable with the `initializing` code, and an unreachable chain is `chain_unavailable`. A pending block header is plain unavailable with no wire code of its own: challenge apply no longer depends on it. A `Chat` refused by the owner or envelope checks is counted as a no-receipt chat; seed and verify calls are not.
@@ -110,4 +102,4 @@ Connect applies read caps per handler and not per method, so `Session` is served
 
 `Close` refuses new `Attach` and gated calls and ends `Watch` streams, so `http.Server.Shutdown` can drain. Unary calls that already bound a peer finish.
 
-The recorder behind `GET /stats/rpc` adds a shard row only for a live local session (`LiveSession`), an in-memory lookup that must not create, recover or query. The shard key is never the raw URL id.
+The recorder behind `GET /stats/rpc` records no unauthenticated or unimplemented call, and adds a shard row only for a live local session (`LiveSession`), an in-memory lookup that must not create, recover or query. The shard key is never the raw URL id.

@@ -12,8 +12,6 @@ The host writes the OpenAI events first, including a terminal error envelope and
 
 Only a line that could spell a `devshard_` key, literally or escaped, is decoded as an envelope. The `metaRaw` value goes straight to `UnmarshalJSON` so the body is not copied before its entry count is checked.
 
-Tests: `TestParseSSE_ReadsMetaAfterErrorAndDone`, `TestParseSSE_WideEnvelopeCandidateIsForwardedAsData`.
-
 ### How a stream ends
 
 | End | Result |
@@ -28,17 +26,13 @@ A clean EOF before a terminator is a truncation because a proxy or peer that clo
 
 A cancellation (client disconnect, race resolved, drain) can surface as a clean EOF once the peer closes the body after the request is aborted. The receipt sets the terminator flag early, so without the context check a cancelled stream with no content would be scored as a successful empty response. The exception keeps `devshard_meta`: that mempool is the signed Finish and must not be dropped.
 
-Tests: `TestParseSSE_UnexpectedEOFIsATruncatedStream`, `TestParseSSE_CancelledContextReportsCancellation`, `TestParseSSE_CancelledContextKeepsMetaTail`, `TestParseSSE_ContentWithoutDoneLogsButDoesNotMiss`.
-
 ### Line and stream caps
 
-A line is capped at `MaxSSEEventBytes` including its newline (default `DefaultMaxSSEEventBytes`, 16 MiB) and a decoded stream at `MaxSSEStreamBytes` (default `DefaultMaxSSEStreamBytes`, 256 MiB). The line default leaves ample room above the widest chunk a client asks for (forced `logprobs`, `top_logprobs: 5`, `return_token_ids`) so that real traffic never hits it; lowering the cap or widening what is requested must keep that margin (`TestParseSSE_RealisticLogprobChunkStaysWellUnderTheCap`). A longer line is `ErrSSEEventTooLarge` and is never truncated, which would mis-parse protocol events. Returning the error aborts `Send`, and its deferred `Close` cancels the body so the host cannot keep writing into a discarded buffer. A line that arrived whole is handled before the stream total is checked.
+A line is capped at `MaxSSEEventBytes` including its newline (default `DefaultMaxSSEEventBytes`, 16 MiB) and a decoded stream at `MaxSSEStreamBytes` (default `DefaultMaxSSEStreamBytes`, 256 MiB). The line default leaves ample room above the widest chunk a client asks for (forced `logprobs`, `top_logprobs: 5`, `return_token_ids`) so that real traffic never hits it; lowering the cap or widening what is requested must keep that margin. A longer line is `ErrSSEEventTooLarge` and is never truncated, which would mis-parse protocol events. Returning the error aborts `Send`, and its deferred `Close` cancels the body so the host cannot keep writing into a discarded buffer. A line that arrived whole is handled before the stream total is checked.
 
 `readBoundedSSELine` reads with `ReadSlice`. Its return value for a line that fits the reader's buffer is a view into that buffer, valid only until the next read; a longer line is copied fragment by fragment before the next `ReadSlice`. Memory held for an oversize line is at most the cap plus `sseReaderBufferSize` (64 KiB), whatever the host sends. A change that keeps the returned slice across reads has to copy it first.
 
 Per stream, each kind of host fault is logged once (`sseStreamLogs`), so a flood of bad lines logs one warning.
-
-Tests: `TestParseSSE_OversizeEventAbortsNearTheLimit`, `TestParseSSE_EventAtTheLimitStillParses`, `TestParseSSE_OversizeAfterReceiptStillFailsTheSend`, `TestParseSSE_StreamPastTheTotalBoundAborts`, `TestParseSSE_StreamDeliversTheLineThatCrossesTheBound`.
 
 ### A JSON answer to a streaming request
 
@@ -46,13 +40,9 @@ Older hosts answer with JSON. The body is read under `MaxJSONResponseBytes`, oth
 
 A chunked SSE mempool arrives in any order and keeps up to `maxSSEMempoolEntries` (4096) entries while the current Finish is still looked for. A JSON answer carries one list, which `decodeHostMempool` drops whole when it is longer than `types.MaxTxListSize` (128).
 
-Tests: `TestHTTPClient_Send_JSONResponseStillDeliversTheReceipt`.
-
 ## The chat wire body
 
 HTTP POST and Connect `Chat` send the same bytes (`marshalChatBody`). With a prompt or a height-sync section the body is an `InferenceRequestEnvelope`: the prompt is raw protobuf bytes in field 4 and the nested JSON has `"prompt":null`, so the prompt is not base64-encoded. A catch-up with neither stays whole-body JSON. Decoders accept both. A body whose first non-blank byte is `{` is JSON, and then height sync is absent; a top-level `message` key (the old JSON envelope) is rejected.
-
-Tests: `TestUnwrapInferenceRequestBody_LegacyJSONStillDecodesBase64Prompt`, `TestUnwrapInferenceRequestBody_DeprecatedJSONEnvelopeRejected`.
 
 ## Chat over Connect
 
@@ -87,8 +77,6 @@ Gzip is replaced by a capped reader (`WithGzipReadCap`): the stock connect-go re
 
 `MaxJSONResponseBytes` (16 MiB) bounds a non-stream POST response and a mempool page, matching the gateway's per-request body ceiling. `readBoundedResponseBody` reads one extra byte and fails with `ErrResponseBodyTooLarge` instead of truncating. The body kept from a failed response is cut at `maxErrorBodyBytes` (64 KiB) because it reaches an error string, a metric label and a log line.
 
-Tests: `TestHTTPClient_POSTResponseSizeLimit`, `TestReadBoundedResponseBody_RejectsOversizeInsteadOfTruncating`.
-
 ## Decoding within budget
 
 Every peer request or response that carries diffs or txs is counted before it is decoded, because an empty record costs three bytes on the wire and one element of memory after decoding.
@@ -96,10 +84,8 @@ Every peer request or response that carries diffs or txs is counted before it is
 - A challenge page holds at most `MaxDecodedDiffs` diffs; owner chat and the verify RPCs hold at most `CatchUpMaxDiffs`, one catch-up chunk plus the target. `CheckDiffsPayload` and `CheckTxsPayload` count diffs, txs and tx entries in the protobuf before `proto.Unmarshal`.
 - `CatchUpLimits` scales the entry budget down to `CatchUpMaxDiffs` and keeps the page value for txs, because the owner packs every pending tx into one diff. Vote-heavy chunks stay bounded by the scaled entry budget.
 - JSON bodies are probed with both decoders in use before `json.Unmarshal` (`CheckDiffsJSONBody`, `CheckTxsJSONBody`). The two fold case differently (`encoding/json` also maps U+017F to `s` and U+212A to `K`), so a key either maps onto the probed field is counted. A repeated key is counted at each occurrence, because the decoder fills the earlier array even when a later one replaces it.
-- The budgets have a floor set by honest traffic: a full page or catch-up chunk of heartbeats carries one heartbeat per diff with one `sync_vector` entry per slot, at the current `MaxGroupSize`. Tightening a limit or raising the group size must keep that page admissible (`TestDecodeBudgetsFitHonestHeartbeats`).
+- The budgets have a floor set by honest traffic: a full page or catch-up chunk of heartbeats carries one heartbeat per diff with one `sync_vector` entry per slot, at the current `MaxGroupSize`. Tightening a limit or raising the group size must keep that page admissible.
 - The probes report only limit errors. A body that does not parse is left to the real decoder, which a bound host does not run on challenge diffs.
-
-Tests: `TestRejectDeprecatedJSONEnvelopeKeysKeepsItsVerdicts`, and `http_decode_bounds_test.go`.
 
 ## Diff pages
 
@@ -108,8 +94,6 @@ Tests: `TestRejectDeprecatedJSONEnvelopeKeysKeepsItsVerdicts`, and `http_decode_
 - `ErrDiffPageOversized` means the response broke the server's page rule: more than `DiffPageMaxNonces` records, or several records over `DiffPageMaxBytes`. Only a faulty or hostile peer sends one.
 - `maxDiffPageBodyBytes` is the larger of `DiffPageMaxBytes` and `DefaultMaxBodySize`, plus per-record JSON overhead, since a single larger diff reached the host in a request body of at most `DefaultMaxBodySize`.
 - `checkDiffPageTxs` counts txs and entries over the whole page before any record is decoded. Hosts pack pages by bytes only, so an honest page of many small txs can trip it; the error is then `ErrDiffPageLimit` and the window halves. A single record always passes, and a record that does not parse is left to its own decode.
-
-Tests: `TestHTTPClient_GetDiffPages_HalvesAShortWindowOverBudget`, `TestHTTPClient_GetDiffPages_RejectsMoreRecordsThanOnePage`, `TestHTTPClient_GetDiffPages_AcceptsASingleDiffOverTheByteBudget`.
 
 ## Stored wires and challenge pages
 

@@ -24,8 +24,6 @@ A door the host answers as settled or unknown goes to `deadDoors` and is not ret
 
 Doors have their own condition channel (`doorWaitMu`, `doorCh`), separate from `waitCh`, so that the attach loop and `WaitReady` callers do not consume each other's wake-up. `waitCh` is closed and replaced on token publication, on `ready`, when the last door dies and on `Close`.
 
-Tests: `TestPeerConn_AttachRetriesLiveEscrowAfterSettledDoor`, `TestPeerConn_NoDoorWaitsForAddDoor`, `TestPeerConn_KillConfigDoorDoesNotFallBack`, `TestRPCClient_WaitReadyWakesWhenLastDoorKilled`, `TestRPCClient_WaitReadyFailsWhenDoorIsHostEscrow`.
-
 ## Calls before a token exists
 
 A first attempt issued before `Attach` published a token fails with `ErrPeerNotReady`; it does not wait for `Attach`. `Chat` and `GetPayload` call `WaitReady` up front, bounded by `chatReadyTimeout` (10 s), and a retry of a unary call waits until its retry deadline (`waitReadyForRetry`). The bound is there so that a dead origin cannot hold an attempt until the inference or caller deadline.
@@ -34,13 +32,9 @@ When that budget runs out while the caller is still waiting, the miss is a host 
 
 `WaitReady` points the next first handshake at the waiter's own escrow and fails at once when no door is left.
 
-Tests: `TestTokenRequestFailsWithoutReadySession`, `TestRPCClient_WaitReadyPrefersOwnEscrow`, `TestRPCClient_WaitReadyFailsWhenDoorsExhausted`.
-
 ## The attach loop and its waits
 
 `loop` waits before each attempt for the longer of the jittered backoff and the time left on a host's rate-limit answer (`rateLimitedUntil`). Jitter is full jitter in `[d/2, d]`. A `Watch` that delivered at least one beat was healthy, so the next failure starts again at `BackoffMin`; failures with no beat keep doubling, even across successful `Attach` calls. Resetting on a successful `Attach` instead would let a host that accepts `Attach` and drops `Watch` be hammered.
-
-Tests: `TestPeerConn_WatchFailureBackoffGrowsUntilHeartbeat`, `TestPeerConn_AttachRateLimitWaitAppliesOnce`.
 
 ## Token refresh
 
@@ -52,8 +46,6 @@ A token is refreshed at `tokenRefreshFraction` (75%) of its remaining life. The 
 - `liveSession` means a published token in state ready, ignoring local expiry, so a token that expired on the local clock is still renewed on the `_` path. A refresh sends the current token so the child does not count it against the anonymous `Attach` bucket.
 - `DefaultAttachTimeout` bounds the whole refresh or first handshake, including a cold door lookup.
 
-Tests: `TestPeerConn_RefreshAttachFailureKeepsWatch`, `TestPeerConn_RefreshOnHostURLWithLostTokenAttachesOnDoor`, `TestPeerConn_RefreshOnHostURLTransientErrorKeepsToken`, `TestPeerConn_ExpiredTokenRenewalOnHostURLRecovers`, `TestPeerConn_AttachExpiry`, `TestPeerConn_RefreshDelay`, `TestPeerConn_NextRefreshWaitJitters`.
-
 ## Watch
 
 `serveWatch` sorts the end of a stream two ways. A clean EOF, the host's "host shutting down", and the local stream-cap refusal (`errWatchStreamCap`) reopen `Watch` with the same token, on the same exponential backoff as `Attach`: the token is still good on the host. Everything else, including `session expired`, any other `Unauthenticated` and a dead HTTP/2 origin (`isRPCH2TransportMiss`), returns to the loop, which clears the token and attaches again. The next `Attach` probes HTTP/2 again and falls back if the origin still does not answer.
@@ -62,8 +54,6 @@ Tests: `TestPeerConn_RefreshAttachFailureKeepsWatch`, `TestPeerConn_RefreshOnHos
 - The end of the stream has its own channel slot, apart from the beat channel. A queued beat must not push `session expired` out, or the reader would wait `WatchStale` on a token the host no longer serves. A beat received before the end still counts towards "this `Watch` was healthy".
 - `WatchStale` (90 s, three 30 s heartbeats) bounds the wait between beats.
 - The stream counts as in flight until its body is closed, not until `RoundTrip` returns.
-
-Tests: `TestPeerConn_ReconnectOnWatchClose`.
 
 ## Close, release and retirement
 
@@ -76,8 +66,6 @@ When versiond retires a generation, the admin listener calls `ReleaseOutboundPee
 - `dropRetired` removes the connection from the registry before cancelling it, so the next `SelectTransport` cannot receive it.
 - A payload fetch that needs the cancellation uses `WithPayloadFetchCancel`. The returned context is a child; the parent stays live, so a validation that already holds the payload can finish. A fetch that fails after `OutboundPeersReleased` failed on this process's closed connection and must not be counted against the executor.
 
-Tests: `TestAcquirePeerConn_ReleaseDuringBuildDoesNotRegister`, `TestPeerConn_AcquireReleaseRace`, `TestPeerConn_ReleaseSharedKeepsRegistry`, `TestPeerConn_H2CloseDoesNotFINSharedMux`, and in `cmd/devshardd/inference` `TestFetchSignedPayloads_ReleaseUnblocksGetPayload` and `TestFetchSignedPayloads_ReleasedPeerAttachWaitIsNotExecutorFault`.
-
 ## Which calls go over Connect
 
 A method goes over Connect only when it is in the configured `EndpointSet` and in `attachRPCEndpoints`, the list of methods whose client code sends `X-Devshard-Session`. Add a name there only when the method really calls Connect. `SelectTransport` returns the HTTP client unchanged when no listed name needs a token, and when the host address is empty, because `@version` alone must never be shared between hosts.
@@ -89,8 +77,6 @@ A method goes over Connect only when it is in the configured `EndpointSet` and i
 `VerifyTimeout` has to be implemented on `*RPCClient`: the promoted HTTP method would call `SendVerifyTimeout` on the HTTP receiver and skip Connect.
 
 Connect applies `WithReadMaxBytes` per client, not per call. The client keeps separate stubs for the 16 KiB default, the 10 MiB dispute and query caps and one per payload bucket (32, 64, 256 and 512 MiB); `payloadClient` picks the smallest bucket that is at least `PayloadReadLimit(maxBytes)`. See [Transport streams](./transport-streams.md#size-caps) for the caps and what is checked after decoding.
-
-Tests: `TestSelectTransport_ChatStartsAttach`, `TestRPCClient_GetPayloadResponseCap`, `TestRPCPayloadMaxBytesMatchesHTTPGet`.
 
 ## Clones with another signer
 
@@ -121,8 +107,6 @@ A miss pins the origin, keyed by scheme, host and effective port (default ports,
 
 A miss is logged at warn once per origin per miss TTL, later ones at debug; the check and the timestamp are one critical section.
 
-Tests: `TestPeerConn_H2MissPinsHTTP11UntilTheMissTTL`, `TestPeerConn_H2ClientConnClosedFallsBackToHTTP11`, `TestPeerConn_H2SilentCloseFallsBackToHTTP11`, `TestPeerConn_RefreshAttachTimeoutDoesNotPinHTTP11`, `TestPeerConn_H2BadTTLDoesNotFallback`.
-
 ### Probe lease and budgets
 
 One goroutine per origin probes at a time. Others wait for the lease, for at most half of what is left of their deadline (`halfRemaining`), then use HTTP/1.1 without caching a miss; waiting the whole deadline would never reach HTTP/1.1. A result is dropped if a newer generation has decided since. The history survives expiry, is discarded when an HTTP/2 probe succeeds, and the map is bounded: eviction never takes an entry with an active lease.
@@ -131,12 +115,8 @@ A live session that fell back probes HTTP/2 again at refresh time, on a client p
 
 `H2ProbeTimeout` (3 s) bounds dial and TLS for the HTTP/2 origin; the `Attach` RPC itself keeps `DefaultAttachTimeout`.
 
-Tests: `TestPeerConn_ProbeLeaseWaitLeavesTimeForHTTP11`, `TestPeerConn_HTTP11FallbackReturnsToH2OnRefreshAfterTTL`, `TestPeerConn_H2RefreshStreamResetPreservesWatch`.
-
 ### Connection health and limits
 
 The HTTP/2 client is process-wide and keyed by origin and SNI, so closing or switching one peer never tears down another's connection. It pings a connection that has been quiet for `DefaultRPCH2ReadIdleTimeout` (15 s) and gives the ping `DefaultRPCH2PingTimeout` (5 s), well under `WatchStale`, so a half-open connection does not cost three missed heartbeats. Idle connections close after `DefaultRPCH2IdleConnTimeout` (120 s). versiond's child reverse proxy copies the three values as its `DefaultChildH2*` settings; change them together.
 
 `DefaultRPCMaxConnsPerPeer` equals `DefaultRPCMaxStreams`, so concurrent chats do not queue behind the HTTP/1.1 pool and the advertised `max_streams`, which is `min(MaxStreams, MaxConns)`, is not clamped below the chat cap.
-
-Tests: `TestPeerConn_H2HalfOpenFallsBackWithoutWatchStale`.

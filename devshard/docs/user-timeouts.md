@@ -14,8 +14,6 @@ The gateway tracks one outcome per nonce (`nonceOutcome`).
 - A finish can close a record before the deadline, so a wait rechecks every `timeoutClosePollInterval` (zero disables it) and publishes a queued finish. A finish that did not apply is not evidence that work completed, and the vote still runs.
 - `sleepRefusal` takes the `confirmWait` channel before it checks `inferenceConfirmed`: a receipt in between closes the channel the `select` is about to watch, and one that landed earlier is visible to the check.
 
-Tests: `TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout`, `TestHandleTimeout_DroppedReceiptFallsBackToRefusalVote`, `TestHandleTimeout_PendingFinishClosesBeforeDeadline`, `TestHandleTimeout_WaitStopsWhenRecordCloses`, `TestAReceiptEndsTheRefusalWait`.
-
 ## Outcomes a caller must distinguish
 
 - `ErrNonceFinishedWhileWaiting` is not a failure: the work exists and no timeout is owed.
@@ -23,8 +21,6 @@ Tests: `TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout`, `TestHan
 - A vote whose diff was sent but did not apply is reported as such, not counted as applied. A record already timed out by a peer's diff counts as taking effect.
 - `ErrInferenceMissed` reports a miss applied on chain by `HandleErrorMiss`, which is the successful end of the miss path.
 - `IsNonceCanonicalFinished` is the timeout gate; see [pinned finishes](./user-session.md#pinned-finishes).
-
-Tests: `TestHandleTimeout_UnapplicablePendingFinishStillVotes`, `TestHandleTimeout_DroppedPendingFinishFallsThroughToVote`.
 
 ## Deadlines
 
@@ -46,8 +42,6 @@ With `HeightsyncTimeoutClock` deadlines come from stamps: refusal from `time(Sta
 - `confirmed_at` is only the feed-behind log, never the due time. A header time that disagrees with the carried one is logged and the deadline keeps `ConfirmedAtTimeMs`.
 - `floorStampCandidateLocked` and `resolveStampTimeLocked` give a stamp the gateway is about to sign the floor time when the map misses, instead of zero.
 
-Tests: `TestLegacyZeroSendTimeUsesStartedAt`, `TestLegacyZeroSendTimeWithoutStartedAtIsNotEpoch`, `TestLegacyRefusalOpensOnWallDespiteStampNotDue`.
-
 ### Unarmed timeouts
 
 An inference that can never grow a timeout is `timeoutUnarmed`: in legacy mode the wall anchor for its status is missing (a missing height does not make it so); in header mode it has no stamp height and no carried time. A missing header-map row stays armed and the completion retries.
@@ -55,8 +49,6 @@ An inference that can never grow a timeout is `timeoutUnarmed`: in legacy mode t
 ### Shadow comparison
 
 In legacy mode, once the wall deadline has passed, the session also computes what the stamp deadline would have said and counts a disagreement once per nonce and kind (a refusal sample does not suppress a later execution one). Inputs are copied under `s.mu` and the map is read after releasing it. A missing stamp is remembered and is not a mismatch. Label checks such as `inferenceConfirmed` do not read the map or record a mismatch.
-
-Tests: `TestLegacyMismatchIsOncePerKind`, `TestLegacyBothDueDoesNotWarn`, `TestHeaderStampDueDoesNotShadowWall`.
 
 Durations too large for `time.Duration` saturate rather than wrap into the past.
 
@@ -73,13 +65,9 @@ Durations too large for `time.Duration` saturate rather than wrap into the past.
 
 An error-miss binds its votes to the response hash of the applied `Finish` if there is one, else of the `Finish` submitted with the miss (`errorMissResponseHash`).
 
-Tests: `TestCollectTimeoutVotes_WeightEarlyExit`, `TestCollectTimeoutVotes_ExecutionDropsPrompt`.
-
 ## Recovery transactions
 
 A reject response may carry transactions that still move the record. A refusal keeps the receipt and a verified finish; an execution timeout keeps only a finish, since a `ConfirmStart` cannot move a `Started` record. Recovery counts only when the record actually changed (`recoveryLanded`): a finish copied but rejected by apply leaves it `Started`, and then the vote stands.
-
-Tests: `TestHandleTimeout_ExecutionTimeoutIgnoresConfirmStartRecovery`, `TestHandleTimeout_ExecutionRejectRecoversFinish`, `TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish`.
 
 ## Verifier queue
 
@@ -91,11 +79,9 @@ Every `VerifyTimeout` takes a slot in a per-verifier semaphore, shared by the wh
 - `release` is called exactly once after a successful `acquire`. A round whose own wait expired is no longer counted in `snapshot`, so `waiters` means others still queued. `VerifyTimeoutSlowLog` (15 s) logs a slow call, and the expired-wait log spells out at most `inflightSnapshotLimit` occupying RPCs with an exact count.
 - While holding its slot, a vote the verifier never answered (`transport.IsTransientWriteError`) is sent once more; a vote is idempotent.
 
-Tests: `TestCollectTimeoutVotes_SerializesPerVerifier`, `TestCollectTimeoutVotes_DifferentVerifiersRunInParallel`, `TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines`.
-
 ## Failure classes
 
-One class stands for a whole voting round: the one that failed most, with ties broken the same way every time (`dominantVoteError`, `TestDominantVoteError_ReportsTheClassThatFailedMost`, `TestDominantVoteError_BreaksTiesTheSameWayEveryTime`). Vote failure classes are a small fixed set because they become part of an accounting counter key, where every distinct value multiplies rows: an expired queue wait, an RPC timeout, unreachable (including a round abandoned before the RPC left) and the classes of the host's error statuses. The dominant class is reported, ties broken alphabetically. Do not put an error string or a host name into a class. `errVerifierQueueExpired` (never got a slot) and `errVoteNotSent` (abandoned after the slot was won, before the RPC left) exist so that a deadline the verifier never saw is not read as one it failed to answer.
+One class stands for a whole voting round: the one that failed most, with ties broken alphabetically so the same round always reports the same class (`dominantVoteError`). Vote failure classes are a small fixed set because they become part of an accounting counter key, where every distinct value multiplies rows: an expired queue wait, an RPC timeout, unreachable (including a round abandoned before the RPC left) and the classes of the host's error statuses. Do not put an error string or a host name into a class. `errVerifierQueueExpired` (never got a slot) and `errVoteNotSent` (abandoned after the slot was won, before the RPC left) exist so that a deadline the verifier never saw is not read as one it failed to answer.
 
 ## The timeout sink
 
