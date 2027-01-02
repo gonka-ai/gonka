@@ -16,15 +16,12 @@ const (
 	spendSource  = "mock-chain /testenv/escrows and /testenv/txs?type=settle (spent = last settle's sum(host_stats.cost) + fees; nonces = its nonce); an unsettled escrow's nonces from the highest nonce the gateway reported in pending.jsonl or after drain; per completed request divides by the client's completed requests; inferences_completed from each escrow's /v1/debug/inferences after drain, else the last one read while the run was live"
 )
 
-// chainLedger is the mock-chain ledger read after drain by a run whose invariants did not read it.
 type chainLedger struct {
 	SettleTxs []ledgerface.TxView     `json:"settle_txs"`
 	Escrows   []ledgerface.EscrowView `json:"escrows"`
 	Error     string                  `json:"error,omitempty"`
 }
 
-// RunSummarySpend is what the escrows paid out by the end of the run, as the mock chain records it.
-// Unavailable maps a nil field to the reason it is missing.
 type RunSummarySpend struct {
 	Source      string        `json:"source"`
 	Unavailable string        `json:"unavailable,omitempty"`
@@ -32,8 +29,6 @@ type RunSummarySpend struct {
 	Totals      SpendTotals   `json:"totals"`
 }
 
-// EscrowSpend is one escrow on the mock chain; spend and nonce come from its latest settle tx, and
-// an unsettled escrow's nonces_used from the last nonce the gateway reported for it.
 type EscrowSpend struct {
 	EscrowID            string            `json:"escrow_id"`
 	Model               string            `json:"model"`
@@ -49,8 +44,6 @@ type EscrowSpend struct {
 	Unavailable         map[string]string `json:"unavailable,omitempty"`
 }
 
-// SpendTotals sums the settled escrows' spend and every escrow's nonces, and divides by the client's
-// completed requests; Partial names the escrows a present total leaves out or estimates.
 type SpendTotals struct {
 	Escrows                   int               `json:"escrows"`
 	SettledEscrows            int               `json:"settled_escrows"`
@@ -65,8 +58,6 @@ type SpendTotals struct {
 	Unavailable               map[string]string `json:"unavailable,omitempty"`
 }
 
-// spendSources returns the chain ledger and inference lists a run saved; the invariant read wins
-// because it also carries the inference lists.
 func spendSources(inputs RunInputs) (*chainLedger, map[string]map[string]DebugInference, string) {
 	if end := inputs.Invariants; end != nil && end.ChainError != notSaved {
 		inferences := end.Inferences
@@ -82,8 +73,6 @@ func spendSources(inputs RunInputs) (*chainLedger, map[string]map[string]DebugIn
 	return nil, nil, notSaved
 }
 
-// listsNotServed returns the live lists of the escrows the after-drain read did not serve; a
-// gateway may prune a settled escrow's list before drain.
 func listsNotServed(live, afterDrain map[string]map[string]DebugInference) map[string]map[string]DebugInference {
 	lists := map[string]map[string]DebugInference{}
 	for escrowID, inferences := range live {
@@ -94,9 +83,6 @@ func listsNotServed(live, afterDrain map[string]map[string]DebugInference) map[s
 	return lists
 }
 
-// readNonces returns the highest nonce the harness read for each escrow: from the pending poller
-// while the run was live, and from the after-drain devshard list for an escrow still resident.
-// It is nil when the run read neither.
 func readNonces(pending []PendingSample, end *invariantEndState) map[string]uint64 {
 	var devshards []GatewayDevshard
 	if end != nil {
@@ -119,8 +105,6 @@ func readNonces(pending []PendingSample, end *invariantEndState) map[string]uint
 	return nonces
 }
 
-// buildSpend builds the spend block; nonces holds the nonces read from the gateway and completed is
-// the client's completed request count.
 func buildSpend(ledger *chainLedger, inferences map[string]map[string]DebugInference, nonces map[string]uint64, ledgerErr string, completed int) RunSummarySpend {
 	spend := RunSummarySpend{Source: spendSource, Escrows: []EscrowSpend{}, Totals: SpendTotals{CompletedRequests: completed, Unavailable: map[string]string{}}}
 	if ledger == nil || ledgerErr != "" {
@@ -176,7 +160,6 @@ func buildSpend(ledger *chainLedger, inferences map[string]map[string]DebugInfer
 		if records, ok := inferences[id]; ok {
 			count := 0
 			for _, inference := range records {
-				// The statuses whose cost settlement carries, as escrow-accounting-reconciles counts them.
 				switch inference.Status {
 				case "finished", "validated", "challenged":
 					count++
@@ -245,7 +228,6 @@ func buildSpend(ledger *chainLedger, inferences map[string]map[string]DebugInfer
 		case settledNonces == 0:
 			totals.Unavailable["ngonka_per_completed_request"] = unsettledReason + ", and the settled escrows used no nonce to price theirs by"
 		default:
-			// Only a settle prices nonces, so the unsettled escrows' nonces are priced at the settled escrows' rate.
 			perNonce := float64(spent) / float64(settledNonces)
 			perRequest := perNonce * float64(allNonces) / float64(completed)
 			totals.NgonkaPerCompletedRequest = &perRequest

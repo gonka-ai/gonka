@@ -35,13 +35,11 @@ func TestConfirmDrainAccounting_HostReceiptThroughGatewayToSettlement(t *testing
 			require.True(t, ok)
 			require.EqualValues(t, 164, rec.ReservedCost)
 			if early {
-				// Deliberately inconsistent fixture input, not evidence that a verified chain produces these times.
 				rig.mu.Lock()
 				rig.times[rec.StartedAtHeight] = rec.StartedAtTimeMs - 10_000
 				rig.mu.Unlock()
 			}
 			env.session.StateMachine().SetHeaderTimes(headertime.New())
-			// Keep the real execution job unrun so settlement must account for an unfinished record without a Finish.
 			resp, err := env.hosts[prepared.HostIdx()].HandleRequest(ctx, host.HostRequest{
 				Diffs: env.session.Diffs(), Nonce: prepared.Nonce(), Payload: prepared.Payload(),
 			})

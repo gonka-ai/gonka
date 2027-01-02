@@ -9,14 +9,11 @@ import (
 	"devshard/testenv/mockchain/adminface"
 )
 
-// SnapshotFetcher loads lane-C params via inference gRPC and params_block_height
-// from mock-chain admin revision (dedicated field, not PocStartBlockHeight).
 type SnapshotFetcher struct {
 	chain *commrc.ChainFetcher
 	admin *adminface.Client
 }
 
-// New returns a fetcher for mock-dapi runtime config sync.
 func New(chainClient *chain.Client, admin *adminface.Client) SnapshotFetcher {
 	return SnapshotFetcher{
 		chain: commrc.NewChainFetcher(chainClient),
@@ -24,7 +21,6 @@ func New(chainClient *chain.Client, admin *adminface.Client) SnapshotFetcher {
 	}
 }
 
-// FetchSnapshot implements params.SnapshotFetcher.
 func (f SnapshotFetcher) FetchSnapshot(ctx context.Context) (commrc.Snapshot, error) {
 	if f.chain == nil {
 		return commrc.Snapshot{}, fmt.Errorf("mockchain fetcher: nil chain client")

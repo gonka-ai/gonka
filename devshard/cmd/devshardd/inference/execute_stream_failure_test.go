@@ -11,7 +11,6 @@ import (
 	devshardpkg "devshard"
 )
 
-// A cut stream must fail: what is stored is hashed and paid for.
 func TestExecuteInferenceRefusesATruncatedStream(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -46,7 +45,6 @@ func TestExecuteInferenceRefusesATruncatedStream(t *testing.T) {
 	}
 }
 
-// The caller leaving is not the host's fault: the answer is complete, so it is stored and committed.
 func TestACallerThatStopsReadingStillFinishesTheInference(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -87,7 +85,6 @@ func TestACallerThatStopsReadingStillFinishesTheInference(t *testing.T) {
 	}
 }
 
-// brokenPipeWriter is a caller that went away mid-stream.
 type brokenPipeWriter struct{ http.ResponseWriter }
 
 func (brokenPipeWriter) Write([]byte) (int, error) {

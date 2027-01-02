@@ -117,14 +117,12 @@ func TestDoWithLockedNode_GRPCSuccessObserves(t *testing.T) {
 	assert.Equal(t, int32(1), mlHits.Load())
 	assert.Equal(t, int32(1), releases.Load())
 
-	// Passive observe: node is in the cache for fallback.
 	endpoint, nodeID, ok := mgr.PickNode("model-a", nil)
 	require.True(t, ok)
 	assert.Equal(t, "node-1", nodeID)
 	assert.Equal(t, mlSrv.URL, endpoint)
 }
 
-// recordEngineSpans installs a recording tracer provider for the duration of a test.
 func recordEngineSpans(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
@@ -152,9 +150,6 @@ func engineSpanAttr(span sdktrace.ReadOnlySpan, key string) string {
 	return ""
 }
 
-// TestDoWithLockedNode_EmitsMLNodeSpans covers T5a: the dapi hop and the ML
-// HTTP call hang off the caller's trace, so a request's node selection is
-// visible in Tempo rather than only in metrics.
 func TestDoWithLockedNode_EmitsMLNodeSpans(t *testing.T) {
 	recorder := recordEngineSpans(t)
 
@@ -195,8 +190,6 @@ func TestDoWithLockedNode_EmitsMLNodeSpans(t *testing.T) {
 	assert.Equal(t, "lock-1", engineSpanAttr(release, "mlnode.lock_id"))
 }
 
-// TestDoWithLockedNode_AcquireFailureMarksSpan keeps a failed acquire visible
-// in the trace instead of leaving a silently OK span.
 func TestDoWithLockedNode_AcquireFailureMarksSpan(t *testing.T) {
 	recorder := recordEngineSpans(t)
 
@@ -278,7 +271,6 @@ func TestDoWithLockedNode_ResourceExhaustedDoesNotFallback(t *testing.T) {
 	})
 
 	mgr := mlnodeclient.NewManager(time.Hour)
-	// Cache has a node — fallback must not use it on ResourceExhausted.
 	mgr.Observe("model-a", "node-1", mlSrv.URL)
 	eng := newTestEngine(ml, mgr, nil)
 
@@ -390,10 +382,9 @@ func TestFallback_RespectsLocalInFlight(t *testing.T) {
 	capacity := mlnodeclient.NewCache(nil, mlnodeclient.CacheOptions{
 		Now: func() time.Time { return now },
 		ActiveLoad: func() (map[uint64]float64, time.Time) {
-			return map[uint64]float64{}, now // fresh → floor divisor 4
+			return map[uint64]float64{}, now
 		},
 	})
-	// MaxConcurrent=4, divisor=4 → EffectiveMax=1; LockCount=0 → 1 local slot.
 	capacity.ApplyPollForTest([]*nmgen.NodeCapacityEntry{
 		{NodeId: "node-1", Model: "model-a", MaxConcurrent: 4, LockCount: 0},
 	})
@@ -459,7 +450,6 @@ func TestFallback_NoCapacityUnbounded(t *testing.T) {
 		},
 	})
 
-	// Old DAPI: capacity never observed → unbounded fallback.
 	capacity := mlnodeclient.NewCache(nil, mlnodeclient.CacheOptions{})
 	capacity.SetUnsupportedForTest()
 	require.False(t, capacity.HasObservedCapacity())
@@ -532,12 +522,10 @@ func TestFallback_UnknownNodeBounded(t *testing.T) {
 	capacity := mlnodeclient.NewCache(nil, mlnodeclient.CacheOptions{
 		Now: func() time.Time { return now },
 		ActiveLoad: func() (map[uint64]float64, time.Time) {
-			return map[uint64]float64{}, now // fresh → floor divisor 4
+			return map[uint64]float64{}, now
 		},
-		UnknownMaxConcurrent: 4, // 4/4 → 1 synthetic slot
+		UnknownMaxConcurrent: 4,
 	})
-	// Capacity has been observed (for some other node) so limit==true, but the
-	// node PickNode serves was never reported → capacity-unknown.
 	capacity.ApplyPollForTest([]*nmgen.NodeCapacityEntry{
 		{NodeId: "other", Model: "model-a", MaxConcurrent: 40, LockCount: 0},
 	})

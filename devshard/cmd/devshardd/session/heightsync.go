@@ -31,18 +31,7 @@ const (
 	envHeightSyncProbe = "DEVSHARD_HEIGHTSYNC_PROBE_INTERVAL"
 )
 
-// SetHeightSyncFromEnv wires the height-sync oracle when a NodeManager
-// client or a chain client is available. No-op only when neither exists.
-// Call before RecoverSessions so recovered sessions pick up WithHeightSync
-// / WithChainOracle.
-//
-// Latest is a live Comet NewBlock cache (WS up and Observe younger than
-// CometMaxAge), then NodeManager GetBlockHeader (height 0) unless that
-// RPC is Unimplemented (retried every 15m) or in 1m/5m/15m backoff, then chain GetLatestBlock
-// at most once per ChainRefresh. HTTP GET /block is not used. At() uses
-// the cached window, then GetBlockHeader / GetBlockByHeight for heights
-// inside AtLookback of the known tip (same nm skip as Latest). A miss
-// returns a dummy header so L6 does not mark.
+// See devshard/docs/devshardd-sessions.md#height-sync-wiring.
 func (m *HostManager) SetHeightSyncFromEnv(ctx context.Context, chainClient *chain.Client, nm gen.NodeManagerClient) error {
 	if m == nil {
 		return nil
@@ -109,7 +98,6 @@ func (m *HostManager) SetHeightSyncFromEnv(ctx context.Context, chainClient *cha
 	return nil
 }
 
-// HeaderTimes is the process header-time map.
 func (m *HostManager) HeaderTimes() *headertime.Source {
 	if m == nil {
 		return nil
@@ -117,7 +105,6 @@ func (m *HostManager) HeaderTimes() *headertime.Source {
 	return m.headerTimes
 }
 
-// SetHostEventPoller keeps the process poller so status can read BlockFeedLive.
 func (m *HostManager) SetHostEventPoller(p *hostevents.Poller) {
 	if m == nil {
 		return
@@ -125,7 +112,6 @@ func (m *HostManager) SetHostEventPoller(p *hostevents.Poller) {
 	m.hostEvents = p
 }
 
-// HostEventPoller is the process GetHostEvents loop. Nil when it has not started.
 func (m *HostManager) HostEventPoller() *hostevents.Poller {
 	if m == nil {
 		return nil
@@ -133,8 +119,6 @@ func (m *HostManager) HostEventPoller() *hostevents.Poller {
 	return m.hostEvents
 }
 
-// AttachHeaderTimeCache restores an already-caught-up map from local
-// SQLite or Postgres. A failed open leaves the in-memory map empty.
 func (m *HostManager) AttachHeaderTimeCache(ctx context.Context, sqlitePath string) {
 	if m == nil || m.headerTimes == nil || sqlitePath == "" {
 		return
@@ -147,9 +131,6 @@ func (m *HostManager) AttachHeaderTimeCache(ctx context.Context, sqlitePath stri
 	m.headerTimes.SetCache(c)
 }
 
-// SeedHeaderTimes stores the oracle's latest header before the Comet
-// subscription starts. Later NewBlock events extend that tip. A failed
-// read leaves the map empty; the subscription still starts.
 func (m *HostManager) SeedHeaderTimes(ctx context.Context) {
 	if m == nil || m.headerTimes == nil || m.chainOracle == nil {
 		return
@@ -165,7 +146,6 @@ func (m *HostManager) SeedHeaderTimes(ctx context.Context) {
 	logging.Info("header times: seeded latest", inferenceTypes.System, "height", h.Height)
 }
 
-// ObserveChainHeader records a Comet NewBlock on the height-sync tip cache.
 func (m *HostManager) ObserveChainHeader(h *blocks.Header) {
 	if m == nil {
 		return
@@ -189,17 +169,12 @@ func (m *HostManager) ObserveChainHeader(h *blocks.Header) {
 	logging.Debug("heightsync: comet observe", inferenceTypes.System,
 		"height", h.Height, "hash_len", len(h.BlockHash), "chain_id", h.ChainID)
 	tip.Observe(h)
-	// The host's own Comet socket writes the one header-time map. verified
-	// because this process is subscribed to its own chain. The poller writes
-	// the same map later with OriginDAPI.
 	if m.headerTimes != nil {
 		m.headerTimes.Observe(h, headertime.OriginComet, true)
 	}
 	m.SetCometConnected(true)
 }
 
-// SetCometConnected marks the Comet NewBlock subscription up or down so
-// Latest() does not serve a frozen tip after the WS drops.
 func (m *HostManager) SetCometConnected(ok bool) {
 	if m == nil {
 		return
@@ -210,11 +185,7 @@ func (m *HostManager) SetCometConnected(ok bool) {
 	}
 }
 
-// CloseHeightSync stops the height-sync scheduler. Idempotent. The tip
-// cache, failover oracle, and Comet liveness callback stay so in-flight
-// ObserveChainHeader / SetCometConnected from chain events cannot race a
-// nil pointer. The NodeManager client is owned by the process ML client,
-// not here.
+// See devshard/docs/devshardd-sessions.md#closing-and-eviction.
 func (m *HostManager) CloseHeightSync() {
 	if m == nil {
 		return

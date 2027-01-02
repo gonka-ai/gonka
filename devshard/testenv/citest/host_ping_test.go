@@ -35,8 +35,6 @@ const (
 	hostPingTargetsDropCheck = 200 * time.Millisecond
 )
 
-// TestHostPing exercises the gateway's host ping (E2–E6 + F3): the hosts of the live escrow are probed and labelled by participant key.
-// Surface B (dapi_mlnode_ping_*) is out of testenv — covered by dapi unit tests.
 func TestHostPing(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -72,7 +70,6 @@ func TestHostPing(t *testing.T) {
 	harness.Step(t, "E2: wait for a ping of escrow %s's hosts", escrowID)
 	pinged := waitPingedParticipant(t, client, metricsURL, escrowParticipants(t, client, eps.GatewayHTTP, escrowID))
 	participant := map[string]string{participantKeyLabel: pinged}
-	// Cold-dial samples are excluded from warm RTT — wait until a reused probe lands.
 	harness.WaitMetricGauge(t, client, metricsURL, hostPingRTTSeries, participant, func(value float64) bool { return value > 0 }, hostPingWait)
 
 	var firstFreshness float64
@@ -114,7 +111,6 @@ func TestHostPing(t *testing.T) {
 		require.NotEmpty(t, recv)
 		require.NotEmpty(t, send)
 
-		// Bare router /clock must not falsely succeed as a child ping.
 		resp, err := client.Get(eps.RouterHTTP + "/clock")
 		require.NoError(t, err)
 		defer resp.Body.Close()
@@ -127,7 +123,6 @@ func TestHostPing(t *testing.T) {
 			map[string]string{participantKeyLabel: pinged, divergenceSourceLabel: clockDivergenceSource},
 			func(float64) bool { return true }, hostPingWait)
 
-		// Freshness should advance across ticks (no flap back to date required here).
 		harness.WaitMetricGauge(t, client, metricsURL, hostPingLastProbeSeries, participant,
 			func(value float64) bool { return value > firstFreshness }, hostPingWait)
 	})
@@ -163,7 +158,6 @@ func TestHostPing(t *testing.T) {
 		participant := map[string]string{participantKeyLabel: pinged}
 
 		before := ejectedHosts(t, client, metricsURL)
-		// Fail only {prefix}/clock. Stopping versiond would also fail real traffic, which is not a ping leak.
 		harness.FailChildClock(t, stack, cfg)
 
 		deadline := time.Now().Add(15 * time.Second)
@@ -195,7 +189,6 @@ func TestHostPing(t *testing.T) {
 	})
 }
 
-// TestHostPingKillSwitch covers F4: disabled job does not probe; chat still works.
 func TestHostPingKillSwitch(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -230,7 +223,6 @@ func TestHostPingKillSwitch(t *testing.T) {
 	resp := harness.PostGatewayChatCompletion(t, client, eps.GatewayHTTP, adminKey, req)
 	harness.RequireMockOpenAIContent(t, resp.Choices[0].Message.Content)
 
-	// Give the (disabled) job time that would otherwise produce ticks.
 	time.Sleep(4 * time.Second)
 	body := harness.FetchMetricsText(t, client, harness.GatewayMetricsURL(eps))
 	metrics := harness.ParseMetricsText(body)
@@ -262,7 +254,6 @@ func escrowParticipants(t *testing.T, client *http.Client, gatewayURL, escrowID 
 	return body.Participants
 }
 
-// waitPingedParticipant returns the participant the gateway labels a successful ping of the escrow's hosts with: one address is pinged once, under one of the participants it serves.
 func waitPingedParticipant(t *testing.T, client *http.Client, metricsURL string, participants []string) string {
 	t.Helper()
 	pinged := ""

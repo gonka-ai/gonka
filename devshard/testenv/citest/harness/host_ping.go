@@ -14,12 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ChildClockFaultFile is the trip file checked by testenv-tagged /clock (must
-// match cmd/devshardd defaultClockFaultFile).
 const ChildClockFaultFile = "/tmp/devshard-clock-fault"
 
-// FailChildClock makes GET /clock return 503 on every versiond child without
-// restarting hosts or touching /healthz / inference.
 func FailChildClock(t *testing.T, stack *Stack, cfg *config.File) {
 	t.Helper()
 	require.NotEmpty(t, cfg.Hosts)
@@ -29,8 +25,6 @@ func FailChildClock(t *testing.T, stack *Stack, cfg *config.File) {
 	}
 }
 
-// BootHostPingStack boots the standard stack with a fast gateway host-ping
-// interval so freshness advances inside citest timeouts.
 func BootHostPingStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -50,12 +44,10 @@ func BootHostPingStack(t *testing.T, prefix string) (*Stack, *config.File, Endpo
 	return stack, cfg, eps
 }
 
-// GatewayMetricsURL is the gateway Prometheus exposition.
 func GatewayMetricsURL(eps Endpoints) string {
 	return eps.GatewayHTTP + "/metrics"
 }
 
-// FetchChildPingHeaders GETs /{version}/clock via the router and returns status + headers.
 func FetchChildPingHeaders(t *testing.T, client *http.Client, routerHTTP, version string) (status int, recv, send string) {
 	t.Helper()
 	if client == nil {
@@ -68,7 +60,6 @@ func FetchChildPingHeaders(t *testing.T, client *http.Client, routerHTTP, versio
 	return resp.StatusCode, resp.Header.Get("X-Server-Recv-Ns"), resp.Header.Get("X-Server-Send-Ns")
 }
 
-// PostAdminCreateEscrow creates a registered escrow via gateway admin API.
 func PostAdminCreateEscrow(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, modelID string, amount uint64) map[string]any {
 	t.Helper()
 	if client == nil {

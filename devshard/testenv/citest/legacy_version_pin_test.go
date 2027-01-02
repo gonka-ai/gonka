@@ -19,9 +19,6 @@ const (
 	backendDynamicPrefix  = "versiond_dynamic_"
 )
 
-// TestLegacyVersionPinnedToSingleHost first proves that the governance catalog
-// admits the running version into a dynamic pool, then pins that same version
-// to VERSIOND_LEGACY_HOST and verifies the single-host contract.
 func TestLegacyVersionPinnedToSingleHost(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

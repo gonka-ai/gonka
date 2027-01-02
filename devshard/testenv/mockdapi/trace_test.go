@@ -18,8 +18,6 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// stageCapture records the structured fields of every log line, which is what
-// Alloy ships to Loki and what the citests join on.
 type stageCapture struct {
 	mu      sync.Mutex
 	records []map[string]string
@@ -53,11 +51,6 @@ func (h *stageCapture) firstWithStage(stage string) (map[string]string, bool) {
 	return nil, false
 }
 
-// TestMockDapiNodeManagerJoinsCallerTrace is C8 without Docker: a NodeManager
-// client call must arrive on the caller's trace and land that trace on
-// mock-dapi's acquire/release log lines. It covers the two pieces of wiring the
-// citest cannot see separately — the server interceptor registration and the
-// ctx-aware params logging.
 func TestMockDapiNodeManagerJoinsCallerTrace(t *testing.T) {
 	prevProp := otel.GetTextMapPropagator()
 	prevTP := otel.GetTracerProvider()
@@ -110,8 +103,6 @@ func TestMockDapiNodeManagerJoinsCallerTrace(t *testing.T) {
 	require.Equal(t, "true", release["released"])
 }
 
-// TestMockDapiPoolAcquireLogsStage covers the citest ML-pool path: acquire must
-// emit mlnode_acquire (not only release), and release must see the lock.
 func TestMockDapiPoolAcquireLogsStage(t *testing.T) {
 	prevProp := otel.GetTextMapPropagator()
 	prevTP := otel.GetTracerProvider()

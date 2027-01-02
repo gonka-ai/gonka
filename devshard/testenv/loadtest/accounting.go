@@ -44,9 +44,6 @@ type accountingTotals struct {
 	CrossCheckErrors uint64 `json:"cross_check_errors"`
 }
 
-// AccountingReport contains the before/after counters used by protocol-fault
-// scenarios. The miss rate is derived from protocol misses over newly assigned
-// nonces, not from Mock ML HTTP failures.
 type AccountingReport struct {
 	TargetHost        string           `json:"target_host,omitempty"`
 	TargetParticipant string           `json:"target_participant,omitempty"`

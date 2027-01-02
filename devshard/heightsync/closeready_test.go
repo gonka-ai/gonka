@@ -33,8 +33,6 @@ func TestCloseReady_ArmsAfterIdle(t *testing.T) {
 }
 
 func TestCloseReady_ArmsWithoutAnyTick(t *testing.T) {
-	// Arming is level-triggered on read: a host with no ticker and no inbound
-	// traffic still notices the silence.
 	cfg := DefaultHeartbeatConfig()
 	now := time.Unix(1_700_000_000, 0)
 	c := NewCloseReady(0, cfg)

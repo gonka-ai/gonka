@@ -36,8 +36,6 @@ func (b escrowViewBridge) GetEscrow(string) (*bridge.EscrowInfo, error) { return
 
 var openEscrow = escrowViewBridge{info: &bridge.EscrowInfo{EscrowID: "escrow-1"}}
 
-// doorClient is a validator RPCClient whose executor answers Attach with allow.
-// served counts GetPayload calls that reached the executor.
 func doorClient(t *testing.T, allow rpcserver.AllowPeer) (*transport.RPCClient, *atomic.Int32) {
 	rpc, served, _ := doorExecutor(t, allow, false, false)
 	return rpc, served
@@ -48,8 +46,6 @@ func doorClientDropping(t *testing.T, allow rpcserver.AllowPeer, drop bool) (*tr
 	return rpc, served
 }
 
-// doorExecutor can also drop every connection on GetPayload instead of
-// answering it, or answer it with an empty payload (serve).
 func doorExecutor(t *testing.T, allow rpcserver.AllowPeer, drop, serve bool) (*transport.RPCClient, *atomic.Int32, *httptest.Server) {
 	t.Helper()
 	httpguard.SetAllowPrivate(true)
@@ -89,7 +85,6 @@ func doorExecutor(t *testing.T, allow rpcserver.AllowPeer, drop, serve bool) (*t
 
 const testBudget = 400 * time.Millisecond
 
-// doorTimings shortens the header budget, the chain check and the re-Attach gap.
 func doorTimings(t *testing.T) {
 	t.Helper()
 	oldHeader, oldCheck, oldGap := payloadFetchHeaderTimeout, doorRefusalCheckTimeout, doorRefusalRetryGap
@@ -99,8 +94,6 @@ func doorTimings(t *testing.T) {
 	})
 }
 
-// doorVerdict runs one fetch the way fetchPayloadsFromExecutor does and
-// reports whether executorFaultVerdict votes Valid:false.
 func doorVerdict(t *testing.T, rpc *transport.RPCClient, br bridge.MainnetBridge) (error, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -118,8 +111,6 @@ func always(err error) rpcserver.AllowPeer {
 	return func(context.Context, string) (bool, error) { return false, err }
 }
 
-// failingFor fails every Attach with err until d after the first one, like
-// HostManager's resolution-failure cache, then admits.
 func failingFor(err error, d time.Duration) rpcserver.AllowPeer {
 	var first atomic.Int64
 	return func(context.Context, string) (bool, error) {
@@ -136,7 +127,7 @@ func TestFetchPastRefusedDoor_ExecutorLies_VotesFalse(t *testing.T) {
 	for name, cause := range map[string]error{
 		"settled":   bridge.ErrEscrowSettled,
 		"not_found": bridge.ErrEscrowNotFound,
-		"uncoded":   errors.New("nope"), // "escrow is not open on this host"
+		"uncoded":   errors.New("nope"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			doorTimings(t)
@@ -151,8 +142,6 @@ func TestFetchPastRefusedDoor_ExecutorLies_VotesFalse(t *testing.T) {
 	}
 }
 
-// The executor admits every other Attach and drops the session on
-// GetPayload, so each fetch ends on a refused re-Attach.
 func TestFetchPastRefusedDoor_AlternatingExecutor_VotesFalse(t *testing.T) {
 	doorTimings(t)
 	var calls atomic.Int32
@@ -186,8 +175,6 @@ func TestFetchPastRefusedDoor_ChainUnknown_NoVote(t *testing.T) {
 	require.False(t, voted)
 }
 
-// An honest executor whose refusal ends within the budget (chain lag, a
-// cached store error) is fetched normally in the same attempt.
 func TestFetchPastRefusedDoor_ShortHonestRefusal_Fetches(t *testing.T) {
 	for name, cause := range map[string]error{
 		"not_found":   bridge.ErrEscrowNotFound,
@@ -204,7 +191,6 @@ func TestFetchPastRefusedDoor_ShortHonestRefusal_Fetches(t *testing.T) {
 	}
 }
 
-// A refusal longer than the budget is voted false like a silent executor.
 func TestFetchPastRefusedDoor_RefusalOutlastsBudget_VotesFalse(t *testing.T) {
 	doorTimings(t)
 	rpc, _ := doorClient(t, failingFor(bridge.ErrEscrowNotFound, 3*testBudget))
@@ -220,8 +206,6 @@ func TestFetchPastRefusedDoor_SilentExecutor_StillVotesFalse(t *testing.T) {
 	require.True(t, voted)
 }
 
-// Concurrent validations of one escrow share the door; one fetch's revive
-// must not let another leave without a verdict.
 func TestFetchPastRefusedDoor_Concurrent(t *testing.T) {
 	run := func(t *testing.T, rpc *transport.RPCClient, n int) int32 {
 		var wg sync.WaitGroup
@@ -250,7 +234,6 @@ func TestFetchPastRefusedDoor_Concurrent(t *testing.T) {
 	})
 }
 
-// A settle this host's node saw only after the first check is not voted.
 func TestFetchPastRefusedDoor_SettleSeenLate_NoVote(t *testing.T) {
 	doorTimings(t)
 	rpc, _ := doorClient(t, always(bridge.ErrEscrowSettled))

@@ -39,8 +39,8 @@ type statsNegativeCacheEntry struct {
 }
 
 type statsShardsResponse struct {
-	ProtocolVersion string              `json:"protocol_version,omitempty"` // --print-protocol-version / bind slot (e.g. v4)
-	BinaryVersion   string              `json:"binary_version,omitempty"`   // --print-binary-version / build id
+	ProtocolVersion string              `json:"protocol_version,omitempty"`
+	BinaryVersion   string              `json:"binary_version,omitempty"`
 	CurrentEpochID  uint64              `json:"current_epoch_id"`
 	CachedAt        int64               `json:"cached_at"`
 	CacheTTLSeconds int64               `json:"cache_ttl_seconds"`
@@ -57,7 +57,7 @@ type statsShardDetailResponse struct {
 	EscrowID                    string                       `json:"escrow_id"`
 	EpochID                     uint64                       `json:"epoch_id"`
 	Nonce                       uint64                       `json:"nonce"`
-	Version                     string                       `json:"version"` // versiond runtime bind (m.boundVersion)
+	Version                     string                       `json:"version"`
 	ProtocolVersion             string                       `json:"protocol_version,omitempty"`
 	BinaryVersion               string                       `json:"binary_version,omitempty"`
 	StateRootAndProtocolVersion string                       `json:"state_root_and_protocol_version"`
@@ -78,15 +78,11 @@ type statsHostStats struct {
 	Finished             uint32 `json:"finished"`
 }
 
-// statsValidationTotals aggregates per-slot observability rows; uint64 avoids wrap
-// when summing many slots (per-slot counters remain uint32).
 type statsValidationTotals struct {
 	RequiredValidations  uint64 `json:"required_validations"`
 	CompletedValidations uint64 `json:"completed_validations"`
 }
 
-// statsValidationObservability exposes validation counters persisted outside the
-// state root (survives host restart; not used for settlement).
 type statsValidationObservability struct {
 	BySlot map[uint32]statsHostStats `json:"by_slot"`
 	Totals statsValidationTotals     `json:"totals"`
@@ -244,9 +240,7 @@ func (m *HostManager) statsShardDetail(escrowID string, now time.Time) (*statsSh
 	return resp, nil
 }
 
-// lookupBoundVersionActiveSession is O(1): one GetSessionMeta, no full-store scan.
-// Only status=="active" sessions match (same filter as ListActiveSessions).
-// reason/metaVersion are set on not-found for negative-cache logging.
+// See devshard/docs/devshardd-sessions.md#stats.
 func (m *HostManager) lookupBoundVersionActiveSession(escrowID string) (storage.ActiveSession, string, string, error) {
 	meta, err := m.store.GetSessionMeta(escrowID)
 	if err != nil {
@@ -276,7 +270,6 @@ func (m *HostManager) rememberStatsMiss(escrowID, reason, metaVersion string, no
 	m.statsNegativeCache[escrowID] = statsNegativeCacheEntry{reason: reason, cached: now}
 	m.statsMu.Unlock()
 
-	// Log once per escrow per negative-cache TTL (edge-triggered on insert).
 	logging.Warn("devshard stats session not in bound-version active set",
 		inferenceTypes.System,
 		"escrow_id", escrowID,
@@ -298,7 +291,6 @@ func (m *HostManager) pruneStatsNegativeCacheLocked(now time.Time) {
 			delete(m.statsNegativeCache, id)
 		}
 	}
-	// Still over cap: drop arbitrary entries until under limit.
 	for id := range m.statsNegativeCache {
 		if len(m.statsNegativeCache) < statsNegativeCacheMax {
 			break
@@ -307,11 +299,7 @@ func (m *HostManager) pruneStatsNegativeCacheLocked(now time.Time) {
 	}
 }
 
-// boundVersionActiveSessions returns non-pruned active sessions for this
-// versiond bind. Epoch is recorded on each shard but not used as a filter:
-// unsettled sessions remain queryable across epoch boundaries until prune.
-// currentEpochID is still returned for list metadata / operators.
-// Used by the list endpoint only; detail uses lookupBoundVersionActiveSession.
+// See devshard/docs/devshardd-sessions.md#stats.
 func (m *HostManager) boundVersionActiveSessions() (uint64, []storage.ActiveSession, error) {
 	active, err := m.store.ListActiveSessions()
 	if err != nil {

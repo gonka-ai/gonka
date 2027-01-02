@@ -28,8 +28,6 @@ import (
 	"devshard/types"
 )
 
-// --- stubs ---
-
 type stubStaleLeaseStore struct {
 	acquireFn      func(ctx context.Context, escrowId string, owner storage.LeaseOwner, ttl time.Duration) (uint64, uint64, error)
 	setResultFn    func(ctx context.Context, escrowId string, inferenceId, epochId uint64, status storage.LeaseStatus, owner storage.LeaseOwner) error
@@ -146,8 +144,6 @@ func newTestValidationRetryLoop(leases *stubStaleLeaseStore, snap hostSnap, inne
 	}
 }
 
-// --- lookupValidateTarget tests ---
-
 func TestLookupValidateTarget_InferenceNotFound(t *testing.T) {
 	h := &stubHostSnap{
 		state: types.EscrowState{Inferences: map[uint64]*types.InferenceRecord{}},
@@ -181,14 +177,12 @@ func TestLookupValidateTarget_HappyPath(t *testing.T) {
 	assert.Equal(t, "executor-addr", req.ExecutorAddress)
 }
 
-// --- retryStaleValidationsForEscrow tests ---
-
 func TestRetryStaleValidationsForEscrow_NoStaleLeases(t *testing.T) {
 	calls := 0
 	leases := &stubStaleLeaseStore{
 		acquireFn: func(_ context.Context, _ string, _ storage.LeaseOwner, _ time.Duration) (uint64, uint64, error) {
 			calls++
-			return 0, 0, nil // no stale leases
+			return 0, 0, nil
 		},
 	}
 	rl := &ValidationRetryLoop{
@@ -248,9 +242,6 @@ func TestRetryStaleValidationsForEscrow_LeaseFromPreviousEpochIsSkipped(t *testi
 	assert.Equal(t, "escrow-1/1/10/skipped", leases.setResultCalls[0])
 }
 
-// The phase reaches lease epoch+1 at poc_start while escrows of the lease
-// epoch still serve until set_new_validators, so their stale leases are
-// still validated there.
 func TestRetryStaleValidationsForEscrow_LeaseAtPhaseEpochPlusOneIsValidated(t *testing.T) {
 	callCount := 0
 	leases := &stubStaleLeaseStore{
@@ -321,8 +312,6 @@ func TestRetryStaleValidationsForEscrow_SessionUnloadsAfterClaim_Releases(t *tes
 	}
 	mgr := &stubSessionManager{}
 	mgr.snapFn = func() (hostSnap, bool) {
-		// First hostSnapshot is the pre-claim check; after AcquireOneStale the
-		// session is gone (settlement / epoch eviction).
 		if mgr.snapCalls == 1 {
 			return inferenceSnap(7, types.StatusFinished), true
 		}
@@ -680,7 +669,6 @@ func TestRetryStaleValidation_TTLExceededAfterValidate_Releases(t *testing.T) {
 func TestRetryStaleValidation_MempoolSubmitError_Releases(t *testing.T) {
 	leases := &stubStaleLeaseStore{}
 	inner := &stubEngine{}
-	// stubHostSnap is not *host.Host, so submit fails after a successful validate.
 	rl := newTestValidationRetryLoop(leases, inferenceSnap(7, types.StatusFinished), inner)
 
 	err := rl.retryStaleValidation(context.Background(), "escrow-1", 7, 3)
@@ -1402,7 +1390,7 @@ func TestValidationRetryCreditGateBeforeClaim(t *testing.T) {
 	inner := &stubEngine{}
 	gate := &creditGatedRetryEngine{stubEngine: inner}
 	inner.validateFn = func(context.Context, devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
-		gate.available = false // Another worker spent the credit after the hint.
+		gate.available = false
 		return nil, devshardpkg.ErrValidationDeferred
 	}
 	loop := newTestValidationRetryLoop(leases, inferenceSnap(1, types.StatusFinished), inner)
@@ -1459,8 +1447,6 @@ func TestValidationRetryDeferredModelDoesNotBlockCreditedModel(t *testing.T) {
 	}
 }
 
-// flakyMetaStore is a shared store whose GetSessionMeta fails on demand,
-// modelling a transient Postgres error during CatchUpFromStore.
 type flakyMetaStore struct {
 	*storage.Memory
 	failMeta atomic.Bool
@@ -1473,8 +1459,6 @@ func (s *flakyMetaStore) GetSessionMeta(id string) (*storage.SessionMeta, error)
 	return s.Memory.GetSessionMeta(id)
 }
 
-// laggingReplica binds this replica after the first boundAt diffs are durable.
-// A peer then appends the rest to the shared store, takes the validation lease, and dies.
 func laggingReplica(t *testing.T, escrowID string, boundAt int) (*flakyMetaStore, *HostManager, *echo.Echo) {
 	t.Helper()
 	hosts, user, group, diffs := newFinishedRetryFixtureForEscrow(t, escrowID)
@@ -1532,7 +1516,7 @@ func TestRetryStaleValidation_FailedCatchUpLeavesUnseenLeasePending(t *testing.T
 			ctx := context.Background()
 
 			time.Sleep(60 * time.Millisecond)
-			store.failMeta.Store(true) // one transient store error on this tick
+			store.failMeta.Store(true)
 			rl.retryStaleValidationsForEscrow(ctx, escrowID)
 			store.failMeta.Store(false)
 

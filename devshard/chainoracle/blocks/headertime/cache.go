@@ -10,9 +10,6 @@ import (
 	"common/storage/mode"
 )
 
-// Cache is the on-disk header-time map. Load restores an already-caught-up
-// run after a restart. Save writes heights that were stored. DeleteBelow
-// drops the same epoch window the memory map prunes.
 type Cache interface {
 	Load(ctx context.Context) ([]Row, error)
 	Save(ctx context.Context, rows []Row) error
@@ -20,7 +17,6 @@ type Cache interface {
 	Close() error
 }
 
-// Row is one persisted header-time entry.
 type Row struct {
 	Height   uint64
 	Hash     []byte
@@ -30,18 +26,9 @@ type Row struct {
 	Epoch    uint64
 }
 
-// SQLiteFileName is the local file both binaries use under their data dir.
 const SQLiteFileName = "headertime.sqlite"
 
-// OpenCache opens the header-time cache selected by DEVSHARD_STORAGE_MODE
-// (via common/storage/mode.Resolve):
-//
-//   - sqlite: local sqlitePath only; PGHOST is ignored
-//   - hybrid / postgres: Postgres is required. A local sqlite file is
-//     imported once, then the process reads and writes Postgres.
-//
-// sqlitePath is always the local SQLite file path (used as primary or as
-// the import source). An empty path is an error in sqlite mode.
+// See devshard/docs/header-time-map.md#persistence.
 func OpenCache(ctx context.Context, sqlitePath string) (Cache, error) {
 	if ctx == nil {
 		ctx = context.Background()

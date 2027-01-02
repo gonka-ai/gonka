@@ -59,8 +59,6 @@ func TestCachingEscrowBridge_CacheFallbackOnLiveError(t *testing.T) {
 	require.Equal(t, uint32(3), got.VoteThresholdFactor)
 }
 
-// Settlement deletes the warm row, so a row that has gone unrefreshed for a long
-// time cannot be trusted to still mean "open" while the chain is unreachable.
 func TestCachingEscrowBridge_RefusesStaleCacheRow(t *testing.T) {
 	liveErr := errors.New("chain down")
 	inner := &fakeBridge{err: liveErr}
@@ -74,8 +72,6 @@ func TestCachingEscrowBridge_RefusesStaleCacheRow(t *testing.T) {
 	require.ErrorIs(t, err, liveErr)
 }
 
-// Rows written before CachedAt existed carry no write time, so they cannot be
-// aged and must not be served.
 func TestCachingEscrowBridge_RefusesUnstampedCacheRow(t *testing.T) {
 	liveErr := errors.New("chain down")
 	inner := &fakeBridge{err: liveErr}

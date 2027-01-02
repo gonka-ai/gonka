@@ -12,9 +12,6 @@ import (
 	devshardpkg "devshard"
 )
 
-// TestLeaseConflict_MatchesSentinel is the compatibility guarantee: callers that
-// already branch on ErrValidationAlreadyLeased must keep working when the richer
-// error is returned instead, including through an extra wrap.
 func TestLeaseConflict_MatchesSentinel(t *testing.T) {
 	t.Parallel()
 	conflict := &devshardpkg.LeaseConflict{Status: devshardpkg.LeaseStatusPending}
@@ -55,9 +52,6 @@ func TestLeaseConflict_ErrorReportsStale(t *testing.T) {
 	assert.Contains(t, conflict.Error(), "stale=true")
 }
 
-// TestLeaseConflict_ErrorWithoutRow covers the two ways the row cannot be
-// reported: it was gone by the time it was read, or the read itself failed. The
-// error must still say so rather than asserting a status it never saw.
 func TestLeaseConflict_ErrorWithoutRow(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -107,9 +101,6 @@ func TestLeaseConflict_OwnerIsSelf(t *testing.T) {
 	assert.False(t, legacy.OwnerIsSelf("gonka1", ""))
 }
 
-// TestLeaseConflict_SentinelDoesNotClaimAnotherInstance guards the whole point
-// of this error: the acquire cannot tell who holds the row, so neither the
-// sentinel nor the typed error may say it belongs to another instance.
 func TestLeaseConflict_SentinelDoesNotClaimAnotherInstance(t *testing.T) {
 	t.Parallel()
 	assert.NotContains(t, devshardpkg.ErrValidationAlreadyLeased.Error(), "another instance")

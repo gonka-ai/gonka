@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// writePayloads stores n payloads through the devshardd file store, compressing as DEVSHARD_PAYLOAD_ZSTD_ENABLED would.
 func writePayloads(t *testing.T, dir string, n int, compress bool) {
 	t.Helper()
 	store := payloads.NewFileStorage(dir)

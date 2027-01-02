@@ -1,6 +1,3 @@
-// Package client is the unary HTTP consumer of GET /block/:height and
-// GET /block/:height/prove. The live tip is Comet NewBlock (tipcache), not
-// this package.
 package client
 
 import (
@@ -19,7 +16,6 @@ import (
 	"devshard/chainoracle/blocks/verifier"
 )
 
-// StatusError is a non-200 HTTP response from the chainoracle wire protocol.
 type StatusError struct {
 	URL        string
 	StatusCode int
@@ -32,8 +28,6 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("blockoracle/client: GET %s: status %d", e.URL, e.StatusCode)
 }
 
-// IsCapabilityMiss reports a missing /block/* route (old dapi) rather than a
-// transport failure. 501 on Prove is not a capability miss for At.
 func IsCapabilityMiss(err error) bool {
 	var se *StatusError
 	if !errors.As(err, &se) || se == nil {
@@ -47,15 +41,12 @@ func IsCapabilityMiss(err error) bool {
 	}
 }
 
-// HTTPConfig pins the unary lookup client to a producer. Verifier is optional:
-// nil trusts the producer (host/gateway). Auditors should set a Verifier.
 type HTTPConfig struct {
 	BaseURL    string
 	Verifier   *verifier.Verifier
 	HTTPClient *http.Client
 }
 
-// Lookup is unary GET /block/:height and GET /block/:height/prove.
 type Lookup struct {
 	cfg   HTTPConfig
 	unary *http.Client
@@ -63,9 +54,7 @@ type Lookup struct {
 
 const defaultLookupTimeout = 10 * time.Second
 
-// defaultUnaryClient is the default Lookup transport. Dial-time SSRF guard
-// matches transport/client.go: DEVSHARD_CHAINORACLE_URL is operator env today,
-// but httpguard is process-wide and cheap if the URL source ever moves.
+// The dialer carries the dial-time SSRF guard, as in transport/client.go.
 func defaultUnaryClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = httpguard.NewDialer().DialContext
@@ -75,10 +64,7 @@ func defaultUnaryClient() *http.Client {
 	}
 }
 
-// NewLookup builds a unary client. A missing /block/:height (old dapi)
-// returns DummyHeader rather than an error so L6 stays quiet.
-// HTTPClient, when set, is used as-is (timeout filled if zero) and skips the
-// default guard — tests inject httptest.Client that way.
+// See devshard/docs/chainoracle.md#http-client-and-server.
 func NewLookup(cfg HTTPConfig) (*Lookup, error) {
 	if cfg.BaseURL == "" {
 		return nil, fmt.Errorf("blockoracle/client: empty base url")
@@ -199,7 +185,6 @@ func (l *Lookup) joinURL(path string) (*url.URL, error) {
 	return u, nil
 }
 
-// NewInProcess returns a BlockOracle backed by an in-process oracle.
 func NewInProcess(o blocks.BlockOracle) blocks.BlockOracle {
 	return o
 }

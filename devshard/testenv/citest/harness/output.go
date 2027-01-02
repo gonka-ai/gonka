@@ -8,13 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Step logs a citest milestone when verbose (default: always in integration tests).
 func Step(t *testing.T, format string, args ...any) {
 	t.Helper()
 	t.Logf("citest: "+format, args...)
 }
 
-// DumpComposeLogs prints recent compose logs on failure.
 func DumpComposeLogs(t *testing.T, s *Stack, services ...string) {
 	t.Helper()
 	if s == nil || s.ComposePath == "" {
@@ -34,7 +32,6 @@ func DumpComposeLogs(t *testing.T, s *Stack, services ...string) {
 	t.Logf("citest: compose logs:\n%s", out)
 }
 
-// SkipUnlessEnv skips unless the named env var is "1".
 func SkipUnlessEnv(t *testing.T, name string) {
 	t.Helper()
 	if os.Getenv(name) != "1" {
@@ -42,8 +39,6 @@ func SkipUnlessEnv(t *testing.T, name string) {
 	}
 }
 
-// RequireNoDiffDuplicateKeyInLogs asserts versiond logs do not contain the
-// Postgres unique-violation signals from bare AppendDiff under HA catch-up.
 func RequireNoDiffDuplicateKeyInLogs(t *testing.T, s *Stack, services ...string) {
 	t.Helper()
 	require.NotNil(t, s)

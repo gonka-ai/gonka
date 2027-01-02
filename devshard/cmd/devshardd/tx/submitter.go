@@ -6,12 +6,11 @@ import (
 	chainbridge "devshard/cmd/devshardd/bridge"
 )
 
-// disputeSubmitter adapts *Manager to bridge.Submitter (no ctx on the bridge interface).
+// See devshard/docs/devshardd.md#dispute-transactions.
 type disputeSubmitter struct {
 	mgr *Manager
 }
 
-// NewDisputeSubmitter returns a bridge.Submitter backed by the gRPC tx manager.
 func NewDisputeSubmitter(mgr *Manager) chainbridge.Submitter {
 	return &disputeSubmitter{mgr: mgr}
 }

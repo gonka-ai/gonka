@@ -118,7 +118,6 @@ func processedStreamEvents(terminalErrorMessage string) []string {
 	}
 }
 
-// logprobsOptimizationEnabled mirrors devshardd's default: unset or unparseable means on.
 func logprobsOptimizationEnabled() bool {
 	raw := strings.TrimSpace(os.Getenv("DEVSHARD_LOGPROBS_OPTIMIZATION_ENABLED"))
 	if raw == "" {

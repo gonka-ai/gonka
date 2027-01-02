@@ -69,14 +69,11 @@ type containerSpec struct {
 }
 
 const (
-	// One source for both the stand and the assertions that read what the stand configured.
-	e2eHostCount    = 3
-	e2eMaxTokensCap = 4096
-	// mockDapiGRPCPort is the node-manager port, as a real dapi serves it.
+	e2eHostCount     = 3
+	e2eMaxTokensCap  = 4096
 	mockDapiGRPCPort = "9400"
 )
 
-// standModel is the routed model the stand serves; the escrow and the client body have to name the same one.
 func standModel(opts e2eEnvOptions) string {
 	if opts.model == "" {
 		return defaultStandModel
@@ -91,12 +88,9 @@ type e2eEnvOptions struct {
 	hostEnvOverrides    map[int]map[string]string
 	mockChainEnv        map[string]string
 	gatewayEnvOverrides map[string]string
-	// mockChainParams patches the chain's escrow params first: a session takes its deadlines when opened.
-	mockChainParams map[string]any
-	// gatewayVolumeName keeps storage across a restart; without it Docker recreates the dir empty.
-	gatewayVolumeName string
+	mockChainParams     map[string]any
+	gatewayVolumeName   string
 
-	// model routes the whole stand at one routed model id, so a test can reach a filter profile.
 	model string
 
 	mockChainAliases []string
@@ -189,7 +183,6 @@ func startE2EEnv(ctx context.Context, t *testing.T, images e2eImages, opts e2eEn
 	return env
 }
 
-// startMockDapi runs the testenv mock dapi as the gateway's node manager: it follows the mock chain's blocks over CometBFT and serves them as the dapi block feed, so the gateway's header-time map keeps a live tip.
 func (e *e2eEnv) startMockDapi(ctx context.Context, t *testing.T) {
 	t.Helper()
 	e.startContainer(ctx, t, containerSpec{
@@ -208,31 +201,25 @@ func (e *e2eEnv) startMockDapi(ctx context.Context, t *testing.T) {
 	})
 }
 
-// startGateway runs cmd/gateway against the stand's hosts and mock chain.
+// See README.md, "Stand behaviour".
 func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOptions) {
 	t.Helper()
 	gatewayEnv := map[string]string{
-		"DEVSHARDS_JSON":         fmt.Sprintf(`[{"id":%q,"model":%q,"private_key_env":"GATEWAY_ESCROW_KEY"}]`, defaultEscrowID, standModel(opts)),
-		"GATEWAY_ESCROW_KEY":     testutil.EnvDefault("DEVSHARD_E2E_USER_PRIVATE_KEY", testutil.UserPrivateKey),
-		"DEVSHARD_CHAIN_GRPC":    mockChainAlias + ":9090",
-		"DEVSHARD_PUBLIC_API":    "http://" + mockChainAlias + ":9191",
-		"DEVSHARD_ADMIN_API_KEY": testutil.AdminAPIKey,
-		"DEVSHARD_STORAGE_DIR":   "/tmp/gateway",
-		"GATEWAY_MAX_TOKENS_CAP": strconv.Itoa(e2eMaxTokensCap),
-		"DEVSHARD_PORT":          "8080",
-		// Off in production, on here: it is the only surface that says what became of each nonce.
-		"DEVSHARD_STATS_ENABLED":          "true",
-		"DEVSHARD_STATS_PORT":             "9091",
-		"DEVSHARD_STATS_SNAPSHOT_SECONDS": "3600",
-		// Hosts are Docker DNS names that resolve to private IPs.
-		// Production leaves this unset so the dial-time SSRF guard stays on.
+		"DEVSHARDS_JSON":                   fmt.Sprintf(`[{"id":%q,"model":%q,"private_key_env":"GATEWAY_ESCROW_KEY"}]`, defaultEscrowID, standModel(opts)),
+		"GATEWAY_ESCROW_KEY":               testutil.EnvDefault("DEVSHARD_E2E_USER_PRIVATE_KEY", testutil.UserPrivateKey),
+		"DEVSHARD_CHAIN_GRPC":              mockChainAlias + ":9090",
+		"DEVSHARD_PUBLIC_API":              "http://" + mockChainAlias + ":9191",
+		"DEVSHARD_ADMIN_API_KEY":           testutil.AdminAPIKey,
+		"DEVSHARD_STORAGE_DIR":             "/tmp/gateway",
+		"GATEWAY_MAX_TOKENS_CAP":           strconv.Itoa(e2eMaxTokensCap),
+		"DEVSHARD_PORT":                    "8080",
+		"DEVSHARD_STATS_ENABLED":           "true",
+		"DEVSHARD_STATS_PORT":              "9091",
+		"DEVSHARD_STATS_SNAPSHOT_SECONDS":  "3600",
 		"DEVSHARD_ALLOW_PRIVATE_ADDRESSES": "true",
-		// On in production, off here: the stand's hosts have no catalog and no oracle, so no session
-		// could seed a tip. The cadence itself is left on.
-		"DEVSHARD_REQUIRE_HEIGHT_SEED": "false",
-		// Governance is read from the mock chain; the mock dapi serves the gateway only its block and warm-key feed.
-		"DEVSHARD_PARAMS_SOURCE": "chain",
-		"NODE_MANAGER_ADDR":      mockDapiAlias + ":" + mockDapiGRPCPort,
+		"DEVSHARD_REQUIRE_HEIGHT_SEED":     "false",
+		"DEVSHARD_PARAMS_SOURCE":           "chain",
+		"NODE_MANAGER_ADDR":                mockDapiAlias + ":" + mockDapiGRPCPort,
 	}
 	for k, v := range opts.gatewayEnvOverrides {
 		gatewayEnv[k] = v
@@ -244,9 +231,8 @@ func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOpti
 		extraPorts: []string{"9091/tcp"},
 		aliases:    []string{gatewayName},
 		env:        gatewayEnv,
-		// /metrics, not /v1/status: the kill switch turns that route off and the wait would never end.
-		waitPath: "/metrics",
-		files:    opts.gatewayFiles,
+		waitPath:   "/metrics",
+		files:      opts.gatewayFiles,
 	}
 	if opts.gatewayVolumeName == "" {
 		spec.tmpfs = map[string]string{"/tmp": "rw"}
@@ -258,14 +244,12 @@ func (e *e2eEnv) startGateway(ctx context.Context, t *testing.T, opts e2eEnvOpti
 	e.readGatewayURLs(ctx, t)
 }
 
-// restartGateway restarts the same container, so the storage the ledger snapshotted into survives.
 func (e *e2eEnv) restartGateway(ctx context.Context, t *testing.T) {
 	t.Helper()
 	require.NotNil(t, e.gateway, "no gateway container: this scenario did not ask for one")
 	testutil.DebugLogf(t, "restarting %s", gatewayName)
 	require.NoError(t, e.gateway.Stop(ctx, nil), "stop %s", gatewayName)
 	require.NoError(t, e.gateway.Start(ctx), "start %s", gatewayName)
-	// Docker reassigns published ports on start, so the pre-restart URLs point at a dead socket.
 	e.readGatewayURLs(ctx, t)
 }
 
@@ -315,8 +299,6 @@ func (e *e2eEnv) createPostgresHostDatabases(ctx context.Context, t *testing.T, 
 	}
 }
 
-// e2eHostSessionEnv returns escrow session fields that must match
-// e2e/mock-chain-config.yaml so the gateway (chain-backed) and hosts agree.
 func e2eHostSessionEnv() map[string]string {
 	return map[string]string{
 		"DEVSHARD_TOKEN_PRICE":                  "7",
@@ -337,17 +319,16 @@ func (e *e2eEnv) startHost(ctx context.Context, t *testing.T, index int) testcon
 func (e *e2eEnv) startHostWithEnv(ctx context.Context, t *testing.T, index int, overrides map[string]string) testcontainers.Container {
 	t.Helper()
 	env := map[string]string{
-		"DEVSHARD_ESCROW_ID":         defaultEscrowID,
-		"DEVSHARD_HOST_INDEX":        fmt.Sprintf("%d", index),
-		"DEVSHARD_HOST_PRIVATE_KEYS": strings.Join(testutil.HostPrivateKeys, ","),
-		"DEVSHARD_USER_PRIVATE_KEY":  testutil.UserPrivateKey,
-		"DEVSHARD_PEER_URLS":         strings.Join(e.hostURLs, ","),
-		"DEVSHARD_E2E":               "1",
-		"DEVSHARD_STUB_INFERENCE":    "1",
-		"DEVSHARD_CHAIN_RPC":         "http://" + mockChainAlias + ":26657",
-		"NODE_RPC_URL":               "http://" + mockChainAlias + ":26657",
-		"NODE_GRPC_URL":              mockChainAlias + ":9090",
-		// Peer URLs are compose aliases on the test network (private IPs).
+		"DEVSHARD_ESCROW_ID":               defaultEscrowID,
+		"DEVSHARD_HOST_INDEX":              fmt.Sprintf("%d", index),
+		"DEVSHARD_HOST_PRIVATE_KEYS":       strings.Join(testutil.HostPrivateKeys, ","),
+		"DEVSHARD_USER_PRIVATE_KEY":        testutil.UserPrivateKey,
+		"DEVSHARD_PEER_URLS":               strings.Join(e.hostURLs, ","),
+		"DEVSHARD_E2E":                     "1",
+		"DEVSHARD_STUB_INFERENCE":          "1",
+		"DEVSHARD_CHAIN_RPC":               "http://" + mockChainAlias + ":26657",
+		"NODE_RPC_URL":                     "http://" + mockChainAlias + ":26657",
+		"NODE_GRPC_URL":                    mockChainAlias + ":9090",
 		"DEVSHARD_ALLOW_PRIVATE_ADDRESSES": "true",
 	}
 	for k, v := range e2eHostSessionEnv() {
@@ -433,7 +414,6 @@ func (e *e2eEnv) stopHost(ctx context.Context, t *testing.T, index int) {
 	e.stopContainer(ctx, t, hostName(index))
 }
 
-// stopContainer terminates one container by name and forgets it.
 func (e *e2eEnv) stopContainer(ctx context.Context, t *testing.T, name string) {
 	t.Helper()
 	testutil.DebugLogf(t, "stopping %s", name)
@@ -448,7 +428,6 @@ func (e *e2eEnv) stopContainer(ctx context.Context, t *testing.T, name string) {
 	t.Fatalf("container %s not found", name)
 }
 
-// stopMockChain silences the chain so the observer stops refreshing its snapshot.
 func (e *e2eEnv) stopMockChain(ctx context.Context, t *testing.T) {
 	t.Helper()
 	e.stopContainer(ctx, t, mockChainAlias)

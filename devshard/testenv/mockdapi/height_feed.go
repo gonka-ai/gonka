@@ -12,10 +12,6 @@ import (
 	"devshard/testenv/mockheights"
 )
 
-// HeightFeed is the mock chain's BLOCK log. While the dapi client is up,
-// progress appends one BLOCK and the production poller writes the map.
-// While the client is stopped, progress delivers that same triple on the
-// chain's NewBlock subscription and ServeChain writes the map.
 type HeightFeed struct {
 	mu       sync.Mutex
 	dapiDown bool
@@ -25,7 +21,6 @@ type HeightFeed struct {
 	blocks   []func(context.Context, events.NewBlockEvent)
 }
 
-// NewHeightFeed serves GetHostEvents for heights the chain has progressed.
 func NewHeightFeed() *HeightFeed {
 	chain := mockheights.New()
 	ring := newHostEventRing()
@@ -38,24 +33,18 @@ func NewHeightFeed() *HeightFeed {
 	return f
 }
 
-// Chain is the in-process chain this feed reads.
 func (f *HeightFeed) Chain() *mockheights.Chain { return f.chain }
 
-// Progress records the height on the chain and appends its BLOCK.
 func (f *HeightFeed) Progress(height int64) (mockheights.Block, bool) {
 	return f.chain.Progress(height)
 }
 
-// ProgressAt is Progress with an explicit block time.
 func (f *HeightFeed) ProgressAt(height int64, timeMs int64) (mockheights.Block, bool) {
 	return f.chain.ProgressAt(height, timeMs)
 }
 
-// Server is the in-process NodeManager the poller dials.
 func (f *HeightFeed) Server() gen.NodeManagerServer { return f.srv }
 
-// StopClient makes GetHostEvents fail. Heights progressed after this are not
-// appended to the dapi log. The NewBlock subscription keeps running.
 func (f *HeightFeed) StopClient() {
 	f.mu.Lock()
 	f.dapiDown = true
@@ -63,7 +52,6 @@ func (f *HeightFeed) StopClient() {
 	f.ring.SetStalled(true)
 }
 
-// StartClient lets GetHostEvents serve later BLOCKs again.
 func (f *HeightFeed) StartClient() {
 	f.mu.Lock()
 	f.dapiDown = false
@@ -71,9 +59,6 @@ func (f *HeightFeed) StartClient() {
 	f.ring.SetStalled(false)
 }
 
-// ServeChain subscribes src to the mock chain's NewBlock feed. Each new
-// height is stored with origin chain and the stamp recorded at progress.
-// Stopping the dapi client does not remove this subscription.
 func (f *HeightFeed) ServeChain(src *headertime.Source) {
 	if src == nil {
 		return

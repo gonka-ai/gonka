@@ -170,7 +170,6 @@ func TestDue_HeaderStampDueWhileWallIsAhead(t *testing.T) {
 
 func TestDue_DoesNotReadTheClock(t *testing.T) {
 	anchor := int64(1_700_000_000)
-	// A now far from time.Now() still produces the anchor deadline.
 	now := time.Unix(anchor, 0).Add(24 * time.Hour)
 	deadline, _, armed := Due(ClockDueInput{
 		Now:        now,

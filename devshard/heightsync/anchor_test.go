@@ -71,10 +71,10 @@ func TestAnchorScheduler_SyncTurnSweepK10Slots4(t *testing.T) {
 
 	expectedAnchor := map[uint64]bool{}
 	for _, n := range []uint64{
-		1, 2, 3, 4, // initial sync turn
-		10, 11, 12, 13, // first periodic sync turn
-		20, 21, 22, 23, // second periodic sync turn
-		30, 31, 32, 33, // third periodic sync turn
+		1, 2, 3, 4,
+		10, 11, 12, 13,
+		20, 21, 22, 23,
+		30, 31, 32, 33,
 	} {
 		expectedAnchor[n] = true
 	}

@@ -5,9 +5,6 @@ import (
 	"sort"
 )
 
-// theilSen fits y = slope*x + intercept as the median of all pairwise slopes,
-// so a single step or outlier moves it far less than least squares would.
-// ok is false when fewer than two distinct x values exist.
 func theilSen(xs, ys []float64) (slope, intercept float64, ok bool) {
 	n := min(len(xs), len(ys))
 	slopes := make([]float64, 0, n*(n-1)/2)
@@ -29,7 +26,6 @@ func theilSen(xs, ys []float64) (slope, intercept float64, ok bool) {
 	return slope, median(residuals), true
 }
 
-// median returns NaN for an empty slice. It sorts a copy.
 func median(values []float64) float64 {
 	if len(values) == 0 {
 		return math.NaN()

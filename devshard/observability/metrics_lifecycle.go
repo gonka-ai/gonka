@@ -50,7 +50,6 @@ var (
 	memoryValidating         prometheus.Gauge
 	memoryFattestLive        *prometheus.GaugeVec
 
-	// HA diff/persist consistency (see docs/proposals/ha-diff-persist-consistency.md).
 	diffPersistRetryTotal     *prometheus.CounterVec
 	diffForkDetectedTotal     *prometheus.CounterVec
 	reconcileFastForwardTotal prometheus.Counter
@@ -76,7 +75,6 @@ var (
 	challengeDiffsTotal   *prometheus.CounterVec
 	challengeClaimRetries *prometheus.CounterVec
 
-	// Concrete counters resolved once so a request increments with one atomic.
 	pageOK           prometheus.Counter
 	pageAnswered     prometheus.Counter
 	pageUnreachable  prometheus.Counter
@@ -399,13 +397,7 @@ func initRegistry() {
 	headertime.RegisterTimeoutClockMismatch(registry)
 }
 
-// RegisterRuntimeCollectors registers the standard Go runtime / process
-// collectors against the devshard private registry. Opt-in: when this
-// registry is later merged with another process' default registry (e.g.
-// dapi's MergedMetricsHandler), registering Go/process collectors here would
-// create duplicate metric families and trigger scrape errors. Call this only
-// from the standalone devshardd binary, where this registry is the sole
-// source for /metrics.
+// See README.md, "Metrics".
 func RegisterRuntimeCollectors() {
 	ensureMetrics()
 	runtimeCollectorsOnce.Do(func() {
@@ -416,8 +408,6 @@ func RegisterRuntimeCollectors() {
 	})
 }
 
-// MemoryInventory is the session-map portion of a memory snapshot.
-// Byte totals stay on the standard Go collectors (go_memstats_*).
 type MemoryInventory struct {
 	Sessions    int
 	Live        int
@@ -429,8 +419,6 @@ type MemoryInventory struct {
 	FattestLive int
 }
 
-// SetMemoryInventory publishes the latest 10-minute snapshot. The fattest
-// series is replaced, so a previous escrow id does not linger.
 func SetMemoryInventory(inv MemoryInventory) {
 	ensureMetrics()
 	memorySessions.Set(float64(inv.Sessions))
@@ -500,9 +488,6 @@ func IncValidationOrphan(reason Reason) {
 	validationOrphanTotal.WithLabelValues(string(reason)).Inc()
 }
 
-// IncValidationExecutorFault counts executor-attributable payload failures that
-// were converted into a Valid:false vote. Kept off validationTotal so the
-// published verdict is not counted as both an error and a success.
 func IncValidationExecutorFault(reason Reason) {
 	ensureMetrics()
 	validationFaultTotal.WithLabelValues(string(reason)).Inc()
@@ -528,10 +513,6 @@ func IncMLNodeAttempt(path Path, outcome Reason, nodeID string) {
 	mlnodeAttemptsTotal.WithLabelValues(string(path), string(outcome), nodeID).Inc()
 }
 
-// ClassifyMLNodeHTTP maps the (response, transport-error, context-error)
-// triple from a single ML-node HTTP attempt to the canonical Reason used by
-// the mlnode_attempts counter. ctxErr is consulted only when postErr != nil to
-// distinguish a client-cancel/timeout from a generic transport failure.
 func ClassifyMLNodeHTTP(resp *http.Response, postErr, ctxErr error) Reason {
 	if postErr != nil {
 		if ctxErr != nil {
@@ -567,9 +548,6 @@ func SetValidationQueueDepth(escrowID string, depth int) {
 	validationQueueDepth.WithLabelValues(escrowID).Set(float64(depth))
 }
 
-// SetValidationOwed records how many live inferences this host still owes a
-// validation for. A series that grows for the whole escrow lifetime is a leak
-// in the owed set.
 func SetValidationOwed(escrowID string, n int) {
 	ensureMetrics()
 	if escrowID == "" {
@@ -583,8 +561,7 @@ func SetMempoolSize(escrowID string, size int) {
 	mempoolSize.WithLabelValues(escrowID).Set(float64(size))
 }
 
-// DeleteEscrowMetrics drops per-escrow gauge series so settled/evicted
-// sessions do not leave permanent labels in the /metrics registry.
+// See README.md, "Metrics".
 func DeleteEscrowMetrics(escrowID string) {
 	ensureMetrics()
 	if escrowID == "" {
@@ -600,8 +577,6 @@ func SetBuildInfo(binary, version, commit string) {
 	buildInfo.WithLabelValues(binary, version, commit).Set(1)
 }
 
-// SetFallbackDivisor records the current fallback capacity divisor.
-// source is "load_map" (tier 1) or "floor4" (tier 2 / no usable map).
 func SetFallbackDivisor(source string, divisor int) {
 	ensureMetrics()
 	if source == "" {
@@ -611,8 +586,6 @@ func SetFallbackDivisor(source string, divisor int) {
 	fallbackDivisor.WithLabelValues(source).Set(float64(divisor))
 }
 
-// ObservePostgresHealthProbe records database reachability independently from
-// application-pool saturation.
 func ObservePostgresHealthProbe(healthy, saturated bool) {
 	ensureMetrics()
 	result := "database_error"
@@ -627,8 +600,6 @@ func ObservePostgresHealthProbe(healthy, saturated bool) {
 	postgresPoolSaturated.Set(saturationValue)
 }
 
-// IncDiffPersistRetry records one AppendDiff retry outcome (Phase 3).
-// result is typically "success", "exhausted", or "identical".
 func IncDiffPersistRetry(result string) {
 	ensureMetrics()
 	if result == "" {
@@ -637,7 +608,6 @@ func IncDiffPersistRetry(result string) {
 	diffPersistRetryTotal.WithLabelValues(result).Inc()
 }
 
-// IncDiffForkDetected records a same-nonce conflicting diff payload.
 func IncDiffForkDetected(escrowID string) {
 	ensureMetrics()
 	if escrowID == "" {
@@ -646,13 +616,11 @@ func IncDiffForkDetected(escrowID string) {
 	diffForkDetectedTotal.WithLabelValues(escrowID).Inc()
 }
 
-// IncReconcileFastForward records a host RAM catch-up from durable diffs (Phase 2).
 func IncReconcileFastForward() {
 	ensureMetrics()
 	reconcileFastForwardTotal.Inc()
 }
 
-// SetPeerRPCEnabled records whether the Connect mux is mounted.
 func SetPeerRPCEnabled(enabled bool) {
 	ensureMetrics()
 	if enabled {
@@ -662,15 +630,11 @@ func SetPeerRPCEnabled(enabled bool) {
 	peerRPCEnabled.Set(0)
 }
 
-// IncPeerRPCAttach counts one Attach outcome. result is a Connect code
-// string or "ok". No peer address label.
 func IncPeerRPCAttach(result string) {
 	ensureMetrics()
 	peerRPCAttachTotal.WithLabelValues(result).Inc()
 }
 
-// IncPeerRPCGate counts one handshake-gate outcome. reason is admitted,
-// missing, forged, expired, or oversized.
 func IncPeerRPCGate(reason string) {
 	ensureMetrics()
 	peerRPCGateTotal.WithLabelValues(reason).Inc()
@@ -682,20 +646,16 @@ const (
 	PeerRPCChatDroppedSendTimeout = "send_timeout"
 )
 
-// IncPeerRPCChatDropped counts one inbound Chat the child refused while
-// its envelope was unread, or ended on a read or send deadline.
 func IncPeerRPCChatDropped(reason string) {
 	ensureMetrics()
 	peerRPCChatDroppedTotal.WithLabelValues(reason).Inc()
 }
 
-// PeerRPCChatDroppedForTest is the counter behind IncPeerRPCChatDropped.
 func PeerRPCChatDroppedForTest(reason string) prometheus.Counter {
 	ensureMetrics()
 	return peerRPCChatDroppedTotal.WithLabelValues(reason)
 }
 
-// IncPeerRPCRequests counts one classified inbound RPC. result is ok or banned.
 func IncPeerRPCRequests(endpoint, result string) {
 	ensureMetrics()
 	if endpoint == "" {
@@ -707,8 +667,6 @@ func IncPeerRPCRequests(endpoint, result string) {
 	peerRPCRequestsTotal.WithLabelValues(endpoint, result).Inc()
 }
 
-// IncPeerRPCBanned counts a rate-limited inbound RPC. zone is shared,
-// streams, or attach_floor.
 func IncPeerRPCBanned(endpoint, zone string) {
 	ensureMetrics()
 	if endpoint == "" {
@@ -720,9 +678,6 @@ func IncPeerRPCBanned(endpoint, zone string) {
 	peerRPCBannedTotal.WithLabelValues(endpoint, zone).Inc()
 }
 
-// IncPeerRPCAttachBanned counts an Attach resource_exhausted. reason is
-// floor (process Attach cap), origin (one X-Real-IP), or other (oversized,
-// too many sessions).
 func IncPeerRPCAttachBanned(reason string) {
 	ensureMetrics()
 	if reason == "" {
@@ -737,9 +692,6 @@ const (
 	PeerSessionReady           = "ready"
 )
 
-// SetPeerSessionState records the client PeerConn state machine. peer is
-// addr@version (same as the PeerConn registry). Exactly one of
-// unauthenticated / attaching / ready is 1.
 func SetPeerSessionState(peer, state string) {
 	ensureMetrics()
 	if peer == "" {
@@ -754,7 +706,6 @@ func SetPeerSessionState(peer, state string) {
 	}
 }
 
-// ClearPeerSessionState drops the three state series for a closed PeerConn.
 func ClearPeerSessionState(peer string) {
 	ensureMetrics()
 	if peer == "" {
@@ -765,7 +716,6 @@ func ClearPeerSessionState(peer string) {
 	}
 }
 
-// IncPeerAttach counts one client Attach attempt.
 func IncPeerAttach(peer, result string) {
 	ensureMetrics()
 	if peer == "" {
@@ -774,7 +724,6 @@ func IncPeerAttach(peer, result string) {
 	peerAttachTotal.WithLabelValues(peer, result).Inc()
 }
 
-// IncPeerReattach counts a client re-attach after the first successful Attach.
 func IncPeerReattach(peer, reason string) {
 	ensureMetrics()
 	if peer == "" {
@@ -783,7 +732,6 @@ func IncPeerReattach(peer, reason string) {
 	peerReattachTotal.WithLabelValues(peer, reason).Inc()
 }
 
-// IncPeerPoolExhausted counts one HTTP/1.1 pool overflow on a PeerConn.
 func IncPeerPoolExhausted(peer string) {
 	ensureMetrics()
 	if peer == "" {
@@ -799,8 +747,6 @@ func rpcBudgetEndpoint(endpoint string) string {
 	return endpoint
 }
 
-// ObservePeerRPCBudgetWait records one client-side wait on advertised
-// messages/min. endpoint is the Connect method name (GetDiffs).
 func ObservePeerRPCBudgetWait(endpoint string, wait time.Duration) {
 	if wait <= 0 {
 		return
@@ -811,57 +757,46 @@ func ObservePeerRPCBudgetWait(endpoint string, wait time.Duration) {
 	peerRPCBudgetWaitSeconds.WithLabelValues(endpoint).Add(wait.Seconds())
 }
 
-// IncPeerRPCBudgetWaitSkipped counts a wait that was not slept because it
-// could not fit in the retry budget or RPC deadline.
 func IncPeerRPCBudgetWaitSkipped(endpoint string) {
 	ensureMetrics()
 	peerRPCBudgetWaitSkipped.WithLabelValues(rpcBudgetEndpoint(endpoint)).Inc()
 }
 
-// PeerRPCBudgetWaitCounter is the client pacing-wait counter for tests.
 func PeerRPCBudgetWaitCounter(endpoint string) prometheus.Counter {
 	ensureMetrics()
 	return peerRPCBudgetWaitTotal.WithLabelValues(rpcBudgetEndpoint(endpoint))
 }
 
-// PeerRPCBudgetWaitSecondsCounter is the client pacing-wait duration counter for tests.
 func PeerRPCBudgetWaitSecondsCounter(endpoint string) prometheus.Counter {
 	ensureMetrics()
 	return peerRPCBudgetWaitSeconds.WithLabelValues(rpcBudgetEndpoint(endpoint))
 }
 
-// PeerRPCBudgetWaitSkippedCounter is the skipped-pacing counter for tests.
 func PeerRPCBudgetWaitSkippedCounter(endpoint string) prometheus.Counter {
 	ensureMetrics()
 	return peerRPCBudgetWaitSkipped.WithLabelValues(rpcBudgetEndpoint(endpoint))
 }
 
-// PeerAttachCounter is the client Attach counter for tests.
 func PeerAttachCounter(peer, result string) prometheus.Counter {
 	ensureMetrics()
 	return peerAttachTotal.WithLabelValues(peer, result)
 }
 
-// PeerReattachCounter is the client re-attach counter for tests.
 func PeerReattachCounter(peer, reason string) prometheus.Counter {
 	ensureMetrics()
 	return peerReattachTotal.WithLabelValues(peer, reason)
 }
 
-// PeerSessionStateGauge is the client session-state gauge for tests.
 func PeerSessionStateGauge(peer, state string) prometheus.Gauge {
 	ensureMetrics()
 	return peerSessionState.WithLabelValues(peer, state)
 }
 
-// PeerPoolExhaustedCounter is the pool-overflow counter for tests.
 func PeerPoolExhaustedCounter(peer string) prometheus.Counter {
 	ensureMetrics()
 	return peerPoolExhaustedTotal.WithLabelValues(peer)
 }
 
-// IncRefusalChallengePage counts one refused-timeout challenge page.
-// result is ok, answered_error, unreachable, too_large, or deadline.
 func IncRefusalChallengePage(result string) {
 	ensureMetrics()
 	switch result {
@@ -878,7 +813,6 @@ func IncRefusalChallengePage(result string) {
 	}
 }
 
-// ObserveRefusalChallengeBytes records one refused-timeout request body.
 func ObserveRefusalChallengeBytes(n int) {
 	if n < 0 {
 		return
@@ -887,9 +821,6 @@ func ObserveRefusalChallengeBytes(n int) {
 	refusalChallengeBytes.Observe(float64(n))
 }
 
-// AddChallengeDiffs counts diffs in one challenge request.
-// outcome is claimed (decoded by this request), applied (already at or below
-// latest), or waited (covered by another request's claim).
 func AddChallengeDiffs(outcome string, n int) {
 	if n <= 0 {
 		return
@@ -905,7 +836,6 @@ func AddChallengeDiffs(outcome string, n int) {
 	}
 }
 
-// ChallengeDiffCounter is the challenge-diff counter for tests.
 func ChallengeDiffCounter(outcome string) prometheus.Counter {
 	ensureMetrics()
 	if outcome == "" {
@@ -914,7 +844,6 @@ func ChallengeDiffCounter(outcome string) prometheus.Counter {
 	return challengeDiffsTotal.WithLabelValues(outcome)
 }
 
-// ChallengeClaimRetryCounter is the claim-retry counter for tests.
 func ChallengeClaimRetryCounter(cause string) prometheus.Counter {
 	ensureMetrics()
 	if cause == "" {
@@ -923,7 +852,6 @@ func ChallengeClaimRetryCounter(cause string) prometheus.Counter {
 	return challengeClaimRetries.WithLabelValues(cause)
 }
 
-// IncChallengeClaimRetry counts one claim retry. cause is claim_failed or gap.
 func IncChallengeClaimRetry(cause string) {
 	ensureMetrics()
 	if cause == "gap" {

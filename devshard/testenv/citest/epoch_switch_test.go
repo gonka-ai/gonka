@@ -13,13 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestEpochSwitch verifies POST /testenv/epoch advance fast-forwards mock-chain to the
-// next PoC start block, rolls next_poc_start forward, and surfaces a higher
-// CurrentEpochId on GetRuntimeConfig while devshardd is running.
-//
-// Do not assert on the first long-poll wake: AdvanceEpoch floods blocks and can
-// notify mid-catch-up (params height ahead of epoch). Wait Eventually for the
-// settled epoch + height, same pattern as other citests.
 func TestEpochSwitch(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

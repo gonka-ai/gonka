@@ -8,13 +8,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// EscrowHostStats is what the escrow state records against the hosts, summed across slots.
 type EscrowHostStats struct {
 	Missed uint64
 	Cost   uint64
 }
 
-// EscrowSlotStats is what the escrow state records against one slot.
 type EscrowSlotStats struct {
 	Slot                 uint64
 	Missed               uint64
@@ -22,7 +20,6 @@ type EscrowSlotStats struct {
 	CompletedValidations uint64
 }
 
-// WaitEscrowHostStats polls the escrow state until it satisfies ready or timeout expires, and reports what it last read.
 func WaitEscrowHostStats(t *testing.T, client *http.Client, escrowURL string, timeout time.Duration, ready func(EscrowHostStats) bool) EscrowHostStats {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -41,7 +38,6 @@ func WaitEscrowHostStats(t *testing.T, client *http.Client, escrowURL string, ti
 	return last
 }
 
-// EscrowHostStatsBySlot reads the per-slot host stats the gateway's debug state carries for one escrow.
 func EscrowHostStatsBySlot(t *testing.T, client *http.Client, escrowURL string) []EscrowSlotStats {
 	t.Helper()
 	state := GetJSON(t, client, escrowURL+DebugStateRoute)

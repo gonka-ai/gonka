@@ -1,6 +1,3 @@
-// Package ledgerface serves read-only mock-chain views of committed txs and
-// escrows for load-test invariants. It lives outside adminface because
-// txexec imports rpcface, which imports adminface.
 package ledgerface
 
 import (
@@ -14,8 +11,6 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// TxView is one committed tx from GET /testenv/txs, decoded from the stored
-// TxRaw bytes. Error is set when the bytes no longer decode.
 type TxView struct {
 	Hash   string         `json:"hash"`
 	Seq    uint64         `json:"seq"`
@@ -26,14 +21,12 @@ type TxView struct {
 	Error  string         `json:"error,omitempty"`
 }
 
-// CreateTxView mirrors MsgCreateDevshardEscrow.
 type CreateTxView struct {
 	Creator string `json:"creator"`
 	Amount  uint64 `json:"amount"`
 	ModelID string `json:"model_id"`
 }
 
-// SettleTxView mirrors MsgSettleDevshardEscrow; byte fields are hex.
 type SettleTxView struct {
 	Settler                     string               `json:"settler"`
 	EscrowID                    uint64               `json:"escrow_id"`
@@ -46,7 +39,6 @@ type SettleTxView struct {
 	SignatureSlots              []uint32             `json:"signature_slots"`
 }
 
-// SettleHostStatView is one slot of a settle tx's host_stats.
 type SettleHostStatView struct {
 	SlotID               uint32 `json:"slot_id"`
 	Missed               uint32 `json:"missed"`
@@ -56,7 +48,6 @@ type SettleHostStatView struct {
 	CompletedValidations uint32 `json:"completed_validations"`
 }
 
-// EscrowView is one row of GET /testenv/escrows.
 type EscrowView struct {
 	ID                uint64 `json:"id"`
 	Creator           string `json:"creator"`
@@ -68,7 +59,6 @@ type EscrowView struct {
 	FeePerNonce       uint64 `json:"fee_per_nonce"`
 }
 
-// Mount registers GET /testenv/txs[?type=settle|create] and GET /testenv/escrows.
 func Mount(g *echo.Group, st *store.Store, ledger *txledger.Ledger) {
 	if g == nil || st == nil || ledger == nil {
 		panic("ledgerface: nil group, store or ledger")
@@ -103,7 +93,6 @@ func decodeTxView(tx txledger.StoredTx) TxView {
 		view.Error = err.Error()
 		return view
 	}
-	// ExecMessages admits exactly one message per tx, so the ledger holds one.
 	msg := msgs[0]
 	switch {
 	case msg.Create != nil:

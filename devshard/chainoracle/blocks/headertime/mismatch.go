@@ -9,10 +9,6 @@ import (
 	"devshard/logging"
 )
 
-// Shared mismatch counter for gateway and verifier (B5/B6). The last sample
-// is the debug snapshot (B7). The counter is not on the default Prometheus
-// registry: each process registers it on the registry its /metrics handler
-// scrapes. Gateway and host are separate binaries, so each has its own count.
 var (
 	timeoutClockMismatchOnce sync.Once
 	timeoutClockMismatch     *prometheus.CounterVec
@@ -22,8 +18,6 @@ var (
 	timeoutClockSampleOK bool
 )
 
-// ClockMismatchSample is the last wall/stamp disagreement. JSON fields match
-// the structured warn and GET /v1/debug/timeout-clock.
 type ClockMismatchSample struct {
 	Escrow        string `json:"escrow"`
 	Nonce         uint64 `json:"nonce"`
@@ -37,7 +31,6 @@ type ClockMismatchSample struct {
 	MismatchCause string `json:"mismatch_cause,omitempty"`
 }
 
-// TimeoutClockSnapshot is the process-wide mismatch total and last sample.
 type TimeoutClockSnapshot struct {
 	MismatchTotal float64              `json:"mismatch_total"`
 	LastMismatch  *ClockMismatchSample `json:"last_mismatch,omitempty"`
@@ -53,10 +46,6 @@ func timeoutClockMismatchCounter() *prometheus.CounterVec {
 	return timeoutClockMismatch
 }
 
-// RegisterTimeoutClockMismatch adds the mismatch counter to reg. The gateway
-// registry and the host observability registry each call this once. A second
-// call on the same registry is a no-op. RecordClockMismatch remains the only
-// increment.
 func RegisterTimeoutClockMismatch(reg prometheus.Registerer) {
 	if reg == nil {
 		return
@@ -71,12 +60,10 @@ func RegisterTimeoutClockMismatch(reg prometheus.Registerer) {
 	panic(err)
 }
 
-// TimeoutClockMismatchCounter exposes the counter for tests (promtestutil).
 func TimeoutClockMismatchCounter() *prometheus.CounterVec {
 	return timeoutClockMismatchCounter()
 }
 
-// TimeoutClockSnapshot returns the counter sum and the last recorded sample.
 func TimeoutClockDebug() TimeoutClockSnapshot {
 	snap := TimeoutClockSnapshot{MismatchTotal: timeoutClockMismatchTotal()}
 	timeoutClockSampleMu.Lock()
@@ -105,11 +92,6 @@ func timeoutClockMismatchTotal() float64 {
 	return total
 }
 
-// RecordClockMismatch keeps the last sample for the debug endpoint and emits
-// a structured warn. A real due disagreement increments the Prometheus
-// counter. A classified non-mismatch, such as stamp_missing, is logged once
-// and does not increment. side is "gateway" or "verifier"; kind is "refused"
-// or "execution".
 func RecordClockMismatch(side, kind, escrow string, nonce uint64, eval DueEval, wallUnix, stampMs int64, height uint64) {
 	if !eval.HasShadow || (!eval.Mismatch && eval.Cause == "") {
 		return

@@ -12,8 +12,6 @@ import (
 	"devshard/transport"
 )
 
-// TestHeightSyncAnchor_E2E_ResponseOriginSignatureVerified covers spec §15
-// response-leg origin signatures.
 func TestHeightSyncAnchor_E2E_ResponseOriginSignatureVerified(t *testing.T) {
 	ensureHeightSyncPromMetrics(t)
 	ctx := context.Background()
@@ -49,12 +47,10 @@ func TestHeightSyncAnchor_E2E_ResponseOriginSignatureVerified(t *testing.T) {
 		require.NoError(t, heightsync.VerifyOriginDetached(verifier, sec, blob, sig))
 	}
 
-	// User cache MaxFresh must come from verified entries only.
 	tip := peerTips.MaxFresh(time.Now(), peerTips.Freshness)
 	require.NotNil(t, tip)
 	require.GreaterOrEqual(t, tip.MainnetHeight, h)
 
-	// Session HTTP client exposes evidence API (courier).
 	var evidenceClient *transport.HTTPClient
 	for _, cl := range st.Session.Clients() {
 		hc, ok := cl.(*transport.HTTPClient)
@@ -71,8 +67,6 @@ func TestHeightSyncAnchor_E2E_ResponseOriginSignatureVerified(t *testing.T) {
 	require.True(t, ok)
 }
 
-// TestHeightSyncAnchor_E2E_CarrierExculpation covers spec §15 / §18.3
-// exculpation at the evidence layer.
 func TestHeightSyncAnchor_E2E_CarrierExculpation(t *testing.T) {
 	ensureHeightSyncPromMetrics(t)
 	ctx := context.Background()
@@ -118,14 +112,11 @@ func TestHeightSyncAnchor_E2E_CarrierExculpation(t *testing.T) {
 	require.Equal(t, blob, gotBlob)
 	require.Equal(t, sig, gotSig)
 
-	// Cache loss ⇒ DISPUTE_CARRIER (carrier cannot produce blob).
 	emptyTips := transport.NewHeightSyncPeerTips()
 	_, _, lost := emptyTips.OriginSignedBlobFor(hostA, h)
 	require.False(t, lost)
 }
 
-// TestHeightSyncAnchor_E2E_ResponseOriginSignatureInvalidDropped covers spec §15:
-// an invalid response-leg origin signature is dropped.
 func TestHeightSyncAnchor_E2E_ResponseOriginSignatureInvalidDropped(t *testing.T) {
 	ensureHeightSyncPromMetrics(t)
 	ctx := context.Background()
@@ -152,8 +143,6 @@ func TestHeightSyncAnchor_E2E_ResponseOriginSignatureInvalidDropped(t *testing.T
 	})
 
 	seedHTTPSession(t, st.Session)
-	// SeedHeightSync returns at half quorum and finishes the other hosts in the
-	// background. Wait until this host's tip is cached, or the drop check races the sweep.
 	require.Eventually(t, func() bool {
 		_, _, _, seeded := peerTips.VerifiedAnchorFor(origin, h)
 		return seeded

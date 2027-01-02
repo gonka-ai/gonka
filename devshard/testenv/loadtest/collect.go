@@ -20,8 +20,6 @@ import (
 	"devshard/testenv/mockchain/ledgerface"
 )
 
-// jsonlPoller collects samples on a schedule, appends each one to a JSONL
-// artifact and keeps them for the invariant evaluators.
 type jsonlPoller[T any] struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
@@ -34,8 +32,6 @@ type jsonlPoller[T any] struct {
 	once    sync.Once
 }
 
-// pollSchedule blocks until the next sample is due and returns its label, or
-// false when ctx ends or the schedule is exhausted.
 type pollSchedule func(ctx context.Context) (string, bool)
 
 func everyInterval(interval time.Duration) pollSchedule {
@@ -116,8 +112,6 @@ func (p *jsonlPoller[T]) sample(ctx context.Context, label string) {
 	p.samples = append(p.samples, samples...)
 }
 
-// halt ends the schedule and waits for its sample in flight; the artifact stays open for samples
-// the caller takes until stop. It is safe on a nil poller.
 func (p *jsonlPoller[T]) halt() {
 	if p == nil {
 		return
@@ -126,8 +120,6 @@ func (p *jsonlPoller[T]) halt() {
 	<-p.done
 }
 
-// stop ends the schedule, takes one last sample labeled finalLabel unless it
-// is empty, and closes the artifact. It is safe on a nil poller.
 func (p *jsonlPoller[T]) stop(finalLabel string) []T {
 	if p == nil {
 		return nil
@@ -147,9 +139,6 @@ func (p *jsonlPoller[T]) stop(finalLabel string) []T {
 	return append([]T(nil), p.samples...)
 }
 
-// GatewayDevshard is one row of GET /v1/admin/devshards. Resident is true when
-// the gateway attached a runtime snapshot, which it does exactly for IDs still
-// in its runtime registry, including retirements deferred by in-flight work.
 type GatewayDevshard struct {
 	ID                string `json:"id"`
 	Model             string `json:"model"`
@@ -215,9 +204,6 @@ func getJSON(ctx context.Context, url, apiKey string, out any) error {
 	return json.NewDecoder(response.Body).Decode(out)
 }
 
-// PendingSample is one resident escrow's open work, read from /v1/state and /v1/debug/inferences.
-// OpenStarted maps each open nonce to its started_at, so no-nonce-left-pending can leave burned nonces out.
-// Unanchored lists the open nonces with no block-time anchor: the state machine never makes them due, so they are judged stuck.
 type PendingSample struct {
 	At              time.Time        `json:"at"`
 	EscrowID        string           `json:"escrow_id,omitempty"`
@@ -232,8 +218,6 @@ type PendingSample struct {
 	Error           string           `json:"error,omitempty"`
 }
 
-// DebugInference is the subset of a /v1/debug/inferences record the
-// invariants read.
 type DebugInference struct {
 	Status       string `json:"status"`
 	ExecutorSlot uint32 `json:"executor_slot"`
@@ -253,7 +237,6 @@ func fetchDebugInferences(ctx context.Context, runtimeURL, apiKey string) (map[s
 	return decodeInferenceRecords(body.Inferences)
 }
 
-// collectPending samples the pending view of each resident escrow and hands seen every inference list it reads.
 func collectPending(gatewayURL, apiKey string, seen func(escrowID string, inferences map[string]DebugInference)) func(context.Context, string) []PendingSample {
 	return func(ctx context.Context, _ string) []PendingSample {
 		devshards, err := fetchGatewayDevshards(ctx, gatewayURL, apiKey)
@@ -308,9 +291,6 @@ func summarizePending(sample *PendingSample, inferences map[string]DebugInferenc
 	sort.Strings(sample.Unanchored)
 }
 
-// HostStatsSample is one Host-stats read through docker exec. Kind is
-// "shards" (GET /stats/shards), "shard" (/stats/shards/:id) or "rpc"
-// (/stats/rpc, merged by versiond across children).
 type HostStatsSample struct {
 	At            time.Time                `json:"at"`
 	Host          string                   `json:"host"`
@@ -334,14 +314,11 @@ type HostSlotStats struct {
 	Cost    uint64 `json:"cost"`
 }
 
-// HostSlot mirrors types.SlotAssignment, which has no JSON tags.
 type HostSlot struct {
 	SlotID           uint32 `json:"SlotID"`
 	ValidatorAddress string `json:"ValidatorAddress"`
 }
 
-// hostStatsProbe prints one "<key>\t<body>" line per route. The stats routes
-// are versionless through the versiond proxy, unlike /<version>/metrics.
 const hostStatsProbe = `base="$1"; shift
 for key in shards rpc "$@"; do
   case "$key" in
@@ -464,9 +441,6 @@ func collectHostStats(opts RunnerConfig, cfg *config.File, project, compose, gat
 	}
 }
 
-// AccountingSnapshot is a GW-acct read for all participants, taken at the
-// workload start, at every event boundary (start, end + grace), right before
-// each epoch advance, and after drain.
 type AccountingSnapshot struct {
 	At           time.Time               `json:"at"`
 	Label        string                  `json:"label"`
@@ -486,15 +460,12 @@ func collectAccounting(statsURL string) func(context.Context, string) []Accounti
 	}
 }
 
-// DapiHostSample is one mock-dapi GET /testenv/host-stats read. Counters are
-// cumulative; the "unmapped" row counts callers bound to no host.
 type DapiHostSample struct {
 	At    time.Time              `json:"at"`
 	Hosts map[string]DapiHostRow `json:"hosts,omitempty"`
 	Error string                 `json:"error,omitempty"`
 }
 
-// DapiHostRow mirrors mockdapi.HostStats.
 type DapiHostRow struct {
 	Challenged          bool              `json:"challenged"`
 	Nodes               []string          `json:"nodes,omitempty"`
@@ -516,9 +487,6 @@ func collectDapiHosts(dapiURL string) func(context.Context, string) []DapiHostSa
 	}
 }
 
-// accountingBoundaries lists snapshot times for planned events. Real event
-// times can drift from the plan by a command's duration; the evaluators
-// compare snapshots against the real windows in events.json.
 func accountingBoundaries(started time.Time, events []plannedEvent, grace time.Duration) []labeledTime {
 	var times []labeledTime
 	for _, event := range events {
@@ -531,7 +499,6 @@ func accountingBoundaries(started time.Time, events []plannedEvent, grace time.D
 	return times
 }
 
-// LeaseCount is one row of the no-skipped-validation-leases Postgres query.
 type LeaseCount struct {
 	InstanceAddress string `json:"instance_address"`
 	Status          string `json:"status"`
@@ -540,16 +507,12 @@ type LeaseCount struct {
 
 const leaseCountQuery = "SELECT instance_address, status, count(*) FROM devshard_validation_leases GROUP BY 1, 2 ORDER BY 1, 2"
 
-// queryLeaseCounts reads the lease table of every Postgres service of the stack
-// (one per participant with per_participant storage) and returns the rows it
-// could read, with an error naming each service it could not. A service whose
-// hosts are all in excluded (e.g. sqlite hosts) is not probed.
+// See devshard/docs/testenv.md#collecting-samples.
 func queryLeaseCounts(ctx context.Context, dir, project, compose string, cfg *config.File, excluded map[string]string) ([]LeaseCount, error) {
 	services := config.PostgresServices(cfg)
 	if len(services) == 0 {
 		return nil, fmt.Errorf("no Postgres service in the stack")
 	}
-	// A service shared with an included host (an HA replica) is still probed.
 	included := map[string]bool{}
 	for _, host := range cfg.Hosts {
 		if _, skip := excluded[host.ID]; !skip {
@@ -602,7 +565,6 @@ func parseLeaseCounts(output string) ([]LeaseCount, error) {
 	return rows, nil
 }
 
-// fetchChainLedger reads the mock-chain settle txs and escrow table.
 func fetchChainLedger(ctx context.Context, chainURL string) ([]ledgerface.TxView, []ledgerface.EscrowView, error) {
 	var txs struct {
 		Txs []ledgerface.TxView `json:"txs"`
@@ -619,7 +581,6 @@ func fetchChainLedger(ctx context.Context, chainURL string) ([]ledgerface.TxView
 	return txs.Txs, escrows.Escrows, nil
 }
 
-// countLogLines counts lines containing needle; responses-compress reads compose.log with it.
 func countLogLines(path, needle string) (int, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -637,7 +598,6 @@ func countLogLines(path, needle string) (int, error) {
 	return count, scanner.Err()
 }
 
-// readEscrowMissing returns the escrow IDs of every gatewayEscrowGoneMessage line in the log.
 func readEscrowMissing(path string) ([]string, error) {
 	file, err := os.Open(path)
 	if err != nil {

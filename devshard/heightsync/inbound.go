@@ -7,13 +7,9 @@ import (
 	"common/chainoracle/blocks"
 )
 
-// DefaultOriginatorFreshness is the courier carry-forward budget F.
-// Two intervals are 48s and one unanswered turn is 48s, so 60s left a height
-// claim able to expire before the producer gave up. 120s restores the headroom
-// the 12s schedule had against a 60s budget.
+// See devshard/docs/height-sync-implementation.md#a-carried-anchor-expires.
 const DefaultOriginatorFreshness = 120 * time.Second
 
-// AnchorCadenceTag classifies how an inbound user Anchor relates to sync-turn cadence.
 type AnchorCadenceTag string
 
 const (
@@ -21,7 +17,6 @@ const (
 	TagLazy    AnchorCadenceTag = "lazy"
 )
 
-// InboundAnchorResult is the receiver-side validation outcome for a user request Anchor.
 type InboundAnchorResult string
 
 const (
@@ -32,7 +27,6 @@ const (
 	ResultInvalidSyncTurnOmit InboundAnchorResult = "invalid_sync_turn_omit"
 )
 
-// InboundValidateParams drives ClassifyInboundRequestAnchor.
 type InboundValidateParams struct {
 	Nonce     uint64
 	K         uint64
@@ -43,7 +37,6 @@ type InboundValidateParams struct {
 	OracleHdr *blocks.Header
 }
 
-// InboundValidation is the outcome of receiver-side Anchor classification.
 type InboundValidation struct {
 	Result InboundAnchorResult
 	Tag    AnchorCadenceTag
@@ -51,8 +44,6 @@ type InboundValidation struct {
 	Trust  AttestationTrust
 }
 
-// NonceInSyncTurn reports whether nonce falls in initial, periodic, or forced sync-turn
-// windows (same cadence as AnchorScheduler.shouldEmit, excluding SessionStart/ForceAnchor hints).
 func NonceInSyncTurn(nonce, k, slots uint64, escrow *EscrowHeightSyncHints) bool {
 	if inEscrowForcedWindow(DecideHints{Nonce: nonce, Escrow: escrow}) {
 		return true
@@ -103,17 +94,12 @@ func freshnessOK(hs *HeightSyncSection, now time.Time, freshness time.Duration) 
 	}
 	ts := originatorObservedAt(hs)
 	if ts <= 0 {
-		// A carry-forward with no originator time is arbitrarily old: the
-		// carrier can replay a cached (height, hash) forever. First-party
-		// anchors never reach this function (ClassifyInboundRequestAnchor
-		// gates it on isCarryForwardAnchor).
 		return false
 	}
 	return now.Sub(time.UnixMilli(ts)) <= freshness
 }
 
-// ClassifyInboundRequestAnchor applies sync-turn vs lazy classification and the
-// originator freshness gate for courier carry-forward Anchors.
+// See devshard/docs/height-sync-implementation.md#a-carried-anchor-expires.
 func ClassifyInboundRequestAnchor(hs *HeightSyncSection, p InboundValidateParams) InboundValidation {
 	if !IsAnchorSection(hs) {
 		if NonceInSyncTurn(p.Nonce, p.K, p.Slots, p.Escrow) {
@@ -147,7 +133,6 @@ func ClassifyInboundRequestAnchor(hs *HeightSyncSection, p InboundValidateParams
 			Trust:  trust,
 		}
 	}
-	// Non-carry-forward Anchor outside sync turn (host-style self attestation).
 	return InboundValidation{
 		Result: ResultValidAnchor,
 		Tag:    TagLazy,

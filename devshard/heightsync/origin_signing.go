@@ -12,7 +12,7 @@ import (
 	"devshard/types"
 )
 
-// Domain separator for response-leg origin signatures (spec §15).
+// See devshard/docs/height-sync-implementation.md#originator-fields-survive-carry-forward.
 const OriginSignDomain = "heightsync.origin.v1"
 
 var (
@@ -21,7 +21,6 @@ var (
 	ErrOriginSignVerify       = errors.New("heightsync: origin signature verification failed")
 )
 
-// sectionToProto maps a HeightSyncSection to protobuf fields 1–7 (no sender_signature).
 func sectionToProto(sec *HeightSyncSection) *types.InferenceHeightSyncSection {
 	if sec == nil {
 		return nil
@@ -42,7 +41,6 @@ func sectionToProto(sec *HeightSyncSection) *types.InferenceHeightSyncSection {
 	}
 }
 
-// CanonicalOriginBytes returns domain-separated protobuf-canonical bytes for fields 1–7.
 func CanonicalOriginBytes(sec *HeightSyncSection) ([]byte, error) {
 	if sec == nil || !IsAnchorSection(sec) {
 		return nil, ErrOriginSignEmptySection
@@ -54,7 +52,6 @@ func CanonicalOriginBytes(sec *HeightSyncSection) ([]byte, error) {
 	return append([]byte(OriginSignDomain), body...), nil
 }
 
-// SignOrigin signs sec and returns (canonical_blob, signature).
 func SignOrigin(signer signing.Signer, sec *HeightSyncSection) (blob, sig []byte, err error) {
 	if signer == nil {
 		return nil, nil, errors.New("heightsync: nil signer")
@@ -70,7 +67,6 @@ func SignOrigin(signer signing.Signer, sec *HeightSyncSection) (blob, sig []byte
 	return blob, sig, nil
 }
 
-// VerifyOrigin checks sender_signature against originator_sender_id using verifier.
 func VerifyOrigin(verifier signing.Verifier, sec *HeightSyncSection, sig []byte) error {
 	if verifier == nil {
 		return errors.New("heightsync: nil verifier")
@@ -99,7 +95,6 @@ func VerifyOrigin(verifier signing.Verifier, sec *HeightSyncSection, sig []byte)
 	return nil
 }
 
-// VerifyOriginDetached checks a detached blob/signature pair.
 func VerifyOriginDetached(verifier signing.Verifier, sec *HeightSyncSection, blob, sig []byte) error {
 	if len(blob) == 0 || len(sig) == 0 {
 		return ErrOriginSignNoSignature

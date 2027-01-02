@@ -53,7 +53,6 @@ func TestMount_VersionsAndBlocks(t *testing.T) {
 	ts := httptest.NewServer(e)
 	defer ts.Close()
 
-	// /versions
 	resp, err := http.Get(ts.URL + "/versions")
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -65,18 +64,15 @@ func TestMount_VersionsAndBlocks(t *testing.T) {
 	require.Len(t, cfg.Versions, 1)
 	require.Equal(t, "v0.2.13", cfg.Versions[0].Name)
 
-	// /block/:height (delegated to blocks/server)
 	resp2, err := http.Get(ts.URL + "/block/1")
 	require.NoError(t, err)
 	defer resp2.Body.Close()
 	require.Equal(t, http.StatusOK, resp2.StatusCode)
 
-	// healthz from blocks/server
 	resp3, err := http.Get(ts.URL + "/healthz")
 	require.NoError(t, err)
 	defer resp3.Body.Close()
 	require.Equal(t, http.StatusOK, resp3.StatusCode)
 }
 
-// Compile-time check that blockserver.Mount remains reachable.
 var _ = blockserver.Mount

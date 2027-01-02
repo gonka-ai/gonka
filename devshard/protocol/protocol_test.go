@@ -19,8 +19,6 @@ import (
 	"devshard/user"
 )
 
-// --- helpers ---
-
 type testEnv struct {
 	session *user.Session
 	hosts   []*host.Host
@@ -83,8 +81,6 @@ func defaultParams() user.InferenceParams {
 	}
 }
 
-// drainSessionPending applies pending host txs (e.g. MsgFinishInference) left in
-// the session queue by pipelined SendInference before asserting on live state.
 func drainSessionPending(t *testing.T, ctx context.Context, session *user.Session) {
 	t.Helper()
 	for attempt := 0; attempt < 30; attempt++ {
@@ -95,8 +91,6 @@ func drainSessionPending(t *testing.T, ctx context.Context, session *user.Sessio
 	}
 	require.Empty(t, session.PendingTxs(), "pending txs did not drain")
 }
-
-// --- Integration tests ---
 
 func TestProtocol_HappyPath_15Inferences(t *testing.T) {
 	env := setupEnv(t, 5, 1000000, 100)
@@ -109,15 +103,8 @@ func TestProtocol_HappyPath_15Inferences(t *testing.T) {
 		require.NotNil(t, result)
 	}
 
-	// Verify all 15 inferences.
 	st := env.session.StateMachine().SnapshotState()
 
-	// Count finished inferences. Due to pipelining, the first few might still
-	// be pending/started since MsgFinishInference gets included in later diffs.
-	// The protocol is: nonce N starts inference N, nonce N+1 includes
-	// ConfirmStart for N + FinishInference for N.
-	// So inferences 1-14 should have their finish included. Inference 15 is
-	// still in the executor's mempool.
 	finishedCount := 0
 	startedCount := 0
 	for _, rec := range st.Inferences {
@@ -128,13 +115,9 @@ func TestProtocol_HappyPath_15Inferences(t *testing.T) {
 			startedCount++
 		}
 	}
-	// At minimum, inferences that had their finish included should be finished.
-	// The exact count depends on how many diffs were processed.
 	require.Equal(t, 15, len(st.Inferences), "should have 15 inference records")
 	require.True(t, finishedCount >= 13, "at least 13 should be finished, got %d", finishedCount)
 
-	// Verify executor distribution: each host should execute 3 inferences
-	// (15 inferences / 5 hosts = 3 each).
 	executorCounts := make(map[uint32]int)
 	for id, rec := range st.Inferences {
 		expectedExecutor := uint32(id % 5)
@@ -145,25 +128,19 @@ func TestProtocol_HappyPath_15Inferences(t *testing.T) {
 		require.Equal(t, 3, executorCounts[slot], "slot %d should execute 3 inferences", slot)
 	}
 
-	// Verify balance decreased.
 	require.Less(t, st.Balance, uint64(1000000))
 
-	// Verify host stats cost for finished inferences.
 	totalCost := uint64(0)
 	for _, hs := range st.HostStats {
 		totalCost += hs.Cost
 	}
-	expectedCostPerFinished := uint64(120) // (80+40)*1
+	expectedCostPerFinished := uint64(120)
 	require.Equal(t, uint64(finishedCount)*expectedCostPerFinished, totalCost)
 
-	// Verify signatures collected.
 	sigs := env.session.Signatures()
 	require.NotEmpty(t, sigs)
 }
 
-// composedDiffs records every diff the session composes. The session drops
-// the prefix every host has applied, so a test that needs the whole journal
-// reads this copy instead of Session.Diffs.
 func composedDiffs(session *user.Session) func() []types.Diff {
 	var mu sync.Mutex
 	var journal []types.Diff
@@ -185,7 +162,6 @@ func TestProtocol_ReceiptPipelining(t *testing.T) {
 	params := defaultParams()
 	journal := composedDiffs(env.session)
 
-	// Send 3 inferences.
 	for i := 0; i < 3; i++ {
 		_, err := env.session.SendInference(ctx, params)
 		require.NoError(t, err)
@@ -194,8 +170,6 @@ func TestProtocol_ReceiptPipelining(t *testing.T) {
 	diffs := journal()
 	require.Len(t, diffs, 3)
 
-	// Diff at nonce 2 should include MsgConfirmStart for inference 1
-	// AND MsgFinishInference for inference 1 (both pipelined from host 1's response).
 	var hasConfirmForInf1, hasFinishForInf1 bool
 	for _, tx := range diffs[1].Txs {
 		if confirm := tx.GetConfirmStart(); confirm != nil && confirm.InferenceId == 1 {
@@ -208,8 +182,6 @@ func TestProtocol_ReceiptPipelining(t *testing.T) {
 	require.True(t, hasConfirmForInf1, "diff at nonce 2 should pipeline MsgConfirmStart for inference 1")
 	require.True(t, hasFinishForInf1, "diff at nonce 2 should pipeline MsgFinishInference for inference 1")
 
-	// Diff at nonce 3 should include MsgConfirmStart for inference 2
-	// AND MsgFinishInference for inference 2.
 	var hasConfirmForInf2, hasFinishForInf2 bool
 	for _, tx := range diffs[2].Txs {
 		if confirm := tx.GetConfirmStart(); confirm != nil && confirm.InferenceId == 2 {
@@ -224,7 +196,6 @@ func TestProtocol_ReceiptPipelining(t *testing.T) {
 }
 
 func TestProtocol_SignatureWithholding(t *testing.T) {
-	// Manual protocol drive: 3 hosts, grace=2.
 	hostSigners := make([]*signing.Secp256k1Signer, 3)
 	for i := range hostSigners {
 		hostSigners[i] = testutil.MustGenerateKey(t)
@@ -234,7 +205,6 @@ func TestProtocol_SignatureWithholding(t *testing.T) {
 	config := testutil.DefaultConfig(3)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Create host at slot 1 with grace=2.
 	sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000))
 	require.NoError(t, err)
 	engine := stub.NewInferenceEngine()
@@ -243,7 +213,6 @@ func TestProtocol_SignatureWithholding(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Nonce 1: start inference 1, executor=slot 1.
 	diff1 := testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(ctx, host.HostRequest{
 		Diffs: []types.Diff{diff1}, Nonce: 1,
@@ -257,16 +226,10 @@ func TestProtocol_SignatureWithholding(t *testing.T) {
 	require.NotNil(t, resp.Receipt)
 	require.NotNil(t, resp.ExecutionJob)
 
-	// Run deferred execution to populate mempool.
 	_, err = h.RunExecution(ctx, resp.ExecutionJob)
 	require.NoError(t, err)
-	require.Len(t, h.MempoolTxs(), 2) // MsgConfirmStart + MsgFinishInference
+	require.Len(t, h.MempoolTxs(), 2)
 
-	// Nonces 2-4: empty diffs, never including the finish.
-	// Grace=2, proposed at nonce 1.
-	// Nonce 2: 1+2=3, not < 2 -> OK
-	// Nonce 3: 1+2=3, not < 3 -> OK
-	// Nonce 4: 1+2=3 < 4 -> stale -> withhold
 	for n := uint64(2); n <= 4; n++ {
 		diff := testutil.SignDiff(t, userSigner, "escrow-1", n, nil)
 		resp, err = h.HandleRequest(ctx, host.HostRequest{Diffs: []types.Diff{diff}, Nonce: n})
@@ -276,7 +239,6 @@ func TestProtocol_SignatureWithholding(t *testing.T) {
 		} else {
 			require.Nil(t, resp.StateSig, "should withhold at nonce 4")
 		}
-		// Still processes diffs and returns mempool.
 		require.Equal(t, n, resp.Nonce)
 		require.Len(t, resp.Mempool, 2, "mempool should have confirm_start + finish")
 	}
@@ -300,7 +262,6 @@ func TestProtocol_SignatureResumesAfterInclusion(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Nonce 1: start inference 1.
 	diff1 := testutil.SignDiff(t, userSigner, "escrow-1", 1, []*types.DevshardTx{testutil.StartTx(1)})
 	resp, err := h.HandleRequest(ctx, host.HostRequest{
 		Diffs: []types.Diff{diff1}, Nonce: 1,
@@ -314,7 +275,6 @@ func TestProtocol_SignatureResumesAfterInclusion(t *testing.T) {
 	_, err = h.RunExecution(ctx, resp.ExecutionJob)
 	require.NoError(t, err)
 
-	// The mempool holds the receipt the host just signed and the finish.
 	var confirmTx, finishTx *types.DevshardTx
 	for _, tx := range h.MempoolTxs() {
 		if tx.GetConfirmStart() != nil {
@@ -327,10 +287,8 @@ func TestProtocol_SignatureResumesAfterInclusion(t *testing.T) {
 	require.NotNil(t, confirmTx, "mempool should contain MsgConfirmStart")
 	require.NotNil(t, finishTx, "mempool should contain MsgFinishInference")
 
-	// Nonce 2: the host's own confirm, so the finish later has a started record.
 	diff2 := testutil.SignDiff(t, userSigner, "escrow-1", 2, []*types.DevshardTx{confirmTx})
 
-	// Nonces 3,4: empty (push past grace).
 	diff3 := testutil.SignDiff(t, userSigner, "escrow-1", 3, nil)
 	diff4 := testutil.SignDiff(t, userSigner, "escrow-1", 4, nil)
 
@@ -338,7 +296,6 @@ func TestProtocol_SignatureResumesAfterInclusion(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, resp.StateSig, "should withhold (stale)")
 
-	// Nonce 5: include the finish tx -> mempool cleared.
 	diff5 := testutil.SignDiff(t, userSigner, "escrow-1", 5, []*types.DevshardTx{finishTx})
 	resp, err = h.HandleRequest(ctx, host.HostRequest{Diffs: []types.Diff{diff5}, Nonce: 5})
 	require.NoError(t, err)
@@ -354,19 +311,15 @@ func TestProtocol_ExecutorAssignment(t *testing.T) {
 		resp, err := env.session.SendInference(ctx, params)
 		require.NoError(t, err)
 
-		// The executor should return a receipt.
 		require.NotNil(t, resp.Receipt, "executor host should return receipt for inference %d", i+1)
 	}
 
-	// Verify executor assignment in state.
 	st := env.session.StateMachine().SnapshotState()
 	for id, rec := range st.Inferences {
 		expectedSlot := uint32(id % 5)
 		require.Equal(t, expectedSlot, rec.ExecutorSlot, "inference %d should have executor slot %d", id, expectedSlot)
 	}
 }
-
-// --- New tests ---
 
 func TestProtocol_StateSignatureContent(t *testing.T) {
 	env := setupEnv(t, 3, 100000, 100)
@@ -380,7 +333,6 @@ func TestProtocol_StateSignatureContent(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Replay diffs through a fresh StateMachine to get state roots at each nonce.
 	replaySM, err := state.NewStateMachine("escrow-1", env.config, env.group, 100000, env.user.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", env.user.Address(), env.config, env.group, 100000))
 	require.NoError(t, err)
 	roots := make(map[uint64][]byte)
@@ -390,7 +342,6 @@ func TestProtocol_StateSignatureContent(t *testing.T) {
 		roots[diff.Nonce] = root
 	}
 
-	// For each collected signature, verify it was signed over StateSignatureContent.
 	sigs := env.session.Signatures()
 	for nonce, slotSigs := range sigs {
 		root, ok := roots[nonce]
@@ -421,7 +372,6 @@ func TestProtocol_StateConvergence(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Send full catch-up diffs to every host.
 	allDiffs := env.session.Diffs()
 	var hostRoots [][]byte
 	lastNonce := allDiffs[len(allDiffs)-1].Nonce
@@ -435,7 +385,6 @@ func TestProtocol_StateConvergence(t *testing.T) {
 		hostRoots = append(hostRoots, root)
 	}
 
-	// All hosts should have the same state root.
 	for i := 1; i < len(hostRoots); i++ {
 		require.Equal(t, hostRoots[0], hostRoots[i],
 			"host %d root differs from host 0", i)
@@ -443,7 +392,6 @@ func TestProtocol_StateConvergence(t *testing.T) {
 }
 
 func TestProtocol_Timeout_UserSide(t *testing.T) {
-	// Manual protocol drive: 5 hosts. Start inference, compose timeout.
 	hostSigners := make([]*signing.Secp256k1Signer, 5)
 	for i := range hostSigners {
 		hostSigners[i] = testutil.MustGenerateKey(t)
@@ -453,7 +401,6 @@ func TestProtocol_Timeout_UserSide(t *testing.T) {
 	config := testutil.DefaultConfig(5)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Create all hosts.
 	hosts := make([]*host.Host, 5)
 	for i := range hosts {
 		sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000))
@@ -484,7 +431,6 @@ func TestProtocol_Timeout_UserSide(t *testing.T) {
 	require.NotNil(t, resp.Receipt)
 	diffs = append(diffs, floorDiffs(t, userSigner, hostSigners[0], 7, 5, 100_000)...)
 
-	// Compose timeout: collect votes from non-executor hosts (slots 0, 2, 3).
 	var votes []*types.TimeoutVote
 	for _, slot := range []uint32{0, 2, 3} {
 		v := testutil.SignTimeoutVote(t, hostSigners[slot], "escrow-1", 6, types.TimeoutReason_TIMEOUT_REASON_REFUSED, true)
@@ -500,11 +446,9 @@ func TestProtocol_Timeout_UserSide(t *testing.T) {
 		}}},
 	}))
 
-	// Apply timeout to host 2.
 	_, err = hosts[2].HandleRequest(ctx, host.HostRequest{Diffs: diffs, Nonce: 9})
 	require.NoError(t, err)
 
-	// Verify via a fresh state machine.
 	sm, err := state.NewStateMachine("escrow-1", config, group, 100000, userSigner.Address(), verifier, testutil.MustMemoryStore(t, "escrow-1", userSigner.Address(), config, group, 100000))
 	require.NoError(t, err)
 	for _, d := range diffs {
@@ -552,7 +496,6 @@ func TestProtocol_VaryingInferenceCosts(t *testing.T) {
 		OutputTokens: 40,
 	}
 
-	// 6 inferences with different engine outputs.
 	overrides := map[uint64]devshard.ExecuteResult{
 		1: {ResponseHash: defaultHash[:], ServedHash: defaultHash[:], InputTokens: 50, OutputTokens: 20},
 		2: {ResponseHash: defaultHash[:], ServedHash: defaultHash[:], InputTokens: 90, OutputTokens: 45},
@@ -562,7 +505,6 @@ func TestProtocol_VaryingInferenceCosts(t *testing.T) {
 		6: {ResponseHash: defaultHash[:], ServedHash: defaultHash[:], InputTokens: 40, OutputTokens: 15},
 	}
 
-	// All 3 hosts share the same configurable engine.
 	engines := make([]devshard.InferenceEngine, 3)
 	for i := range engines {
 		engines[i] = &stub.ConfigurableEngine{
@@ -574,8 +516,6 @@ func TestProtocol_VaryingInferenceCosts(t *testing.T) {
 	env := setupEnv(t, 3, 1000000, 100, engines...)
 	ctx := context.Background()
 
-	// Send 6 inferences. Accounting must cover the shared TestPrompt workload;
-	// MaxTokens may over-reserve, InputLength must equal len(prompt).
 	paramsList := []user.InferenceParams{
 		{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000},
 		{Model: "llama", Prompt: testutil.TestPrompt, InputLength: 100, MaxTokens: 100, StartedAt: 2000},
@@ -591,7 +531,6 @@ func TestProtocol_VaryingInferenceCosts(t *testing.T) {
 	}
 
 	drainSessionPending(t, ctx, env.session)
-	// Snapshot before finalize: per-inference costs live in the map until settlement drain.
 	preFinalize := env.session.StateMachine().SnapshotState()
 	for id := uint64(1); id <= 6; id++ {
 		rec := preFinalize.Inferences[id]
@@ -614,7 +553,6 @@ func TestProtocol_VaryingInferenceCosts(t *testing.T) {
 	require.Empty(t, st.Inferences)
 	require.Equal(t, 6, len(env.session.StateMachine().ExportSealedNonces()))
 
-	// Balance and host stats survive settlement drain.
 	require.Equal(t, uint64(1000000)-expectedTotal, st.Balance)
 	totalHostCost := uint64(0)
 	for _, hs := range st.HostStats {
@@ -636,8 +574,6 @@ func TestProtocol_Finalize_SignaturesFromAllHosts(t *testing.T) {
 	err := env.session.Finalize(ctx)
 	require.NoError(t, err)
 
-	// Phase B collects signatures until 2/3+1 quorum is reached (then early-exits).
-	// With 5 hosts, threshold is 4, so at least 4 hosts must sign.
 	finalNonce := env.session.Nonce()
 	sigs := env.session.Signatures()
 	latestSigs, ok := sigs[finalNonce]
@@ -663,7 +599,6 @@ func TestProtocol_Finalize_ExactDiffCount(t *testing.T) {
 	err := env.session.Finalize(ctx)
 	require.NoError(t, err)
 
-	// Total diffs = numInferences + N (Phase A) + 1 (drain). Phase B sends catch-up only.
 	expected := numInferences + numHosts + 1
 	require.Equal(t, expected, len(journal()),
 		"total diffs = inferences(%d) + N+1(%d)", numInferences, numHosts+1)
@@ -724,7 +659,6 @@ func TestProtocol_Settlement_EndToEnd(t *testing.T) {
 	st := env.session.StateMachine().SnapshotState()
 	nonce := env.session.Nonce()
 
-	// Collect all signatures for the latest nonce.
 	allSigs := env.session.Signatures()
 	latestSigs := allSigs[nonce]
 
@@ -732,7 +666,6 @@ func TestProtocol_Settlement_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, settlement)
 
-	// Verify settlement via VerifySettlement.
 	root, err := state.VerifySettlement(*settlement, env.group, signing.NewSecp256k1Verifier(), nil)
 	require.NoError(t, err)
 	require.Len(t, root, 32)

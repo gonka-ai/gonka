@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGatewaySingleHostSmoke exercises gateway → versiond-router → devshardd → mock-openai.
-// Requires Docker, a linux devshardd at ../../build/devshardd, and TESTENV_GATEWAY_SMOKE=1.
 func TestGatewaySingleHostSmoke(t *testing.T) {
 	if os.Getenv("TESTENV_GATEWAY_SMOKE") != "1" {
 		t.Skip("set TESTENV_GATEWAY_SMOKE=1 to run full-stack gateway smoke (Docker)")

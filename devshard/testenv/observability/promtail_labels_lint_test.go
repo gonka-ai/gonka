@@ -9,9 +9,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Allowed Loki stream labels from the Promtail `labels:` stage. High-cardinality
-// identifiers (trace_id, request_id, nonce, …) must stay in the log line body
-// (I6 / T1.6).
 var allowedPromtailLabels = map[string]struct{}{
 	"level":   {},
 	"service": {},
@@ -58,8 +55,6 @@ func TestPromtailConfig_OnlyLowCardinalityLabels(t *testing.T) {
 		require.True(t, ok, "promtail must not promote %q to a Loki stream label (cardinality)", k)
 	}
 
-	// Correlation fields must be extracted (available to the pipeline / stay on the line)
-	// but must not appear under labels.
 	for _, key := range []string{"trace_id", "span_id", "request_id", "stage", "where"} {
 		_, ok := jsonExprs[key]
 		require.True(t, ok, "json.expressions missing %q", key)
@@ -78,7 +73,6 @@ func TestLokiDatasource_DerivedFieldPointsAtTraceBackend(t *testing.T) {
 	text := string(body)
 
 	require.Contains(t, text, `matcherRegex: '"trace_id":"(\w+)"'`)
-	// T2 default profile is tempo-alloy; harness patches to jaeger for jaeger-promtail.
 	require.Contains(t, text, "datasourceUid: tempo")
 }
 
@@ -108,15 +102,12 @@ func TestAlloyConfig_PreservesComposeServiceLabel(t *testing.T) {
 	require.Contains(t, alloy, `endpoint = "tempo:4317"`)
 }
 
-// High-cardinality identifiers must never become Loki stream labels via Alloy
-// relabel rules (parent §11 / T3.7 cardinality guard).
 func TestAlloyConfig_NoHighCardinalityLabels(t *testing.T) {
 	dir := filepath.Join(findTestenvObservabilityDir(t), "alloy")
 	forbidden := []string{"nonce", "escrow_id", "trace_id", "span_id", "request_id"}
 	for _, name := range []string{"config.alloy", "config.base.alloy"} {
 		text := string(mustRead(t, filepath.Join(dir, name)))
 		for _, key := range forbidden {
-			// Match intentional label assignments, not comments mentioning the words.
 			require.NotContains(t, text, `target_label = "`+key+`"`, "%s must not promote %q", name, key)
 			require.NotRegexp(t, `(?m)^\s*`+key+`\s*=`, text, "%s must not set stream label %q", name, key)
 		}

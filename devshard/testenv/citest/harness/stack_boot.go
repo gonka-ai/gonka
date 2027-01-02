@@ -18,9 +18,6 @@ const (
 	errorMissExecutionTimeoutSeconds = 30
 )
 
-// BootMixedVersiondStack is the §8.2 no-proxy mixed fleet: versiond-0 pinned
-// to baselineImage (0.2.15-v5), versiond-1 and versiond-router left on this
-// tree. One shared router, same escrow, HTTP/1.1 on :8080.
 func BootMixedVersiondStack(t *testing.T, prefix, baselineImage string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -34,8 +31,6 @@ func BootMixedVersiondStack(t *testing.T, prefix, baselineImage string) (*Stack,
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootProxyOverlayStack is §8.3: default compose plus docker-compose.proxy.yml.
-// The pooled InferenceUrl is http://proxy:8080; peer RPC and JSON share it.
 func BootProxyOverlayStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	t.Setenv(config.ProxyOverlayEnv, "1")
@@ -52,7 +47,6 @@ func BootProxyOverlayStack(t *testing.T, prefix string) (*Stack, *config.File, E
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootStack renders the 2×versiond citest config, starts compose, and returns handles.
 func BootStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -65,12 +59,6 @@ func BootStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootErrorMissStack is HA pair + two solos (4 containers, 3 escrow slots).
-// Three distinct identities are required so two non-executor verifiers can
-// exceed VoteThreshold (need weight > 1). A 3-container stack is only two
-// identities (HA+solo), so the solo cannot vote a miss against the HA.
-// The gateway claims a miss at the record's vote deadline, so the escrow gets
-// short timeouts for the claim to land inside the test's wait.
 func BootErrorMissStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -88,7 +76,6 @@ func BootErrorMissStack(t *testing.T, prefix string) (*Stack, *config.File, Endp
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootStackBuild is like BootStack but rebuilds compose images first (gateway gRPC wiring).
 func BootStackBuild(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -102,8 +89,6 @@ func BootStackBuild(t *testing.T, prefix string) (*Stack, *config.File, Endpoint
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootHeightSyncStack is BootStack with DEVSHARD_CHAINORACLE_URL pointed at
-// mock-dapi. Default compose is not modified; only this generated file is patched.
 func BootHeightSyncStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -117,9 +102,6 @@ func BootHeightSyncStack(t *testing.T, prefix string) (*Stack, *config.File, End
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootHeightSyncHAPlusSoloStack is height-sync with an HA pair plus one solo
-// identity (3 containers, 2 escrow slots). Stopping the solo unreachs a slot;
-// stopping versiond-1 only takes down a replica that owns none.
 func BootHeightSyncHAPlusSoloStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -136,11 +118,6 @@ func BootHeightSyncHAPlusSoloStack(t *testing.T, prefix string) (*Stack, *config
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// BootHeightSyncSoloOracleOverlayStack is height-sync HA pair + solo with a
-// testenv-only Latest() overlay on the solo identity. Delta shifts the solo
-// host's reported tip; fabricate flips the first hash byte. At/Prove/Subscribe
-// stay canonical so L6 reconcile can still see the real header. Production
-// binaries ignore these env vars (build tag devshard_testenv).
 func BootHeightSyncSoloOracleOverlayStack(t *testing.T, prefix string, delta int64, fabricate bool) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	require.True(t, delta != 0 || fabricate, "oracle overlay needs a height delta and/or fabricate_hash")
@@ -164,9 +141,6 @@ func BootHeightSyncSoloOracleOverlayStack(t *testing.T, prefix string, delta int
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// FirstSoloHostID is the compose service of the first on-chain identity that
-// does not share hosts[0]'s KEY_NAME. On the default 3-host multi roster that
-// is versiond-2.
 func FirstSoloHostID(t *testing.T, cfg *config.File) string {
 	t.Helper()
 	require.NotNil(t, cfg)
@@ -182,9 +156,6 @@ func FirstSoloHostID(t *testing.T, cfg *config.File) string {
 	return ""
 }
 
-// BootHeightSyncLegacyDapiStack is BootHeightSyncStack with mock-dapi omitting
-// /block/* (stand-in for ghcr.io/product-science/api:0.2.15 built from this
-// branch). Real dapi cannot replace mock-dapi here: mock-chain is not CometBFT.
 func BootHeightSyncLegacyDapiStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -214,7 +185,6 @@ func BootObservabilityStack(t *testing.T, prefix string) (*Stack, *config.File, 
 	return stack, cfg, stack.Endpoints(t, cfg), obs
 }
 
-// BootMLNodePoolStack boots a 2-host stack with N mock-openai instances.
 func BootMLNodePoolStack(t *testing.T, prefix string, mlNodes int) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	if mlNodes < 2 {
@@ -231,10 +201,6 @@ func BootMLNodePoolStack(t *testing.T, prefix string, mlNodes int) (*Stack, *con
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// WaitStackHealthy polls the chain, dapi, router catalog, and gateway boundaries.
-// Catalog admission (GET /{version}/healthz) is required before treating the
-// gateway as ready: a process-up router /healthz is not enough, and a gateway
-// that is already heartbeating into an undeclared version quarantines hosts.
 func WaitStackHealthy(t *testing.T, stack *Stack, eps Endpoints) {
 	t.Helper()
 	client := HTTPClient()
@@ -255,7 +221,6 @@ func requireTwoVersiondHosts(t *testing.T, cfg *config.File) {
 	}
 }
 
-// BootValidationLeaseRaceStack renders the 3×versiond lease-race config (HA pair + solo executor).
 func BootValidationLeaseRaceStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -275,15 +240,12 @@ func requireThreeVersiondHosts(t *testing.T, cfg *config.File) {
 	}
 }
 
-// PayloadWithholdingBootOpts patches compose env after gencompose and before Up.
 type PayloadWithholdingBootOpts struct {
-	PayloadHTTPStatus string // e.g. "500"; empty leaves the compose default (off)
-	FaultValidator    string // X-Validator-Address to fail; empty = all callers; "$solo" = hosts[2]
-	VoteFalse         string // "true"/"false"; empty leaves compose default (true)
+	PayloadHTTPStatus string
+	FaultValidator    string
+	VoteFalse         string
 }
 
-// BootPayloadWithholdingStack renders HA + two solos (3 identities) so Phase B
-// can still reach VoteThreshold after a fetch-failure challenge.
 func BootPayloadWithholdingStack(t *testing.T, prefix string, opts PayloadWithholdingBootOpts) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -318,18 +280,15 @@ func requireFourVersiondHosts(t *testing.T, cfg *config.File) {
 	}
 }
 
-// RouterSessionURL builds the sticky-routed path nginx hashes on the session id segment.
 func RouterSessionURL(routerHTTP, version, sessionID, suffix string) string {
 	return routerHTTP + "/" + version + "/sessions/" + sessionID + suffix
 }
 
-// GetResponseHeader performs GET and returns the named response header (body discarded).
 func GetResponseHeader(client *http.Client, url, header string) (string, error) {
 	value, _, err := getResponseHeader(client, url, header)
 	return value, err
 }
 
-// GetSuccessfulResponseHeader also requires a successful HTTP response.
 func GetSuccessfulResponseHeader(client *http.Client, url, header string) (string, error) {
 	value, status, err := getResponseHeader(client, url, header)
 	if err != nil {
@@ -351,7 +310,6 @@ func getResponseHeader(client *http.Client, url, header string) (string, int, er
 	return resp.Header.Get(header), resp.StatusCode, nil
 }
 
-// RequireResponseHeader GETs url and requires a non-empty header value.
 func RequireResponseHeader(t *testing.T, client *http.Client, url, header string) string {
 	t.Helper()
 	value, err := GetResponseHeader(client, url, header)
@@ -360,7 +318,6 @@ func RequireResponseHeader(t *testing.T, client *http.Client, url, header string
 	return value
 }
 
-// RequireSuccessfulResponseHeader requires both 2xx and a non-empty header.
 func RequireSuccessfulResponseHeader(
 	t *testing.T,
 	client *http.Client,

@@ -75,25 +75,11 @@ var peerRPCRouterCompatibilityCases = []peerRPCCompatibilityCase{
 	},
 }
 
-// TestPeerRPCVersiondCompatibilityMatrix exercises legacy versiond/child
-// combinations through the current native-gRPC router. Every subtest creates a
-// fresh stack and forces traffic through versiond-0 and versiond-1 separately,
-// so the current/current control host cannot hide a compatibility failure on
-// versiond-0.
-//
-// The historical child path is supplied by TESTENV_MIXED_CHILD_BINARY. The
-// baseline versiond image is pinned to versiond-0 for legacy-versiond cases;
-// versiond-1 and the router remain current.
 func TestPeerRPCVersiondCompatibilityMatrix(t *testing.T) {
 	legacySrc := requirePeerRPCCompatibilityEnv(t)
 	runPeerRPCCompatibilityCases(t, peerRPCVersiondCompatibilityCases, legacySrc)
 }
 
-// TestPeerRPCRouterCompatibilityMatrix exercises the four router/versiond
-// combinations relevant during rollout: current router to legacy versiond,
-// legacy router to current versiond, current router to a mixed versiond pair,
-// and legacy router to mixed children. It runs under the same Make target as
-// TestPeerRPCVersiondCompatibilityMatrix; there is no separate trigger.
 func TestPeerRPCRouterCompatibilityMatrix(t *testing.T) {
 	legacySrc := requirePeerRPCCompatibilityEnv(t)
 	runPeerRPCCompatibilityCases(t, peerRPCRouterCompatibilityCases, legacySrc)
@@ -141,8 +127,6 @@ func runPeerRPCCompatibilityCase(t *testing.T, tc peerRPCCompatibilityCase, lega
 		harness.PinVersiondRouterServiceImage(t, stack.ComposePath, legacyRouterImage)
 	}
 	if tc.legacyChild {
-		// Keep the old binary inside the generated workdir so Docker Desktop can
-		// mount it just like the normal current child, but only into versiond-0.
 		legacyMount := filepath.Join(stack.WorkDir, "legacy-devshardd")
 		legacyBytes, err := os.ReadFile(legacySrc)
 		require.NoError(t, err)
@@ -153,9 +137,6 @@ func runPeerRPCCompatibilityCase(t *testing.T, tc peerRPCCompatibilityCase, lega
 		harness.PatchVersiondServiceBinaryMount(t, stack.ComposePath, "versiond-0", "./legacy-devshardd")
 	}
 
-	// Keep the gateway out of the reproduction until the router's catalog and
-	// both versiond health checks have converged; otherwise a catalog failure
-	// masks the compatibility result.
 	stack.UpInfra(t, false)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -194,8 +175,6 @@ func runPeerRPCCompatibilityCase(t *testing.T, tc peerRPCCompatibilityCase, lega
 
 	model := config.PrimaryModelID(cfg)
 	var probeFailures []string
-	// Probe the current host first so a legacy transport failure cannot poison
-	// the gateway's long-lived peer connection before the control probe runs.
 	for _, target := range []string{"versiond-1", "versiond-0"} {
 		for host, slot := range slots {
 			harness.SetRouterServerEnabled(t, stack, backend, slot.Name, host == target)

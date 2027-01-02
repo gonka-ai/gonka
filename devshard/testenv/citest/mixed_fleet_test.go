@@ -16,11 +16,6 @@ import (
 
 const mixedFleetBaselineImage = "devshard-versiond:0.2.15-v5"
 
-// TestMixedFleetNoProxy is the §8.2 mixed fleet: versiond-0 on 0.2.15-v5,
-// versiond-1 and versiond-router on this tree, same escrow, RPC on, Connect
-// over HTTP/1.1 on :8080 (DEVSHARD_RPC_H2_UPGRADE=false). Chat plus Attach
-// run through the replica that owns the escrow; sticky healthz must still
-// hit both images.
 func TestMixedFleetNoProxy(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireNoProxyRPC(t)
@@ -54,8 +49,6 @@ func TestMixedFleetNoProxy(t *testing.T) {
 	requireAttachOK(t, stack, cfg, first)
 	t.Logf("P6.8.2 mixed fleet: Chat+Attach on %s (%s) via HTTP/1.1", first, stack.ServiceImage(t, first))
 
-	// Each versiond's own :8080 must answer. The shared router may send this
-	// escrow to only one replica; that does not take the other image's listen down.
 	for _, id := range []string{"versiond-0", "versiond-1"} {
 		out, err := stack.ComposeExecOutput(id, "wget", "-qO-", "http://127.0.0.1:8080/"+version+"/healthz")
 		require.NoError(t, err, "%s /%s/healthz", id, version)

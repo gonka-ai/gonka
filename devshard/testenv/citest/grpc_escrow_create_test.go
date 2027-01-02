@@ -17,9 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGatewayEscrowCreateGRPC creates a devshard escrow via common/chain/tx gRPC
-// against the dockerized mock-chain: tx broadcast and the escrow query both go
-// over gRPC, with no LCD in the path.
 func TestGatewayEscrowCreateGRPC(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

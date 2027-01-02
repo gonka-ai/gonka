@@ -16,9 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSessionRoutesRetiredKeepsOpsAndConnectChat boots the stack.
-// Catalog, health, clock, and shard stats answer. Gateway chat runs over
-// Connect. Echo chat/completions returns 410.
 func TestSessionRoutesRetiredKeepsOpsAndConnectChat(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

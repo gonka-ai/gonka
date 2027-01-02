@@ -101,7 +101,6 @@ func TestMount_PhaseFollowsScheduleAndEpochFollowsSource(t *testing.T) {
 	node := first["ml_nodes"].([]any)[0].(map[string]any)["ml_nodes"].([]any)[0].(map[string]any)
 	weight, err := strconv.ParseFloat(node["poc_weight"].(string), 64)
 	require.NoError(t, err)
-	// The gateway allows floor(weight * 5 / 10000) requests per participant at its default rate.
 	require.GreaterOrEqual(t, math.Floor(weight*5/10000), 1024.0)
 }
 

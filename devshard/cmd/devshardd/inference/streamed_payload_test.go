@@ -14,7 +14,6 @@ import (
 	devshardpkg "devshard"
 )
 
-// The three shapes production sent at once: a prompt-sized first chunk, logprobs, and a stop token id.
 func TestAStreamShapedLikeProductionIsStoredHashedAndParseable(t *testing.T) {
 	promptTokenIDs := strings.TrimPrefix(strings.Repeat(",163586", 20_000), ",")
 	chunks := []string{
@@ -100,8 +99,6 @@ func TestAStreamShapedLikeProductionIsStoredHashedAndParseable(t *testing.T) {
 	}
 }
 
-// The empty-processor error is what production saw when the scanner died on the first line, so the
-// shapes that can still produce it must fail the inference rather than store anything.
 func TestAnAnswerlessStreamFailsTheInference(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		chunks    []string

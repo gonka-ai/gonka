@@ -14,7 +14,6 @@ import (
 	"devshard/testenv/mockchain/store"
 )
 
-// AuthServer implements cosmos.auth.v1beta1 Query for mock-chain accounts.
 type AuthServer struct {
 	authtypes.UnimplementedQueryServer
 	store    *store.Store

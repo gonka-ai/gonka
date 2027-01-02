@@ -125,7 +125,6 @@ func RequireSignatureCollectionQuorum(t *testing.T, collection map[string]any, n
 	require.True(t, hasQuorum, "latest nonce should report signature quorum")
 }
 
-// RequireSignatureStatusQuorum asserts the escrow's signature status holds quorum through nonce, with the nonce's own entry at quorum.
 func RequireSignatureStatusQuorum(t *testing.T, status map[string]any, nonce uint64, totalSlots int) {
 	t.Helper()
 	require.GreaterOrEqual(t, NumericField(t, status, "highest_quorum_nonce"), nonce,
@@ -153,7 +152,6 @@ func RequireSignatureStatusQuorum(t *testing.T, status map[string]any, nonce uin
 	t.Fatalf("signature status should include latest nonce %d: %v", nonce, status)
 }
 
-// signatureQuorumThreshold is the protocol's 2/3+1 slot-weighted quorum, computed apart from the gateway's own has_quorum.
 func signatureQuorumThreshold(totalSlots int) uint64 {
 	return uint64(2*totalSlots/3 + 1)
 }
@@ -225,10 +223,8 @@ func NumericValue(t *testing.T, value any, field string) uint64 {
 	}
 }
 
-// EngineBookkeepingFields are the serving engine's own, which no client may ever be shown.
 var EngineBookkeepingFields = []string{`"token_ids"`, `"prompt_token_ids"`, `"prompt_logprobs"`}
 
-// RequireNoEngineBookkeeping fails when a stream carries fields only the serving engine reads.
 func RequireNoEngineBookkeeping(t *testing.T, stream StreamResponse) {
 	t.Helper()
 	for _, event := range stream.Events {
@@ -238,7 +234,6 @@ func RequireNoEngineBookkeeping(t *testing.T, stream StreamResponse) {
 	}
 }
 
-// StreamCarries reports whether any data event holds the quoted field.
 func StreamCarries(stream StreamResponse, quotedField string) bool {
 	for _, event := range stream.Events {
 		if strings.Contains(event, quotedField) {

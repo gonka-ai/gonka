@@ -22,7 +22,6 @@ func validSnapshotHost(target string, participants int) bool {
 	return err == nil && target == fmt.Sprintf("versiond-%d", n) && n >= 0 && (participants == 0 || n <= participants)
 }
 
-// Reuse private admin discovery, supplying a fixed endpoint as the third argument.
 var hostSnapshotScript = strings.Replace(hostCPUProfileScript,
 	`http://$addr/debug/pprof/profile?seconds=$1`, `http://$addr/debug/pprof/$3`, 1)
 
@@ -92,7 +91,6 @@ func startSnapshotProfiler(ctx context.Context, opts RunnerConfig, cfg *config.F
 				return
 			}
 			result := ProfileSnapshotResult{Kind: j.kind, Target: j.target, Snapshot: j.index, StartAfter: j.snapshot.StartAfter, StartedAt: time.Now().UTC()}
-			// The gateway heap took longer than 15 s at 32 rps; a snapshot is not urgent.
 			sampleCtx, sampleCancel := context.WithTimeout(child, 60*time.Second)
 			defer sampleCancel()
 			endpoint, suffix := "heap", "heap.pprof"

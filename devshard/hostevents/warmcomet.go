@@ -11,8 +11,6 @@ import (
 	cmttypes "github.com/cometbft/cometbft/types"
 )
 
-// Queries registered on the process's existing Comet socket. A replace emits
-// the revoke and the grant in one tx, so each delivery is parsed in full.
 const (
 	WarmKeyGrantedQuery = "tm.event='Tx' AND warm_key_granted.grant_id EXISTS"
 	WarmKeyRevokedQuery = "tm.event='Tx' AND warm_key_revoked.grant_id EXISTS"
@@ -24,15 +22,11 @@ const (
 	warmKeyEndRevoked  = "WARM_KEY_LOG_END_REVOKED"
 )
 
-// WarmKeyQueries is the pair added to the socket heights already use.
+// See README.md, "Warm keys".
 func WarmKeyQueries() []string {
 	return []string{WarmKeyGrantedQuery, WarmKeyRevokedQuery}
 }
 
-// WarmKeysFromResult reads every warm-key ABCI event in one Comet delivery,
-// in order. A tx delivery carries grants and revokes. A NewBlock delivery
-// carries EndBlock expiries on ResultFinalizeBlock. It does not query the
-// chain.
 func WarmKeysFromResult(result ctypes.ResultEvent) []bridge.WarmKeyEntry {
 	switch data := result.Data.(type) {
 	case cmttypes.EventDataTx:
@@ -62,9 +56,6 @@ func warmKeysFromTx(data cmttypes.EventDataTx) []bridge.WarmKeyEntry {
 	return warmKeysFromABCI(data.TxResult.Result.Events, data.TxResult.Height)
 }
 
-// WarmKeysFromABCI reads warm-key events from a NewBlock finalize-block slice.
-// height is that block's height. An event that carries its own height attribute
-// keeps that value.
 func WarmKeysFromABCI(events []abci.Event, height int64) []bridge.WarmKeyEntry {
 	return warmKeysFromABCI(events, height)
 }
@@ -109,7 +100,6 @@ func warmEntryFromABCI(ev abci.Event, txHeight int64) (bridge.WarmKeyEntry, bool
 		Grantee: grantee,
 	}
 	if raw := abciAttr(ev, "expires_at"); raw != "" {
-		// Chain attribute is unix nanoseconds, the same unit as ExpiresAtUnix.
 		expires, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return bridge.WarmKeyEntry{}, false

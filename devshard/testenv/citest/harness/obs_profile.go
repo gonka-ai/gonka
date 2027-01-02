@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// ObsProfile selects the observability compose fragments and OTLP endpoint.
 type ObsProfile string
 
 const (
@@ -17,7 +16,6 @@ const (
 	envObsProfile                       = "TESTENV_OBS_PROFILE"
 )
 
-// ResolveObsProfile reads TESTENV_OBS_PROFILE (default tempo-alloy).
 func ResolveObsProfile() ObsProfile {
 	raw := strings.TrimSpace(os.Getenv(envObsProfile))
 	if raw == "" {
@@ -32,7 +30,6 @@ func ResolveObsProfile() ObsProfile {
 	}
 }
 
-// OTELEndpoint is the in-compose OTLP URL written into TESTENV_OTEL_ENDPOINT.
 func (p ObsProfile) OTELEndpoint() string {
 	switch p {
 	case ObsProfileTempoAlloy, ObsProfileJaegerAlloy:
@@ -46,8 +43,6 @@ func (p ObsProfile) OTELEndpoint() string {
 	}
 }
 
-// TraceBackend is "tempo" or "jaeger" (query API). An unset profile follows
-// the tempo-alloy default so boot does not look for a Jaeger that is not running.
 func (p ObsProfile) TraceBackend() string {
 	switch p {
 	case ObsProfileJaegerAlloy, ObsProfileJaegerPromtail:
@@ -57,22 +52,18 @@ func (p ObsProfile) TraceBackend() string {
 	}
 }
 
-// UsesAlloy reports whether the Alloy fragment is started.
 func (p ObsProfile) UsesAlloy() bool {
 	return p == ObsProfileTempoAlloy || p == ObsProfileJaegerAlloy
 }
 
-// UsesPromtail reports whether the Promtail fragment is started.
 func (p ObsProfile) UsesPromtail() bool {
 	return p == ObsProfileTempoPromtail || p == ObsProfileJaegerPromtail
 }
 
-// LokiTraceDatasourceUID is the Grafana derivedFields target for TraceID links.
 func (p ObsProfile) LokiTraceDatasourceUID() string {
 	return p.TraceBackend()
 }
 
-// AlloyTraceConfigFile is the River exporter file to activate as config.trace.alloy.
 func (p ObsProfile) AlloyTraceConfigFile() string {
 	switch p.TraceBackend() {
 	case "jaeger":
@@ -82,8 +73,6 @@ func (p ObsProfile) AlloyTraceConfigFile() string {
 	}
 }
 
-// ComposeFragmentNames lists overlay compose files (relative to testenv dir),
-// after the shared docker-compose.observability.yml.
 func (p ObsProfile) ComposeFragmentNames() []string {
 	var out []string
 	switch p.TraceBackend() {
@@ -101,7 +90,6 @@ func (p ObsProfile) ComposeFragmentNames() []string {
 	return out
 }
 
-// IPServices lists compose service names that need static IPs for this profile.
 func (p ObsProfile) IPServices() []string {
 	services := []string{"prometheus", "loki", "grafana"}
 	switch p.TraceBackend() {
@@ -119,8 +107,6 @@ func (p ObsProfile) IPServices() []string {
 	return services
 }
 
-// hostPublishedPort is a compose service whose container port is published to the host.
-// Promtail has no host port, so it is not listed.
 type hostPublishedPort struct {
 	service string
 	port    int

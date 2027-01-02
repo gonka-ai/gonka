@@ -12,20 +12,13 @@ import (
 )
 
 const (
-	statusInvalid = "INVALID"
-	// statusNotJudged marks a check the run left no data for, such as a
-	// fault whose every request another fault also touched.
+	statusInvalid   = "INVALID"
 	statusNotJudged = "NOT_JUDGED"
-	// stallFactor: a heartbeat gap above stallFactor x its median period is a
-	// harness stall, so checks over that time judge the VM, not devshard.
-	stallFactor = 3
-	// minStallGap: a 1 s scrape that misses a few beats under load is not a
-	// VM stall; only gaps longer than this can be one.
+	stallFactor     = 3
 	minStallGap     = 10 * time.Second
 	reconcileNeedle = "reconcile desired versions"
 )
 
-// harnessStall is one heartbeat gap longer than stallFactor x its period and minStallGap.
 type harnessStall struct {
 	Source string    `json:"source"`
 	From   time.Time `json:"from"`
@@ -34,7 +27,6 @@ type harnessStall struct {
 	Period string    `json:"period"`
 }
 
-// harnessHealth is the invariants.json view of the stalls and what they void.
 type harnessHealth struct {
 	Stalls          []harnessStall `json:"stalls"`
 	InvalidWindows  []timeSpan     `json:"invalid_windows"`
@@ -42,8 +34,6 @@ type harnessHealth struct {
 	InvalidChecks   []string       `json:"invalid_checks,omitempty"`
 }
 
-// heartbeatStalls returns the gaps of ticks longer than minStallGap and stallFactor x their
-// median gap. Gaps overlapping an excluded span (an injected fault) are skipped.
 func heartbeatStalls(source string, ticks []time.Time, excluded []timeSpan) []harnessStall {
 	if len(ticks) < 3 {
 		return nil
@@ -83,8 +73,7 @@ func overlapsAny(span timeSpan, windows []timeSpan) bool {
 	return false
 }
 
-// harnessStalls checks every versiond reconcile ticker and the gateway
-// metrics scrape. Only gaps overlapping the workload count.
+// See devshard/docs/testenv.md#burns-stalls-and-attribution.
 func (c *invariantContext) harnessStalls() []harnessStall {
 	workload := timeSpan{From: c.in.Started, To: c.runEnd}
 	injected := map[string][]timeSpan{}
@@ -129,8 +118,6 @@ func (c *invariantContext) harnessStalls() []harnessStall {
 	return out
 }
 
-// invalidWindows extends each stall by the grace, because nonces started
-// before it are voted late, and merges overlapping windows.
 func invalidWindows(stalls []harnessStall, grace time.Duration) []timeSpan {
 	spans := make([]timeSpan, 0, len(stalls))
 	for _, s := range stalls {
@@ -150,7 +137,6 @@ func invalidWindows(stalls []harnessStall, grace time.Duration) []timeSpan {
 	return merged
 }
 
-// invalidFraction is the share of the workload covered by invalid windows.
 func invalidFraction(windows []timeSpan, from, to time.Time) float64 {
 	total := to.Sub(from)
 	if total <= 0 {
@@ -172,8 +158,6 @@ func invalidFraction(windows []timeSpan, from, to time.Time) float64 {
 	return float64(covered) / float64(total)
 }
 
-// markInvalid turns a check INVALID when every window it judged overlaps an
-// invalid window, whether it passed or failed: a stalled harness proves nothing.
 func markInvalid(checks []AssertionResult, windows []timeSpan) []string {
 	var names []string
 	for i := range checks {
@@ -204,8 +188,6 @@ func withSpans(check AssertionResult, spans ...timeSpan) AssertionResult {
 	return check
 }
 
-// readReconcileTicks reads the versiond reconcile log lines of a Compose log,
-// keyed by service ("versiond-3-1 | 2026/10/13 06:10:29 INFO reconcile ...").
 func readReconcileTicks(path string) (map[string][]time.Time, error) {
 	file, err := os.Open(path)
 	if err != nil {

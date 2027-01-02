@@ -12,10 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// StickyUpstreamHeader identifies the versiond selected by the router.
 const StickyUpstreamHeader = "X-Upstream-Addr"
 
-// FindDistinctStickySessions returns two session ids routed to different versiond upstreams.
 func FindDistinctStickySessions(t *testing.T, client *http.Client, routerHTTP, version string) (sessionA, upstreamA, sessionB, upstreamB string) {
 	t.Helper()
 	if client == nil {
@@ -43,7 +41,6 @@ func FindDistinctStickySessions(t *testing.T, client *http.Client, routerHTTP, v
 	return "", "", "", ""
 }
 
-// WaitDistinctStickySessions polls until two session ids hash to different upstreams.
 func WaitDistinctStickySessions(t *testing.T, client *http.Client, routerHTTP, version string, timeout time.Duration) (sessionA, upstreamA, sessionB, upstreamB string) {
 	t.Helper()
 	if client == nil {
@@ -72,9 +69,6 @@ func WaitDistinctStickySessions(t *testing.T, client *http.Client, routerHTTP, v
 	return a, ua, b, ub
 }
 
-// OtherStickyUpstream returns the candidate in {a,b} that is not primary.
-// Addresses are compared after trimming; comma-separated tried-upstream lists
-// are not accepted for primary (callers should pass a single sticky addr).
 func OtherStickyUpstream(primary, a, b string) string {
 	primary = strings.TrimSpace(primary)
 	a = strings.TrimSpace(a)
@@ -89,7 +83,6 @@ func OtherStickyUpstream(primary, a, b string) string {
 	}
 }
 
-// HostIDForUpstream maps nginx upstream addr (host:port) to compose service id.
 func HostIDForUpstream(cfg *config.File, upstreamAddr string) string {
 	if cfg == nil {
 		return ""
@@ -106,7 +99,6 @@ func HostIDForUpstream(cfg *config.File, upstreamAddr string) string {
 	return ""
 }
 
-// RequireGETStatusIn asserts GET returns one of the allowed HTTP status codes.
 func RequireGETStatusIn(t *testing.T, client *http.Client, url string, allowed ...int) int {
 	t.Helper()
 	if client == nil {
@@ -124,7 +116,6 @@ func RequireGETStatusIn(t *testing.T, client *http.Client, url string, allowed .
 	return resp.StatusCode
 }
 
-// RequireGETNotGatewayError asserts the router still reaches a live versiond upstream.
 func RequireGETNotGatewayError(t *testing.T, client *http.Client, url, wantUpstream string) {
 	t.Helper()
 	if client == nil {
@@ -141,10 +132,6 @@ func RequireGETNotGatewayError(t *testing.T, client *http.Client, url, wantUpstr
 	require.Equal(t, wantUpstream, got, "sticky upstream changed for %s", url)
 }
 
-// WaitStickyFailoverToSurvivor polls until a session pinned to a stopped versiond is
-// served by the surviving upstream (proxy_next_upstream on first 502 / connect fail).
-// X-Upstream-Addr may list every tried peer (comma-separated); the survivor must appear
-// and the response must not be a gateway error.
 func WaitStickyFailoverToSurvivor(t *testing.T, client *http.Client, url, stoppedUpstream, survivorUpstream string, wait time.Duration) {
 	t.Helper()
 	if client == nil {

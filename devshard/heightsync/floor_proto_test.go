@@ -54,15 +54,11 @@ func TestFloorIndexProtoRoundTrip(t *testing.T) {
 	gotP, _ := got.PointAsOf(3)
 	require.Equal(t, wantP.TimeMs, gotP.TimeMs)
 
-	// Restore must not alias the live index's hash backing arrays.
 	got.Observe(3, []FloorClaim{{Signer: 2, Height: 60, Hash: []byte{0xcc}}})
 	liveH, _, _ := f.AsOf(4)
 	require.Equal(t, uint64(50), liveH)
 }
 
-// TestFloorIndexProtoLongFoldRoundTrip exercises a fold long enough to overflow
-// the retention window, so the validator has to accept a real truncated suffix
-// rather than only the two-entry shapes the other tests build.
 func TestFloorIndexProtoLongFoldRoundTrip(t *testing.T) {
 	cfg := FloorConfig{Window: 8}
 	f := NewFloorIndexWith(cfg)
@@ -109,10 +105,6 @@ func TestFloorIndexProtoTruncatedRoundTrip(t *testing.T) {
 	require.True(t, got.ToProto().Truncated)
 }
 
-// TestFloorIndexFromProtoRejectsUnfoldableBlobs covers the shapes that no diff
-// sequence can produce. AsOf binary-searches entries and reads the last one as a
-// running maximum, so accepting any of these would answer F(m) with a height the
-// log never established — silently, and only on the replica that restored.
 func TestFloorIndexFromProtoRejectsUnfoldableBlobs(t *testing.T) {
 	entry := func(nonce, height uint64) *types.FloorIndexEntryProto {
 		return &types.FloorIndexEntryProto{Nonce: nonce, Height: height, Hash: []byte{0x01}}

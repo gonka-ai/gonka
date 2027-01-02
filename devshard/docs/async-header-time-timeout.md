@@ -23,7 +23,7 @@ Today:
 
 - dapi's event listener subscribes to `tm.event='NewBlock'` and keeps `BlockInfo{Height, Hash, Time, ChainID}` inside the dapi process.
 - A host's own chain listener parses the same event into `NewBlockEvent{BlockHeight, BlockHash, Time, ChainID}` and records it on the height-sync tip cache.
-- dapi's NodeManager long-poll (`GetHostEvents`) carries escrow and maintenance events. It does not carry blocks.
+- dapi's NodeManager long-poll (`GetHostEvents`) carries escrow and maintenance events and blocks, see [hostevents](../hostevents/README.md).
 
 ### dapi block long-poll
 

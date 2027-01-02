@@ -47,8 +47,6 @@ func shardSample(offset time.Duration, host, participant, escrow string, nonce u
 		Group: []HostSlot{{0, "p0"}, {1, "p1"}, {2, "p2"}, {3, "p3"}}}
 }
 
-// passingInputs is a run where every invariant holds: p2 serves an empty
-// stream fault (receipt-then-empty-stream), p3 a PoC challenge (host-under-poc-challenge), and the gateway restarts (gateway-killed-mid-race).
 func passingInputs() InvariantInputs {
 	in := InvariantInputs{
 		Started:  fixtureT0,

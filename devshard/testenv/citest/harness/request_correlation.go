@@ -15,27 +15,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Stage names emitted by mock-dapi on the node-selection hop.
 const (
 	StageMLNodeAcquire = "mlnode_acquire"
 	StageMLNodeRelease = "mlnode_release"
 )
 
-// LokiEntry is one JSON log line plus the stream labels Loki attached to it.
 type LokiEntry struct {
 	ComposeService string
 	Line           string
 	Fields         map[string]any
 }
 
-// Str returns a string field, or "" when absent or non-string.
 func (e LokiEntry) Str(key string) string {
 	s, _ := e.Fields[key].(string)
 	return s
 }
 
-// TryQueryLokiEntries runs a LogQL range query and parses each line as JSON.
-// Lines that are not JSON are skipped; callers always query with `| json`.
 func TryQueryLokiEntries(obs ObservabilityEndpoints, query string, limit int) ([]LokiEntry, bool) {
 	if limit <= 0 {
 		limit = 200
@@ -97,7 +92,6 @@ func TryQueryLokiEntries(obs ObservabilityEndpoints, query string, limit int) ([
 	return out, true
 }
 
-// WaitLokiEntries polls until the query returns at least minEntries parsed lines.
 func WaitLokiEntries(t *testing.T, obs ObservabilityEndpoints, query string, minEntries int, timeout time.Duration) []LokiEntry {
 	t.Helper()
 	if timeout == 0 {
@@ -121,10 +115,6 @@ func WaitLokiEntries(t *testing.T, obs ObservabilityEndpoints, query string, min
 	return entries
 }
 
-// RequireRequestIDOnTrace asserts that, for each compose_service, at least one
-// line on traceID also carries the client's request_id. This is the join that
-// proves gateway, host and dapi logs describe one user request rather than
-// three coincidental ones on the same trace.
 func RequireRequestIDOnTrace(
 	t *testing.T,
 	obs ObservabilityEndpoints,
@@ -146,7 +136,6 @@ func RequireRequestIDOnTrace(
 	}
 }
 
-// RequireStagesForTrace asserts each stage appears on composeService for traceID.
 func RequireStagesForTrace(
 	t *testing.T,
 	obs ObservabilityEndpoints,
@@ -204,8 +193,6 @@ func fieldKeys(fields map[string]any) []string {
 	return keys
 }
 
-// TraceIDsForRequest returns the distinct trace_ids stamped on composeService
-// lines carrying requestID.
 func TraceIDsForRequest(t *testing.T, obs ObservabilityEndpoints, composeService, requestID string, timeout time.Duration) []string {
 	t.Helper()
 	ids, ok := TryTraceIDsForRequest(obs, composeService, requestID, timeout)
@@ -213,8 +200,6 @@ func TraceIDsForRequest(t *testing.T, obs ObservabilityEndpoints, composeService
 	return ids
 }
 
-// TryTraceIDsForRequest is TraceIDsForRequest without the assertion, for
-// callers that drive several requests and discard the uninteresting ones.
 func TryTraceIDsForRequest(
 	obs ObservabilityEndpoints,
 	composeService, requestID string,
@@ -251,9 +236,6 @@ func TryTraceIDsForRequest(
 	}
 }
 
-// RequireSingleTraceForRequest asserts one client request produced exactly one
-// trace on composeService and returns it. A second root trace here means some
-// hop minted its own trace instead of continuing the caller's.
 func RequireSingleTraceForRequest(t *testing.T, obs ObservabilityEndpoints, composeService, requestID string, timeout time.Duration) string {
 	t.Helper()
 	ids := TraceIDsForRequest(t, obs, composeService, requestID, timeout)
@@ -262,9 +244,6 @@ func RequireSingleTraceForRequest(t *testing.T, obs ObservabilityEndpoints, comp
 	return ids[0]
 }
 
-// WaitTraceServices polls until traceID reports every service.name in want.
-// Unlike WaitTraceCoveringServices this pins the assertion to one trace, so a
-// stray earlier request cannot satisfy it.
 func WaitTraceServices(t *testing.T, obs ObservabilityEndpoints, traceID string, want []string, timeout time.Duration) {
 	t.Helper()
 	require.NotEmpty(t, traceID)
@@ -343,8 +322,6 @@ func sortedKeys(set map[string]struct{}) []string {
 	return out
 }
 
-// TraceSpans returns one attribute map per span in traceID; the span name is
-// under the "name" key.
 func TraceSpans(obs ObservabilityEndpoints, traceID string) ([]map[string]string, bool) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	if obs.Profile.TraceBackend() == "tempo" {
@@ -353,9 +330,6 @@ func TraceSpans(obs ObservabilityEndpoints, traceID string) ([]map[string]string
 	return jaegerTraceSpanAttrs(client, obs.Jaeger, traceID)
 }
 
-// WaitTraceSpanNames polls until traceID carries every span name in want, then
-// returns all spans. Spans arrive in batches, so a trace that is missing a
-// child right now may have it a second later.
 func WaitTraceSpanNames(t *testing.T, obs ObservabilityEndpoints, traceID string, want []string, timeout time.Duration) []map[string]string {
 	t.Helper()
 	require.NotEmpty(t, traceID)
@@ -379,9 +353,6 @@ func WaitTraceSpanNames(t *testing.T, obs ObservabilityEndpoints, traceID string
 	return spans
 }
 
-// WaitTraceSpanNameAny is WaitTraceSpanNames for a set where any one name is
-// enough — e.g. the acquire hop may be proven by the host client span or the
-// dapi server span.
 func WaitTraceSpanNameAny(t *testing.T, obs ObservabilityEndpoints, traceID string, anyOf []string, timeout time.Duration) string {
 	t.Helper()
 	require.NotEmpty(t, anyOf)

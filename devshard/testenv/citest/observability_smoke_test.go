@@ -10,8 +10,6 @@ import (
 	"devshard/testenv/config"
 )
 
-// TestO1_ObservabilitySmoke starts the standard stack with observability services,
-// runs a gateway chat, and asserts gateway and devshardd spans plus structured logs.
 func TestO1_ObservabilitySmoke(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

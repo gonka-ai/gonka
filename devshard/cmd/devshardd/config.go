@@ -37,43 +37,31 @@ type runtimeConfig struct {
 	HostEventsEnabled           bool
 	CompressPayloadFiles        bool
 	LogprobsOptimizationEnabled bool
-	// AllowPrivateAddresses disables the dial-time SSRF guard on outbound
-	// connections to participant-controlled URLs (peer devshard hosts, executor
-	// payload endpoints). Default false = secure. Set true only in local dev /
-	// docker-compose / e2e, where hosts register docker-internal hostnames that
-	// resolve to private IPs. Env: DEVSHARD_ALLOW_PRIVATE_ADDRESSES.
-	AllowPrivateAddresses   bool
-	ValidationRetryInterval time.Duration
-	ValidationLeaseTTL      time.Duration
-	VoteFalseOnFetchFailure bool
-	ShutdownGrace           time.Duration
-	Node                    ChainNodeConfig
+	AllowPrivateAddresses       bool
+	ValidationRetryInterval     time.Duration
+	ValidationLeaseTTL          time.Duration
+	VoteFalseOnFetchFailure     bool
+	ShutdownGrace               time.Duration
+	Node                        ChainNodeConfig
 }
 
-// ChainNodeConfig holds the chain connectivity and signing identity settings
-// for devshardd. Inlined from decentralized-api/apiconfig to remove that
-// dependency.
 type ChainNodeConfig struct {
-	ChainRpcUrl         string // Tendermint RPC URL (e.g. http://node:26657)
-	ChainGrpcUrl        string // gRPC URL for chain.Client (e.g. node:9090)
-	ChainID             string // chain-id for tx signing (e.g. gonka-mainnet)
+	ChainRpcUrl         string
+	ChainGrpcUrl        string
+	ChainID             string
 	SignerKeyName       string
 	KeyringBackend      string
 	KeyringDir          string
 	KeyringPassword     string
-	AccountPubKeyBase64 string // base64-encoded cold account pubkey; falls back to signer pubkey if empty
+	AccountPubKeyBase64 string
 }
 
-// ApiAccount holds the account and signer keys for devshardd.
-// Inlined from decentralized-api/apiconfig to remove that dependency.
-// Only the fields and methods actually used by devshardd are included.
 type ApiAccount struct {
 	AccountKey    cryptotypes.PubKey
 	SignerRecord  *keyring.Record
 	AddressPrefix string
 }
 
-// AccountAddressBech32 returns the bech32-encoded account address.
 func (a *ApiAccount) AccountAddressBech32() (string, error) {
 	addr, err := sdk.Bech32ifyAddressBytes(a.AddressPrefix, a.AccountKey.Address())
 	if err != nil {
@@ -82,7 +70,6 @@ func (a *ApiAccount) AccountAddressBech32() (string, error) {
 	return addr, nil
 }
 
-// SignerAddressBech32 returns the bech32-encoded signer address.
 func (a *ApiAccount) SignerAddressBech32() (string, error) {
 	pubKey, err := a.SignerRecord.GetPubKey()
 	if err != nil {
@@ -95,12 +82,6 @@ func (a *ApiAccount) SignerAddressBech32() (string, error) {
 	return addr, nil
 }
 
-// initSdkBech32Prefix sets the Cosmos SDK global address prefixes so
-// sdk.AccAddressFromBech32 accepts gonka1... addresses. Must be called before
-// any address parsing.
-//
-// devshardd intentionally does not set CoinType: it opens existing keyring
-// records and does not derive new keys from mnemonics.
 func initSdkBech32Prefix() {
 	sdkConfigOnce.Do(func() {
 		cfg := sdk.GetConfig()
@@ -167,10 +148,7 @@ func loadRuntimeConfig(args []string, protocolVersion, linkBinaryVersion string)
 	}, nil
 }
 
-// validateBinaryLogVersion checks DEVSHARD_BINARY_LOG_VERSION against the link-time
-// binary stamp. When unset (standalone), the link stamp is used for log prefix.
-// When versiond passes the governance slot name (legacy path: binary lacks
-// --print-binary-version), env matching protocolVersion is accepted.
+// See devshard/docs/devshardd.md#identity-and-version.
 func validateBinaryLogVersion(envValue, linkBinaryVersion, protocolVersion string) (string, error) {
 	if envValue == "" {
 		if linkBinaryVersion == "" {
@@ -187,12 +165,7 @@ func validateBinaryLogVersion(envValue, linkBinaryVersion, protocolVersion strin
 	return envValue, fmt.Errorf("binary log version %q does not match link stamp %q", envValue, linkBinaryVersion)
 }
 
-// loadNodeConfigFromEnv builds a ChainNodeConfig from the same env vars
-// dapi's init-docker.sh already uses (NODE_HOST, KEY_NAME, KEYRING_BACKEND,
-// KEYRING_PASSWORD, KEYRING_DIR). Reusing these names avoids inventing
-// devshardd-only patterns: anything that exports them for dapi automatically
-// configures devshardd too. Defaults match production: file keyring backend,
-// /root/.inference dir.
+// See devshard/docs/devshardd.md#identity-and-version.
 func loadNodeConfigFromEnv() ChainNodeConfig {
 	nodeHost := envOr("NODE_HOST", "node")
 	chainRPC := strings.TrimSpace(os.Getenv("NODE_RPC_URL"))
@@ -211,13 +184,7 @@ func loadNodeConfigFromEnv() ChainNodeConfig {
 	}
 }
 
-// buildApiAccount constructs an ApiAccount for devshardd using the same split
-// identity model as dapi:
-//   - ACCOUNT_PUBKEY is the cold participant account recorded on chain
-//   - KEY_NAME selects the signing key used by the process (warm key on joins)
-//
-// If ACCOUNT_PUBKEY is unset we fall back to the signer pubkey. That keeps the
-// genesis test path working, where signer and account are the same key.
+// See devshard/docs/devshardd.md#identity-and-version.
 func buildApiAccount(kr keyring.Keyring, nodeConfig ChainNodeConfig) (ApiAccount, error) {
 	if nodeConfig.SignerKeyName == "" {
 		return ApiAccount{}, fmt.Errorf("KEY_NAME is required")
@@ -247,9 +214,6 @@ func buildApiAccount(kr keyring.Keyring, nodeConfig ChainNodeConfig) (ApiAccount
 	}, nil
 }
 
-// buildKeyring opens the cosmos keyring for the given config.
-// For the file backend, the password is read from nodeConfig.KeyringPassword
-// so non-interactive processes can sign without a terminal prompt.
 func buildKeyring(nodeConfig ChainNodeConfig) (keyring.Keyring, error) {
 	keyringDir, err := expandHome(nodeConfig.KeyringDir)
 	if err != nil {
@@ -283,8 +247,6 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// envBoolOr parses a devshard boolean env var. Unset or unparseable values
-// return fallback.
 func envBoolOr(key string, fallback bool) bool {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
@@ -297,7 +259,6 @@ func envBoolOr(key string, fallback bool) bool {
 	return parsed
 }
 
-// parseDurationEnv parses a duration env var. Returns fallback if the var is unset.
 func parseDurationEnv(key string, fallback time.Duration) (time.Duration, error) {
 	v := os.Getenv(key)
 	if v == "" {
@@ -313,9 +274,6 @@ func parseDurationEnv(key string, fallback time.Duration) (time.Duration, error)
 	return d, nil
 }
 
-// signerInfoPath is the file-keyring record to watch for uid.
-// Non-file backends return an empty path so the signer keeps the key
-// decrypted at startup for the process lifetime.
 func signerInfoPath(nodeConfig ChainNodeConfig, uid string) (string, error) {
 	if nodeConfig.KeyringBackend != keyring.BackendFile {
 		return "", nil

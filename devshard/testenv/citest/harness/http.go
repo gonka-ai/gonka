@@ -11,13 +11,10 @@ import (
 	"time"
 )
 
-// HTTPClient is the default client for stack health polling.
 func HTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-// WaitGETOK polls url until GET returns HTTP 200, logging progress every few attempts.
-// Pass an optional Stack to dump compose logs on timeout.
 func WaitGETOK(t *testing.T, client *http.Client, url string, timeout time.Duration, label string, stack ...*Stack) {
 	t.Helper()
 	t.Logf("citest: waiting for %s → %s (timeout %s)", label, url, timeout)
@@ -68,7 +65,6 @@ func maybeLogWaitAttempt(t *testing.T, label string, attempts int, detail string
 	}
 }
 
-// AssertEventually polls fn until it returns true or wait elapses.
 func AssertEventually(t *testing.T, wait time.Duration, tick time.Duration, fn func() bool) bool {
 	t.Helper()
 	deadline := time.Now().Add(wait)
@@ -81,13 +77,11 @@ func AssertEventually(t *testing.T, wait time.Duration, tick time.Duration, fn f
 	return fn()
 }
 
-// assertEventually is a thin wrapper so we can fail with the last probe error.
 func assertEventually(t *testing.T, wait time.Duration, tick time.Duration, fn func() bool) bool {
 	t.Helper()
 	return AssertEventually(t, wait, tick, fn)
 }
 
-// GetJSON performs GET and unmarshals JSON on success.
 func GetJSON(client *http.Client, url string, dest any) error {
 	resp, err := client.Get(url)
 	if err != nil {
@@ -104,7 +98,6 @@ func GetJSON(client *http.Client, url string, dest any) error {
 	return json.Unmarshal(body, dest)
 }
 
-// PostJSON performs POST with a JSON body and unmarshals the response.
 func PostJSON(client *http.Client, url string, payload any, dest any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {

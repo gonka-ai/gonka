@@ -21,7 +21,6 @@ type memoryPayloads struct {
 	err   error
 }
 
-// Store keeps the first payload per epoch and reports a conflict, as Postgres does.
 func (m *memoryPayloads) Store(_ context.Context, _ string, _, epochID uint64, prompt, response []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

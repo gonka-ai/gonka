@@ -40,9 +40,6 @@ func TestStampPresent_EmptyHashIsAbsent(t *testing.T) {
 }
 
 func TestStampPresent_PresentThenAbsentIsNotRegression(t *testing.T) {
-	// L0b would compare start ≤ confirm. A present start (hash set) and
-	// an absent confirm (hash empty, height proto-zero) must skip the check,
-	// not read confirm as height 0 and INVALID(height_regression).
 	startHash := []byte{0x11}
 	var confirmHash []byte
 	if !StampPresent(startHash) {
@@ -52,7 +49,7 @@ func TestStampPresent_PresentThenAbsentIsNotRegression(t *testing.T) {
 		t.Fatal("confirm is absent")
 	}
 	if StampPresent(startHash) && !StampPresent(confirmHash) {
-		return // skip L0b for the missing leg — not a regression
+		return
 	}
 	t.Fatal("present-then-absent pair must not be treated as height 0")
 }
@@ -117,7 +114,6 @@ func TestExecutorStamp_OnlyHostSignedInferenceLegs(t *testing.T) {
 		t.Fatalf("stamped finish: got (%d, %d, %v)", id, h, ok)
 	}
 
-	// A stampless leg is no height claim, so it is no round-trip to credit.
 	stampless := &types.DevshardTx{Tx: &types.DevshardTx_ConfirmStart{ConfirmStart: &types.MsgConfirmStart{
 		InferenceId: 9, ObservedHeight: 102,
 	}}}
@@ -125,7 +121,6 @@ func TestExecutorStamp_OnlyHostSignedInferenceLegs(t *testing.T) {
 		t.Fatal("confirm without a hash must not be an executor stamp")
 	}
 
-	// Start is sequencer-composed: the producer cannot claim against itself.
 	start := &types.DevshardTx{Tx: &types.DevshardTx_StartInference{StartInference: &types.MsgStartInference{
 		InferenceId: 10, ObservedHeight: 103, ObservedBlockHash: hash,
 	}}}

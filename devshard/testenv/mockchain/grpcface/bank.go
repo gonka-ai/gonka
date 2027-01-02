@@ -11,10 +11,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// MockWalletBalance is what every wallet can spend: the mock chain never refuses a transaction for money.
 const MockWalletBalance uint64 = 1_000_000_000_000_000
 
-// BankServer implements the cosmos.bank.v1beta1 Query a gateway reads before it creates an escrow.
 type BankServer struct {
 	banktypes.UnimplementedQueryServer
 }

@@ -2,12 +2,10 @@
 
 package session
 
-// payloadFaultBuildEnabled reports whether this binary can inject payload faults.
+// See devshard/docs/devshardd-sessions.md#testenv-faults.
 const payloadFaultBuildEnabled = false
 
-// payloadFaultFromEnv ignores DEVSHARD_TESTENV_PAYLOAD_* in production builds:
-// honouring it would let an environment mistake fail every payload GET before
-// authentication, which other validators now punish with a false vote.
+// See devshard/docs/devshardd-sessions.md#testenv-faults.
 func payloadFaultFromEnv() (status int, validatorAddr string) {
 	return 0, ""
 }

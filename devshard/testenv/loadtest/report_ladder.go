@@ -19,8 +19,6 @@ const (
 	hostChatMetric        = "devshard_request_terminal_total"
 )
 
-// ladderReport is the per-stage table of a run whose traffic has several
-// stages; it is empty for any other run.
 type ladderReport struct {
 	steps        []ladderStep
 	errorBound   float64
@@ -28,8 +26,6 @@ type ladderReport struct {
 	notes        []string
 }
 
-// ladderStep is one traffic stage. Requests belong to the stage their start
-// falls in; latency is over completed requests only.
 type ladderStep struct {
 	RPS                float64
 	From, To           time.Duration
@@ -48,23 +44,17 @@ type ladderStep struct {
 	Note               string
 }
 
-// tokenClassLatency is the p95 of a step's completed requests that asked for
-// one max_tokens value; 0 is a request without max_tokens.
 type tokenClassLatency struct {
 	MaxTokens int64
 	Completed int
 	P95       time.Duration
 }
 
-// hostChatRate is the increase of a devshardd's request terminals, one per
-// Chat it ended, refusals included, per second of the stage.
 type hostChatRate struct {
 	Host      string
 	PerSecond float64
 }
 
-// loadLadder reads run.yaml, requests.jsonl and metrics.jsonl of a run. A
-// missing or unreadable artifact leaves its columns empty and adds a note.
 func loadLadder(outputDir string, summary Summary) ladderReport {
 	var scenario Scenario
 	if err := loadYAML(filepath.Join(outputDir, "run.yaml"), &scenario); err != nil {
@@ -186,13 +176,8 @@ func (l *ladderReport) countRequests(results []RequestResult, started time.Time,
 	}
 }
 
-// minClassCompletions: a p95 over fewer completions than 1/(1-0.95) sits on
-// the class's slowest request, so a class smaller than this is not compared.
 const minClassCompletions = 20
 
-// latencyDegraded compares p95 within each max_tokens class both steps have
-// minClassCompletions of, so a shift in the token mix is not read as load. With
-// no such class it compares the steps' overall p95.
 func latencyDegraded(base, step ladderStep) (string, bool) {
 	compared := false
 	for _, class := range step.Classes {
@@ -214,8 +199,6 @@ func latencyDegraded(base, step ladderStep) (string, bool) {
 	return "", false
 }
 
-// counterDelta is a counter's increase over the samples inside a stage and
-// the time they span; a drop (a process restart) counts the new value as new work.
 func counterDelta(points []metricPoint, from, to time.Time) (increase, seconds float64, ok bool) {
 	var inside []metricPoint
 	for _, point := range points {
@@ -238,7 +221,6 @@ type metricPoint struct {
 	value float64
 }
 
-// familySum adds every series of one metric family in a sample's Domain map.
 func familySum(domain map[string]float64, family string) (float64, bool) {
 	sum, found := 0.0, false
 	for key, value := range domain {
@@ -303,9 +285,6 @@ func (l *ladderReport) addMetrics(samples []MetricsSample, started time.Time) []
 	return notes
 }
 
-// degradationStart is the first step whose p95 within a max_tokens class is
-// above twice step 1's, or whose error or never-sent share is above its bound;
-// -1 when none is.
 func degradationStart(steps []ladderStep, errorBound, droppedBound float64) (int, string) {
 	for i, step := range steps {
 		if i > 0 {

@@ -272,9 +272,6 @@ services:
 	require.Contains(t, string(body), `MOCK_DAPI_OMIT_BLOCK_ROUTES: "1"`)
 }
 
-// The same host is a separate server in every backend, with its own state, so
-// the parse has to keep them apart or a wait would settle on whichever backend
-// happened to be printed last.
 func TestParseRouterPool(t *testing.T) {
 	slots := parseRouterPool("versiond_ha_pool\n" +
 		"  versiond1\t172.30.0.10\tUP\n" +
@@ -342,8 +339,6 @@ volumes:
 	require.NoError(t, err)
 	text := string(body)
 
-	// Exactly one host moved; the sibling and the unrelated block are untouched,
-	// which is the whole point of scoping the patch to one service.
 	require.Equal(t, 1, strings.Count(text, "VERSIOND_ORACLE_URL: http://127.0.0.1:1/versions"))
 	require.Equal(t, 1, strings.Count(text, "VERSIOND_ORACLE_URL: http://mock-dapi:9100/versions"))
 	require.Contains(t, text, "VERSIOND_ORACLE_URL: not-an-env-entry")

@@ -84,9 +84,7 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 		return nil, fmt.Errorf("create data dir %s: %w", cfg.DataDir, err)
 	}
 
-	// Wire the dial-time SSRF guard before anything can dial out. Guarded
-	// clients read the flag per dial, so this also covers the package-level
-	// validation.PayloadRetrievalClient constructed at init.
+	// Sets the dial-time SSRF guard before anything can dial out. See devshard/docs/devshardd.md#startup-order.
 	httpguard.SetAllowPrivate(cfg.AllowPrivateAddresses)
 	if cfg.AllowPrivateAddresses {
 		slog.Warn("SSRF guard disabled: dials to private/internal addresses are allowed",
@@ -128,9 +126,7 @@ func buildApp(ctx context.Context, cfg runtimeConfig) (_ *devshardApp, err error
 	var admin *echo.Echo
 	if cfg.AdminAddr != "" {
 		admin = buildAdminServer(lifecycle, manager.StorageReady, manager.StorageProof, manager.RecoveryProgressSnapshot, func() {
-			// Stop taking leases before the peers close, and cancel fetches
-			// still on those peers. A validation that already has the
-			// payload keeps its context and may vote.
+			// See devshard/docs/devshardd.md#http-surface.
 			host.StopValidationEnqueue()
 			transport.ReleaseOutboundPeerConns()
 			manager.ClosePeerRPC()
@@ -249,9 +245,6 @@ func buildMLNodeManager(ctx context.Context) *mlnodeclient.Manager {
 	return mgr
 }
 
-// buildMLNodeCapacityCache polls ListNodeCapacity via mlClient to bound the
-// passive-fallback path (see mlnodeclient.Cache). Old dapi builds that do not
-// implement the RPC leave the cache unobserved, so fallback stays unbounded.
 func buildMLNodeCapacityCache(ctx context.Context, mlClient *mlnodeclient.Client) *mlnodeclient.Cache {
 	cache := mlnodeclient.NewCache(mlClient.NodeManagerClient(), mlnodeclient.CacheOptions{})
 	cache.Start(ctx)
@@ -340,11 +333,6 @@ func buildHostManager(
 
 	leaseValidator := inference.NewLeaseValidator(validator, phase, store, leaseOwner, cfg.ValidationLeaseTTL)
 
-	// warmBridge lets lazy bind fall back to escrow_cache (populated by the
-	// host-events long-poll warm) when the live chain escrow query is
-	// unavailable. Only the session/bind read path is cache-aware for GetEscrow;
-	// settlement keep using the live chainBridge. GetHostInfo is a 1-minute
-	// Participant URL cache shared with validation.
 	warmBridge := devshardbridge.NewCachingEscrowBridge(hostInfoCached, store, slog.Default())
 
 	manager := session.NewHostManager(
@@ -369,19 +357,11 @@ func buildHostManager(
 	closers.Add(manager.CloseHeightSync)
 	chainBridge.OnSettlementFinalizedHandler(manager.HandleSettlementFinalized)
 
-	// Close hosts before the epoch-change cancel so LIFO shutdown cancels
-	// epoch callbacks first. Do not use manager.Close(): store close and
-	// height-sync close are already on this stack.
+	// See devshard/docs/devshardd.md#shutdown-order.
 	closers.Add(manager.CloseHosts)
 	closers.Add(manager.ClosePeerRPC)
 
-	// Single epoch clock: runtime-config OnEpochChange (dapi long-poll or
-	// chain-poll fallback) advances phase + managed-storage horizon, then
-	// prunes DB and drops old payload epochs. evict closes in-memory hosts
-	// for those epochs. Boot uses evict=false: prune runs before StartRecovery,
-	// so recovery never lists rows PruneOnce already dropped and there is
-	// nothing to evict from a just-rebuilt map. Live OnEpochChange uses
-	// evict=true because sessions are already in RAM.
+	// See devshard/docs/devshardd.md#startup-order.
 	applyEpoch := func(newEpoch uint64, pruneAsync, evict bool) {
 		phase.SetEpoch(newEpoch)
 		store.ObserveEpoch(newEpoch)
@@ -407,8 +387,6 @@ func buildHostManager(
 	}); cancel != nil {
 		closers.Add(cancel)
 	}
-	// Initial snapshot apply does not fire OnEpochChange; seed clocks and
-	// prune before recovery so the backlog is already retention-trimmed.
 	if epoch := chainParams.CurrentEpochID(); epoch > 0 {
 		applyEpoch(epoch, false, false)
 	} else if boot := phase.EpochID(); boot > 0 {
@@ -420,13 +398,9 @@ func buildHostManager(
 	poller, startPoller := startHostEventsWarm(ctx, cfg, chainBridge, hostInfoCached, mlClient, store, manager.HandleSettlementFinalized, instanceAddr, manager.HeaderTimes(), manager.SetHostEventPoller, closers)
 	chainRuntime.chainEvents.ListenWarmKeys(poller)
 
-	// Recovery used to run inline here, so a host with a large backlog kept the
-	// listener closed and answered 502 until every session was rebuilt. Run it
-	// in the background instead: /ready stays false until the backlog drains,
-	// and any session requested before its turn is recovered on demand.
+	// See devshard/docs/devshardd.md#startup-order.
 	closers.Add(manager.StartRecovery(ctx))
-	// A validation-obs or sealed-index rebuild interrupted after its clear
-	// leaves those rows empty, and recovery will not retry once a snapshot exists.
+	// See devshard/docs/devshardd.md#shutdown-order.
 	closers.Add(manager.WaitRecoveryRepairs)
 
 	validationRetry := session.NewValidationRetryLoop(store, validator, manager, phase, leaseOwner)
@@ -443,7 +417,6 @@ func buildHostManager(
 		validationRetry.Run(validationRetryCtx)
 	}()
 
-	// Height-sync still needs Comet headers. Prune/evict stay on OnEpochChange.
 	chainRuntime.chainEvents.OnNewBlock(func(_ context.Context, e events.NewBlockEvent) {
 		slog.Debug("chain events: new block",
 			"height", e.BlockHeight,
@@ -451,17 +424,13 @@ func buildHostManager(
 			"chain_id", e.ChainID)
 		manager.ObserveChainHeader(blocks.HashOnlyHeader(e.BlockHeight, e.Time, e.ChainID, e.BlockHash))
 	})
-	// Latest header first. chainEvents.Start subscribes after buildHostManager returns.
 	manager.SeedHeaderTimes(ctx)
 	startPoller()
 
 	return manager, nil
 }
 
-// startHostEventsWarm registers directory warm on chain escrow-created
-// and starts the shared host-event poller. DEVSHARD_HOST_EVENTS_ENABLED
-// only removes the escrow kinds. The poller, block sink, and warm-key sink
-// run either way. Neither path starts a host or stamps a runtime version.
+// See devshard/docs/devshardd.md#startup-order.
 func startHostEventsWarm(
 	ctx context.Context,
 	cfg runtimeConfig,
@@ -555,9 +524,6 @@ type appHTTPServer interface {
 	Shutdown(context.Context) error
 }
 
-// h2cPublicServer is the session listen. versiond dials that port with
-// http2.Transport. StartH2C enables cleartext HTTP/2 on the Server so
-// Shutdown waits for in-flight streams.
 type h2cPublicServer struct{ *echo.Echo }
 
 func (s h2cPublicServer) Start(address string) error {
@@ -575,7 +541,6 @@ func (a *devshardApp) Run(ctx context.Context) error {
 		chainEventsErrCh <- a.chainEvents.Start(appCtx)
 	}()
 
-	// Loopback only. versiond dials 127.0.0.1; the port is not a published hop.
 	addr := fmt.Sprintf("127.0.0.1:%d", a.port)
 	type serverError struct {
 		name string

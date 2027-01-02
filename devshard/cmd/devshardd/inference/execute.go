@@ -41,7 +41,7 @@ func executeInference(
 	if err != nil {
 		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, fmt.Errorf("modify request body: %w", err))
 	}
-	// The executor does not trust the gateway's check: an out-of-range stop id crashes the node.
+	// See devshard/docs/devshardd-inference.md#execution.
 	if err := checkStopTokenIDs(modified.NewBody, vocabularySize); err != nil {
 		return nil, observability.Classify(observability.ReasonModifyRequestErr, observability.WhereRuntimeExecute, err)
 	}
@@ -76,8 +76,6 @@ func executeInference(
 		processed.responseBody,
 	)
 	if errors.Is(err, payloads.ErrAlreadyStored) {
-		// An earlier run of this inference stored first; validators fetch
-		// those bytes, so the finish commits their hashes.
 		reader, _ := store.(PayloadReader)
 		return storedExecutionResult(ctx, req, reader, payloadEpoch)
 	}
@@ -118,7 +116,7 @@ func processExecutionHTTPResponse(
 	}
 
 	if req.ResponseWriter != nil && !isSSE {
-		// The stored copy is no substitute: it carries logprobs the caller may not have asked for.
+		// See devshard/docs/devshardd-inference.md#the-stored-bytes-are-the-slim-bytes.
 		relayed := processor.GetForwardedJSONBytes()
 		if relayed == nil {
 			return nil, fmt.Errorf("relay response: the processor produced no forwarded body")
@@ -129,7 +127,6 @@ func processExecutionHTTPResponse(
 		}
 	}
 
-	// The processor slimmed each chunk as it parsed it, so what it hands back is already what is stored.
 	hash := sha256.Sum256(bodyBytes)
 	servedHash, err := processor.GetServedHash()
 	if err != nil {
@@ -149,7 +146,7 @@ func processExecutionHTTPResponse(
 	}, nil
 }
 
-// checkStopTokenIDs resolves vocabularySize only for a request with stop ids: the lookup can block on the chain.
+// See devshard/docs/devshardd-inference.md#execution.
 func checkStopTokenIDs(body []byte, vocabularySize func() int) error {
 	var requestMap map[string]interface{}
 	if err := json.Unmarshal(body, &requestMap); err != nil {

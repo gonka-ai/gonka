@@ -46,7 +46,6 @@ func TestE2E_AHostThatLostItsStorageIsTaughtTheEscrowAgain(t *testing.T) {
 	testutil.RequireFinalized(t, client, env.escrowURL())
 }
 
-// sendUntilSlotFinishedAnInference sends completions until slot has executed one to its finish, which it can only do holding every diff before that nonce.
 func sendUntilSlotFinishedAnInference(t *testing.T, client *http.Client, env *e2eEnv, slot uint64) {
 	t.Helper()
 	for request := range storageLossMaxCompletions {
@@ -74,7 +73,6 @@ func slotFinishedAnInference(t *testing.T, client *http.Client, escrowURL string
 	return false
 }
 
-// awaitSlotDownVotesFinished waits until slot has a timed-out inference and none of its inferences are still open.
 func awaitSlotDownVotesFinished(t *testing.T, client *http.Client, escrowURL string, slot uint64, within time.Duration) {
 	t.Helper()
 	settled := assert.Eventually(t, func() bool {

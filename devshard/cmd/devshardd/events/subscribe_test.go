@@ -10,9 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSubscribe_CoalescesSameQuery guards the CometBFT WS client quirk that
-// keeps only one channel per query. Two OnNewBlock registrations must share a
-// single subscription and both handlers must fire (phase update + prune).
 func TestSubscribe_CoalescesSameQuery(t *testing.T) {
 	l := NewListener("http://unused")
 

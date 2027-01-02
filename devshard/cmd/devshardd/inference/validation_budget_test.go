@@ -64,8 +64,6 @@ func TestValidationBudgetHasNoBalanceOrConcurrencyCap(t *testing.T) {
 	require.False(t, spendCredit(b, "m"))
 }
 
-// creditTestEngine returns an engine spending from the process-local budget
-// or from a shared store, and a count of the credits free to reserve.
 func creditTestEngine(t *testing.T, shared bool, ml *mlnodeclient.Client, mgr *mlnodeclient.Manager) (*Engine, *sharedCreditFake, func() int) {
 	t.Helper()
 	e := newTestEngine(ml, mgr, nil)
@@ -110,7 +108,6 @@ func TestValidationDispatchSpendsOneCreditPerAnswer(t *testing.T) {
 				v := &Validator{engine: e}
 				earn := func() { e.earnValidationCredit(context.Background(), "m") }
 
-				// A 5xx rotates to the next node under the same credit.
 				earn()
 				replies <- http.StatusServiceUnavailable
 				replies <- http.StatusOK
@@ -125,7 +122,6 @@ func TestValidationDispatchSpendsOneCreditPerAnswer(t *testing.T) {
 				require.ErrorIs(t, err, devshard.ErrValidationDeferred)
 				require.Equal(t, before, acquisitions.Load(), "a validation without a credit never acquires a node")
 
-				// A 4xx is an answer and spends the credit.
 				earn()
 				replies <- http.StatusBadRequest
 				resp, err = v.executeMLRequest(context.Background(), "m", "escrow-3", []byte(`{}`))
@@ -133,7 +129,6 @@ func TestValidationDispatchSpendsOneCreditPerAnswer(t *testing.T) {
 				require.NoError(t, resp.Body.Close())
 				require.Zero(t, free())
 
-				// No node answers: the credit returns.
 				earn()
 				_, err = v.executeMLRequest(context.Background(), "m", "escrow-4", []byte(`{}`))
 				require.Error(t, err)
@@ -152,7 +147,6 @@ func TestValidationCanceledDispatchRefundsCredit(t *testing.T) {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
 			dispatched := make(chan struct{}, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// The server sees the client go away only after the body is read.
 				_, _ = io.Copy(io.Discard, r.Body)
 				dispatched <- struct{}{}
 				<-r.Context().Done()
@@ -215,7 +209,6 @@ func TestSharedCreditHoldIsRenewedWhileDispatching(t *testing.T) {
 }
 
 func TestSharedCreditStoreErrorIsNotDeferral(t *testing.T) {
-	// No ML client: attempting acquisition would panic.
 	e := newTestEngine(nil, nil, nil)
 	e.UseSharedValidationCredits(&sharedCreditFake{reserveErr: errors.New("db down")}, "gonka1p")
 	v := &Validator{engine: e}
@@ -268,7 +261,6 @@ func TestOnlyFreshSuccessfulExecutionEarnsCredit(t *testing.T) {
 	require.Equal(t, int32(1), hits.Load(), "stored recovery must not run the model")
 	require.Len(t, e.validationBudget.credits["m"], 1, "replay must not mint credits")
 	req.Recovery = devshard.RecoveryNone
-	// A malformed prompt fails normal execution without earning a credit.
 	req.Prompt = []byte(`{`)
 	_, err = e.Execute(context.Background(), req)
 	require.Error(t, err)
@@ -293,7 +285,7 @@ func TestValidationBudgetRefundPreservesExpiry(t *testing.T) {
 	require.True(t, ok)
 	second()
 	first()
-	first() // A reservation can only be returned once.
+	first()
 	require.Len(t, b.credits["m"], 2)
 	now = now.Add(30 * time.Minute)
 	require.True(t, spendCredit(b, "m"))
@@ -320,7 +312,6 @@ func TestValidatorValidateDeferred(t *testing.T) {
 				require.True(t, spendCredit(budget, req.Model))
 				return []byte(`{"messages":[]}`), []byte(`{"id":"test","object":"chat.completion","choices":[{"index":0,"logprobs":{"content":[{"token":"42","logprob":-0.5,"top_logprobs":[{"token":"42","logprob":-0.5},{"token":"99","logprob":-1.5}]}]}}]}`), nil
 			}, nil, nil)
-			// No ML client: attempting acquisition or dispatch would panic.
 			v.engine = &Engine{validationBudget: budget}
 			result, err := v.Validate(context.Background(), req)
 			require.Nil(t, result)
@@ -358,8 +349,6 @@ func TestValidationRequestBuildFailureRefundsCredit(t *testing.T) {
 	}
 }
 
-// sharedCreditFake mirrors the Postgres credit table: a reserved credit stays
-// as a row under a hold until it is spent, refunded, or the hold lapses.
 type sharedCreditFake struct {
 	mu         sync.Mutex
 	nextID     int64
@@ -376,7 +365,6 @@ type fakeCreditRow struct {
 
 func creditKey(participant, model string) string { return participant + "\x00" + model }
 
-// freeRow must be called with mu held.
 func (s *sharedCreditFake) freeRow(key string) (int64, bool) {
 	var found int64
 	for id, row := range s.rows {
@@ -498,8 +486,6 @@ func TestSharedValidationCreditIsSpendableByTheOtherReplica(t *testing.T) {
 	require.False(t, survivor.creditAvailable("m"))
 	earner.earnValidationCredit(context.Background(), "m")
 	require.Empty(t, earner.validationBudget.credits["m"], "the shared store replaces the process-local budget")
-	// A replica that has not probed yet must observe the sibling's earn.
-	// survivor's negative probe is cached for creditProbeFresh.
 	late := NewEngine(nil, nil, nil, nil, nil, nil, false, nil)
 	late.UseSharedValidationCredits(store, "gonka1pair")
 	require.True(t, late.creditAvailable("m"))
@@ -518,7 +504,6 @@ func TestSharedValidationCreditIsSpendableByTheOtherReplica(t *testing.T) {
 func TestSharedCreditOfADeadReplicaReturnsWhenTheHoldLapses(t *testing.T) {
 	store := &sharedCreditFake{}
 	store.EarnValidationCredit(context.Background(), "gonka1pair", "m", time.Hour)
-	// The dead replica reserved and never renewed, spent or refunded.
 	dead, ok, err := store.ReserveValidationCredit(context.Background(), "gonka1pair", "m", 20*time.Millisecond)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -537,7 +522,7 @@ func TestSharedCreditOfADeadReplicaReturnsWhenTheHoldLapses(t *testing.T) {
 
 func TestLeaseValidatorNoCreditsDoesNotAcquire(t *testing.T) {
 	v := &Validator{engine: &Engine{validationBudget: newValidationBudget(defaultValidationCreditTTL)}}
-	leases := &stubLeases{} // Acquire would panic: it must not be called.
+	leases := &stubLeases{}
 	c := NewLeaseValidator(v, new(chain.Phase), leases, testLeaseOwner(), time.Hour)
 	require.False(t, c.CanValidate("m"))
 	_, err := c.Validate(context.Background(), devshard.ValidateRequest{Model: "m"})

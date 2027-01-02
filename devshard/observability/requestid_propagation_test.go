@@ -88,7 +88,6 @@ func TestBindEchoRequestID_PrefersInboundAndEchoesResponse(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/v1/test", nil)
 	req.Header.Set(RequestIDHeader, "req-inbound-1")
-	// Seed a different id on the request context to simulate a prior mint.
 	seeded, _ := logging.WithRequestID(req.Context(), "req-already-on-ctx")
 	req = req.WithContext(seeded)
 	rec := httptest.NewRecorder()
@@ -100,7 +99,6 @@ func TestBindEchoRequestID_PrefersInboundAndEchoesResponse(t *testing.T) {
 	require.Equal(t, "req-inbound-1", got)
 	require.Equal(t, "req-inbound-1", rec.Header().Get(RequestIDHeader))
 	require.Equal(t, "req-inbound-1", c.Request().Header.Get(RequestIDHeader))
-	// Context on the echo request must match.
 	bound, ok := logging.RequestID(c.Request().Context())
 	require.True(t, ok)
 	require.Equal(t, "req-inbound-1", bound)

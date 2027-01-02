@@ -7,20 +7,11 @@ import (
 	"devshard/bridge"
 )
 
-// escrowCacheExclusions lists bridge.EscrowInfo fields the warm cache is
-// deliberately not required to carry, and why. Any field not listed here
-// must survive EscrowCacheFromInfo -> EscrowInfoFromCache unchanged; a field
-// added to EscrowInfo without updating either the mappers or this list fails
-// TestEscrowCacheRoundTripCarriesEveryField below.
 var escrowCacheExclusions = map[string]string{
 	"ModelID": "gateway-only routing hint, hosts ignore it at bind",
 	"Settled": "settlement state must be read from the chain, never from a warm row",
 }
 
-// fillDistinctNonZero sets every field of the struct pointed to by v to a
-// distinct non-zero value, by reflection. It never hand-lists field names:
-// doing so would recreate the exact bug class (a hand-written field list
-// that drifts from the struct) that produced issue #1762.
 func fillDistinctNonZero(t *testing.T, v reflect.Value) {
 	t.Helper()
 	typ := v.Type()
@@ -38,9 +29,9 @@ func fillDistinctNonZero(t *testing.T, v reflect.Value) {
 			field.SetUint(uint64(i) + 1)
 		case reflect.Slice:
 			switch field.Type().Elem().Kind() {
-			case reflect.Uint8: // []byte
+			case reflect.Uint8:
 				field.SetBytes([]byte("bytes-" + name))
-			case reflect.String: // []string
+			case reflect.String:
 				field.Set(reflect.ValueOf([]string{name + "-0", name + "-1"}))
 			default:
 				t.Fatalf("fillDistinctNonZero: unsupported slice element kind %s for field %s",
@@ -52,13 +43,6 @@ func fillDistinctNonZero(t *testing.T, v reflect.Value) {
 	}
 }
 
-// TestEscrowCacheRoundTripCarriesEveryField guards against issue #1762: the
-// warm escrow cache mappers (EscrowCacheFromInfo / EscrowInfoFromCache) are
-// two hand-written field lists, and a field added to bridge.EscrowInfo
-// without also being added to both mappers silently drops out of the round
-// trip. This test fills every field of EscrowInfo by reflection, round-trips
-// it through the cache, and asserts every field survives unless it is in
-// escrowCacheExclusions.
 func TestEscrowCacheRoundTripCarriesEveryField(t *testing.T) {
 	in := &bridge.EscrowInfo{}
 	fillDistinctNonZero(t, reflect.ValueOf(in).Elem())

@@ -28,7 +28,6 @@ type fixedChainParams struct{}
 
 func (fixedChainParams) LogprobsMode() string { return "" }
 
-// Slimming must precede the hash: a compress payload under a whole-body hash can never be verified.
 func TestTheStoredPayloadIsSlimAndItsHashCoversTheSlimBytes(t *testing.T) {
 	body := `{"id":"x","object":"chat.completion","created":1786458557,"model":"m","choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"Hi"},"logprobs":{"content":[{"token":"258","logprob":-0.5,"bytes":[32,97],"top_logprobs":[{"token":"258","logprob":-0.5,"bytes":[50,53,56]},{"token":"0","logprob":-9999,"bytes":[48]}]}]}}],"usage":{"prompt_tokens":7,"completion_tokens":1}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,9 +84,7 @@ func TestTheStoredPayloadIsSlimAndItsHashCoversTheSlimBytes(t *testing.T) {
 	}
 }
 
-// The executor's two outputs diverge: the gateway is sent logprobs only when it asked; the store always keeps them.
 func TestTheGatewayGetsStreamedLogprobsOnlyWhenItAsked(t *testing.T) {
-	// An alternative's bytes must spell its token, or the executor rightly refuses to slim the chunk.
 	spell := func(token string) string {
 		spelled := make([]string, len(token))
 		for index := range token {
@@ -166,8 +163,6 @@ func TestTheGatewayGetsStreamedLogprobsOnlyWhenItAsked(t *testing.T) {
 				t.Fatalf("the answer did not reach the gateway: %s", forwarded)
 			}
 
-			// The keys live inside JSON strings in the envelope, where a search of the raw blob never
-			// matches them, so each stored event is decoded and inspected as the object it is.
 			droppedFields := []string{"token_ids", "prompt_token_ids", "prompt_logprobs"}
 			if !testCase.wantForwarded {
 				droppedFields = append(droppedFields, "bytes")
@@ -198,8 +193,6 @@ func TestTheGatewayGetsStreamedLogprobsOnlyWhenItAsked(t *testing.T) {
 	}
 }
 
-// storedChunks decodes the events of a stored streamed envelope so assertions land on the chunk
-// objects rather than on the envelope's escaped bytes.
 func storedChunks(t *testing.T, payload []byte) []map[string]any {
 	t.Helper()
 	var envelope struct {
@@ -235,8 +228,6 @@ func mustMarshal(t *testing.T, value any) []byte {
 	return encoded
 }
 
-// A host may answer with plain JSON while the client is streaming, and that relay is its own branch:
-// it must hand the gateway the forwarded copy, not the slimmed one the store keeps.
 func TestAJSONHostRelayedToAStreamingClientCarriesLogprobsOnlyWhenAsked(t *testing.T) {
 	body := `{"id":"x","object":"chat.completion","created":1786458557,"model":"m","prompt_token_ids":[1,2],` +
 		`"choices":[{"index":0,"finish_reason":"length","token_ids":[3],"message":{"role":"assistant","content":"Hi"},` +

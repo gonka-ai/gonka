@@ -25,15 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPeerRPCParity is §8.4. One overlay stack. The gateway chat is the
-// same prompt on Connect over HTTP/2 and on native gRPC. Session HTTP is
-// retired, so clearing DEVSHARD_RPC_ENDPOINTS does not select a JSON chat
-// leg; upgrade off would be the same Connect over HTTP/1.1 on the same port.
-// GetSignatures and GetDiffs round-trip on the HTTP client and on one
-// native gRPC session. A second Watch for the Connect dial would be a
-// third stream for this signer (the child allows two), so Connect
-// unaries are not opened beside it. A lowered child budget then
-// returns resource_exhausted on both HTTP/2 legs.
 func TestPeerRPCParity(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	requireOverlayRPC(t)
@@ -145,10 +136,6 @@ func requirePrintenv(t *testing.T, stack *harness.Stack, key, want string) {
 
 func compareUnaries(t *testing.T, stack *harness.Stack, cfg *config.File, eps harness.Endpoints, version string) {
 	t.Helper()
-	// The gateway's PeerConn already holds a Watch for this signer, and the
-	// child allows two. Chat comparison is done. Stop the gateway, then
-	// recreate the children so a stream the proxy is still holding does
-	// not keep that slot. The unary dial is the only Watch for this signer.
 	stack.StopService(t, "gateway")
 	var hosts []string
 	for _, h := range cfg.Hosts {
@@ -176,9 +163,6 @@ func compareUnaries(t *testing.T, stack *harness.Stack, cfg *config.File, eps ha
 	require.Equal(t, diffNonceSigs(httpDiffs), diffNonceSigs(diffs))
 }
 
-// peerUnaries reads both unaries once the Watch has published a token.
-// A Watch refused at the two-stream cap clears that token immediately, so
-// a call in that window is retried until the replacement Attach sticks.
 func peerUnaries(t *testing.T, rpc *transport.RPCClient, ctx context.Context) (map[uint32][]byte, []types.Diff) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -219,8 +203,6 @@ func requireResourceExhaustedOnH2(t *testing.T, stack *harness.Stack, cfg *confi
 	signer := userSigner(t, cfg)
 	base := eps.RouterHTTP
 	proxy := stack.ProxyH2HTTP(t)
-	// One Watch per protocol, both left open. Closing between them leaves
-	// the stream counted, and the next dial is then a third Watch.
 	hostAddr, connectRPC := attachablePeer(t, base, proxy, escrow, version, signer, cfg, false)
 	warmCtx, warmCancel := context.WithTimeout(context.Background(), time.Minute)
 	warmErr := peerSignatures(t, connectRPC, warmCtx)
@@ -239,8 +221,6 @@ func requireResourceExhaustedOnH2(t *testing.T, stack *harness.Stack, cfg *confi
 	connectRPC.Close()
 }
 
-// peerSignatures waits out a Watch-cap gap, then returns the first
-// GetSignatures result that is not "session not ready".
 func peerSignatures(t *testing.T, rpc *transport.RPCClient, ctx context.Context) error {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -297,10 +277,6 @@ func userSigner(t *testing.T, cfg *config.File) signing.Signer {
 	return signer
 }
 
-// attachablePeer is a live session on the child whose Attach accepts this
-// signer. The escrow hash picks one versiond; the other address is rejected.
-// The caller Closes the client. Closing inside the probe and dialing again
-// stacks a Watch on top of the gateway's stream for the same signer.
 func attachablePeer(t *testing.T, base, proxy, escrow, version string, signer signing.Signer, cfg *config.File, grpc bool) (string, *transport.RPCClient) {
 	t.Helper()
 	var errs []string

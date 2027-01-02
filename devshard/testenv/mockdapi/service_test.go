@@ -44,7 +44,6 @@ func startBed(t *testing.T, configure ...func(*mockdapi.Config)) testBed {
 	cfg.ChainGRPCAddr = grpcLis.Addr().String()
 	cfg.ChainTestenvURL = adminHTTP.URL
 	cfg.ChainRPCAddr = ""
-	// Disable background poll; tests drive RefreshRuntimeConfig explicitly via /testenv/*.
 	cfg.ChainPollInterval = time.Hour
 	cfg.BlockInterval = 50 * time.Millisecond
 	for _, apply := range configure {

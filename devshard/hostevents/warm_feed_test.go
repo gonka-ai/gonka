@@ -188,8 +188,6 @@ func TestPoller_WarmLiveFollowsFeedThenComet(t *testing.T) {
 
 	beforeUnimpl := fetch.granter("cold")
 	phase.Store(5)
-	// The second Unimplemented request is sent only after the first answer,
-	// and the fallback reset it starts, were handled.
 	require.Eventually(t, func() bool { return unimplemented.Load() >= 2 }, 2*time.Second, time.Millisecond)
 	require.False(t, p.WarmFeedLive())
 	require.Equal(t, beforeUnimpl, fetch.granter("cold"))
@@ -417,8 +415,6 @@ func TestWarmKeysFromResult_ReplaceAndExpiry(t *testing.T) {
 	require.False(t, p.WarmFeedLive())
 }
 
-// copySink records escrow rehydrates and applies warm-key events to the copy,
-// which is what devshardd's escrow sink does.
 type copySink struct {
 	recordingSink
 	warm *bridge.WarmKeyLogCopy
@@ -434,8 +430,6 @@ func (s *copySink) OnWarmKeyEvent(e bridge.WarmKeyEntry) error {
 	return nil
 }
 
-// liveGrant reads the copy. WarmKeyEntry falls through to a chain poll when
-// the id is absent, which hides a grant that arrives while that poll waits.
 func liveGrant(cp *bridge.WarmKeyLogCopy, granter string, id uint64) (bridge.WarmKeyEntry, bool) {
 	live, err := cp.LiveWarmKeys(granter)
 	if err != nil {

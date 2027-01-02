@@ -17,7 +17,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// Server serves OpenAI-compatible /v1/chat/completions.
+// See devshard/docs/testenv.md#mock-openai-and-mock-heights.
 type Server struct {
 	echo       *echo.Echo
 	replay     *replay.Dataset
@@ -36,7 +36,6 @@ type Server struct {
 	}
 }
 
-// NewServer builds the HTTP server.
 func NewServer(cfg Config) *Server {
 	server, err := NewServerWithError(cfg)
 	if err != nil {
@@ -45,7 +44,6 @@ func NewServer(cfg Config) *Server {
 	return server
 }
 
-// NewServerWithError builds the HTTP server and loads an optional replay file.
 func NewServerWithError(cfg Config) (*Server, error) {
 	s := &Server{fault: cfg.Faults}
 	if cfg.ReplayFile != "" {
@@ -74,8 +72,6 @@ func NewServerWithError(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// handleModelStatus is the small ML-node management contract real DAPI uses
-// before it makes a node available for inference.
 func (s *Server) handleModelStatus(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "DOWNLOADED"})
 }
@@ -157,8 +153,6 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 
 	f, streamGate := s.streamFaults()
 	if f.Hang {
-		// net/http notices a caller that hung up only once the body is read; unread, a held
-		// request outlives the caller's deadline and keeps its capacity slot after the hang lifts.
 		_, _ = io.Copy(io.Discard, c.Request().Body)
 		<-c.Request().Context().Done()
 		s.stats.timeouts.Add(1)
@@ -188,9 +182,6 @@ func (s *Server) handleChatCompletions(c echo.Context) error {
 		req.Model = "test-model"
 	}
 
-	// Latency delays Validate (non-stream JSON or an enforced-token replay) only.
-	// Stream first-token delay is StreamFirstTokenDelay inside streamCompletion;
-	// StreamChunkDelay sleeps after each flushed chunk.
 	validate := !req.Stream || isValidationReplay(body)
 	if validate {
 		f.StreamFirstTokenDelay = 0
@@ -373,9 +364,7 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 	if len(tokens) == 0 {
 		tokens = []rune(" ")
 	}
-	// vLLM-style streaming error: optional content prefix, then error event + [DONE].
 	if msg := strings.TrimSpace(f.SSEErrorMessage); msg != "" {
-		// Emit a short content prefix so partial body capture has bytes before the error.
 		prefix := tokens
 		if len(prefix) > 4 {
 			prefix = prefix[:4]
@@ -421,7 +410,6 @@ func (s *Server) streamCompletion(c echo.Context, req ChatRequest, text string, 
 			return err
 		}
 		contentSent++
-		// Two tokens: the signed host releases the first only when the second arrives.
 		if !paused && f.PauseStream && streamGate != nil && contentSent >= 2 {
 			paused = true
 			select {
@@ -529,7 +517,6 @@ func readBody(r *http.Request) ([]byte, error) {
 	return body, nil
 }
 
-// Handler returns the root http.Handler (tests).
 func (s *Server) Handler() http.Handler {
 	if s == nil || s.echo == nil {
 		return nil
@@ -537,7 +524,6 @@ func (s *Server) Handler() http.Handler {
 	return s.echo
 }
 
-// Serve listens until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, addr string) error {
 	if s == nil || s.echo == nil {
 		return nil

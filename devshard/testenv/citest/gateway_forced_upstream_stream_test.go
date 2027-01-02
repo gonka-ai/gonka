@@ -29,9 +29,6 @@ func bootForcedUpstreamStack(t *testing.T, prefix string) (*harness.Stack, *conf
 	return stack, cfg, eps
 }
 
-// TestGatewayForcedStreamClientShape checks that ForceUpstreamStreaming never
-// changes the client-visible Content-Type / body shape: stream:false stays JSON,
-// stream:true stays SSE ending in [DONE], with the flag both on and off.
 func TestGatewayForcedStreamClientShape(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -86,9 +83,6 @@ func TestGatewayForcedStreamClientShape(t *testing.T) {
 	t.Run("force_off", func(t *testing.T) { assertShapes(t, false) })
 }
 
-// TestGatewayForcedStreamUsageSuppression checks client include_usage intent under
-// ForceUpstreamStreaming: streaming clients without include_usage never see usage;
-// with it they get one final usage chunk; non-stream always gets usage in the aggregate.
 func TestGatewayForcedStreamUsageSuppression(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -194,7 +188,6 @@ func usageNumber(v any) float64 {
 	}
 }
 
-// Logprobs come back only for a client that asked with both fields, whichever way the upstream stream was driven.
 func TestGatewayLogprobsOnlyWhenBothFieldsAsk(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -316,8 +309,6 @@ func TestGatewayLogprobsOnlyWhenBothFieldsAsk(t *testing.T) {
 			require.NoError(t, json.Unmarshal(withLP.Body, &payload))
 			require.Greater(t, harness.LogprobContentEntryCount(payload), 0,
 				"expected logprobs.content when client asked: %s", withLP.Body)
-			// Contract: any client top_logprobs > 0 keeps ForcedTopLogprobs (5);
-			// we do not truncate to the client's numeric ask.
 			require.Equal(t, 5, harness.MaxTopLogprobsWidth(payload),
 				"expected forced top_logprobs width when client asked: %s", withLP.Body)
 
@@ -348,8 +339,6 @@ func TestGatewayLogprobsOnlyWhenBothFieldsAsk(t *testing.T) {
 	}
 }
 
-// TestGatewayForcedStreamAggregateMatchesUnforced compares the same non-stream
-// prompt with the force flag on vs off against the real stack.
 func TestGatewayForcedStreamAggregateMatchesUnforced(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -385,16 +374,11 @@ func TestGatewayForcedStreamAggregateMatchesUnforced(t *testing.T) {
 	require.Equal(t, a.Choices[0].FinishReason, b.Choices[0].FinishReason)
 	require.Equal(t, a.Model, b.Model)
 	require.Equal(t, a.Object, b.Object)
-	// completion_tokens track the same assistant text. prompt_tokens may differ
-	// under mock-openai (it estimates from the wire body, which grows when the
-	// gateway force-enables stream/stream_options upstream and the host adds logprobs).
 	require.Equal(t, usageNumber(a.Usage["completion_tokens"]), usageNumber(b.Usage["completion_tokens"]))
 	require.Greater(t, usageNumber(a.Usage["prompt_tokens"]), 0.0)
 	require.Greater(t, usageNumber(b.Usage["prompt_tokens"]), 0.0)
 }
 
-// TestGatewayForcedStreamCacheIsolation checks stream vs non-stream clients never
-// share a cached body under ForceUpstreamStreaming, and that cache hits keep shape.
 func TestGatewayForcedStreamCacheIsolation(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -440,9 +424,6 @@ func TestGatewayForcedStreamCacheIsolation(t *testing.T) {
 	require.True(t, sawDone)
 }
 
-// TestGatewayForcedStreamFlagFlip flips force_upstream_streaming via admin while
-// a request is in flight and between requests; each request keeps the client shape
-// it started with (per-request ForceUpstreamStreaming snapshot).
 func TestGatewayForcedStreamFlagFlip(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -475,7 +456,6 @@ func TestGatewayForcedStreamFlagFlip(t *testing.T) {
 			MaxTokens: 48,
 		}
 		close(started)
-		// Avoid testify FailNow from a worker goroutine: marshal + Do manually.
 		data, err := json.Marshal(req)
 		if err != nil {
 			done <- httpOutcome{err: err}

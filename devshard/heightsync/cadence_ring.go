@@ -7,7 +7,6 @@ import (
 	"devshard/logging"
 )
 
-// CadenceEventKind is the disposition of one heartbeat due-check.
 type CadenceEventKind string
 
 const (
@@ -18,11 +17,8 @@ const (
 	CadenceTurnSettledDegraded   CadenceEventKind = "turn_settled_degraded"
 )
 
-// DefaultCadenceRingCapacity is the last-N heartbeat due-check ring kept for
-// GET /v1/debug/heightsync and cadence_counts.
 const DefaultCadenceRingCapacity = 64
 
-// CadenceEvent is one due-check outcome. Copied on read; never holds producer locks.
 type CadenceEvent struct {
 	At                 time.Time        `json:"at"`
 	Event              CadenceEventKind `json:"event"`
@@ -36,8 +32,6 @@ type CadenceEvent struct {
 	Reason             string           `json:"reason,omitempty"`
 }
 
-// MarshalJSON encodes DurationToTurnover as milliseconds for
-// GET /v1/debug/heightsync. Prometheus gauges stay in seconds.
 func (e CadenceEvent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		At                 time.Time        `json:"at"`
@@ -58,11 +52,6 @@ func (e CadenceEvent) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// cadenceRing holds the last-N events for the debug surface. It deliberately
-// keeps no totals: two event kinds are written to the ring at most once per
-// Interval, so a ring-derived count would undercount exactly the events the
-// cadence ratio is meant to measure. Totals live on Heartbeat and are
-// incremented per occurrence.
 type cadenceRing struct {
 	cap   int
 	start int

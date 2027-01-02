@@ -36,8 +36,6 @@ func (s *Service) appendHostEventBlock(e events.NewBlockEvent) {
 	})
 }
 
-// RefreshRuntimeConfig pulls the latest params revision from mock-chain (after admin
-// fault injection or on demand).
 func (s *Service) RefreshRuntimeConfig(ctx context.Context) error {
 	snap, err := s.runtimeFetcher.FetchSnapshot(ctx)
 	if err != nil {

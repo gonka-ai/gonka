@@ -10,7 +10,6 @@ type peerTip struct {
 	at     time.Time
 }
 
-// PeerSeen is the bitmap of slots this host holds a height claim for, fresh within F.
 type PeerSeen struct {
 	mu        sync.Mutex
 	slotsNum  uint32
@@ -18,7 +17,6 @@ type PeerSeen struct {
 	tips      map[uint32]peerTip
 }
 
-// NewPeerSeen constructs an empty bitmap. freshness ≤ 0 uses DefaultOriginatorFreshness.
 func NewPeerSeen(slotsNum uint32, freshness time.Duration) *PeerSeen {
 	if slotsNum == 0 {
 		slotsNum = 1
@@ -33,8 +31,7 @@ func NewPeerSeen(slotsNum uint32, freshness time.Duration) *PeerSeen {
 	}
 }
 
-// MarkFresh records a height claim from that slot (a Diff-resident ack or a
-// repair HEIGHT). Sequencer-composed heartbeats are not claims from the slot.
+// See devshard/docs/height-sync-implementation.md#peer-seen-bitmap.
 func (p *PeerSeen) MarkFresh(slot uint32, h uint64, at time.Time) {
 	if p == nil || slot >= p.slotsNum {
 		return
@@ -47,7 +44,6 @@ func (p *PeerSeen) MarkFresh(slot uint32, h uint64, at time.Time) {
 	p.tips[slot] = peerTip{height: h, at: at}
 }
 
-// Has reports whether slot's tip is still fresh at now.
 func (p *PeerSeen) Has(slot uint32, now time.Time) bool {
 	if p == nil {
 		return false
@@ -60,7 +56,6 @@ func (p *PeerSeen) Has(slot uint32, now time.Time) bool {
 	return b[i]&(1<<(slot%8)) != 0
 }
 
-// Height returns the last ingested claim for slot, or 0.
 func (p *PeerSeen) Height(slot uint32) uint64 {
 	if p == nil {
 		return 0
@@ -70,12 +65,10 @@ func (p *PeerSeen) Height(slot uint32) uint64 {
 	return p.tips[slot].height
 }
 
-// Bytes returns the bitmap with bits expired past F cleared. Bit j is slot j.
 func (p *PeerSeen) Bytes() []byte {
 	return p.BytesAt(time.Now())
 }
 
-// BytesAt is Bytes with an explicit clock (tests).
 func (p *PeerSeen) BytesAt(now time.Time) []byte {
 	if p == nil {
 		return nil

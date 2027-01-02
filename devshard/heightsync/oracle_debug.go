@@ -4,19 +4,15 @@ import (
 	"time"
 )
 
-// blockOracleStaleDiagnostics is implemented by failover.Oracle from cached
-// state (last served header, LastObservedAt, comet connected). It must not
-// RPC. The old HTTP /block/stream client is gone from the host path.
+// See devshard/docs/height-sync-implementation.md#metrics-logs-and-the-operator-view.
 type blockOracleStaleDiagnostics interface {
 	StaleDetails() (stale bool, lastRecvAgeMs int64, latestHeight int64, neverReceived bool)
 }
 
-// PeerTipCacheDebug is optional debug on courier peer-tip caches (transport.HeightSyncPeerTips).
 type PeerTipCacheDebug interface {
 	DecidePeerTipSnapshot(now time.Time) (cacheReady bool, verifiedOrigins int, maxFreshHeight int64)
 }
 
-// OracleDecideSnapshot is attached to heightsync: decide debug lines.
 type OracleDecideSnapshot struct {
 	SourceKind        string
 	Stale             bool

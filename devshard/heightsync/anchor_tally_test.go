@@ -28,10 +28,6 @@ func TestAnchorTally_LateAckDoesNotLeakOpen(t *testing.T) {
 }
 
 func TestAnchorTally_OpenBoundedBeforeFirstTip(t *testing.T) {
-	// A courier gateway with no oracle of its own never calls ObserveTip, so
-	// nothing seals and nothing refuses a claim on height grounds. Hosts pick
-	// the height in every ack, so only the bucket budget stands between them
-	// and unbounded growth.
 	tal := heightsync.NewAnchorTally(2, 32)
 	for h := uint64(1); h <= 5000; h++ {
 		tal.Record(h, heightsync.AnchorKindResponse)
@@ -41,8 +37,6 @@ func TestAnchorTally_OpenBoundedBeforeFirstTip(t *testing.T) {
 	require.Positive(t, open)
 	require.Equal(t, uint64(5000-open), tal.Future(), "refused claims stay on the record")
 
-	// Heights already open keep counting: the budget refuses new buckets, it
-	// does not stop the tally.
 	tal.Record(1, heightsync.AnchorKindResponse)
 	require.Equal(t, open, tal.OpenLen())
 
@@ -59,8 +53,6 @@ func TestAnchorTally_LateAfterTipFirst(t *testing.T) {
 }
 
 func TestAnchorTally_LargeTipJumpIsBounded(t *testing.T) {
-	// Tip must initialize next before Record so a large jump still
-	// fast-forwards from a low cursor (startLocked is tip-only).
 	tal := heightsync.NewAnchorTally(2, 32)
 	tal.ObserveTip(1)
 	tal.Record(1, heightsync.AnchorKindResponse)
@@ -73,8 +65,6 @@ func TestAnchorTally_LargeTipJumpIsBounded(t *testing.T) {
 	require.Equal(t, uint64(999_997), without,
 		"empty heights from 2..999998 are without; height 1 had an anchor")
 	require.Equal(t, uint64(999_998), last.Height)
-	// Fast-forward folds open buckets into the hist and seals at most retain
-	// heights with full samples; skipped empties are only on `without`.
 	require.Equal(t, uint64(33), anchors.Count, "1 folded open + retain sealed empties")
 }
 
@@ -87,7 +77,6 @@ func TestAnchorTally_HostClaimDoesNotPinNext(t *testing.T) {
 	require.Equal(t, uint64(1), tal.Future())
 	require.Zero(t, tal.Late())
 
-	// Legitimate near-tip claim still buckets.
 	tal.Record(100, heightsync.AnchorKindResponse)
 	require.Equal(t, 1, tal.OpenLen())
 	require.Equal(t, uint64(1), tal.Future())
@@ -102,7 +91,6 @@ func TestAnchorTally_FutureAboveTipRefused(t *testing.T) {
 	require.Equal(t, uint64(2), tal.Future())
 	require.Zero(t, tal.Late())
 
-	// tip+D_ack is still accepted.
 	tal.Record(102, heightsync.AnchorKindHeartbeat)
 	require.Equal(t, 1, tal.OpenLen())
 }

@@ -20,7 +20,7 @@ func TestRepairProbe_BudgetAndStagger(t *testing.T) {
 
 	delay, skip := b.Begin(turn, 1, false)
 	require.Equal(t, RepairSkipNone, skip)
-	require.Equal(t, 2*time.Second, delay) // (V=0, j=1, n=3) → 2·δ
+	require.Equal(t, 2*time.Second, delay)
 
 	b.Sleep(context.Background(), delay)
 	require.True(t, landed)
@@ -29,17 +29,15 @@ func TestRepairProbe_BudgetAndStagger(t *testing.T) {
 	require.Zero(t, b.Count(RepairOutcomeHeight))
 	require.Zero(t, b.Count(RepairOutcomeUnreachable))
 
-	// Same (turn, slot) is not retried.
 	_, skip = b.Begin(turn, 1, false)
 	require.Equal(t, RepairSkipProbed, skip)
 
-	// Two unicasts fill R_max=2; a third is budget-exhausted.
 	_, skip = b.Begin(turn, 2, false)
 	require.Equal(t, RepairSkipNone, skip)
 	require.Equal(t, RepairSkipNone, b.AfterWait(turn, 2, false))
 	b.Record(turn, 2, RepairOutcomeHeight)
 
-	_, skip = b.Begin(2, 1, false) // different turn, same window
+	_, skip = b.Begin(2, 1, false)
 	require.Equal(t, RepairSkipNone, skip)
 	require.Equal(t, RepairSkipNone, b.AfterWait(2, 1, false))
 	b.Record(2, 1, RepairOutcomeHeight)
@@ -52,8 +50,6 @@ func TestRepairProbe_BudgetAndStagger(t *testing.T) {
 }
 
 func TestRepairBudget_WindowRollsOnElapsedTime(t *testing.T) {
-	// A prober that is missing acks is learning no heights, so only elapsed
-	// time can refill R_max.
 	now := time.Unix(1_700_000_000, 0)
 	b := NewRepairBudget(RepairConfig{Stagger: 0, MaxProbesPerWindow: 1}, 3, 0, 2*time.Second)
 	b.SetClock(func() time.Time { return now }, func(time.Duration) {})
@@ -172,8 +168,6 @@ func TestMissingAcksDue_RequiresWindowClosed(t *testing.T) {
 		}},
 	}}, 500)
 	require.Nil(t, tr.MissingAcksDue(tr.LatestTurnStart(), 500), "window still open at h_req")
-	// Probing while the producer is still collecting acks is steady-state
-	// waste: the window has to outlast the turnover budget first.
 	inside := 500 + cfg.AckDeadlineBlocks
 	require.Nil(t, tr.MissingAcksDue(tr.LatestTurnStart(), inside), "still inside the turnover budget")
 	require.Equal(t, []uint32{0, 1, 2, 3}, tr.MissingAcks(tr.LatestTurnStart()))

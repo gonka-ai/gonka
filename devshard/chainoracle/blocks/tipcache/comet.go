@@ -19,10 +19,6 @@ const (
 	cometSubBuffer      = 100
 )
 
-// CometHooks reports subscription liveness to failover.Oracle.
-// OnHeader receives each NewBlock header after it is stored in the tip cache.
-// ExtraQueries are subscribed on the same client as NewBlock. OnEvent receives
-// every delivery, including NewBlock, so warm-key handlers can read it.
 type CometHooks struct {
 	OnConnected    func()
 	OnDisconnected func()
@@ -33,8 +29,6 @@ type CometHooks struct {
 
 const cometNewBlockQuery = "tm.event='NewBlock'"
 
-// SubscribeQueries is the query list one rpchttp client subscribes. NewBlock
-// is first. Duplicate and empty extras are dropped.
 func SubscribeQueries(hooks CometHooks) []string {
 	qs := []string{cometNewBlockQuery}
 	seen := map[string]bool{cometNewBlockQuery: true}
@@ -64,13 +58,10 @@ func subscribeComet(ctx context.Context, client cometSubscriber, queries []strin
 	return out, nil
 }
 
-// StartComet feeds c from CometBFT tm.event='NewBlock' until ctx is cancelled.
-// Same subscription hosts already use; gateway has no other NewBlock listener.
 func StartComet(ctx context.Context, rpcURL string, c *Cache) error {
 	return StartCometWithHooks(ctx, rpcURL, c, CometHooks{})
 }
 
-// StartCometWithHooks is StartComet plus connect/disconnect callbacks.
 func StartCometWithHooks(ctx context.Context, rpcURL string, c *Cache, hooks CometHooks) error {
 	if c == nil {
 		return fmt.Errorf("tipcache: nil cache")
@@ -101,8 +92,6 @@ func runComet(ctx context.Context, rpcURL string, c *Cache, hooks CometHooks) {
 	}
 }
 
-// handleCometDelivery applies one socket message. A warm-key transaction is
-// left to OnEvent. A NewBlock whose payload is not a block is logged.
 func handleCometDelivery(result ctypes.ResultEvent, c *Cache, hooks CometHooks) {
 	if hooks.OnEvent != nil {
 		hooks.OnEvent(result)

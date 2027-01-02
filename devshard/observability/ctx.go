@@ -167,10 +167,7 @@ const (
 	MetricStatusError    MetricStatus = "error"
 	MetricStatusQueued   MetricStatus = "queued"
 	MetricStatusCached   MetricStatus = "cached"
-	// MetricStatusLeased marks an attempt that stopped because a lease row was
-	// already in place. Distinct from error: most of these are the dedup guard
-	// working as intended.
-	MetricStatusLeased MetricStatus = "leased"
+	MetricStatusLeased   MetricStatus = "leased"
 )
 
 const (
@@ -208,10 +205,7 @@ func SetRuntime(binary, version, mode string) {
 	currentRuntime.Store(runtimeInfo{binary: binary, version: version, mode: mode})
 }
 
-// BindRequestID stores the inbound X-Request-Id on ctx when present and valid,
-// preferring it over any ID already on the context. Invalid or absent inbound
-// values fall back to any existing ctx id, otherwise a fresh id is minted.
-// Preferring a valid inbound header keeps gateway and host logs on one request_id.
+// See README.md, "Tracing and propagation".
 func BindRequestID(ctx context.Context, inboundID string) context.Context {
 	if id, ok := commonobs.NormalizeRequestID(inboundID); ok {
 		return logging.SetRequestID(ctx, id)
@@ -235,8 +229,6 @@ func AttachRequestID(req *http.Request) {
 	}
 }
 
-// WithInferenceID attaches the gateway nonce (== inferenceId) to ctx for
-// outbound X-Inference-Id propagation.
 func WithInferenceID(ctx context.Context, id uint64) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -247,7 +239,6 @@ func WithInferenceID(ctx context.Context, id uint64) context.Context {
 	return context.WithValue(ctx, inferenceIDKey{}, id)
 }
 
-// InferenceID returns the inference/nonce id stored on ctx, if any.
 func InferenceID(ctx context.Context) (uint64, bool) {
 	if ctx == nil {
 		return 0, false
@@ -265,8 +256,6 @@ func SetInferenceIDHeader(ctx context.Context, header http.Header) {
 	}
 }
 
-// InjectOutboundHeaders writes W3C traceparent, X-Request-Id, and
-// X-Inference-Id (when present on ctx) onto an outbound request.
 func InjectOutboundHeaders(ctx context.Context, header http.Header) {
 	if header == nil {
 		return
@@ -382,20 +371,13 @@ func RecordNoReceiptInterrupted(ctx context.Context, escrowID string, reason Rea
 	})
 }
 
-// FailNoReceipt is a convenience helper for early-exit branches in request
-// handlers (auth, parse, decode). It logs the failure, emits a
-// no-receipt-interrupted terminal, and returns httpErr unchanged so Echo's
-// default error handler can derive the response status code.
+// See README.md, "Log vocabulary".
 func FailNoReceipt(ctx context.Context, escrowID string, reason Reason, failureWhere Where, msg string, httpErr error, kv ...any) error {
 	Log(ctx, LevelError, msg, StageRequest, failureWhere, escrowID, reason, httpErr, kv...)
 	RecordNoReceiptInterrupted(ctx, escrowID, reason, failureWhere)
 	return httpErr
 }
 
-// LogPayloadRequest is the standard pair for HandlePayloads error branches:
-// bumps the payload-request lifecycle counter and emits a structured log line
-// in StagePayloadRequest / WhereManagerPayloads. Status is typically
-// MetricStatusError on failure and MetricStatusOK on the success branch.
 func LogPayloadRequest(ctx context.Context, level Level, escrowID string, status MetricStatus, reason Reason, msg string, err error, kv ...any) {
 	IncPayloadRequest(status, reason)
 	Log(ctx, level, msg, StagePayloadRequest, WhereManagerPayloads, escrowID, reason, err, clipPayloadFields(kv)...)
@@ -422,27 +404,17 @@ func clipPayloadFields(kv []any) []any {
 	return out
 }
 
-// FailReceiptOrphan logs an error, increments the receipt-orphan counter, and
-// returns Classify(reason, where, err) so the caller can return the wrapped
-// error in one statement.
 func FailReceiptOrphan(ctx context.Context, escrowID string, reason Reason, where Where, stage Stage, msg string, err error, kv ...any) error {
 	Log(ctx, LevelError, msg, stage, where, escrowID, reason, err, kv...)
 	IncReceiptOrphan(reason)
 	return Classify(reason, where, err)
 }
 
-// LogValidationOrphan logs an error and increments the validation-orphan
-// counter. Used in fire-and-forget validation paths that do not propagate the
-// error back to a caller.
 func LogValidationOrphan(ctx context.Context, escrowID string, reason Reason, where Where, stage Stage, msg string, err error, kv ...any) {
 	Log(ctx, LevelError, msg, stage, where, escrowID, reason, err, kv...)
 	IncValidationOrphan(reason)
 }
 
-// FailValidationFinished is the standard "validation finished with failure"
-// trio: bumps the validation lifecycle counter (status=error) and emits the
-// orphan log+counter. Use from fire-and-forget runValidation flows where the
-// error has no caller to propagate to.
 func FailValidationFinished(ctx context.Context, escrowID string, reason Reason, where Where, msg string, err error, kv ...any) {
 	IncValidation(StageValidationFinished, MetricStatusError)
 	LogValidationOrphan(ctx, escrowID, reason, where, StageValidationFinished, msg, err, kv...)

@@ -10,12 +10,6 @@ import (
 	"devshard/user"
 )
 
-// The bootstrap chat gate opens on half the participants. A participant is one
-// validator address. One block ack from any of that address's slots counts
-// once, and the denominator is the number of distinct addresses. Two
-// participants open on one ack. Three need two. Slot ids outside the group
-// do not count. An ack that carries no block is excluded before this count;
-// the session gate test covers that exclusion.
 func TestChatGateOpensOnHalfTheParticipants(t *testing.T) {
 	const (
 		addrA = "gonka1participantA"
@@ -64,7 +58,6 @@ func TestChatGateOpensOnHalfTheParticipants(t *testing.T) {
 	require.Equal(t, 0, acked)
 	require.Equal(t, 3, participants)
 
-	// An ack with no block never enters the slot list the gate counts.
 	tracker := heightsync.NewTurnTracker(5, 2, heightsync.DefaultHeartbeatConfig())
 	hash := []byte{0xaa}
 	tracker.Observe(1, []*types.DevshardTx{{
