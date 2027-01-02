@@ -6,7 +6,10 @@ import (
 	"decentralized-api/chainphase"
 	"decentralized-api/mlnodeclient"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -424,6 +427,63 @@ func TestInferenceUpNodeCommand_KeepsHealthyWhenAssignedModelUnsupported(t *test
 	require.Equal(t, types.HardwareNodeStatus_INFERENCE, result.FinalStatus)
 	require.Equal(t, 0, client.GetStopCalled())
 	require.Equal(t, 0, client.GetInferenceUpCalled())
+}
+
+func TestInferenceUpNodeCommand_UnreachableInferencePort(t *testing.T) {
+	connectTimeout := &url.Error{Op: "Get", URL: "http://node:5000/health",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}}
+	cases := []struct {
+		name          string
+		healthErr     error
+		loadedModel   string
+		updatePending bool
+		wantRestart   bool
+	}{
+		{name: "connect timeout", healthErr: connectTimeout, loadedModel: "model-a"},
+		{name: "connect timeout, loaded model unknown", healthErr: connectTimeout},
+		{name: "connect timeout, wrong model", healthErr: connectTimeout, loadedModel: "model-b", wantRestart: true},
+		{name: "connect timeout, deployment changed", healthErr: connectTimeout, loadedModel: "model-a", updatePending: true, wantRestart: true},
+		{name: "server answers unhealthy", healthErr: errors.New("unexpected status code: 502"), loadedModel: "model-a", wantRestart: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewTestBroker2(5)
+			node := createTestNodeWithStatus("test-node-1", types.HardwareNodeStatus_FAILED)
+			node.Node.Models = map[string]ModelArgs{"model-a": {}}
+			node.State.EpochModels["model-a"] = types.Model{Id: "model-a"}
+			node.State.EpochMLNodes["model-a"] = types.MLNodeInfo{NodeId: node.Node.Id}
+			node.State.DeploymentUpdatePending = tc.updatePending
+			client := mlnodeclient.NewMockClient()
+			client.CurrentState = mlnodeclient.MlNodeState_INFERENCE
+			client.LastInferenceModel = tc.loadedModel
+			client.InferenceHealthError = tc.healthErr
+			worker := NewNodeWorkerWithClient(node.Node.Id, node, client, b)
+			defer worker.Shutdown()
+
+			result := (InferenceUpNodeCommand{}).Execute(context.Background(), worker)
+
+			if tc.wantRestart {
+				require.Equal(t, 1, client.GetStopCalled())
+				require.Equal(t, 1, client.GetInferenceUpCalled())
+				return
+			}
+			require.False(t, result.Succeeded)
+			require.Contains(t, result.Error, "inference port unreachable")
+			require.Equal(t, types.HardwareNodeStatus_FAILED, result.FinalStatus)
+			require.Equal(t, 0, client.GetStopCalled())
+			require.Equal(t, 0, client.GetInferenceUpCalled())
+
+			// The connection is back: the node serves again without a restart.
+			client.WithTryLock(t, func() {
+				client.InferenceHealthError = nil
+				client.InferenceIsHealthy = true
+			})
+			result = (InferenceUpNodeCommand{}).Execute(context.Background(), worker)
+			require.True(t, result.Succeeded)
+			require.Equal(t, types.HardwareNodeStatus_INFERENCE, result.FinalStatus)
+			require.Equal(t, 0, client.GetStopCalled())
+		})
+	}
 }
 
 func TestInferenceUpNodeCommand_DirtyNodeFailsModelResolutionFailure(t *testing.T) {

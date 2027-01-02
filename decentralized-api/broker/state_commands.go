@@ -330,6 +330,7 @@ type StatusUpdate struct {
 	Timestamp              time.Time
 	MlNodeVersion          string
 	PoCValidationInference bool
+	InferenceHealth        inferenceHealthStreak
 }
 
 func (c SetNodesActualStatusCommand) GetResponseChannelCapacity() int {
@@ -372,6 +373,7 @@ func (c SetNodesActualStatusCommand) Execute(b *Broker) {
 			continue
 		}
 
+		node.State.inferenceHealth = update.InferenceHealth
 		logging.Info("Setting actual status for node", types.Nodes,
 			"node_id", nodeId,
 			"update.status", update.NewStatus.String(),
@@ -380,7 +382,10 @@ func (c SetNodesActualStatusCommand) Execute(b *Broker) {
 			"node.State.CurrentStatus", node.State.CurrentStatus,
 			"node.State.StatusTimestamp", node.State.StatusTimestamp)
 
-		node.State.UpdateStatusAt(update.Timestamp, update.NewStatus)
+		// A refreshed timestamp postpones the next status scan, so only a status change moves it.
+		if update.NewStatus != update.PrevStatus {
+			node.State.UpdateStatusAt(update.Timestamp, update.NewStatus)
+		}
 		node.State.MlNodeVersion = update.MlNodeVersion
 		node.State.PoCValidationInference = update.PoCValidationInference
 	}

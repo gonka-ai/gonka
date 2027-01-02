@@ -286,6 +286,8 @@ type NodeState struct {
 	// reset across reconciles; re-registering the same id gets a new value.
 	RegistrationSeq uint64 `json:"registration_seq,omitempty"`
 
+	inferenceHealth inferenceHealthStreak
+
 	// Epoch data for this node, keyed by model_id.
 	// We currently expect one item in each map.
 	// EpochMLNodes stores this node's own MLNodeInfo, not all epoch ML nodes.
@@ -331,11 +333,13 @@ func (s *NodeState) UpdateStatusWithPocStatusAt(time time.Time, status types.Har
 	s.CurrentStatus = status
 	s.PocCurrentStatus = pocStatus
 	s.StatusTimestamp = time
+	s.inferenceHealth = inferenceHealthStreak{}
 }
 
 func (s *NodeState) UpdateStatusNow(status types.HardwareNodeStatus) {
 	s.CurrentStatus = status
 	s.StatusTimestamp = time.Now()
+	s.inferenceHealth = inferenceHealthStreak{}
 }
 
 func (s *NodeState) Failure(reason string) {
@@ -1710,18 +1714,8 @@ func nodeStatusQueryWorker(broker *Broker) {
 					"currentStatus", queryStatusResult.CurrentStatus.String())
 			}
 
-			if queryStatusResult.PrevStatus != queryStatusResult.CurrentStatus ||
-				nodeResp.State.MlNodeVersion != queryStatusResult.MlNodeVersion ||
-				nodeResp.State.PoCValidationInference != queryStatusResult.PoCValidationInference {
-				statusUpdates = append(statusUpdates, StatusUpdate{
-					NodeId:                 nodeResp.Node.Id,
-					RegistrationSeq:        nodeResp.State.RegistrationSeq,
-					PrevStatus:             queryStatusResult.PrevStatus,
-					NewStatus:              queryStatusResult.CurrentStatus,
-					Timestamp:              timestamp,
-					MlNodeVersion:          queryStatusResult.MlNodeVersion,
-					PoCValidationInference: queryStatusResult.PoCValidationInference,
-				})
+			if update, changed := statusUpdateFor(nodeResp, queryStatusResult, timestamp); changed {
+				statusUpdates = append(statusUpdates, update)
 			}
 		}
 
@@ -1742,6 +1736,24 @@ type statusQueryResult struct {
 	CurrentStatus          types.HardwareNodeStatus
 	MlNodeVersion          string
 	PoCValidationInference bool
+	InferenceHealth        inferenceHealthStreak
+}
+
+// statusUpdateFor returns the update a status query calls for and reports whether there is one.
+func statusUpdateFor(nodeResp NodeResponse, result *statusQueryResult, timestamp time.Time) (StatusUpdate, bool) {
+	stateChanged := result.PrevStatus != result.CurrentStatus ||
+		nodeResp.State.MlNodeVersion != result.MlNodeVersion ||
+		nodeResp.State.PoCValidationInference != result.PoCValidationInference
+	return StatusUpdate{
+		NodeId:                 nodeResp.Node.Id,
+		RegistrationSeq:        nodeResp.State.RegistrationSeq,
+		PrevStatus:             result.PrevStatus,
+		NewStatus:              result.CurrentStatus,
+		Timestamp:              timestamp,
+		MlNodeVersion:          result.MlNodeVersion,
+		PoCValidationInference: result.PoCValidationInference,
+		InferenceHealth:        result.InferenceHealth,
+	}, stateChanged || nodeResp.State.inferenceHealth != result.InferenceHealth
 }
 
 // Pass by value, because this is supposed to be a readonly function
@@ -1757,6 +1769,7 @@ func (b *Broker) queryNodeStatus(node Node, state NodeState) (*statusQueryResult
 	var currentStatus types.HardwareNodeStatus
 	mlNodeVersion := state.MlNodeVersion
 	pocValidationInference := false
+	var healthStreak inferenceHealthStreak
 	if err != nil {
 		logging.Error("queryNodeStatus. Failed to query node status. Assuming currentStatus = FAILED", types.Nodes,
 			"nodeId", nodeId, "error", err)
@@ -1786,11 +1799,14 @@ func (b *Broker) queryNodeStatus(node Node, state NodeState) (*statusQueryResult
 			defer hcancel()
 			ok, err := client.InferenceHealth(hctx)
 			if !ok || err != nil {
-				currentStatus = types.HardwareNodeStatus_FAILED
-				logging.Info("queryNodeStatus. Node inference health check failed", types.Nodes, "nodeId", nodeId, "currentStatus", currentStatus.String(), "prevStatus", prevStatus.String(), "err", err)
+				healthStreak = state.inferenceHealth.afterFailure(time.Now())
+				if prevStatus != types.HardwareNodeStatus_INFERENCE || healthStreak.reachedLimit() {
+					currentStatus = types.HardwareNodeStatus_FAILED
+				}
+				logging.Info("queryNodeStatus. Node inference health check failed", types.Nodes, "nodeId", nodeId, "currentStatus", currentStatus.String(), "prevStatus", prevStatus.String(), "consecutiveFailures", healthStreak.failures, "failureLimit", inferenceHealthFailureLimit, "err", err)
 			}
 		}
-		// Model check only if still INFERENCE (healthy)
+		// Model check only if still INFERENCE after the health check. A tolerated health miss does not skip this check.
 		if currentStatus == types.HardwareNodeStatus_INFERENCE {
 			expectedModel, ok := b.resolveSupportedNodeModelID(state.EpochMLNodes, node.Models)
 			if ok && expectedModel != "" {
@@ -1826,6 +1842,7 @@ func (b *Broker) queryNodeStatus(node Node, state NodeState) (*statusQueryResult
 		CurrentStatus:          currentStatus,
 		MlNodeVersion:          mlNodeVersion,
 		PoCValidationInference: pocValidationInference,
+		InferenceHealth:        healthStreak,
 	}, nil
 }
 
