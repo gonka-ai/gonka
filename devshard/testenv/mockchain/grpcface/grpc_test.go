@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"common/chain"
@@ -18,7 +19,10 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func startTestServer(t *testing.T, st *store.Store) *chain.Client {
@@ -137,4 +141,40 @@ func TestMockChainGRPC_BridgeEscrowRoundTrip(t *testing.T) {
 	_, err = hex.DecodeString(resp.Escrow.AppHash)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.Escrow.Slots)
+}
+
+func TestWarmKeyLogReturnsCoverageHeight(t *testing.T) {
+	st := seed.Defaults()
+	client := startTestServer(t, st)
+	var header metadata.MD
+	_, err := client.InferenceQueryClient().WarmKeyLog(t.Context(), &inferencetypes.QueryWarmKeyLogRequest{Granter: "participant"}, grpc.Header(&header))
+	require.NoError(t, err)
+	require.Equal(t, []string{strconv.FormatInt(st.BlockHeight, 10)}, header.Get("x-cosmos-block-height"))
+}
+
+func TestWarmKeyEntryReturnsCoverageHeight(t *testing.T) {
+	st := seed.Defaults()
+	st.SetGrantees("participant", "marker", []inferencetypes.Grantee{{Address: "warm"}})
+	client := startTestServer(t, st).InferenceQueryClient()
+	var header metadata.MD
+	req := &inferencetypes.QueryWarmKeyEntryRequest{Granter: "participant", Id: 1}
+	first, err := client.WarmKeyEntry(t.Context(), req, grpc.Header(&header))
+	require.NoError(t, err)
+	require.Equal(t, "warm", first.GetEntry().GetGrantee())
+	require.Equal(t, []string{strconv.FormatInt(st.GetBlockHeight(), 10)}, header.Get("x-cosmos-block-height"))
+
+	height := st.AdvanceBlock()
+	st.SetGrantees("participant", "marker", nil)
+	header = nil
+	closed, err := client.WarmKeyEntry(t.Context(), req, grpc.Header(&header))
+	require.NoError(t, err)
+	require.Equal(t, height, closed.GetEntry().GetRevokedAtHeight())
+	require.Equal(t, []string{strconv.FormatInt(height, 10)}, header.Get("x-cosmos-block-height"))
+	require.Zero(t, first.GetEntry().GetRevokedAtHeight())
+
+	req.Id = 2
+	header = nil
+	_, err = client.WarmKeyEntry(t.Context(), req, grpc.Header(&header))
+	require.Equal(t, codes.NotFound, status.Code(err))
+	require.Equal(t, []string{strconv.FormatInt(st.GetBlockHeight(), 10)}, header.Get("x-cosmos-block-height"))
 }

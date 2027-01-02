@@ -832,7 +832,7 @@ func (c *RPCClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint6
 		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
 	}
 	mempool := decodeHostMempool(resp.GetMempool())
-	return resp.GetReceipt(), mempool, nil
+	return resp.GetReceipt(), mempool, challengeEvidenceError(resp.GetEvidencePending())
 }
 
 func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte, []*types.DevshardTx, error) {
@@ -840,6 +840,7 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 	defer cancel()
 	var receipt []byte
 	var mempool []*types.DevshardTx
+	var evidencePending bool
 	err := c.rpcAttempt(ctx, rpcpbconnect.SessionServiceChallengeReceiptProcedure, func() error {
 		env, err := c.signEnvelope(raw)
 		if err != nil {
@@ -855,12 +856,13 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 		}
 		receipt = resp.Msg.GetReceipt()
 		mempool = decodeHostMempool(resp.Msg.GetMempool())
+		evidencePending = resp.Msg.GetEvidencePending()
 		return nil
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("challenge-receipt: %w", err)
 	}
-	return receipt, mempool, nil
+	return receipt, mempool, challengeEvidenceError(evidencePending)
 }
 
 // ChallengeCatchUp sends one encoded page with a nil payload and drops the

@@ -18,6 +18,7 @@ import (
 	"devshard/signing"
 	"devshard/state"
 	"devshard/transport"
+	"devshard/types"
 )
 
 type recordedChatFrame struct {
@@ -254,7 +255,9 @@ func TestFrameSignerAllowedAny_BoundAndCachedWarmKeysSkipRemoteCheck(t *testing.
 	coldAddr = coldKeys[0].Address()
 
 	// Bind boundWarm to slot 0 in SM state.
-	session.sm.InjectWarmKeys(map[uint32]string{0: boundWarm.Address()})
+	_, bindErr := session.sm.ApplyLocal(1, []*types.DevshardTx{testutil.WarmKeyBindTx(0, boundWarm.Address(), 1)})
+	require.NoError(t, bindErr)
+	session.nonce = 1
 
 	allowedAny := session.frameSignerAllowedAny(0)
 	require.NotNil(t, allowedAny)
@@ -282,15 +285,15 @@ func TestFrameSignerAllowedAny_BoundAndCachedWarmKeysSkipRemoteCheck(t *testing.
 
 	// Verify SendOnly wires both FrameSignerAllowed and FrameSignerAllowedAny.
 	capture := &captureHostRequestClient{}
-	session.clients[1] = capture
+	session.clients[2] = capture
 	prepared, err := session.PrepareInference(context.Background(), defaultParams)
 	require.NoError(t, err)
-	require.Equal(t, 1, prepared.hostIdx)
+	require.Equal(t, 2, prepared.hostIdx)
 	_, err = session.SendOnly(context.Background(), prepared, nil, nil)
 	require.NoError(t, err)
 	require.NotNil(t, capture.lastReq.FrameSignerAllowed)
 	require.NotNil(t, capture.lastReq.FrameSignerAllowedAny)
-	require.True(t, capture.lastReq.FrameSignerAllowedAny(context.Background(), []string{unrelated.Address(), coldKeys[1].Address()}))
+	require.True(t, capture.lastReq.FrameSignerAllowedAny(context.Background(), []string{unrelated.Address(), coldKeys[2].Address()}))
 	require.Equal(t, int64(1), warmCalls.Load())
 }
 

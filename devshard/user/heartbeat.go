@@ -695,7 +695,7 @@ func (s *Session) drainUnpinnedPendingLocked() ([]composedDiff, error) {
 			return out, nil
 		}
 		before := len(s.pendingTxs)
-		diff, hostIdx, err := s.composeDiffLockedInclude(context.Background(), nil, nil, 0, true)
+		diff, hostIdx, err := s.composeDiffLockedInclude(context.Background(), nil, nil, host.HostRequest{}, true)
 		if err != nil {
 			return out, err
 		}

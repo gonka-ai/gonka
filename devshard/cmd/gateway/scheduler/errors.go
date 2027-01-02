@@ -23,6 +23,8 @@ var (
 
 	ErrEscrowGone = errors.New("pinned escrow gone")
 
+	ErrRequestTooLarge = errors.New("request exceeds the host body limit")
+
 	ErrEscrowAdvanceFailed = errors.New("nonce advance failed")
 
 	ErrPinnedEscrowShort = errors.New("pinned escrow cannot pay this attempt")

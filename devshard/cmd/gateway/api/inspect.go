@@ -29,7 +29,15 @@ type escrowInspection struct {
 	Pending          int      `json:"pending"`
 }
 
+type warmKeyBinding struct {
+	Address        string `json:"address"`
+	FromNonce      uint64 `json:"from_nonce"`
+	GrantID        uint64 `json:"grant_id"`
+	RevokedAtNonce uint64 `json:"revoked_at_nonce"`
+}
+
 type escrowInspectionDetail struct {
+	WarmKeys map[uint32][]warmKeyBinding `json:"warm_keys,omitempty"`
 	escrowInspection
 	Config    types.SessionConfig    `json:"config"`
 	Group     []types.SlotAssignment `json:"group"`
@@ -76,6 +84,14 @@ func (s *Server) handleDevshardDebugState(w http.ResponseWriter, r *http.Request
 		Config:           state.Config,
 		Group:            state.Group,
 		HostStats:        make([]hostStatsEntry, 0, len(state.HostStats)),
+	}
+	detail.WarmKeys = make(map[uint32][]warmKeyBinding, len(state.WarmKeyHistory))
+	for slot, history := range state.WarmKeyHistory {
+		for _, b := range history {
+			detail.WarmKeys[slot] = append(detail.WarmKeys[slot], warmKeyBinding{
+				Address: b.Addr, FromNonce: b.FromNonce, GrantID: b.GrantID, RevokedAtNonce: b.RevokedAtNonce,
+			})
+		}
 	}
 	for _, slot := range slices.Sorted(maps.Keys(state.HostStats)) {
 		stats := state.HostStats[slot]

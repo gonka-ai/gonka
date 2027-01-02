@@ -38,8 +38,9 @@ import (
 // serving; escrow-keyed methods also WaitReady so requests block until rebuild
 // finishes or fails.
 type Postgres struct {
-	pool            *pgxpool.Pool
-	connectionGuard *postgresConnectionGuard
+	pool              *pgxpool.Pool
+	connectionGuard   *postgresConnectionGuard
+	peerSessionSecret []byte // guarded by mu, cleared on close, excluded from proofs and diagnostics
 
 	mu          sync.RWMutex
 	knownEpochs map[uint64]struct{}
@@ -261,16 +262,27 @@ func newPostgres(ctx context.Context, connectTimeout, migrationTimeout time.Dura
 		pool.Close()
 		return nil, err
 	}
+	secretCtx, cancelSecret := context.WithTimeout(ctx, postgresOpTimeout)
+	peerSecret, err := loadPeerSessionSecret(secretCtx, pool)
+	cancelSecret()
+	if err != nil {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), postgresOpTimeout)
+		connectionGuard.close(cleanupCtx)
+		cancelCleanup()
+		pool.Close()
+		return nil, err
+	}
 
 	s := &Postgres{
-		pool:            pool,
-		connectionGuard: connectionGuard,
-		knownEpochs:     make(map[uint64]struct{}),
-		escrowIdx:       make(map[string]uint64),
-		readyCh:         make(chan struct{}),
-		healthReady:     true,
-		healthDone:      make(chan struct{}),
-		fatalErrors:     make(chan error, 1),
+		pool:              pool,
+		connectionGuard:   connectionGuard,
+		peerSessionSecret: peerSecret,
+		knownEpochs:       make(map[uint64]struct{}),
+		escrowIdx:         make(map[string]uint64),
+		readyCh:           make(chan struct{}),
+		healthReady:       true,
+		healthDone:        make(chan struct{}),
+		fatalErrors:       make(chan error, 1),
 	}
 	s.startHealthMonitor(healthConfig)
 	s.startIndexRebuild()
@@ -708,6 +720,8 @@ func (s *Postgres) insertMissingSessionIndex(ctx context.Context, escrows []stri
 // releases the pool. Subsequent calls return immediately.
 func (s *Postgres) Close() error {
 	s.mu.Lock()
+	clear(s.peerSessionSecret)
+	s.peerSessionSecret = nil
 	indexCancel := s.indexCancel
 	healthCancel := s.healthStop
 	healthDone := s.healthDone
@@ -1052,16 +1066,6 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		return err
 	}
 
-	var warmJSON *string
-	if len(rec.WarmKeyDelta) > 0 {
-		b, err := json.Marshal(rec.WarmKeyDelta)
-		if err != nil {
-			return fmt.Errorf("marshal warm keys: %w", err)
-		}
-		str := string(b)
-		warmJSON = &str
-	}
-
 	ctx, cancel := s.opCtx()
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -1075,7 +1079,7 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		    (epoch_id, escrow_id, nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT (epoch_id, escrow_id, nonce) DO NOTHING`,
-		epochID, escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON, rec.CreatedAt,
+		epochID, escrowID, rec.Nonce, txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON, rec.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert diff: %w", err)
@@ -1094,7 +1098,7 @@ func (s *Postgres) AppendDiff(escrowID string, rec types.DiffRecord) error {
 		}
 		if idErr := checkDiffReplayIdentityRaw(
 			escrowID, rec.Nonce,
-			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, warmJSON,
+			txsProto, rec.UserSig, rec.PostStateRoot, rec.StateHash, rec.LegacyWarmKeysJSON,
 			haveTxs, haveUserSig, havePost, haveHash, haveWarm,
 		); idErr != nil {
 			return idErr
@@ -1140,7 +1144,6 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 	type preparedDiff struct {
 		rec      types.DiffRecord
 		txsProto []byte
-		warmJSON *string
 	}
 	prepared := make([]preparedDiff, 0, len(diffs))
 	var maxNonce uint64
@@ -1150,16 +1153,7 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 		if err != nil {
 			return err
 		}
-		var warmJSON *string
-		if len(rec.WarmKeyDelta) > 0 {
-			b, err := json.Marshal(rec.WarmKeyDelta)
-			if err != nil {
-				return fmt.Errorf("marshal warm keys nonce %d: %w", rec.Nonce, err)
-			}
-			str := string(b)
-			warmJSON = &str
-		}
-		prepared = append(prepared, preparedDiff{rec: rec, txsProto: txsProto, warmJSON: warmJSON})
+		prepared = append(prepared, preparedDiff{rec: rec, txsProto: txsProto})
 		sigCount += len(rec.Signatures)
 		if rec.Nonce > maxNonce {
 			maxNonce = rec.Nonce
@@ -1190,7 +1184,7 @@ func (s *Postgres) AppendDiffs(escrowID string, diffs []types.DiffRecord) error 
 				p.rec.UserSig,
 				p.rec.PostStateRoot,
 				p.rec.StateHash,
-				p.warmJSON,
+				p.rec.LegacyWarmKeysJSON,
 				p.rec.CreatedAt,
 			}, nil
 		}),
@@ -1381,7 +1375,7 @@ func (s *Postgres) GetDiffs(escrowID string, fromNonce, toNonce uint64) ([]types
 	defer tx.Rollback(ctx)
 
 	rows, err := tx.Query(ctx,
-		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, warm_keys_json, created_at, header_times_json
+		`SELECT nonce, txs_proto, user_sig, post_state_root, state_hash, created_at, header_times_json, warm_keys_json
 		 FROM devshard_diffs
 		 WHERE epoch_id = $1 AND escrow_id = $2 AND nonce >= $3 AND nonce <= $4
 		 ORDER BY nonce`,

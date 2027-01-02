@@ -66,7 +66,7 @@ func chainBackedSessions(records devshardLookup, storageDir string) sessionSourc
 		}
 		return chainSources{
 			Serving:    servingSessions(records, storageDir, escrowBridge, heightSettings, follower, headerTimes, governance, routePrefix, adoption, steps),
-			ReadOnly:   readOnlySessions(records, storageDir, headerTimes),
+			ReadOnly:   readOnlySessions(records, storageDir, headerTimes, escrowBridge),
 			Reader:     grpcChain,
 			Transport:  grpcChain,
 			Heights:    feed,
@@ -194,7 +194,7 @@ func escrowRoutePrefix(record store.DevshardRecord, gatewayPrefix string) string
 	return gatewayPrefix
 }
 
-func readOnlySessions(records devshardLookup, storageDir string, headerTimes state.HeaderTimeSource) registry.SessionFactory {
+func readOnlySessions(records devshardLookup, storageDir string, headerTimes state.HeaderTimeSource, grants bridge.WarmKeyGrantSource) registry.SessionFactory {
 	return func(ctx context.Context, escrowID string) (registry.EscrowSession, error) {
 		_, keyHex, storagePath, err := sessionInputs(ctx, records, storageDir, escrowID)
 		if err != nil {
@@ -205,6 +205,7 @@ func readOnlySessions(records devshardLookup, storageDir string, headerTimes sta
 			EscrowID:      escrowID,
 			StoragePath:   storagePath,
 			HeaderTimes:   headerTimes,
+			WarmKeys:      grants,
 		})
 		if err != nil {
 			return nil, err

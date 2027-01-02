@@ -148,7 +148,7 @@ func TestCatchUp_LargeFirstDiffMustFitTheTransport(t *testing.T) {
 			require.Equal(t, tc.delta == 1024, transport.DiffsExceedWireBytes([]types.Diff{first}, transport.MaxHostRequestBytes))
 			session.mu.Lock()
 			session.diffs[0] = first
-			_, inline, inlineErr := session.inlineCatchUpLocked(0, 2)
+			_, inline, inlineErr := session.inlineCatchUpForRequestLocked(0, 2, host.HostRequest{})
 			session.mu.Unlock()
 			require.NoError(t, inlineErr)
 			require.False(t, inline, "drain the historical diff before sending the target")

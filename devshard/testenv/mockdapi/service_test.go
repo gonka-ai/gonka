@@ -238,3 +238,26 @@ func TestMockDAPI_AcquireMLNodePool(t *testing.T) {
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&allocations))
 	require.Equal(t, map[string]uint64{"mock-openai-0": 1, "mock-openai-1": 2}, allocations)
 }
+
+func TestGranteeChangesReachHostEventSubscribers(t *testing.T) {
+	bed := startBed(t)
+	t.Cleanup(bed.cleanup)
+	conn, err := grpc.NewClient(bed.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	client := gen.NewNodeManagerClient(conn)
+	admin := adminface.NewClient(bed.httpURL)
+	sub := &gen.GetHostEventsRequest{Subscribe: []gen.HostEventKind{gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_GRANTED, gen.HostEventKind_HOST_EVENT_KIND_WARM_KEY_REVOKED}}
+	for i, grantees := range [][]string{{"replica"}, nil} {
+		require.NoError(t, admin.PatchGrantees(t.Context(), adminface.GranteesRequest{GranterAddress: "participant", Grantees: grantees}))
+		page, err := client.GetHostEvents(t.Context(), sub)
+		require.NoError(t, err)
+		require.Len(t, page.Events, 1)
+		event := page.Events[0]
+		require.Equal(t, sub.Subscribe[i], event.GetKind())
+		require.Equal(t, "replica", event.GetWarmKey().GetGrantee())
+		require.Equal(t, uint64(1), event.GetWarmKey().GetGrantId())
+		require.Positive(t, event.GetWarmKey().GetHeight())
+		sub.Cursor, sub.Generation = page.NextCursor, page.Generation
+	}
+}

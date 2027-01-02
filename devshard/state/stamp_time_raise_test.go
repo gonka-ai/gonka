@@ -86,7 +86,7 @@ func v7Driver(t *testing.T) *floorDriver {
 
 func (d *floorDriver) applyStore(txs ...*types.DevshardTx) {
 	d.t.Helper()
-	diff := testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), txs)
+	diff := testutil.SignDiff(d.t, d.user, "escrow-1", d.next(), testutil.WithHeight(d.t, d.sm.ProtocolVersion(), d.next(), txs))
 	root, err := d.sm.ApplyDiff(diff)
 	require.NoError(d.t, err)
 	require.NoError(d.t, d.sm.inferenceStore.AppendDiff("escrow-1", types.DiffRecord{Diff: diff, StateHash: root}))
@@ -178,7 +178,7 @@ func TestFloorTimeRaiseKept(t *testing.T) {
 
 		folded, err := NewStateMachine("escrow-1", d.sm.state.Config, d.sm.state.Group, 1_000_000, d.user.Address(),
 			signing.NewSecp256k1Verifier(), d.sm.inferenceStore,
-			WithStateRootAndProtocolVersion(types.StartRequiresFloorProtocolVersion))
+			WithStateRootAndProtocolVersion(types.StartRequiresFloorProtocolVersion), WithMainnetHeights(d.sm.mainnetHeights))
 		require.NoError(t, err)
 		require.NoError(t, folded.RestoreStateWithFloor(d.sm.ExportState(), nil))
 		require.Equal(t, far, floorTimeAt(t, folded, raiseTestFar))
@@ -269,7 +269,7 @@ func TestComposeDropsStampAheadOfWallClock(t *testing.T) {
 		return divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFloor+uint64(n), []byte{n}, types.SyncState_SYNCED, wall.Add(delta).UnixMilli())
 	}
 	kept := ahead(29*time.Second, 2)
-	_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{
+	_, applied, err := d.applyBestEffort([]*types.DevshardTx{
 		ahead(31*time.Second, 1),
 		kept,
 	})
@@ -283,7 +283,7 @@ func TestComposeDropsStampAheadOfWallClock(t *testing.T) {
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
 	futureFinish := finishAt(t, d.hosts[rec.ExecutorSlot], id, rec.ExecutorSlot, raiseTestFloor+3, []byte{3}, wall.Add(31*time.Second).UnixMilli())
-	_, applied, err = d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{futureFinish})
+	_, applied, err = d.applyBestEffort([]*types.DevshardTx{futureFinish})
 	require.NoError(t, err)
 	require.Empty(t, applied)
 	rec, ok = d.sm.GetInference(id)
@@ -304,7 +304,7 @@ func TestComposeKeepsStampInsideWallSkew(t *testing.T) {
 		ref := d.next()
 		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
 		ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFloor+1, []byte{0x28}, types.SyncState_SYNCED, stamp)
-		_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{ack})
+		_, applied, err := d.applyBestEffort([]*types.DevshardTx{ack})
 		require.NoError(t, err)
 		require.Len(t, applied, 1)
 		require.Equal(t, stamp, floorTimeAt(t, d.sm, raiseTestFloor+1))
@@ -319,7 +319,7 @@ func TestComposeKeepsStampInsideWallSkew(t *testing.T) {
 		ref := d.next()
 		require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
 		ack := divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFloor+2, []byte{0x0a}, types.SyncState_SYNCED, stamp)
-		_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{ack})
+		_, applied, err := d.applyBestEffort([]*types.DevshardTx{ack})
 		require.NoError(t, err)
 		require.Len(t, applied, 1)
 		require.Equal(t, stamp, floorTimeAt(t, d.sm, raiseTestFloor+2))
@@ -348,7 +348,7 @@ func TestComposeDropsReviewerStampsAndDrainRefunds(t *testing.T) {
 		divAckTxWithTime(t, d.hosts[0], d.turn, ref, 0, raiseTestFar, []byte{0xee}, types.SyncState_SYNCED, far),
 		divAckTxWithTime(t, d.hosts[1], d.turn, ref, 1, raiseTestFarther, []byte{0xef}, types.SyncState_SYNCED, far+time.Minute.Milliseconds()),
 	}
-	_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), acks)
+	_, applied, err := d.applyBestEffort(acks)
 	require.NoError(t, err)
 	for _, tx := range applied {
 		require.Nil(t, tx.GetHeightAck())
@@ -360,7 +360,7 @@ func TestComposeDropsReviewerStampsAndDrainRefunds(t *testing.T) {
 		rec, ok := d.sm.GetInference(id)
 		require.True(t, ok)
 		fin := finishAt(t, d.hosts[rec.ExecutorSlot], id, rec.ExecutorSlot, raiseTestFar, []byte{0xee}, far)
-		_, applied, err = d.sm.ApplyLocalBestEffort(d.next(), []*types.DevshardTx{fin})
+		_, applied, err = d.applyBestEffort([]*types.DevshardTx{fin})
 		require.NoError(t, err)
 		require.Empty(t, applied)
 	}
@@ -390,7 +390,7 @@ func TestApplyFutureStampWithoutWallClockKeepsTime(t *testing.T) {
 	require.NoError(t, clocked.apply(divHeartbeatTx(0, nil)))
 	require.NoError(t, plain.apply(divHeartbeatTx(0, nil)))
 	ack := divAckTxWithTime(t, hosts[0], clocked.turn, ref, 0, raiseTestFar, []byte{0xee}, types.SyncState_SYNCED, raiseTestT0+tenYearsMs())
-	_, applied, err := clocked.sm.ApplyLocalBestEffort(clocked.next(), []*types.DevshardTx{ack})
+	_, applied, err := clocked.applyBestEffort([]*types.DevshardTx{ack})
 	require.NoError(t, err)
 	require.Empty(t, applied)
 	require.NoError(t, plain.apply(ack))
@@ -454,7 +454,7 @@ func floorHeight(t *testing.T, sm *StateMachine) uint64 {
 
 func composeBestEffort(t *testing.T, d *floorDriver, txs ...*types.DevshardTx) []*types.DevshardTx {
 	t.Helper()
-	_, applied, err := d.sm.ApplyLocalBestEffort(d.next(), txs)
+	_, applied, err := d.applyBestEffort(txs)
 	require.NoError(t, err)
 	return applied
 }
@@ -625,4 +625,13 @@ func TestComposeKeepsAReceiptStampedJustAheadOfALaggingTip(t *testing.T) {
 	require.True(t, tracked)
 	require.Equal(t, types.StatusStarted, record.Status)
 	require.Equal(t, 1, warnings.count(hostRaiseNeedsStrongProofMsg))
+}
+
+// These tests count only the candidate stamps that survived composition.
+func (d *floorDriver) applyBestEffort(txs []*types.DevshardTx) ([]byte, []*types.DevshardTx, error) {
+	root, applied, err := d.sm.ApplyLocalBestEffort(d.next(), testutil.WithHeight(d.t, d.sm.ProtocolVersion(), d.next(), txs))
+	if len(applied) > 0 && applied[0].GetMainnetHeight() != nil {
+		applied = applied[1:]
+	}
+	return root, applied, err
 }

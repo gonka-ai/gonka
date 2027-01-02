@@ -188,6 +188,7 @@ func runJournalPaths(
 			}
 		}
 		txs = restamp(t, direct, hosts, escrowID, nonce, txs)
+		txs = testutil.WithHeight(t, direct.ProtocolVersion(), nonce, txs)
 		root, err := direct.ApplyLocal(nonce, txs)
 		require.NoError(t, err, "nonce %d", nonce)
 		want := viewOf(t, direct)

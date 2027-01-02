@@ -12,6 +12,7 @@ import (
 	"common/nodemanager/gen"
 	"devshard/chainoracle/params"
 
+	inferencetypes "github.com/productscience/inference/x/inference/types"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -445,4 +446,23 @@ func clampMockHostEventsMaxWait(sec uint32) time.Duration {
 		return hostEventsMaxWaitCap
 	}
 	return d
+}
+
+// publishWarmKeyLog exercises the same host-events path as production dapi.
+// Re-emitting older log entries is safe: grant ids are stable, and a replayed
+// grant never revives an entry whose end the consumer already recorded.
+func (s *Service) publishWarmKeyLog(ctx context.Context, granter string) error {
+	resp, err := s.chainClient.InferenceQueryClient().WarmKeyLog(ctx, &inferencetypes.QueryWarmKeyLogRequest{Granter: granter})
+	if err != nil {
+		return err
+	}
+	for _, entry := range resp.GetEntries() {
+		p := &gen.WarmKeyPayload{Granter: granter, Grantee: entry.Grantee, GrantId: entry.Id, Height: entry.GrantedAtHeight, ExpiresAtUnix: entry.ExpiresAtUnix}
+		if entry.RevokedAtHeight != 0 {
+			p.Height = entry.RevokedAtHeight
+			p.End = entry.End.String()
+		}
+		s.hostEvents.AppendWarmKey(p)
+	}
+	return nil
 }
