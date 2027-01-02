@@ -287,6 +287,26 @@ func TestPeerConn_RefusedNewestDoorLeavesOlderReachable(t *testing.T) {
 }
 
 // Test flow:
+// 1. The host has loaded only the oldest of six held doors and its lookup budget for this peer is spent, so it refuses every other door as lookup limited.
+// 2. One attach pass sends one Attach per door, because nothing tells the client which doors the host has loaded.
+// 3. The pass reaches the loaded door behind all five refusals and succeeds.
+func TestPeerConn_SpentLookupBudgetStillReachesTheLoadedDoor(t *testing.T) {
+	limited := attachRefusal(connect.CodeResourceExhausted, "too many escrow lookups", DevshardErrorEscrowLookupLimited)
+	versiond := &fakeVersiond{now: time.Unix(1_800_000_000, 0), live: 1, refused: map[int]error{2: limited, 3: limited, 4: limited, 5: limited, 6: limited}}
+	pc := newDoorPairConn(t, versiond, "")
+	for _, id := range []string{"3", "4", "5", "6"} {
+		pc.addDoor(id)
+	}
+
+	_, _, err := pc.attach()
+
+	require.NoError(t, err, "the loaded door was not reached")
+	for id := 1; id <= 6; id++ {
+		require.Equal(t, 1, versiond.attemptsOn(id), "door %d", id)
+	}
+}
+
+// Test flow:
 // 1. The newest door gets an answer that holds for every door: the host is starting or stopping, or versiond limits the address.
 // 2. The pass ends there, and the older door is not tried.
 func TestPeerConn_HostWideRefusalEndsTheAttachPass(t *testing.T) {
