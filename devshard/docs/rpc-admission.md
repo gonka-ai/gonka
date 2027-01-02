@@ -1,6 +1,6 @@
 # RPC admission
 
-How `devshard/transport/rpcserver` decides who may call a host child's peer RPC, how much, and how long a call may hold a resource. The package serves `PeerAuth`, `Session`, `Gossip` and `Payload` under `/sessions/{id}/rpc/`; the work behind each call belongs to `transport.Server` and the host. The wire picture is in [Peer RPC connection setup](./grpc-transport-connection.md), key derivation across children in [Peer RPC sessions under HA](./high-availability-architecture.md#peer-rpc-sessions-under-ha). Tests are in `devshard/transport/rpcserver`.
+How `devshard/transport/rpcserver` decides who may call a host child's peer RPC, how much, and how long a call may hold a resource. The package serves `PeerAuth`, `Session`, `Gossip` and `Payload` under `/sessions/{id}/rpc/`; the work behind each call belongs to `transport.Server` and the host. The wire picture is in [Peer RPC connection setup](./grpc-transport-connection.md), key derivation across children in [Peer RPC sessions under HA](./high-availability-architecture.md#peer-rpc-sessions-under-ha).
 
 ## Admission order
 

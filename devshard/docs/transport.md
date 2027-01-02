@@ -1,6 +1,6 @@
 # Transport
 
-The edge cases of `devshard/transport`: the HTTP and Connect client, the server side that authenticates a call and hands it to `host.Host`, and the courier side of height sync. Long topics have their own documents: [peer connections](./peer-connections.md), [streams and body limits](./transport-streams.md) and [RPC admission](./rpc-admission.md). Tests are in `devshard/transport` unless a path says otherwise.
+The edge cases of `devshard/transport`: the HTTP and Connect client, the server side that authenticates a call and hands it to `host.Host`, and the courier side of height sync. Long topics have their own documents: [peer connections](./peer-connections.md), [streams and body limits](./transport-streams.md) and [RPC admission](./rpc-admission.md).
 
 ## Routes and clients
 

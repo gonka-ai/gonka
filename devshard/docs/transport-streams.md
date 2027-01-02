@@ -1,6 +1,6 @@
 # Transport streams and body limits
 
-How `devshard/transport` reads an inference stream, frames a chat over Connect, and bounds every body it accepts before it allocates. Routes, admission and retries are in [Transport](./transport.md); frame signatures are in [chat frame signatures](./chat-frame-signature-design.md). Tests are in `devshard/transport`.
+How `devshard/transport` reads an inference stream, frames a chat over Connect, and bounds every body it accepts before it allocates. Routes, admission and retries are in [Transport](./transport.md); frame signatures are in [chat frame signatures](./chat-frame-signature-design.md).
 
 ## The SSE reader
 

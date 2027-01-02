@@ -1,6 +1,6 @@
 # Catch-up, retention and recovery in the user session
 
-How `user.Session` brings a behind host up to date, what it keeps in memory, and how it comes back after a restart. The sequencer itself is described in [the user session](./user-session.md). Tests are in `devshard/user`.
+How `user.Session` brings a behind host up to date, what it keeps in memory, and how it comes back after a restart. The sequencer itself is described in [the user session](./user-session.md).
 
 ## Catch-up
 

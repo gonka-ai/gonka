@@ -19,4 +19,4 @@ Forbidden in every package of the tree: `devshard/cmd/...`, `sync`, `sync/atomic
 
 ## Boundary
 
-Only `devshard/cmd/gateway/...` and the tree itself may import it, and `guard_test.go` enforces both that and the layer table. See [boundary](../docs/gateway-protocol-library.md#boundary).
+Only `devshard/cmd/gateway/...` and the tree itself may import it, and a guard test enforces both that and the layer table. See [boundary](../docs/gateway-protocol-library.md#boundary).

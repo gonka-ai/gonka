@@ -2,8 +2,6 @@
 
 `PeerConn` (`devshard/transport/peerconn.go`) is the client half of peer RPC: it holds one authenticated session to a host child and shares it between every escrow client that child serves. This document lists the edge cases a change to it, to `RPCClient`, or to the HTTP/2 dialer must keep. The handshake itself and the server side are in [Peer RPC connection setup](./grpc-transport-connection.md) and [RPC admission](./rpc-admission.md); retry and failure grading are in [Transport](./transport.md).
 
-Tests are in `devshard/transport` unless a path says otherwise.
-
 ## Identity and sharing
 
 The registry key is host child plus signer (`PeerConnConfig.registryKey`). The base URL is not part of it: the server keeps one session per peer address, so two `InferenceUrl`s for the same child and signer share one `Watch`, and two signers never share one.

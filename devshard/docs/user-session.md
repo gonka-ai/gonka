@@ -2,7 +2,7 @@
 
 `user.Session` (`devshard/user/session.go`) is the single sequencer of one escrow: it composes diffs, applies them to its own state machine, sends them to hosts, collects signatures, votes timeouts and settles. The gateway is the only writer of an escrow's nonces (one instance sequences an escrow at a time), so a session never races another writer.
 
-Related documents: [catch-up and recovery](./user-catch-up-and-recovery.md), [timeouts](./user-timeouts.md), [height sync in the session](./height-sync-session.md). Tests are in `devshard/user`.
+Related documents: [catch-up and recovery](./user-catch-up-and-recovery.md), [timeouts](./user-timeouts.md), [height sync in the session](./height-sync-session.md).
 
 ## Opening a session
 

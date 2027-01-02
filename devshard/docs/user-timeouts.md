@@ -1,6 +1,6 @@
 # Timeouts in the user session
 
-How `user.Session` decides that an inference is owed a timeout, collects votes and reports the result. The sequencer is described in [the user session](./user-session.md). Tests are in `devshard/user`.
+How `user.Session` decides that an inference is owed a timeout, collects votes and reports the result. The sequencer is described in [the user session](./user-session.md).
 
 ## Waiting and voting
 

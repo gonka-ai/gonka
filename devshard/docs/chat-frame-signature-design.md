@@ -109,7 +109,7 @@ Someone who already knows which inference this is can check the signature withou
 | Call | Meaning |
 | --- | --- |
 | `Verify(pubkey)` | Authenticity only — this key signed this cleartext. |
-| `Validate()` | Structure only — `content_hash` is 32 bytes; `event_token_counts` non-empty, `≤ maxEventsPerSig`, each `c_i ∈ {0,1}`, sum does not exceed `token_count`. |
+| `Validate()` | Structure only — `content_hash` is 32 bytes; `event_token_counts` non-empty, `≤ maxEventsPerSignature`, each `c_i ∈ {0,1}`, sum does not exceed `token_count`. |
 
 `Validate` does **not** re-read the SSE answer or run the content classifier. A claim can be `Verify && !Validate`: the executor signed an **illegal attestation shape**. That is not a `CountMismatch` open; it is a distinct fault usable as a challenge strike against the executor (residual plan: [chat-frame-attestation-challenge-residuals.md](./chat-frame-attestation-challenge-residuals.md)). Operators / tooling **warn-log** invalid evidence (`chat_frame_evidence_invalid`) when `Validate` fails on an evidence helper.
 
@@ -128,7 +128,7 @@ Someone who already knows which inference this is can check the signature withou
 
 `ChatFrameEventCountEvidence` (alias `ChatFrameChunkCountEvidence`) opens one finished event:
 
-1. **`Validate()`** — proof shape: 32-byte prev/sibling digests, `0 < k ≤ maxEventsPerSig`, `c_i ∈ {0,1}`, `sum(c) == WindowTokenCount`, `OpenEvent` exactly one finished SSE event under `sseframe` (`\n\n` / `\r\n\r\n`). Failures are **malformed opens or illegal claimed windows** (challenger or bad cleartext), not count strikes. Callers warn-log and fail closed.
+1. **`Validate()`** — proof shape: 32-byte prev/sibling digests, `0 < k ≤ maxEventsPerSignature`, `c_i ∈ {0,1}`, `sum(c) == WindowTokenCount`, `OpenEvent` exactly one finished SSE event under `sseframe` (`\n\n` / `\r\n\r\n`). Failures are **malformed opens or illegal claimed windows** (challenger or bad cleartext), not count strikes. Callers warn-log and fail closed.
 2. **`ContentHash()`** — after Validate, rebuild `H` by hashing `OpenEvent` into the open slot.
 3. **`CountMismatch()`** — after Validate, `sseEventContentToken(OpenEvent)` (0 or 1) ≠ `ClaimedCounts[i]`. That is the count lie.
 
