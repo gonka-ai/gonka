@@ -12,6 +12,7 @@ from common.logger import create_logger
 logger = create_logger(__name__)
 
 MAX_UNHEALTHY_COUNT = 3
+STOP_TIMEOUT = 35.0
 
 
 async def watch_managers(
@@ -30,9 +31,15 @@ async def watch_managers(
                 
                 if unhealthy_counts[manager] >= MAX_UNHEALTHY_COUNT:
                     logger.critical(f"Manager {manager.__class__.__name__} has been unhealthy {MAX_UNHEALTHY_COUNT} times in a row. Shutting down the application.")
-                    # Use the proper stop() interface for all managers
-                    manager.stop()
-                    os._exit(1)
+                    try:
+                        # Not stop(): it holds the manager lock, on which a concurrent /stop would block the event loop.
+                        await asyncio.wait_for(asyncio.to_thread(manager._stop), timeout=STOP_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        logger.critical(f"Timed out after {STOP_TIMEOUT}s waiting for {manager.__class__.__name__} to stop")
+                    except Exception as e:
+                        logger.error(f"Failed to stop {manager.__class__.__name__}: {e}")
+                    finally:
+                        os._exit(1)
             else:
                 if unhealthy_counts[manager] > 0:
                     logger.info(f"Manager {manager.__class__.__name__} is healthy again, resetting unhealthy count")
