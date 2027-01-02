@@ -19,7 +19,8 @@ clean-keyring: ## Delete generated ./keyring (then run make gen-compose).
 	rm -rf keyring
 
 # devshard_testenv compiles in payload fault injection (DEVSHARD_TESTENV_PAYLOAD_*),
-# oracle overlays (DEVSHARD_TESTENV_ORACLE_*), and the /clock trip file
+# oracle overlays (DEVSHARD_TESTENV_ORACLE_*), the record stamp offset
+# (DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS), and the /clock trip file
 # (DEVSHARD_TESTENV_CLOCK_FAULT_FILE), which the production build omits.
 # Never use these binaries for a release.
 TESTENV_BUILD_TAGS := devshard_testenv

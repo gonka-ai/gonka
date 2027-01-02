@@ -1,6 +1,7 @@
 package state
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,12 @@ func (c *countingStoredAtReader) StoredAt(height uint64) (headertime.Record, boo
 // header store. One carried-but-missing start is the only record the scan
 // touches (plus the floor), and once its row fills and it warns once, the next
 // scan does no StoredAt for it.
+//
+// Test flow:
+//  1. Put an agreeing row at the shared height and start 100 inferences whose rows are present.
+//  2. Start one more inference whose row is missing, so exactly one id is pending.
+//  3. Run the scan and assert StoredAt was called only for the pending id plus the floor.
+//  4. Fill the pending row with a disagreeing time, scan, assert one warn; scan again and assert the resolved id costs no StoredAt calls.
 func TestDeferredScanStoredAtScalesWithPendingIdsNotLive(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	counting := &countingStoredAtReader{headerTimes: src}
@@ -82,6 +89,11 @@ func deferredStampIDPending(sm *StateMachine, id uint64) bool {
 
 // TestDeferredStampIDQueuedOnApplyMiss pins that a start carried while the map
 // lacks its row is tracked for the deferred scan and does not warn at apply.
+//
+// Test flow:
+//  1. Raise the floor while the header map is empty.
+//  2. Apply a start carrying a stamp.
+//  3. Assert no warn fired and the inference id is tracked as pending.
 func TestDeferredStampIDQueuedOnApplyMiss(t *testing.T) {
 	d, _ := newHeaderTimeDriver(t)
 	hash := []byte{0x73}
@@ -98,6 +110,11 @@ func TestDeferredStampIDQueuedOnApplyMiss(t *testing.T) {
 
 // TestDeferredStampIDResolvedByFill pins that once the pending row fills and
 // disagrees, the scan warns once and removes the id.
+//
+// Test flow:
+//  1. Apply a start carried while the map lacks its row, so the id is pending.
+//  2. Fill the row with a disagreeing time and run the scan.
+//  3. Assert one warn fired and the id was removed from the pending set.
 func TestDeferredStampIDResolvedByFill(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x74}
@@ -116,6 +133,11 @@ func TestDeferredStampIDResolvedByFill(t *testing.T) {
 
 // TestDeferredStampIDNotTrackedWhenRowPresent pins that a row already present
 // at apply keeps the immediate compare/warn and is not deferred.
+//
+// Test flow:
+//  1. Put a disagreeing row at the start height before applying.
+//  2. Apply the start carrying a different time.
+//  3. Assert the warn fired at apply and the id was not tracked.
 func TestDeferredStampIDNotTrackedWhenRowPresent(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x75}
@@ -133,6 +155,11 @@ func TestDeferredStampIDNotTrackedWhenRowPresent(t *testing.T) {
 
 // TestDeferredStampIDBelowFloorNotQueued pins that a map miss below the header
 // retention floor is not queued for the deferred scan.
+//
+// Test flow:
+//  1. Set the map's retention floor above the start height.
+//  2. Apply a start carried on a map miss below that floor.
+//  3. Assert the id was not queued for the deferred scan.
 func TestDeferredStampIDBelowFloorNotQueued(t *testing.T) {
 	src := headertime.New()
 	src.SetFloorHeight(60) // retention floor 60
@@ -148,6 +175,11 @@ func TestDeferredStampIDBelowFloorNotQueued(t *testing.T) {
 
 // TestDeferredStampIDCleanedWhenRecordGone pins that a pending id whose record
 // left Inferences (sealed/evicted) is cleaned up on the next scan.
+//
+// Test flow:
+//  1. Apply a start carried on a map miss so the id is pending.
+//  2. Delete the record from Inferences.
+//  3. Run the scan and assert the pending id was cleaned.
 func TestDeferredStampIDCleanedWhenRecordGone(t *testing.T) {
 	d, _ := newHeaderTimeDriver(t)
 	hash := []byte{0x77}
@@ -168,6 +200,12 @@ func TestDeferredStampIDCleanedWhenRecordGone(t *testing.T) {
 // TestDeferredStampIDWaitsForEveryLegRow pins that a pending record with a
 // present start row and a delayed confirm row stays pending until the confirm
 // row arrives, then warns for it and resolves the id.
+//
+// Test flow:
+//  1. Insert a record carrying both legs with its id tracked; the start row is present and agreeing, the confirm row missing.
+//  2. Run the scan and assert no warn and the id stays pending.
+//  3. Fill the confirm row with a disagreeing time and scan again.
+//  4. Assert one confirm warn and the id resolved.
 func TestDeferredStampIDWaitsForEveryLegRow(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	startHash := []byte{0x78}
@@ -237,4 +275,93 @@ func TestDeferredStampIDConfirmLegQueuedThenWarns(t *testing.T) {
 	d.sm.warnDeferredStampTimeMismatches()
 	require.Equal(t, int32(1), warns.Load(), "arrived confirm row warns once")
 	require.False(t, deferredStampIDPending(d.sm, id), "id resolves after the confirm row arrives")
+}
+
+// parkingStoredAtSource wraps a header map and parks the first StoredAt call
+// at one height until released, so a test can hold a scan inside the map call
+// while the main goroutine applies another leg of the same record.
+type parkingStoredAtSource struct {
+	*headerTimes
+	parkHeight  uint64
+	parked      chan struct{}
+	release     chan struct{}
+	parkOnce    sync.Once
+	releaseOnce sync.Once
+}
+
+func (p *parkingStoredAtSource) StoredAt(height uint64) (headertime.Record, bool) {
+	if height == p.parkHeight {
+		p.parkOnce.Do(func() { close(p.parked) })
+		<-p.release
+	}
+	return p.headerTimes.StoredAt(height)
+}
+
+// TestDeferredStampIDKeptWhenConfirmLegAppliedMidScan pins the mid-scan leg the
+// resolution pass must not lose: a confirm leg applied while a scan is parked
+// inside the start leg's StoredAt call joins the record after the scan
+// snapshotted its targets, so a present start row must not resolve the id
+// before the confirm row is checked.
+//
+// Test flow:
+//  1. Carry a start stamp on a map miss so the id is tracked, swap in a map
+//     that parks at the start height, and hold one scan inside StoredAt.
+//  2. Apply the confirm leg on the main goroutine (map miss, record gains the
+//     confirm stamp) while the parked scan holds no state lock.
+//  3. Fill the start row with an agreeing time and let the scan finish.
+//  4. Assert the id stays tracked, then fill the confirm row with a
+//     disagreeing time and assert the delayed mismatch warns once and the id
+//     resolves.
+func TestDeferredStampIDKeptWhenConfirmLegAppliedMidScan(t *testing.T) {
+	d, src := newHeaderTimeDriver(t)
+	startHash := []byte{0x7e}
+	confirmHash := []byte{0x7f}
+	d.raise(100, startHash)
+	const carried int64 = 9_000
+
+	id := d.next()
+	require.NoError(t, d.apply(startTxWithTime(id, 100, startHash, carried)))
+	require.True(t, deferredStampIDPending(d.sm, id), "a start carried on a map miss must be tracked")
+
+	park := &parkingStoredAtSource{headerTimes: src, parkHeight: 100, parked: make(chan struct{}), release: make(chan struct{})}
+	d.sm.headerTimes = park
+
+	var warns atomic.Int32
+	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) { warns.Add(1) })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.sm.warnDeferredStampTimeMismatches()
+	}()
+	select {
+	case <-park.parked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scan never reached the start leg's StoredAt call")
+	}
+
+	d.sm.mu.Lock()
+	rec := d.sm.state.Inferences[id]
+	require.NotNil(t, rec)
+	require.NoError(t, d.sm.checkObservedStampTimeLocked("confirm", 101, confirmHash, carried+1000, id))
+	rec.ConfirmedAtHeight = 101
+	rec.ConfirmedAtBlockHash = confirmHash
+	rec.ConfirmedAtTimeMs = carried + 1000
+	d.sm.mu.Unlock()
+
+	src.set(100, time.Duration(carried)*time.Millisecond)
+	park.releaseOnce.Do(func() { close(park.release) })
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scan did not finish")
+	}
+
+	require.True(t, deferredStampIDPending(d.sm, id),
+		"a confirm leg applied mid-scan must keep the id tracked until its row is checked")
+
+	src.set(101, time.Duration(carried)*time.Millisecond)
+	d.sm.warnDeferredStampTimeMismatches()
+	require.Equal(t, int32(1), warns.Load(), "the delayed confirm mismatch warns once")
+	require.False(t, deferredStampIDPending(d.sm, id), "the id resolves once the confirm row is checked")
 }

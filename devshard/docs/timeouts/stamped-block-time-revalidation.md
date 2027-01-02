@@ -165,9 +165,9 @@ Prefer carried stamp/floor times; else `StoredAt` only under `sm.mu`. A miss is 
 
 **Severity:** Medium · **Status:** Fixed
 
-`warnDeferredStampTimeMismatches` now also compares tip floor `(Height, Hash, TimeMs)` to the map and warns on time disagree without rewriting the floor. Confirm deferred warn passes `ConfirmedAtBlockHash` (field landed with async revalidation issue 8). Warn-only; disputes out of scope.
+`warnDeferredStampTimeMismatches` compares the tracked ids' carried start/confirm stamps plus the tip floor `(Height, Hash, TimeMs)` to the map and warns on disagreement without rewriting the floor. Amended 2027-01-02: the scan re-checks only the ids deferred on a map miss (`deferredStampIDs`, not every live record), one physical mismatch warns once per dedup key, and the floor warns through the scanner's shared emit. Confirm deferred warn passes `ConfirmedAtBlockHash` (field landed with async revalidation issue 8). Warn-only; disputes out of scope.
 
-**Landed:** `warnFloorStampLocked`; tests `TestDeferredMapDisagree_WarnsFloorTime`, `TestDeferredMapDisagree_WarnsConfirmHeightHashTime`.
+**Landed:** the deferred scanner in `stamp_mismatch_scan.go` — the floor warn is the scanner's `floor` leg inside the deduped emit, and `warnFloorStampLocked` is gone; tests `TestDeferredMapDisagree_WarnsFloorTime`, `TestDeferredMapDisagree_WarnsConfirmHeightHashTime`.
 
 ---
 

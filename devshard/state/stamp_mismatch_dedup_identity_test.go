@@ -1,7 +1,6 @@
 package state
 
 import (
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +14,11 @@ import (
 // carried stamp time each produce their own mismatch warning when the later
 // map fill disagrees. The dedup key must carry the record identity, so the
 // two records never collapse into a single warning.
+//
+// Test flow:
+//  1. Start two inferences at the same block with the same carried time while the map lacks the row.
+//  2. Seed the row with a disagreeing time.
+//  3. Assert both inferences warn independently through the hook.
 func TestTwoSameBlockInferencesWarnIndependently(t *testing.T) {
 	d := newFloorDriver(t)
 	src := headertime.New()
@@ -27,8 +31,19 @@ func TestTwoSameBlockInferencesWarnIndependently(t *testing.T) {
 	id2 := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id2, 100, hash, 9_000)))
 
-	var warns atomic.Int32
-	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) { warns.Add(1) })
+	warns := make(chan struct{}, 2)
+	d.sm.SetStampTimeMismatchHook(func(string, uint64, []byte, int64, int64) {
+		select {
+		case warns <- struct{}{}:
+		default:
+		}
+	})
 	require.NoError(t, src.Seed(100, hash, 5_000))
-	require.Eventually(t, func() bool { return warns.Load() == 2 }, 2*time.Second, time.Millisecond, "each inference mismatch must warn once")
+	for i := 0; i < 2; i++ {
+		select {
+		case <-warns:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d of 2 inference mismatches warned", i)
+		}
+	}
 }

@@ -2,7 +2,6 @@ package state
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,28 +12,28 @@ import (
 
 // blockingStoredAtSource wraps a shared header-time source and blocks every
 // StoredAt call until unblocked, so a test can hold several deferred stamp
-// scans inside the map call while it checks that the state lock is free.
+// scans inside the map call while it checks that the state lock is free. Each
+// call that reaches the park drops one token into entered.
 type blockingStoredAtSource struct {
 	*headertime.Source
-	blocked     atomic.Int32 // scans currently inside StoredAt
 	entered     chan struct{}
 	release     chan struct{}
-	once        sync.Once
 	releaseOnce sync.Once
 }
 
 func newBlockingStoredAtSource(src *headertime.Source) *blockingStoredAtSource {
 	return &blockingStoredAtSource{
 		Source:  src,
-		entered: make(chan struct{}),
+		entered: make(chan struct{}, 64),
 		release: make(chan struct{}),
 	}
 }
 
 func (b *blockingStoredAtSource) StoredAt(height uint64) (headertime.Record, bool) {
-	b.once.Do(func() { close(b.entered) })
-	b.blocked.Add(1)
-	defer b.blocked.Add(-1)
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
 	<-b.release
 	return b.Source.StoredAt(height)
 }
@@ -43,14 +42,15 @@ func (b *blockingStoredAtSource) unblock() {
 	b.releaseOnce.Do(func() { close(b.release) })
 }
 
-func waitBlockedScans(t *testing.T, b *blockingStoredAtSource, want int32) {
+// waitBlockedScans waits for want StoredAt calls to reach the park.
+func waitBlockedScans(t *testing.T, b *blockingStoredAtSource, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for b.blocked.Load() < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d deferred scans reached StoredAt", b.blocked.Load(), want)
+	for i := 0; i < want; i++ {
+		select {
+		case <-b.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d of %d parked StoredAt calls arrived", i, want)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -60,6 +60,12 @@ func waitBlockedScans(t *testing.T, b *blockingStoredAtSource, want int32) {
 // goroutines. Each scan must copy what it needs under RLock and release the
 // state lock before the map call, so a writer taking sm.mu.Lock (such as
 // PrepareInferenceFn's compose) is never blocked behind the map lookups.
+//
+// Test flow:
+//  1. Build three machines sharing one header map, each with a carried start on an empty map, and swap in the blocking source.
+//  2. Store the row from concurrent goroutines, which wake every machine's scan inline; hold the scans inside StoredAt.
+//  3. Assert each machine's sm.mu can still be taken while its scan is parked.
+//  4. Unblock the scans and assert every store succeeded.
 func TestStampScanReleasesLockUnderConcurrentStores(t *testing.T) {
 	src := headertime.New()
 	wrap := newBlockingStoredAtSource(src)

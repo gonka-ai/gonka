@@ -10,6 +10,10 @@ import (
 // the apply-path legs "start"/"confirm" onto the scanner's qualified legs
 // ("started_at:<id>"/"confirmed_at:<id>") and that every other leg keys
 // unchanged.
+//
+// Test flow:
+//  1. Call stampMismatchDedupLeg for the apply legs, the qualified scanner legs, and the unqualified legs.
+//  2. Assert apply legs collapse onto the scanner's identity and every other leg keys unchanged.
 func TestStampMismatchDedupLegBranches(t *testing.T) {
 	tests := []struct {
 		name        string

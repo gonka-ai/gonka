@@ -12,9 +12,10 @@ import (
 )
 
 // mapRowReader is a storedHeaderReader whose one StoredAt answer is fixed by a
-// test, so each corpus row drives the same (found, map row) into both warning
-// call sites. HeaderTimeMs exists only to satisfy HeaderTimeSource, the type of
-// StateMachine.headerTimes; the warning paths never call it.
+// test, so a corpus row can be served from sm.headerTimes. HeaderTimeMs exists
+// only to satisfy HeaderTimeSource, the type of StateMachine.headerTimes; the
+// warning paths never call it. The scanner/apply call site takes the row and
+// the found flag directly instead of reading a map.
 type mapRowReader struct {
 	row   headertime.Record
 	found bool
@@ -62,6 +63,11 @@ func mapDisagreeCases() []mapDisagreeCase {
 
 // TestMapRowDisagrees pins the shared predicate's classification of the whole
 // corpus directly, independent of either warning call site.
+//
+// Test flow:
+//  1. Build the shared map-disagree corpus (miss, zero time, hash pairs, equal and differing times).
+//  2. Classify each row directly with mapRowDisagrees.
+//  3. Assert the warn/no-warn verdict of every row.
 func TestMapRowDisagrees(t *testing.T) {
 	for _, c := range mapDisagreeCases() {
 		c := c
@@ -77,6 +83,10 @@ func TestMapRowDisagrees(t *testing.T) {
 // decision matches the shared predicate. If the call site ever re-implements
 // the comparison independently and drifts, a row here changes classification
 // and the test fails.
+//
+// Test flow:
+//  1. Feed every corpus row (row and found flag) through warnStampVersusMap with a counting hook.
+//  2. Assert the warn count matches the shared predicate's classification.
 func TestWarnStampVersusMapSharesDisagreePredicate(t *testing.T) {
 	sm, _ := newTestSM(t, fourHosts(t), 1_000_000)
 	for i, c := range mapDisagreeCases() {
@@ -86,7 +96,7 @@ func TestWarnStampVersusMapSharesDisagreePredicate(t *testing.T) {
 			var warns atomic.Int32
 			hook := func(string, uint64, []byte, int64, int64) { warns.Add(1) }
 			src := mapRowReader{row: headertime.Record{TimeMs: c.mapMs, Hash: c.mapHash}, found: c.found}
-			sm.warnStampVersusMap(src, "start", uint64(i+1), c.stampHash, c.stampMs, "escrow-1", hook, 0)
+			sm.warnStampVersusMap(src.row, src.found, "start", uint64(i+1), c.stampHash, c.stampMs, "escrow-1", hook, 0)
 			require.Equal(t, wantWarnCount(c.wantWarn), warns.Load())
 		})
 	}
@@ -97,6 +107,11 @@ func TestWarnStampVersusMapSharesDisagreePredicate(t *testing.T) {
 // its warn/no-warn decision matches the shared predicate. The floor site uses a
 // distinct message and emit path (L1), but its classification must stay
 // identical to the scanner/apply site.
+//
+// Test flow:
+//  1. Serve each corpus row from sm.headerTimes through mapRowReader.
+//  2. Call warnFloorTimeAgainstMapLocked with a floor point carrying the row's stamp.
+//  3. Assert the floor site's classification stays identical to the scanner/apply site.
 func TestWarnFloorTimeAgainstMapSharesDisagreePredicate(t *testing.T) {
 	sm, _ := newTestSM(t, fourHosts(t), 1_000_000)
 	for i, c := range mapDisagreeCases() {

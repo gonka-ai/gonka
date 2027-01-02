@@ -90,6 +90,11 @@ func (c *closeWatchSource) counts() (listeners, cancelled int) {
 // TestSession_Close_CancelsStampWatch proves Session.Close cancels the state
 // machine's deferred stamp-time watch, not only the session's own floor-gate
 // watch, so a closed session no longer scans the shared header map.
+//
+// Test flow:
+//  1. Build a session and point its machine at a counting watch source.
+//  2. Assert both the session gate and the stamp scanner registered watchers.
+//  3. Close the session and assert every watcher was cancelled and none left registered.
 func TestSession_Close_CancelsStampWatch(t *testing.T) {
 	session, _, _ := setupSessionWithOptions(t, 1, 1_000_000, 0)
 	src := &closeWatchSource{}

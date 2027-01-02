@@ -137,17 +137,24 @@ func TestApplyStamp_LaterMapDisagreeWarns(t *testing.T) {
 	id := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, carried)))
 
-	var warns atomic.Int32
+	warns := make(chan struct{}, 4)
 	d.sm.SetStampTimeMismatchHook(func(leg string, height uint64, _ []byte, stampMs, mapMs int64) {
-		warns.Add(1)
 		require.Equal(t, uint64(100), height)
 		require.Equal(t, carried, stampMs)
 		require.Equal(t, int64(9_000), mapMs)
 		require.Contains(t, leg, "started_at")
+		select {
+		case warns <- struct{}{}:
+		default:
+		}
 	})
 
 	require.NoError(t, src.Seed(100, hash, 9_000))
-	require.Eventually(t, func() bool { return warns.Load() == 1 }, 2*time.Second, time.Millisecond, "deferred map disagree must warn")
+	select {
+	case <-warns:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deferred map disagree did not warn")
+	}
 
 	rec, ok := d.sm.GetInference(id)
 	require.True(t, ok)
@@ -167,22 +174,26 @@ func TestDeferredMapDisagree_WarnsFloorTime(t *testing.T) {
 	require.True(t, known)
 	require.Equal(t, carried, p.TimeMs)
 
-	var warns atomic.Int32
-	var sawFloor atomic.Bool
+	sawFloor := make(chan struct{}, 4)
 	d.sm.SetStampTimeMismatchHook(func(leg string, height uint64, gotHash []byte, stampMs, mapMs int64) {
-		warns.Add(1)
-		if leg == "floor" {
-			sawFloor.Store(true)
+		if leg == legFloor {
 			require.Equal(t, uint64(100), height)
 			require.Equal(t, hash, gotHash)
 			require.Equal(t, carried, stampMs)
 			require.Equal(t, int64(9_000), mapMs)
+			select {
+			case sawFloor <- struct{}{}:
+			default:
+			}
 		}
 	})
 
 	require.NoError(t, src.Seed(100, hash, 9_000))
-	require.Eventually(t, sawFloor.Load, 2*time.Second, time.Millisecond, "deferred map fill must warn on floor TimeMs disagree")
-	require.Positive(t, warns.Load())
+	select {
+	case <-sawFloor:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deferred map fill did not warn on floor TimeMs disagree")
+	}
 
 	p2, known := d.sm.HeightSyncFloorPointAsOf(d.sm.LatestNonce() + 1)
 	require.True(t, known)
@@ -204,22 +215,29 @@ func TestDeferredMapDisagree_WarnsConfirmHeightHashTime(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, hash, rec.ConfirmedAtBlockHash)
 
-	var sawConfirm atomic.Bool
-	wantLeg := fmt.Sprintf("confirmed_at:%d", id)
+	sawConfirm := make(chan struct{}, 4)
+	wantLeg := fmt.Sprintf(legConfirmedAt+":%d", id)
 	d.sm.SetStampTimeMismatchHook(func(leg string, height uint64, gotHash []byte, stampMs, mapMs int64) {
-		if !strings.HasPrefix(leg, "confirmed_at:") {
+		if !strings.HasPrefix(leg, legConfirmedAt+":") {
 			return
 		}
-		sawConfirm.Store(true)
 		require.Equal(t, wantLeg, leg)
 		require.Equal(t, uint64(100), height)
 		require.Equal(t, hash, gotHash, "confirm deferred warn carries ConfirmedAtBlockHash")
 		require.Equal(t, confirmMs, stampMs)
 		require.Equal(t, int64(8_000), mapMs)
+		select {
+		case sawConfirm <- struct{}{}:
+		default:
+		}
 	})
 
 	require.NoError(t, src.Seed(100, hash, 8_000))
-	require.Eventually(t, sawConfirm.Load, 2*time.Second, time.Millisecond, "confirm carried time vs later map must warn")
+	select {
+	case <-sawConfirm:
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirm carried time vs later map did not warn")
+	}
 }
 
 func TestApplyHeartbeat_MapHitDisagreeWarns(t *testing.T) {

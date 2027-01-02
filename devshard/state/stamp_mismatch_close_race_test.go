@@ -13,6 +13,11 @@ import (
 // inside its target loop when Close runs does not emit a mismatch warning, log
 // line, or hook call, and does not recreate the cleared dedup map, after Close
 // returns.
+//
+// Test flow:
+//  1. Carry a start on an empty map, then store a disagreeing row and hold the scan inside StoredAt.
+//  2. Close the machine while the scan is parked, then unblock it.
+//  3. Assert no hook fired and the cleared dedup map was not recreated.
 func TestInFlightScanDoesNotEmitAfterClose(t *testing.T) {
 	src := headertime.New()
 	d := newFloorDriver(t)

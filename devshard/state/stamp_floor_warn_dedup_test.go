@@ -12,6 +12,11 @@ import (
 // mismatch is logged once, not on every floor read. The bespoke "claimed
 // floor time disagrees with the header map" line is emitted inside the dedup
 // window, so two reads of the same floor point produce a single line.
+//
+// Test flow:
+//  1. Stamp the floor with a carried time and store a disagreeing row at the same height.
+//  2. Read the floor point twice under sm.mu with state logs captured.
+//  3. Assert the bespoke mismatch line was logged exactly once.
 func TestFloorMismatchWarnLoggedOnce(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x71}

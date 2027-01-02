@@ -468,6 +468,24 @@ does not represent production recovery or durability behavior. Run it with:
 make -C devshard/testenv loadtest SCENARIO=long-escrow-32rps-30m-no-snapshots
 ```
 
+`stamp-mismatch-32rps-2m` is the two-minute A/B proof of the deferred stamp
+mismatch dedup. It offers `32 RPS` with `max_in_flight: 256` and escrow
+rotation disabled on three versiond hosts whose every stored confirm time is
+shifted `+1000 ms` off the header map row via the testenv-only
+`DEVSHARD_TESTENV_STAMP_TIME_OFFSET_MS`, producing one permanent accepted
+stamp-time mismatch per inference on each host. Search the versiond logs for
+`accepted stamp time disagrees with header map`: the dedup warns once per
+(height, hash, map time) and per record leg, so a fixed binary counts each
+inference's mismatch once per host instead of once per header store. CPU and
+mutex profiles cover 5–35s and 80–110s; search `profiles/*.pprof` for
+`warnDeferredStampTimeMismatches` and compare `lock_wait_prepare`, host CPU,
+and the mismatch log volume against a binary without the offset. Run from the
+repository root:
+
+```bash
+make -C devshard/testenv loadtest SCENARIO=stamp-mismatch-32rps-2m
+```
+
 `stamp-scan-multisession-32rps-30m` is the long soak for the deferred header
 stamp scanner. It offers `32 RPS` for 30 minutes with `max_in_flight: 64` and
 escrow rotation disabled, and spreads requests over four models (`model-a` to

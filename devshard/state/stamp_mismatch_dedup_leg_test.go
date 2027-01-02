@@ -13,6 +13,11 @@ import (
 // same mismatch found by the later deferred scan collapse to one warning: the
 // apply leg "start" and the scanner leg "started_at:<id>" describe one physical
 // mismatch and must not both fire the hook.
+//
+// Test flow:
+//  1. Store a disagreeing row before the start, so the apply path warns immediately.
+//  2. Apply the start carrying a different time and assert one warn.
+//  3. Run the deferred scan and assert the same physical mismatch does not warn again.
 func TestApplyAndDeferredMismatchWarnOnce(t *testing.T) {
 	src := headertime.New()
 	require.NoError(t, src.Seed(100, []byte{0x73}, 5_000))

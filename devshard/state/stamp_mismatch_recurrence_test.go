@@ -12,6 +12,12 @@ import (
 // TestStampMismatchWarnsOncePerMapTime pins that a start carried while the map
 // lacked its row warns once when the row fills, and is not re-checked (or
 // re-warned) on later scans, even if the stored map time changes.
+//
+// Test flow:
+//  1. Apply a start carried on a map miss so the id is pending.
+//  2. Fill the row with a disagreeing time and scan; assert one warn.
+//  3. Change the stored map time and scan again; assert the resolved id is not re-warned.
+//  4. Scan a third time on the same map time; assert the dedup holds.
 func TestStampMismatchWarnsOncePerMapTime(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x75}
@@ -42,6 +48,11 @@ func TestStampMismatchWarnsOncePerMapTime(t *testing.T) {
 // sm.mu) and the deferred-scan emit (without sm.mu) against one physical
 // mismatch key at the same time, asserting that the two paths collapse to one
 // warning and that the shared dedup map has no data race.
+//
+// Test flow:
+//  1. Apply a start carried on a map miss and store a disagreeing row.
+//  2. Run 200 pairs of apply-path emits (under sm.mu) and deferred scans concurrently.
+//  3. Assert the two emit paths collapsed to one warning without a data race.
 func TestConcurrentApplyAndScanDedupToOneWarn(t *testing.T) {
 	d, src := newHeaderTimeDriver(t)
 	hash := []byte{0x76}

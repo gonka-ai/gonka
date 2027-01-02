@@ -138,49 +138,19 @@ type StateMachine struct {
 	// headerStampWatchCancel removes the deferred stamp-time mismatch Watch
 	// installed on the current HeaderTimeWatch map.
 	headerStampWatchCancel func()
-	// closed is set by Close and read by wireHeaderStampWatch. It keeps a
-	// machine closed after Close: a later SetHeaderTimes (or a SetHeaderTimes
-	// racing Close) must not re-register the stamp watch on the shared map.
-	// Read and written under mu.
-	closed bool
+	closed                 bool
 	// stampTimeMismatchHook is an optional test/observability callback for
-	// deferred map disagrees (warn-only; state is not rolled back). It runs
-	// without sm.mu on the scan path and with sm.mu held on the apply path.
+	// deferred map disagrees (warn-only; state is not rolled back).
 	stampTimeMismatchHook func(leg string, height uint64, hash []byte, stampMs, mapMs int64)
-	// deferredStampIDs remembers live inference ids whose start/confirm stamp
-	// was accepted while the header map still lacked its row (a map miss or a
-	// zero-time row at apply). The deferred scan re-checks only these ids —
-	// plus the single tip floor point — on a later header store instead of
-	// walking every live inference, so the scan cost scales with missed rows,
-	// not live records. Guarded by mu: written on the apply path (under mu),
-	// snapshotted under RLock and resolved/deleted under mu by the scanner, and
-	// cleared by Close.
-	deferredStampIDs map[uint64]struct{}
-	// stampMismatchMu guards stampMismatchWarned, which remembers warned
-	// (leg, height, hash, map time) keys so one permanent mismatch is
-	// logged once. It is separate from mu because the scanner emits warnings
-	// after releasing mu while apply emits them with mu held.
-	stampMismatchMu     sync.Mutex
-	stampMismatchWarned map[stampMismatchKey]struct{}
-	// lastPrunedFloor is the highest header retention floor already pruned
-	// from stampMismatchWarned, guarded by stampMismatchMu. It lets
-	// pruneStampMismatchWarned skip the O(map) range when the floor has not
-	// advanced, so a stamped apply or floor read does not walk the whole
-	// dedup map on every call.
-	lastPrunedFloor uint64
-	// stampMismatchClosed is set by Close and read by emitStampTimeMismatch,
-	// both under stampMismatchMu. It suppresses a mismatch warn an in-flight
-	// deferred scan would otherwise emit (and a dedup map entry it would
-	// recreate) after Close has returned.
-	stampMismatchClosed bool
-	// stampScanMu guards the background deferred-scan scheduler: at most one
-	// goroutine per machine runs the scan, and header stores that arrive while
-	// it runs only mark one more pass pending (coalesced). stampScanClosed is
-	// set by Close so a queued or new trigger starts no scan after Close.
-	stampScanMu        sync.Mutex
-	stampScanScheduled bool
-	stampScanPending   bool
-	stampScanClosed    bool
+	deferredStampIDs      map[uint64]struct{}
+	stampMismatchMu       sync.Mutex
+	stampMismatchWarned   map[stampMismatchKey]struct{}
+	lastPrunedFloor       uint64
+	stampMismatchClosed   bool
+	stampScanMu           sync.Mutex
+	stampScanScheduled    bool
+	stampScanPending      bool
+	stampScanClosed       bool
 
 	// stampWallClock is the composing gateway's clock, or a verifier's clock
 	// when this machine checks challenge evidence. Nil on apply-only replicas
@@ -1521,7 +1491,7 @@ func (sm *StateMachine) applyStartInference(msg *types.MsgStartInference, diffNo
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("start", msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
+	if err := sm.checkObservedStampTimeLocked(legStart, msg.ObservedHeight, msg.ObservedBlockHash, msg.ObservedTimeMs, msg.InferenceId); err != nil {
 		return err
 	}
 
@@ -1598,7 +1568,8 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 	if err != nil {
 		return err
 	}
-	if err := sm.checkObservedStampTimeLocked("confirm", msg.ObservedHeight, msg.ObservedBlockHash, testenvRecordStampTimeMs(msg.ObservedTimeMs), msg.InferenceId); err != nil {
+	carriedMs := testenvRecordStampTimeMs(msg.ObservedTimeMs)
+	if err := sm.checkObservedStampTimeLocked(legConfirm, msg.ObservedHeight, msg.ObservedBlockHash, carriedMs, msg.InferenceId); err != nil {
 		return err
 	}
 	if err := sm.checkConfirmObservedTimeLocked("apply", rec, anchor.Height, anchor.Hash, msg.ObservedTimeMs); err != nil {
@@ -1617,7 +1588,7 @@ func (sm *StateMachine) applyConfirmStart(msg *types.MsgConfirmStart, diffNonce 
 		rec.ConfirmedAtBlockHash = nil
 	}
 	if msg.ObservedTimeMs > 0 {
-		rec.ConfirmedAtTimeMs = testenvRecordStampTimeMs(msg.ObservedTimeMs)
+		rec.ConfirmedAtTimeMs = carriedMs
 	}
 	logging.Debug("inference pending -> started", "subsystem", "state",
 		"inference_id", msg.InferenceId,

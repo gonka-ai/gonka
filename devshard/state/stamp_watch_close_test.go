@@ -45,6 +45,11 @@ func (c *countingWatchSource) listenerCount() int {
 // TestStampWatchClosedMachineStaysClosed pins that a machine closed once stays
 // closed: a later SetHeaderTimes must not re-register the deferred stamp-scan
 // watch, so a disagreeing header store after Close does not warn again.
+//
+// Test flow:
+//  1. Arm the watch on one map and close the machine.
+//  2. Arm SetHeaderTimes on a second map and apply a carried start on a miss.
+//  3. Seed a disagreeing row and assert the closed machine does not warn.
 func TestStampWatchClosedMachineStaysClosed(t *testing.T) {
 	d := newFloorDriver(t)
 	src1 := headertime.New()
@@ -69,6 +74,11 @@ func TestStampWatchClosedMachineStaysClosed(t *testing.T) {
 // TestStampWatchCloseConcurrentSetHeaderTimesStaysClosed races Close against
 // SetHeaderTimes and asserts the watch is never left registered, whichever
 // order the two land in.
+//
+// Test flow:
+//  1. Arm the counting watch source on a fresh machine.
+//  2. Race Close against SetHeaderTimes fifty times.
+//  3. Assert no watch listener was ever left registered.
 func TestStampWatchCloseConcurrentSetHeaderTimesStaysClosed(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		d := newFloorDriver(t)
