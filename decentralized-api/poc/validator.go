@@ -86,11 +86,15 @@ func retryBackoffDelay(base time.Duration, attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0
 	}
-	delay := time.Duration(float64(base) * math.Pow(1.5, float64(attempt)))
-	if delay > maxRetryBackoff {
+	// math.Pow overflows to +Inf for large attempts; float64(base) * +Inf is
+	// +Inf, and time.Duration(+Inf) wraps to a negative value on amd64, which
+	// would slip past a Duration cap and drop the backoff to zero. Compare in
+	// float and clamp before converting.
+	delay := float64(base) * math.Pow(1.5, float64(attempt))
+	if math.IsInf(delay, 1) || delay >= float64(maxRetryBackoff) {
 		return maxRetryBackoff
 	}
-	return delay
+	return time.Duration(delay)
 }
 
 // Reject a commit whose highest nonce exceeds its artifact count by this factor.
@@ -301,13 +305,19 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 		"pocStartBlockHash", pocStartBlockHash)
 
 	queryClient := v.recorder.NewInferenceQueryClient()
-	paramsResp, err := queryClient.Params(context.Background(), &types.QueryParamsRequest{})
+	paramsResp, err := readBeforeValidation(v, pocStageStartBlockHeight, "params",
+		func(ctx context.Context) (*types.QueryParamsResponse, error) {
+			return queryClient.Params(ctx, &types.QueryParamsRequest{})
+		})
 	if err != nil {
 		logging.Error("OffChainValidator: failed to get params", types.PoC, "error", err)
 		return
 	}
 	pocParams := paramsResp.Params.PocParams
-	recipe, recipeErr := loadStageRecipe(queryClient, epochState, pocStageStartBlockHeight)
+	recipe, recipeErr := readBeforeValidation(v, pocStageStartBlockHeight, "stage recipe",
+		func(ctx context.Context) (*types.PocStageRecipe, error) {
+			return loadStageRecipe(ctx, queryClient, epochState, pocStageStartBlockHeight)
+		})
 	if recipeErr != nil || recipe == nil {
 		logging.Error("OffChainValidator: missing PocStageRecipe, fail closed", types.PoC,
 			"pocStageStartBlockHeight", pocStageStartBlockHeight, "error", recipeErr)
@@ -332,9 +342,11 @@ func (v *OffChainValidator) ValidateAll(pocStageStartBlockHeight int64, pocStart
 
 	v.stopGenerationOnAllNodes(nodes)
 
-	commitsResp, err := queryClient.AllPoCV2StoreCommitsForStage(context.Background(),
-		&types.QueryAllPoCV2StoreCommitsForStageRequest{
-			PocStageStartBlockHeight: pocStageStartBlockHeight,
+	commitsResp, err := readBeforeValidation(v, pocStageStartBlockHeight, "store commits",
+		func(ctx context.Context) (*types.QueryAllPoCV2StoreCommitsForStageResponse, error) {
+			return queryClient.AllPoCV2StoreCommitsForStage(ctx, &types.QueryAllPoCV2StoreCommitsForStageRequest{
+				PocStageStartBlockHeight: pocStageStartBlockHeight,
+			})
 		})
 	if err != nil {
 		logging.Error("OffChainValidator: failed to query commits", types.PoC, "error", err)
@@ -1115,6 +1127,7 @@ func sampleLeafIndices(validatorPubKey string, blockHash string, blockHeight int
 }
 
 func loadStageRecipe(
+	ctx context.Context,
 	queryClient types.QueryClient,
 	epochState *chainphase.EpochState,
 	stageHeight int64,
@@ -1127,7 +1140,7 @@ func loadStageRecipe(
 	if queryClient == nil {
 		return nil, fmt.Errorf("no query client")
 	}
-	resp, err := queryClient.PocStageRecipe(context.Background(), &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_StageHeight{StageHeight: stageHeight}})
+	resp, err := queryClient.PocStageRecipe(ctx, &types.QueryPocStageRecipeRequest{Lookup: &types.QueryPocStageRecipeRequest_StageHeight{StageHeight: stageHeight}})
 	if err != nil {
 		return nil, err
 	}
