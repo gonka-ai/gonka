@@ -237,6 +237,9 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 		if errors.Is(err, chain.ErrTxRejected) {
 			return chain.SettleEscrowResult{}, errors.Join(failure, m.clearSettleTxHash(ctx, record.EscrowID))
 		}
+		if errors.Is(err, chain.ErrSettleInsufficientQuorum) {
+			return chain.SettleEscrowResult{}, errors.Join(failure, m.collectSpareSignatures(ctx, record.EscrowID))
+		}
 		return chain.SettleEscrowResult{}, failure
 	}
 	m.narrator.EscrowSettled(record.EscrowID, record.Model, result.TxHash, result.Settler)
@@ -247,6 +250,18 @@ func (m *Manager) settleEntered(ctx context.Context, record store.DevshardRecord
 		return result, fmt.Errorf("clearing settlement pending for escrow %s: %w", record.EscrowID, err)
 	}
 	return result, nil
+}
+
+// collectSpareSignatures runs after the chain counted the bundle short of quorum. See README.md, "Reconciling a settle that may already have landed".
+func (m *Manager) collectSpareSignatures(ctx context.Context, escrowID string) error {
+	collector, ok := m.settlementSource.(spareSignatureCollector)
+	if !ok {
+		return nil
+	}
+	if err := collector.CollectSpareSignatures(ctx, escrowID); err != nil {
+		return fmt.Errorf("collecting spare signatures for escrow %s: %w", escrowID, err)
+	}
+	return nil
 }
 
 func (m *Manager) finalize(ctx context.Context, escrowID string, force bool) error {

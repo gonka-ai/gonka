@@ -275,6 +275,33 @@ func TestSettleEscrowFailsWhenTheChainRejectsTheCommittedTransaction(t *testing.
 	if err == nil || !strings.Contains(err.Error(), "settlement window closed") {
 		t.Fatalf("SettleEscrow = %v, want the chain's rejection", err)
 	}
+	if errors.Is(err, ErrSettleInsufficientQuorum) {
+		t.Fatalf("SettleEscrow = %v, want no ErrSettleInsufficientQuorum for another failure", err)
+	}
+}
+
+// Test flow:
+//  1. Configure a fake transport whose onTx hook resolves the broadcast transaction as failed with the chain's quorum log.
+//  2. Call SettleEscrow.
+//  3. Assert the error wraps ErrSettleInsufficientQuorum and keeps the chain's log.
+func TestSettleEscrowMarksAnInsufficientQuorumFailure(t *testing.T) {
+	transport := newFakeTransport()
+	transport.onTx = func(int) {
+		for _, sent := range transport.broadcasts() {
+			transport.setTx(txHashFromBytes(sent), TxResult{Code: 1, Codespace: "undefined",
+				RawLog: "failed to execute message; message index: 0: insufficient quorum: 10 slot votes, need 11"})
+		}
+	}
+	client := newFakeTxClient(t, transport)
+
+	_, err := client.SettleEscrow(t.Context(), fixedSigner(t), fixedSettlementFull(), nil)
+
+	if !errors.Is(err, ErrSettleInsufficientQuorum) {
+		t.Fatalf("SettleEscrow = %v, want ErrSettleInsufficientQuorum", err)
+	}
+	if !strings.Contains(err.Error(), "10 slot votes, need 11") {
+		t.Fatalf("SettleEscrow = %v, want the chain's log kept", err)
+	}
 }
 
 // Test flow:

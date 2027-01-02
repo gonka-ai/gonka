@@ -76,6 +76,11 @@ type SettlementSource interface {
 	BuildSettlement(ctx context.Context, escrowID string) (settlement.Message, error)
 }
 
+// spareSignatureCollector is a SettlementSource that can ask the hosts missing from a settled escrow's signatures again. See README.md, "Reconciling a settle that may already have landed".
+type spareSignatureCollector interface {
+	CollectSpareSignatures(ctx context.Context, escrowID string) error
+}
+
 // nonceCapRetirer is a SettlementSource whose Retire for a nonce cap still lets the escrow's running races escalate on it while it stays busy. See ../docs/routing.md, "Picking an escrow".
 type nonceCapRetirer interface {
 	RetireAtNonceCap(escrowID string) error
