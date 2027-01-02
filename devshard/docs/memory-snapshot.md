@@ -10,6 +10,12 @@ For a few milliseconds Go pauses the process to copy the runtime counters and th
 
 After the pause, each loaded escrow is locked only long enough to read `len` of its maps, one escrow at a time. A request already inside a model call is not interrupted. A request that needs the host lock waits for that length read.
 
+## What is read
+
+Byte totals come from `runtime/metrics`, which sums counters the runtime already keeps and does not stop the world; bytes still in a processor's cache may be missing. The field names follow the `MemStats` names the log already used. The heap top is a sample of about one allocation per 512 KiB, ranked by allocating stack, so in-use bytes are estimates and a stack of small objects can be missing. The per-process counts are map lengths only. Serving a scrape returns the latest stored snapshot and never takes a new one. Refused-timeout request bodies are counted per snapshot interval and cleared when read; one in flight can be split across two intervals.
+
+An inventory must encode as a JSON object, because `Snapshot.MarshalJSON` merges it into the top level of the snapshot. In a request window `min` stays 0 until the first record; a body is never zero bytes, so 0 means nothing was recorded.
+
 ## Log lines
 
 Both lines are info level.
@@ -69,31 +75,7 @@ Heap byte totals are already on this scrape as the standard Go collectors (`go_m
 
 ## Gateway process
 
-`devshardctl` records the same two lines, `memory snapshot` and `memory heap`, on the same 10 minute interval. Both binaries use `devshard/memwatch` for the process counters and the heap stacks. The lines are told apart by which container logged them.
-
-The gateway's own counts replace the host's session counts. They are lengths, not bytes:
-
-| Field | Meaning |
-|---|---|
-| `runtimes` | Escrows loaded in this process |
-| `live_inferences` | Records in the live inference maps, summed |
-| `sealed_inferences` | Records folded into the sealed accumulator, summed |
-| `retained_diffs` | Diffs held in `sess.diffs`, summed. A session with a store keeps at most 256 |
-| `pending_txs` | Transactions waiting for the next diff, summed |
-| `signature_nonces` | Nonces with signatures held in memory, summed |
-| `nonce_states` | Protocol outcomes held in memory, summed |
-| `applied_tx_keys` | Transaction keys already in a diff, summed |
-| `pending_tx_keys` | Transaction keys waiting for the next diff, summed |
-| `hosts_catching_up` | Hosts with a chunked catch-up running, summed |
-| `active_user_requests` | Chat requests in flight, summed |
-| `pending_race_cleanup` | Background race cleanups still in flight, summed |
-| `timeout_vote_posts` | Timeout vote posts in flight in this process |
-| `fattest_escrow` | Escrow id with the most live inferences |
-| `fattest_live` | That escrow's live count |
-
-`GET /v1/debug/memory` returns the latest snapshot as JSON, including the 12 stacks. It is admin-gated with the other `/v1/debug/` routes. The handler serves the stored snapshot and does not take a new one.
-
-`GET /v1/debug/memstats` is unchanged. It reads the same counters through `memwatch.ReadProcess` and adds `loaded_runtimes` and `num_goroutine`.
+The gateway (`devshard/cmd/gateway`) records no memory snapshot and has no route that serves one; only `devshardd` records it and serves it, at `GET /stats/memory`. The gateway's admin-gated `GET /v1/debug/memstats` returns the Go memory counters with `loaded_runtimes` and `num_goroutine`.
 
 ## What the gateway scrapes
 

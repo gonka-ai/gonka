@@ -18,32 +18,17 @@ const (
 	defaultPGReconnectInterval = 5 * time.Second
 )
 
-// ErrStoragePGBoundWithoutPostgres is returned when the store directory was
-// previously used in Postgres mode but PGHOST is unset at boot.
 var ErrStoragePGBoundWithoutPostgres = errors.New(
 	"devshard store was previously bound to Postgres; running SQLite-only now would orphan PG sessions. Set PGHOST or delete .pg-bound to override",
 )
 
-// ErrStoragePostgresUnavailable is returned for new sessions while running in
-// degraded SQLite-only mode because PGHOST is set but Postgres is unreachable.
-// In postgres (fail-closed) mode this error also aborts process boot (no degraded fallback).
 var ErrStoragePostgresUnavailable = errors.New("devshard postgres storage is configured but unavailable")
 
-// ErrHAPostgresRequired is returned when storage mode needs Postgres but PGHOST is unset.
 var ErrHAPostgresRequired = errors.New(
 	"devshard storage mode requires Postgres (set PGHOST and PG* env, or set DEVSHARD_STORAGE_MODE=sqlite)",
 )
 
-// NewStorage builds the canonical Storage for a host process.
-//
-// Mode is selected by common/storage/mode (DEVSHARD_STORAGE_MODE, default auto):
-//   - sqlite: local SQLite only (.pg-bound guards still apply).
-//   - hybrid: PGHOST required; Postgres for new escrows with degraded reconnect;
-//     legacy SQLite escrows drain in place.
-//   - postgres: PGHOST required; Postgres must be reachable at boot; local SQLite
-//     sessions are batch-migrated then quarantined; no SQLite fallback.
-//
-// See devshard/docs/storage-design.md#storage-mode-selection.
+// See docs/storage-design.md, "Storage Mode Selection".
 func NewStorage(ctx context.Context, storeDir string) (Storage, error) {
 	storageMode, err := mode.Resolve()
 	if err != nil {
@@ -122,8 +107,6 @@ func newHAStorage(ctx context.Context, storeDir string) (Storage, error) {
 	return router, nil
 }
 
-// newStorageLocal opens SQLite-only storage (DEVSHARD_STORAGE_MODE=sqlite, or
-// auto with PGHOST unset).
 func newStorageLocal(storeDir string) (Storage, error) {
 	pgBound, err := ReadPGBound(storeDir)
 	if err != nil {
@@ -178,8 +161,6 @@ func newStorageFlexible(ctx context.Context, storeDir string) (Storage, error) {
 	}
 
 	router := newHybridRouter(sqlite, pg, true, storeDir)
-	// Align .pg-bound with reality: present only while PG holds sessions. The
-	// marker is written ahead of each new PG session and cleared once PG drains.
 	if err := router.reconcilePGBoundAtBoot(); err != nil {
 		_ = router.Close()
 		return nil, fmt.Errorf("reconcile pg-bound: %w", err)
@@ -215,8 +196,6 @@ func openPostgresWithTimeout(ctx context.Context) (Storage, error) {
 	return newPostgres(ctx, pgConnectTimeout(), pgMigrationTimeout())
 }
 
-// openPostgresReady connects under PG_CONNECT_TIMEOUT then WaitReady under
-// PG_INDEX_TIMEOUT. Used at boot so migrate / routing never see an empty index.
 func openPostgresReady(ctx context.Context) (Storage, error) {
 	pg, err := openPostgresWithTimeout(ctx)
 	if err != nil {

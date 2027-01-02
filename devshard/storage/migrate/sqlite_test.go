@@ -82,7 +82,6 @@ func TestApplySQLite_StepWithoutIFNotExists(t *testing.T) {
 		},
 	}
 	require.NoError(t, migrate.ApplySQLite(ctx, db, steps))
-	// Force a retry of the same non-idempotent step (e.g. crash before commit recorded).
 	_, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE id = 1`)
 	require.NoError(t, err)
 	err = migrate.ApplySQLite(ctx, db, steps)

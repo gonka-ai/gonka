@@ -23,7 +23,6 @@ func TestMigrateSQLiteSessions_RoundTrip(t *testing.T) {
 	require.NoError(t, src.CreateSession(paramsForEpoch("esc-b", 4)))
 	require.NoError(t, src.MarkSettled("esc-b"))
 
-	// Force multiple workers even for two escrows.
 	t.Setenv("DEVSHARD_MIGRATE_WORKERS", "4")
 
 	dest := NewMemory()
@@ -50,7 +49,6 @@ func TestMigrateSQLiteSessions_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "settled", metaB.Status)
 
-	// Idempotent second pass.
 	n, err = MigrateSQLiteSessions(src, dest)
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
@@ -115,7 +113,6 @@ func TestMigrateSQLiteSessions_ChunkedDiffs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, diffs, 5)
 
-	// Resume mid-migrate: dest already has first 3 nonces.
 	partial := NewMemory()
 	require.NoError(t, partial.CreateSession(paramsForEpoch("chunky", 1)))
 	require.NoError(t, partial.AppendDiffs("chunky", []types.DiffRecord{
@@ -170,7 +167,6 @@ func TestMigrateSQLiteSessions_SealedAndObs(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, rows)
 
-	// Idempotent.
 	n, err = MigrateSQLiteSessions(src, dest)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)

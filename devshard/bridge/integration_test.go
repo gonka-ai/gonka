@@ -38,7 +38,6 @@ func TestIntegration_GetHostInfo(t *testing.T) {
 	b, err := NewGRPCBridgeFromURL(chainGRPCURL(t))
 	require.NoError(t, err)
 
-	// First get an escrow to find a real host address
 	escrow, err := b.GetEscrow("1")
 	require.NoError(t, err)
 	require.NotEmpty(t, escrow.Slots)

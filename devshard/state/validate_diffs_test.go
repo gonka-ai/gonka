@@ -10,8 +10,6 @@ import (
 	"devshard/types"
 )
 
-// chainedDiffs builds start → confirm → finish for inference 1, each signed
-// with the root a fresh SM reaches, so every diff depends on the one before.
 func chainedDiffs(t *testing.T, hosts []*signing.Secp256k1Signer, user *signing.Secp256k1Signer, probe *StateMachine) []types.Diff {
 	t.Helper()
 	execSig := testutil.SignExecutorReceipt(t, hosts[1], "escrow-1", 1, []byte("prompt"), "llama", 100, testutil.TestMaxTokens)

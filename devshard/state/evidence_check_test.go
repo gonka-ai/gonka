@@ -13,8 +13,6 @@ import (
 	"devshard/types"
 )
 
-// evidenceSM is a two-slot escrow-1 machine. Slot 1 is the executor in every
-// case below; resolve decides which warm keys the chain authorizes.
 func evidenceSM(t *testing.T, resolve WarmKeyResolver) (*StateMachine, []*signing.Secp256k1Signer) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -138,8 +136,6 @@ func TestCheckEvidence_Confirm(t *testing.T) {
 	})
 }
 
-// Each case is a finish applyFinishInference rejects, so none may stand as
-// evidence against a timeout.
 func TestCheckEvidence_Finish(t *testing.T) {
 	sm, hosts := evidenceSM(t, nil)
 	executor := hosts[1]
@@ -204,8 +200,6 @@ func TestCheckEvidence_ConfirmThenFinish(t *testing.T) {
 	})
 }
 
-// A receipt below the start floor is signed and well formed, but apply rejects
-// it. It must not count as evidence. A newer stamp is the host tip and is kept.
 func TestCheckEvidence_StampBelowHeightFloor(t *testing.T) {
 	sm, hosts := evidenceSM(t, nil)
 	block42 := []byte("block-42")
@@ -242,8 +236,6 @@ func TestCheckEvidence_StampBelowHeightFloor(t *testing.T) {
 	require.NoError(t, sm.CheckEvidence(rec, atFloor))
 }
 
-// Challenge evidence is never sequenced, so accepting a warm signature must not
-// write WarmKeys: that map is part of the state root.
 func TestCheckEvidence_WarmKeyAcceptedWithoutBinding(t *testing.T) {
 	warm := testutil.MustGenerateKey(t)
 	var resolverCalls int

@@ -25,7 +25,6 @@ type proofWindowEvidence struct {
 
 func (e proofWindowEvidence) RefusalProofClosed(uint64) bool { return e.closed }
 
-// heldPeer holds every executor call open until the caller's deadline.
 type heldPeer struct {
 	progressPeer
 	calls atomic.Int32
@@ -54,7 +53,6 @@ func runHeld(t *testing.T, closed bool, mempool []*types.DevshardTx, g evidenceG
 	return peer, accept, err
 }
 
-// While the proof window is open, an executor that accepts SessionHead and never answers is absent, so the verifier votes yes on that read.
 func TestRefusalProofWindowOpenSilentExecutorVotesYes(t *testing.T) {
 	peer, accept, err := runHeld(t, false, nil, newEvidenceGroup(t))
 	require.NoError(t, err)
@@ -62,7 +60,6 @@ func TestRefusalProofWindowOpenSilentExecutorVotesYes(t *testing.T) {
 	require.Equal(t, int32(1), peer.calls.Load())
 }
 
-// Past the proof window the verifier votes without calling the executor.
 func TestRefusalProofWindowClosedAcceptsWithoutExecutorCall(t *testing.T) {
 	peer, accept, err := runHeld(t, true, nil, newEvidenceGroup(t))
 	require.NoError(t, err)
@@ -70,7 +67,6 @@ func TestRefusalProofWindowClosedAcceptsWithoutExecutorCall(t *testing.T) {
 	require.Zero(t, peer.calls.Load())
 }
 
-// A receipt the verifier already holds still rejects past the window.
 func TestRefusalProofWindowClosedStillRejectsOnHeldReceipt(t *testing.T) {
 	g := newEvidenceGroup(t)
 	st := progressState(2)
@@ -81,7 +77,6 @@ func TestRefusalProofWindowClosedStillRejectsOnHeldReceipt(t *testing.T) {
 	require.Zero(t, peer.calls.Load())
 }
 
-// The single-challenge path skips the executor the same way.
 func TestRefusalProofWindowClosedSkipsSingleChallenge(t *testing.T) {
 	st := stateWithPendingFull(1, 1)
 	executor := &mockExecutorClient{challengeReceipt: []byte("receipt-sig")}
@@ -92,8 +87,6 @@ func TestRefusalProofWindowClosedSkipsSingleChallenge(t *testing.T) {
 	require.Empty(t, executor.challengePages)
 }
 
-// The window closes at start + RefusalTimeout + RefusalProofWindowSeconds of
-// floor block time, and only for a pending record.
 func TestStateRefusalProofClosesOnFloorTime(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	user := testutil.MustGenerateKey(t)

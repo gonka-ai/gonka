@@ -334,8 +334,6 @@ func pageLens(pages [][]types.Diff) []int {
 	return out
 }
 
-// onePageJournal yields [from, to] one challenge page at a time and fails the
-// test if a page it hands the walk is over the budget.
 type onePageJournal struct {
 	t     *testing.T
 	diffs []types.Diff
@@ -470,7 +468,6 @@ func sentNonces(pages [][]types.Diff) []uint64 {
 	return out
 }
 
-// TestRefusalJournalOnePageAtATime pins the page the refused-timeout walk sends.
 func TestRefusalJournalOnePageAtATime(t *testing.T) {
 	root := bytes.Repeat([]byte{1}, 32)
 	t.Run("nonce cap", func(t *testing.T) {
@@ -906,7 +903,6 @@ func (p *blockingHeadPeer) SessionHead(ctx context.Context) (uint64, []byte, err
 	return h.nonce, h.root, h.err
 }
 
-// blockingReceiptPeer answers SessionHead at once and holds ChallengeReceipt until the call context ends.
 type blockingReceiptPeer struct {
 	progressPeer
 }
@@ -1078,7 +1074,6 @@ func TestRefusalCorruptCatchUpDoesNotAccept(t *testing.T) {
 	require.Empty(t, peer.pages)
 }
 
-// preparingPeer builds catch-up sends through prepare, the way RPCClient does.
 type preparingPeer struct {
 	*progressPeer
 	prepare func(diffs []types.DiffWire, reload WireReload) func(context.Context) error
@@ -1090,7 +1085,6 @@ func (p *preparingPeer) PrepareChallengeCatchUp(_ uint64, diffs []types.DiffWire
 
 var _ ChallengeCatchUpPreparer = (*preparingPeer)(nil)
 
-// rereadJournal is a wireListJournal whose range reads fail.
 type rereadJournal struct {
 	*wireListJournal
 	err error
@@ -1113,7 +1107,6 @@ func TestRefusalReloadFailureDoesNotAccept(t *testing.T) {
 			}{{nonce: 1, root: root}},
 			steps: answeredStep(),
 		},
-		// A retried send reads the page again; the read fails.
 		prepare: func(_ []types.DiffWire, reload WireReload) func(context.Context) error {
 			return func(context.Context) error {
 				reloaded = true
@@ -1270,7 +1263,6 @@ func TestRefusalAcceptsWhenTheExecutorCannotServe(t *testing.T) {
 }
 
 func TestClassifyChallenge_PlainHeaderPendingIsNotYes(t *testing.T) {
-	// Production unreachable does not treat bare map-lag ErrHeaderPending as a yes.
 	unreachable := func(err error) bool {
 		if err == nil || errors.Is(err, types.ErrHeaderPending) {
 			return false

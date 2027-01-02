@@ -25,25 +25,11 @@ import (
 	"devshard/types"
 )
 
-// receiptMarshal is the ExecutorReceiptContent preimage encoding. Must match
-// state.StateMachine.checkReceiptLocked (deterministic) so wall + stamp fields
-// verify byte-identically.
+// See docs/host.md, "Executor receipt".
 var receiptMarshal = proto.MarshalOptions{Deterministic: true}
 
-// finishGossipGraceRotations is the number of full slot rotations to wait
-// before re-broadcasting a locally-proposed MsgFinishInference that the user
-// sequencer has not yet included in a diff. With round-robin host selection
-// (nonce % len(group)), one rotation = len(group) nonces, so the effective
-// grace is finishGossipGraceRotations * len(group) nonces.
-//
-// Two rotations gives the user two natural chances to pick up the Finish
-// from the executor host's devshard_meta tail (once per rotation) before we
-// fall back to peer-to-peer recovery gossip. Increase if direct-contact
-// recovery should be preferred more strongly; decrease for snappier gossip.
 const finishGossipGraceRotations uint64 = 2
 
-// InferencePayload carries the actual request data for the current inference.
-// The host verifies these against the signed MsgStartInference in the diff.
 type InferencePayload struct {
 	Prompt      []byte
 	Model       string
@@ -52,98 +38,53 @@ type InferencePayload struct {
 	StartedAt   int64
 }
 
-// HostRequest carries diffs from the user to a host.
 type HostRequest struct {
-	Diffs   []types.Diff
-	Nonce   uint64            // nonce of the current request
-	Payload *InferencePayload // nil if no new inference (e.g., Finalize, empty diffs)
-	// ForceHeightSyncAnchor asks transport to emit Anchor even when cadence would Omit
-	// (legacy single-message override when escrow state does not carry a forced turn).
+	Diffs                        []types.Diff
+	Nonce                        uint64
+	Payload                      *InferencePayload
 	ForceHeightSyncAnchor        bool
 	LogprobsOptimizationOverride *bool
-	// HeightSyncEscrow carries MsgForceHeightSyncTurn-derived state (not serialized on HTTP JSON).
-	HeightSyncEscrow *heightsync.EscrowHeightSyncHints
-	// ChatFrames is how the executor cuts and signs the Chat stream. Nil
-	// means the gateway disabled join/sign for this request. A non-nil value
-	// (including zero Join/SignEvery) asks the executor to sign; zero fields
-	// use the executor defaults.
-	ChatFrames *ChatFrameSchedule
-	// PromptHash, FrameSignerAllowed, and FrameSignerAllowedAny let the gateway
-	// check the executor's Chat frame signatures. None is serialized.
-	// FrameSignerAllowedAny, when set, receives all recovered candidate
-	// addresses together so local cold/bound-warm keys can be checked before
-	// any remote CheckWarmKey lookup.
-	PromptHash            []byte
-	FrameSignerAllowed    func(address string) bool
-	FrameSignerAllowedAny func(ctx context.Context, addrs []string) bool
+	HeightSyncEscrow             *heightsync.EscrowHeightSyncHints
+	ChatFrames                   *ChatFrameSchedule
+	PromptHash                   []byte
+	FrameSignerAllowed           func(address string) bool
+	FrameSignerAllowedAny        func(ctx context.Context, addrs []string) bool
 }
 
-// ChatFrameSchedule is the gateway's request for how Chat frames are cut and
-// signed. A nil *ChatFrameSchedule on HostRequest means signing is off. The
-// zero value of the struct (non-nil pointer) is the executor's default:
-// join 5, one signature per 61 content tokens.
 type ChatFrameSchedule struct {
-	// Join is how many content tokens share one gzip chunk after the first
-	// chunk. Zero is the default.
-	Join uint32 `json:"join,omitempty"`
-	// SignEvery is how many content tokens share one signature. Zero is the
-	// default. A value below types.MinChatFrameSignEvery is raised to it so a
-	// window of the shortest content events still clears the verifier's
-	// 512-byte cadence. The tail is signed even when this many tokens have
-	// not been counted.
+	Join      uint32 `json:"join,omitempty"`
 	SignEvery uint32 `json:"sign_every,omitempty"`
 }
 
-// HostResponse carries the host's reply back to the user.
 type HostResponse struct {
-	StateSig          []byte // nil = withheld
-	StateHash         []byte // always set after applying diffs
-	Nonce             uint64 // current nonce after applying diffs
-	Receipt           []byte // executor receipt sig, nil if not executor
-	ConfirmedAt       int64  // executor wall-clock timestamp, 0 if not executor
-	ObservedHeight    uint64 // executor stamp; 0 if unstamped
-	ObservedBlockHash []byte
-	ObservedTimeMs    int64 // header time for the stamp; 0 if unset
-	// EnvelopeHeight is the response-leg HeightSyncSection.mainnet_height when
-	// the hop attached a section (HasEnvelope). Honest compose uses it to drop
-	// a host-signed raise that does not match this hop's envelope (spec §14).
+	StateSig           []byte
+	StateHash          []byte
+	Nonce              uint64
+	Receipt            []byte
+	ConfirmedAt        int64
+	ObservedHeight     uint64
+	ObservedBlockHash  []byte
+	ObservedTimeMs     int64
 	EnvelopeHeight     uint64
 	HasEnvelope        bool
 	Mempool            []*types.DevshardTx
-	ExecutionJob       *devshard.ExecuteRequest // non-nil if this host is the executor and execution is deferred
-	CachedResponseBody []byte                   // non-nil when reconnecting to a response already stored
-	StreamBytesRead    int64                    // total bytes read from the host HTTP response body (SSE streams only)
+	ExecutionJob       *devshard.ExecuteRequest
+	CachedResponseBody []byte
+	StreamBytesRead    int64
 	InferenceID        uint64
-	// PromptHash is the started record's prompt hash for InferenceID. The
-	// executor's Chat frame signatures start from it.
-	PromptHash        []byte
-	ReceiptExpected   bool
-	ReceiptReason     observability.Reason
-	ExecutionExpected bool
+	PromptHash         []byte
+	ReceiptExpected    bool
+	ReceiptReason      observability.Reason
+	ExecutionExpected  bool
 
 	ReceivedResponseHashes [][32]byte
-	// ChatFrames is what the gateway saw of the executor's frame signatures.
-	ChatFrames ChatFrameCheck
+	ChatFrames             ChatFrameCheck
 }
 
-// ChatFrameCheck is the gateway's view of one Chat stream's frame signatures.
 type ChatFrameCheck struct {
-	Frames uint64 // frames read
-	Signed uint64 // frames whose signature verified
-	// Invalid is the first failure: a signature that does not verify, a key
-	// that is not the executor's, or incomplete coverage (signatures verified,
-	// then finished events left unsigned). Empty when every signature
-	// held and the signed prefix covers the finished stream. The gateway
-	// still delivers the reply; Invalid is local classify/log, not a slash.
-	Invalid string
-	// TokenCounts is the content-token count on each signature that verified,
-	// in order. TokenCount and ContentTokens are the newest pair, or the first
-	// pair that disagreed. TokenCountMismatch is set when a verified count is
-	// not the number of content tokens in the bytes it covers. When a specific
-	// event in the verified window disagreed, TokenCountEvent holds its 1-based
-	// index in that window (0 when none / cumulative-only mismatch) alongside
-	// TokenCountEventClaimed and TokenCountEventActual. The gateway logs that
-	// and still delivers the stream.
+	Frames                 uint64
+	Signed                 uint64
+	Invalid                string
 	TokenCounts            []uint64
 	TokenCount             uint64
 	ContentTokens          uint64
@@ -151,10 +92,7 @@ type ChatFrameCheck struct {
 	TokenCountEvent        int
 	TokenCountEventClaimed uint64
 	TokenCountEventActual  uint64
-	// DoneWithoutFinish is set when the stream carried [DONE] and no event
-	// carried a finish_reason. An error object is a close of its own and does
-	// not set this. The gateway logs it and still delivers the stream.
-	DoneWithoutFinish bool
+	DoneWithoutFinish      bool
 }
 
 type receiptOutcome struct {
@@ -166,19 +104,11 @@ type receiptOutcome struct {
 	observedHash      []byte
 	promptHash        []byte
 	observedTimeMs    int64
-	// lookupStored means the inference already ran here and the caller loads
-	// its stored body outside the host lock. No execution claim is held.
-	lookupStored bool
+	lookupStored      bool
 }
 
-// StoredResponse loads a response this host already persisted for an inference.
-// A nil body means it was not stored.
 type StoredResponse func(ctx context.Context, escrowID string, inferenceID, epochID uint64) ([]byte, error)
 
-// AcceptanceChecker is an optional hook that lets the host withhold its
-// signature when a diff contains content the host considers unacceptable
-// (e.g. suspicious timestamps, insufficient max_cost). Return a non-nil
-// error to withhold; nil to allow signing.
 type AcceptanceChecker interface {
 	Check(st types.EscrowState, applied []*types.DevshardTx) error
 }
@@ -188,15 +118,10 @@ const (
 	defaultValidationQueueSize = 20_000
 	validationCooldown         = 30 * time.Second
 
-	// defaultExecutionBudget bounds a detached execution when the session config
-	// carries no ExecutionTimeout (zero is a legal value that
-	// NormalizeSessionConfig deliberately preserves).
 	defaultExecutionBudget = 32 * time.Minute
 
 	finishObsMinRetention = 2 * time.Hour
-	// finishObsPruneEvery bounds how often the finishObs map is swept; a
-	// per-Finish sweep is O(entries) under h.mu.
-	finishObsPruneEvery = time.Minute
+	finishObsPruneEvery   = time.Minute
 )
 
 type inferenceFinishObs struct {
@@ -211,7 +136,7 @@ type disappearedFinishObs struct {
 	currentAt    int64
 }
 
-// Host processes user requests: applies diffs, executes inference, signs state.
+// See docs/host.md, "Handling a request".
 type Host struct {
 	mu                 sync.Mutex
 	writer             diffWriter
@@ -219,7 +144,7 @@ type Host struct {
 	signer             signing.Signer
 	verifier           signing.Verifier
 	engine             devshard.InferenceEngine
-	validator          devshard.ValidationEngine // optional, nil = no validation
+	validator          devshard.ValidationEngine
 	validationRecorder devshard.ValidationCompletionRecorder
 	escrowID           string
 	epochID            uint64
@@ -227,28 +152,23 @@ type Host struct {
 	group              []types.SlotAssignment
 	mempool            *Mempool
 	checker            AcceptanceChecker
-	store              storage.Storage // optional, nil = no persistence
-	gsp                gossipRelay     // optional, nil = no gossip pruning
+	store              storage.Storage
+	gsp                gossipRelay
 	availability       devshard.AvailabilityProvider
 
-	snapshotInFlight      atomic.Bool  // prevents overlapping async snapshot writes
-	validationObsInFlight atomic.Int32 // caps concurrent async validation-obs writes
+	snapshotInFlight      atomic.Bool
+	validationObsInFlight atomic.Int32
 
-	// Lookup maps built from group at construction time.
-	slotToAddr  map[uint32]string   // slotID -> validator address
-	addrToSlots map[string][]uint32 // address -> all slotIDs owned
+	slotToAddr  map[uint32]string
+	addrToSlots map[string][]uint32
 
-	sortedSlots []uint32            // deterministic slot order for this host
-	executing   map[uint64]struct{} // inference IDs with in-flight execution
-	validating  map[uint64]struct{} // inference IDs with queued or in-flight validation
-	// validationCooldown is inference ID -> not-before. The zero time holds the
-	// inference until it leaves the validatable set; any other time expires.
+	sortedSlots        []uint32
+	executing          map[uint64]struct{}
+	validating         map[uint64]struct{}
 	validationCooldown map[uint64]time.Time
 	validationQueue    chan validateJob
-	// storedResponse reads the response payload written at the end of execution.
-	// Nil means this host has no payload store (tests); reconnect cannot replay.
-	storedResponse StoredResponse
-	ownSeed        int64 // deterministic seed derived from signer + escrowID
+	storedResponse     StoredResponse
+	ownSeed            int64
 
 	validationLifecycleMu sync.RWMutex
 	validationStartOnce   sync.Once
@@ -258,21 +178,14 @@ type Host struct {
 	validationCancel      context.CancelFunc
 	validationWorkers     sync.WaitGroup
 
-	maxNonce devshard.MaxNonceProvider // nil = do not enforce
+	maxNonce devshard.MaxNonceProvider
 
-	// oracle is optional mainnet height source. LatestHeight returns ErrNoChainOracle when nil.
 	oracle blocks.BlockOracle
 
-	// answerNow and answerAfter are the verifier's wall clock and timer.
-	// Tests set them. Production leaves both nil: waitAnswer uses time.Now
-	// and time.NewTimer (stopped on early return).
 	answerNow   func() time.Time
 	answerAfter func(time.Duration) <-chan time.Time
 	answerHolds answerHolds
 
-	// peerSeen and heartbeatCfg serve host-signed height acks (spec §10.4).
-	// peerSeen is the spec §11.2 bitmap (Diff acks and repair HEIGHT).
-	// heartbeatCfg supplies D.
 	peerSeen     *heightsync.PeerSeen
 	heartbeatCfg heightsync.HeartbeatConfig
 
@@ -283,14 +196,10 @@ type Host struct {
 	repairInFlight  atomic.Bool
 	closeReady      *heightsync.CloseReady
 
-	// finishObs is host-local observability: Finish nonce and wall clock when
-	// this host applied MsgFinishInference. Used when validation later finds
-	// the live record gone (sealed/drained). Not part of consensus.
 	finishObs         map[uint64]inferenceFinishObs
 	finishObsPrunedAt time.Time
 }
 
-// SnapshotInterval controls how often hosts persist full state snapshots.
 const SnapshotInterval = 500
 
 func NewHost(
@@ -317,9 +226,6 @@ func NewHost(
 		}
 	}
 
-	// Check state's WarmKeys for existing bindings, then try the warm key
-	// resolver directly (without caching in SM state, which would change
-	// the state root before any diffs are applied).
 	if len(slotIDs) == 0 {
 		warmKeys := sm.WarmKeys()
 		for slotID, warmAddr := range warmKeys {
@@ -342,7 +248,6 @@ func NewHost(
 
 	sortedSlots := slices.Sorted(maps.Keys(slotIDs))
 
-	// Derive deterministic seed from signer + escrowID.
 	seedSig, err := signer.Sign([]byte(escrowID))
 	if err != nil {
 		return nil, fmt.Errorf("derive seed: %w", err)
@@ -386,9 +291,6 @@ func NewHost(
 	return h, nil
 }
 
-// installOwedValidations registers this host's obligation rule on its state
-// machine and fills the set from inferences already live (recovery). Later
-// diffs maintain the set at each record write.
 func (h *Host) installOwedValidations() {
 	mySlots := h.slotIDs
 	mySlotCount := uint32(len(mySlots))
@@ -403,8 +305,6 @@ func (h *Host) installOwedValidations() {
 	})
 }
 
-// Start launches background workers owned by this host. Callers should invoke
-// Start only after the host is registered somewhere that will also Close it.
 func (h *Host) Start() {
 	if h.validator == nil {
 		return
@@ -424,10 +324,6 @@ func (h *Host) Start() {
 	})
 }
 
-// Close cancels in-flight Validate and waits for workers to unwind. Cancel
-// aborts ML immediately; the wait is only so Release can DELETE the pending
-// lease while storage is still open. It is safe to call multiple times and
-// safe to call on hosts that were never started.
 func (h *Host) Close() {
 	h.validationCloseOnce.Do(func() {
 		h.validationLifecycleMu.Lock()
@@ -445,54 +341,39 @@ func (h *Host) Close() {
 	})
 }
 
-// HostMempool returns the host's mempool. Use this to construct a
-// StalenessChecker after host creation, then set it via WithChecker option
-// or pass it during construction.
 func (h *Host) HostMempool() *Mempool { return h.mempool }
 
-// HostOption configures optional Host behavior.
 type HostOption func(*Host)
 
-// WithStorage sets the storage backend for diff persistence.
 func WithStorage(s storage.Storage) HostOption {
 	return func(h *Host) { h.store = s }
 }
 
-// WithEpochID pins the host to the mainnet epoch stored on its DevshardEscrow.
-// Payload storage and validation use this epoch to route across epoch changes.
 func WithEpochID(epochID uint64) HostOption {
 	return func(h *Host) { h.epochID = epochID }
 }
 
-// WithStoredResponse sets the loader used to replay a response that execution
-// already persisted. The host does not keep a second copy in memory.
 func WithStoredResponse(load StoredResponse) HostOption {
 	return func(h *Host) { h.storedResponse = load }
 }
 
-// WithVerifier sets the signature verifier for gossip sig accumulation.
 func WithVerifier(v signing.Verifier) HostOption {
 	return func(h *Host) { h.verifier = v }
 }
 
-// gossipRelay is the host-side gossip surface. *gossip.Gossip implements it.
 type gossipRelay interface {
 	BroadcastTxs(ctx context.Context, txs []*types.DevshardTx)
 	PruneBelow(nonce uint64)
 }
 
-// WithGossip sets the gossip instance for pruning on finalization.
 func WithGossip(g gossipRelay) HostOption {
 	return func(h *Host) { h.gsp = g }
 }
 
-// WithValidator sets the validation engine for validating other hosts' inferences.
 func WithValidator(v devshard.ValidationEngine) HostOption {
 	return func(h *Host) { h.validator = v }
 }
 
-// WithValidationCompletionRecorder sets the recorder called after MsgValidation
-// is successfully queued by the async validation path.
 func WithValidationCompletionRecorder(r devshard.ValidationCompletionRecorder) HostOption {
 	return func(h *Host) { h.validationRecorder = r }
 }
@@ -501,22 +382,10 @@ func WithAvailabilityProvider(p devshard.AvailabilityProvider) HostOption {
 	return func(h *Host) { h.availability = p }
 }
 
-// WithMaxNonceProvider enforces chain max_nonce on the host, reserving
-// FinalizeNonceReserve(groupSize) nonces so settlement can succeed on-chain.
 func WithMaxNonceProvider(p devshard.MaxNonceProvider) HostOption {
 	return func(h *Host) { h.maxNonce = p }
 }
 
-// WithGrace adds a StalenessChecker to the host's acceptance chain.
-// If a checker was already set via the constructor, both are composed
-// via CompositeChecker.
-//
-// Production HostManager intentionally does not use this option: settlement
-// protection comes from deterministic drain accounting (settleLiveRecordLocked
-// credits reserved on both Started and Pending), not signature withholding.
-// WithGrace must not be paired with finish-gossip recovery — gossip is a
-// best-effort convenience for the user to sequence a real Finish at actual
-// cost; withholding would freeze settlement instead.
 func WithGrace(grace uint64) HostOption {
 	return func(h *Host) {
 		sc := NewStalenessChecker(h.mempool, grace)
@@ -528,19 +397,12 @@ func WithGrace(grace uint64) HostOption {
 	}
 }
 
-// ErrNoChainOracle is returned by Host.LatestHeight when no BlockOracle was configured.
 var ErrNoChainOracle = errors.New("host: no chain oracle configured")
 
-// testChainTip is empty in production. Tests set it so a host built without
-// WithChainOracle still has a header to stamp on an executor receipt.
-// WithChainOracle wins when the caller passes one.
 var testChainTip blocks.BlockOracle
 
-// SetTestChainTip installs the oracle NewHost uses when WithChainOracle is
-// omitted. Production leaves it unset.
 func SetTestChainTip(o blocks.BlockOracle) { testChainTip = o }
 
-// StaticTipOracle reports one height and hash for every read.
 func StaticTipOracle(height int64) blocks.BlockOracle {
 	return staticTipOracle{height: height}
 }
@@ -565,7 +427,6 @@ func (o staticTipOracle) Subscribe(context.Context, int64) (<-chan *blocks.Heade
 	return ch, nil
 }
 
-// WithChainOracle injects a mainnet BlockOracle. LatestHeight returns ErrNoChainOracle when omitted.
 func WithChainOracle(o blocks.BlockOracle) HostOption {
 	return func(h *Host) {
 		if o != nil {
@@ -574,15 +435,12 @@ func WithChainOracle(o blocks.BlockOracle) HostOption {
 	}
 }
 
-// WithHeartbeatConfig overlays compiled heartbeat defaults used for sync_state (D).
 func WithHeartbeatConfig(cfg heightsync.HeartbeatConfig) HostOption {
 	return func(h *Host) {
 		h.heartbeatCfg = cfg
 	}
 }
 
-// WithRepairConfig overlays repair-probe stagger / R_max. Stagger 0 means no
-// wait (tests); production uses DefaultRepairConfig (1s).
 func WithRepairConfig(cfg heightsync.RepairConfig) HostOption {
 	return func(h *Host) {
 		h.repairCfg = cfg
@@ -595,8 +453,6 @@ func (h *Host) StateRoot() ([]byte, error) {
 	return h.sm.ComputeStateRoot()
 }
 
-// StateHead is the applied nonce and the state root a verifier checks before
-// sending the diffs the executor does not have yet.
 func (h *Host) StateHead() (uint64, []byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -610,21 +466,13 @@ func (h *Host) MempoolTxs() []*types.DevshardTx {
 	return h.mempool.Txs()
 }
 
-// InferenceMempoolTxs returns a bounded snapshot of transactions that satisfy
-// the host wire-size limit. The local Finish for inferenceID comes first.
 func (h *Host) InferenceMempoolTxs(inferenceID uint64, limit int) []*types.DevshardTx {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.mempool.inferenceTxs(inferenceID, limit)
 }
 
-// AddTx inserts a tx into the local mempool (ProposedAt = 0). Used to copy
-// recovery txs from a challenge-receipt response into a verifier's pool.
-//
-// The challenge checked a state snapshot and ran without h.mu. A copy whose
-// record has moved on since is dropped: the diff that carried it was already
-// applied, so RemoveIncluded would never clear it and it would ride every
-// response. Checking under h.mu orders this against that apply.
+// See docs/host.md, "Mempool and recovery gossip".
 func (h *Host) AddTx(tx *types.DevshardTx) {
 	if tx == nil {
 		return
@@ -639,8 +487,6 @@ func (h *Host) AddTx(tx *types.DevshardTx) {
 	h.mempool.AddTx(tx)
 }
 
-// settledRecoveryTxLocked reports a ConfirmStart or FinishInference that can no
-// longer apply to its record. Other txs are never settled here.
 func (h *Host) settledRecoveryTxLocked(tx *types.DevshardTx) (uint64, bool) {
 	if cs := tx.GetConfirmStart(); cs != nil {
 		rec, ok := h.sm.GetInference(cs.InferenceId)
@@ -655,8 +501,6 @@ func (h *Host) settledRecoveryTxLocked(tx *types.DevshardTx) (uint64, bool) {
 
 func (h *Host) EscrowID() string { return h.escrowID }
 
-// MemoryCounts is the size of the maps that retain an escrow in this process.
-// Lengths only: nothing is copied and no record is visited.
 type MemoryCounts struct {
 	EscrowID   string
 	Live       int
@@ -687,40 +531,29 @@ func (h *Host) EpochID() uint64               { return h.epochID }
 func (h *Host) Group() []types.SlotAssignment { return h.group }
 func (h *Host) SlotIDs() map[uint32]bool      { return h.slotIDs }
 
-// PrimarySlot returns the lowest slot ID owned by this host.
-// Deterministic: derived from sortedSlots which is sorted at construction time.
 func (h *Host) PrimarySlot() uint32 { return h.sortedSlots[0] }
 
-// IsGroupMemberAddr returns true if addr is a group member (owns at least one slot).
-// Safe to call without locking -- addrToSlots is immutable after construction.
 func (h *Host) IsGroupMemberAddr(addr string) bool {
 	_, ok := h.addrToSlots[addr]
 	return ok
 }
 
-// OwedValidationIDs returns the inferences this host still owes a validation
-// for: finished ones it sampled and challenged ones, excluding work it executed
-// or already validated. Cheaper than SnapshotState: no records are copied.
 func (h *Host) OwedValidationIDs() []uint64 {
 	return h.sm.OwedValidationIDs()
 }
 
-// SnapshotState returns a deep copy of the current state.
 func (h *Host) SnapshotState() types.EscrowState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.sm.SnapshotState()
 }
 
-// SnapshotForTimeout copies the escrow summary and one inference record under
-// the same lock. The returned state has a nil inference map.
 func (h *Host) SnapshotForTimeout(inferenceID uint64) (types.EscrowState, *types.InferenceRecord, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.sm.SnapshotWithInference(inferenceID)
 }
 
-// IsWarmKeyAddress returns true if addr is a known warm key in the current state.
 func (h *Host) IsWarmKeyAddress(addr string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -729,13 +562,7 @@ func (h *Host) IsWarmKeyAddress(addr string) bool {
 
 func (h *Host) Signer() signing.Signer { return h.signer }
 
-// SlotActors is the host-signature identity set for this escrow (cold keys,
-// bound warm keys, live authz). Same rule as HeightAck L2 and confirm/finish.
-//
-// The returned value memoises its authz lookups, so a caller that checks two
-// identities for one request -- the repair handler checks the signer and the
-// HTTP sender -- should reuse one value rather than call this twice. The memo
-// is not synchronised; treat the value as request-scoped.
+// See docs/host.md, "Signatures and finalization".
 func (h *Host) SlotActors() signing.SlotActors {
 	authz := make(map[[2]string]bool, 2)
 	return signing.SlotActors{
@@ -753,14 +580,12 @@ func (h *Host) SlotActors() signing.SlotActors {
 	}
 }
 
-// HeightSyncEscrowHints returns escrow-derived height-sync cadence hints after applied diffs.
 func (h *Host) HeightSyncEscrowHints(defaultK, defaultSlots uint64) *heightsync.EscrowHeightSyncHints {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.sm.HeightSyncEscrowHints(defaultK, defaultSlots)
 }
 
-// LatestHeight returns the highest mainnet block height known to the injected oracle.
 func (h *Host) LatestHeight(ctx context.Context) (int64, error) {
 	if h.oracle == nil {
 		return 0, ErrNoChainOracle
@@ -775,7 +600,6 @@ func (h *Host) LatestHeight(ctx context.Context) (int64, error) {
 	return hdr.Height, nil
 }
 
-// ChainOracle returns the injected BlockOracle or nil if unwired.
 func (h *Host) ChainOracle() blocks.BlockOracle { return h.oracle }
 
 func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostResponse, error) {
@@ -793,7 +617,6 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		return nil, devshard.ErrRequestsDisabled
 	}
 
-	// (a) Apply all new diffs.
 	var lastAppliedTxs []*types.DevshardTx
 	diffsApplied := len(req.Diffs) > 0
 	if diffsApplied {
@@ -807,8 +630,6 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		}
 		return nil, observability.Classify(observability.ReasonApplyErr, observability.WhereHostApplyDiff, err)
 	}
-	// The diffs stay applied, but a caller that is gone gets no receipt: an
-	// execution nobody will read would only orphan the inference.
 	if err := ctx.Err(); err != nil {
 		h.mu.Unlock()
 		return nil, err
@@ -819,19 +640,15 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 	hdr, hdrErr := h.latestHeaderIf(ctx, needOracle)
 	h.mu.Lock()
 
-	// (a2) Answer heartbeats addressed to this host's slot (spec §10.4).
-	// Acks go into the mempool of this response; they are never a general stamp.
 	h.maybeAckHeartbeatsLocked(newlyApplied, hdr, hdrErr)
 	h.noteCloseReadyLocked(newlyApplied, hdr, hdrErr)
 
-	// (b) Sign executor receipt (sync, under mutex).
 	receipt, confirmedAt, job, cachedBody, receiptOutcome, err := h.signReceipt(ctx, req, hdr, hdrErr, appliedNonce(newlyApplied, req.Nonce))
 	if err != nil {
 		h.mu.Unlock()
 		return nil, err
 	}
 
-	// (c) Sign state (with acceptance check + mempool staleness).
 	stateSig, root, nonce, err := h.signIfAccepted(lastAppliedTxs)
 	if err != nil {
 		h.mu.Unlock()
@@ -843,11 +660,8 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 			"nonce", nonce)
 	}
 
-	// (d) Collect validation candidates under mutex.
 	validationJobs := h.collectValidationJobs()
 
-	// (e) Collect locally-proposed Finish txs that the user has not yet
-	// absorbed into a diff. Computed under mutex; broadcast outside it.
 	var staleFinishes []*types.DevshardTx
 	if diffsApplied {
 		staleFinishes = h.collectStaleFinishesLocked()
@@ -859,18 +673,10 @@ func (h *Host) HandleRequest(ctx context.Context, req HostRequest) (*HostRespons
 		cachedBody = body
 	}
 
-	// (f) Execution job for caller to run via RunExecution.
-	// Execution is always deferred so the caller can send the receipt
-	// before inference starts (SSE flow).
-
-	// (g) Validate other hosts' inferences outside mutex.
 	for _, vj := range validationJobs {
 		h.enqueueValidation(vj)
 	}
 
-	// (h) Recovery gossip: re-broadcast locally produced Finish that the
-	// user sequencer skipped. gossip.BroadcastTxs dedups by tx hash so
-	// repeated triggers across diffs are harmless.
 	if len(staleFinishes) > 0 && h.gsp != nil {
 		go h.broadcastTxsBestEffort(staleFinishes)
 	}
@@ -932,8 +738,7 @@ func (h *Host) currentAvailability() devshard.AvailabilityStatus {
 	return h.availability.CurrentAvailability()
 }
 
-// checkDiffNonceLimitLocked enforces chain max_nonce before applying a new diff.
-// Caller must hold h.mu.
+// See docs/host.md, "Nonce limit".
 func (h *Host) checkDiffNonceLimitLocked(diff types.Diff) error {
 	currentNonce := h.sm.LatestNonce()
 	if diff.Nonce <= currentNonce {
@@ -969,9 +774,7 @@ func (h *Host) chainMaxNonce() uint32 {
 	return h.maxNonce.MaxNonce()
 }
 
-// maybeSaveSnapshotLocked copies the current state when shouldSnapshot is true.
-// JSON marshaling and storage I/O happen asynchronously outside h.mu.
-// Caller must hold h.mu.
+// See docs/host-diff-writer.md, "Gaps and stale replicas".
 func (h *Host) maybeSaveSnapshotLocked(nonce uint64, shouldSnapshot, settledNow bool) {
 	if h.store == nil || nonce == 0 || !shouldSnapshot {
 		return
@@ -1006,8 +809,6 @@ func writeSnapshot(store storage.Storage, escrowID string, nonce uint64, state *
 	}
 }
 
-// ApplyCatchUpDiffs applies diffs the host hasn't seen yet.
-// Already-applied diffs (nonce <= current) are silently skipped.
 func (h *Host) ApplyCatchUpDiffs(diffs []types.Diff) {
 	h.mu.Lock()
 	_, _ = h.applyDiffsLocked(context.Background(), diffs)
@@ -1019,19 +820,10 @@ func (h *Host) ApplyCatchUpDiffs(diffs []types.Diff) {
 	}
 }
 
-// broadcastTxsBestEffort keeps gossip asynchronous/non-blocking for the host
-// hot path. BroadcastTxs is intentionally fire-and-forget.
 func (h *Host) broadcastTxsBestEffort(txs []*types.DevshardTx) {
 	h.gsp.BroadcastTxs(context.Background(), txs)
 }
 
-// collectStaleFinishesLocked returns locally proposed MsgFinishInference txs
-// that the user sequencer has not yet included in a diff after the grace
-// period. Caller must hold h.mu. See Mempool.StaleFinishes for the criterion.
-//
-// Recovery gossip (broadcastTxsBestEffort) is independent of WithGrace: it
-// gives the payer another path to pick up a Finish before settlement drain
-// auto-credits at reserved cost. It does not gate signing.
 func (h *Host) collectStaleFinishesLocked() []*types.DevshardTx {
 	if h.gsp == nil {
 		return nil
@@ -1089,8 +881,6 @@ func (h *Host) disappearedFinishObs(inferenceID uint64) disappearedFinishObs {
 	return out
 }
 
-// signIfAccepted computes state root, checks acceptance, signs if allowed,
-// stores sig and checks finalization. Caller must hold h.mu.
 func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byte, nonce uint64, err error) {
 	nonce = h.sm.LatestNonce()
 	root, err = h.sm.ComputeStateRoot()
@@ -1100,7 +890,7 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 
 	if h.checker != nil {
 		if err := h.checker.Check(h.sm.SnapshotState(), applied); err != nil {
-			return nil, root, nonce, nil // withhold
+			return nil, root, nonce, nil
 		}
 	}
 
@@ -1122,17 +912,9 @@ func (h *Host) signIfAccepted(applied []*types.DevshardTx) (stateSig, root []byt
 	return stateSig, root, nonce, nil
 }
 
-// errConfirmAwaitingHeader means this response carries no receipt. The host
-// has no usable header and no floor to carry, so there is nothing honest to
-// stamp. A later request for the same nonce signs once a header exists.
 var errConfirmAwaitingHeader = errors.New("confirm awaiting a block header")
 
-// confirmStartLocked returns the executor receipt for a pending inference as a
-// MsgConfirmStart queued in the mempool. A receipt this host already queued is
-// returned as is, so every retry hands out the same bytes: whichever copy lands
-// in a diff, RemoveIncluded clears the queued one. Otherwise it signs a new
-// receipt at max(the header it just read, F(inferenceID)). An empty result
-// returns errConfirmAwaitingHeader and queues nothing. Caller must hold h.mu.
+// See docs/host.md, "Executor receipt".
 func (h *Host) confirmStartLocked(inferenceID uint64, rec types.InferenceRecord, hdr *blocks.Header, hdrErr error) (*types.MsgConfirmStart, error) {
 	if queued := h.mempool.QueuedConfirmStart(inferenceID); queued != nil {
 		return queued, nil
@@ -1198,18 +980,7 @@ func (h *Host) findDiff(diffs []types.Diff, nonce uint64) *types.Diff {
 	return nil
 }
 
-// signReceipt verifies the payload and signs the executor receipt (sync, under mutex).
-// Returns the receipt sig, the local time it was handed out, and an ExecuteRequest if this host is the executor.
-// A reconnect does not get the body here: resolveStoredResponse loads it from payload storage.
-//
-// Authorization comes from applied escrow state for req.Nonce, not from MsgStartInference
-// bytes in the request. applyAndPersist may skip stale diffs without verifying them; those
-// skipped bytes must never authorize execution.
-// startedHere reports that this request applied the inference's start. Only an
-// inference that existed before the request can have a response stored by an
-// earlier execution, so only those pay for a payload-storage read.
-//
-// Caller must hold h.mu.
+// See docs/host.md, "Authorization comes from applied state".
 func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Header, hdrErr error, startedHere bool) ([]byte, int64, *devshard.ExecuteRequest, []byte, receiptOutcome, error) {
 	outcome := receiptOutcome{reason: observability.ReasonNotExecutor}
 	if req.Payload == nil {
@@ -1221,34 +992,26 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		return nil, 0, nil, nil, outcome, nil
 	}
 
-	// Protocol: inference_id == nonce. Authorize only from applied state.
 	inferenceID := req.Nonce
 	outcome.inferenceID = inferenceID
 	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
 	if !h.slotIDs[executorSlot] {
-		// Here reason is default observability.ReasonNotExecutor
 		return nil, 0, nil, nil, outcome, nil
 	}
 	outcome.receiptExpected = true
 
-	// HandleRequest applies diffs before signReceipt. A newly applied
-	// MsgStartInference creates Inferences[id] in memory (and reserves cost).
-	// If the target diff was stale/skipped, ApplyDiff never ran and ok is false.
 	rec, ok := h.sm.GetInference(inferenceID)
 	if !ok {
 		outcome.reason = observability.ReasonInferenceDisappeared
 		return nil, 0, nil, nil, outcome, nil
 	}
 
-	// Verify payload against the applied record (not unverified request-diff fields).
 	if err := VerifyPayloadForSession(req.Payload, rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, h.sm.ProtocolVersion()); err != nil {
 		return nil, 0, nil, nil, outcome, observability.Classify(observability.ReasonPayloadVerifyErr, observability.WhereHostSignReceipt, err)
 	}
 	outcome.promptHash = append([]byte(nil), rec.PromptHash...)
 
 	_, alreadyExecuting := h.executing[inferenceID]
-	// ConfirmStart applies only while the inference is pending. Returning a
-	// receipt for any later status makes the gateway queue one anyway.
 	if rec.Status != types.StatusPending {
 		finishQueued := h.mempool.HasFinish(inferenceID)
 		switch {
@@ -1257,9 +1020,6 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		case h.storedResponse != nil && replayableStatus(rec.Status, finishQueued):
 			outcome.lookupStored = true
 		case h.storedResponse != nil && rec.Status == types.StatusStarted:
-			// Started with no finish anywhere here: an earlier process ran
-			// the model and lost its finish. Publish it from storage. The
-			// model never runs for a started inference.
 			job := h.newExecuteRequest(inferenceID, rec, req.Payload)
 			job.LogprobsOptimizationOverride = req.LogprobsOptimizationOverride
 			job.Recovery = devshard.RecoveryStoredOnly
@@ -1273,8 +1033,6 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 		return nil, 0, nil, nil, outcome, nil
 	}
 
-	// The ConfirmStart is queued in the mempool so it survives HTTP failures:
-	// if the response is lost (e.g. 503), the next request delivers it.
 	confirm, err := h.confirmStartLocked(inferenceID, rec, hdr, hdrErr)
 	if errors.Is(err, errConfirmAwaitingHeader) {
 		outcome.reason = observability.ReasonNoReceipt
@@ -1288,15 +1046,11 @@ func (h *Host) signReceipt(ctx context.Context, req HostRequest, hdr *blocks.Hea
 	outcome.observedHash = confirm.ObservedBlockHash
 	outcome.observedTimeMs = confirm.ObservedTimeMs
 
-	// Dedup: return receipt (proves executor alive) but skip execution.
 	if alreadyExecuting {
 		outcome.reason = observability.ReasonAlreadyExecuting
 		return sig, confirmedAt, nil, nil, outcome, nil
 	}
 
-	// A queued finish means this process already ran the model. Replay the
-	// stored body and never execute again: a second run would queue a second
-	// finish. No claim is taken because nothing will start.
 	if h.storedResponse != nil && h.mempool.HasFinish(inferenceID) {
 		outcome.lookupStored = true
 		return sig, confirmedAt, nil, nil, outcome, nil
@@ -1326,9 +1080,6 @@ func (h *Host) newExecuteRequest(inferenceID uint64, rec types.InferenceRecord, 
 	}
 }
 
-// appliedNonce reports whether diffs includes the diff at nonce. The diff at
-// an inference's nonce carries its start, so this tells a fresh inference
-// from one an earlier request or process already held.
 func appliedNonce(diffs []types.Diff, nonce uint64) bool {
 	for _, diff := range diffs {
 		if diff.Nonce == nonce {
@@ -1338,10 +1089,7 @@ func appliedNonce(diffs []types.Diff, nonce uint64) bool {
 	return false
 }
 
-// replayableStatus reports whether a non-pending inference may replay its
-// stored body. Finished and later statuses carry an applied finish. Started
-// replays only while this host's finish is still queued. TimedOut never
-// replays: the work was not settled.
+// See docs/host.md, "A repeated request".
 func replayableStatus(status types.InferenceStatus, finishQueued bool) bool {
 	switch status {
 	case types.StatusFinished, types.StatusChallenged, types.StatusValidated, types.StatusInvalidated:
@@ -1353,10 +1101,6 @@ func replayableStatus(status types.InferenceStatus, finishQueued bool) bool {
 	}
 }
 
-// resolveStoredResponse loads the body for a reconnect that signReceipt marked
-// replayable. It runs outside h.mu and never starts execution. A read failure
-// or a miss sends the response without a body: the request also carries the
-// state signature and mempool, which must not be lost to a payload-store error.
 func (h *Host) resolveStoredResponse(ctx context.Context, outcome *receiptOutcome) []byte {
 	if outcome == nil || !outcome.lookupStored || h.storedResponse == nil {
 		return nil
@@ -1378,9 +1122,6 @@ func (h *Host) resolveStoredResponse(ctx context.Context, outcome *receiptOutcom
 	return body
 }
 
-// loadStoredResponse reads the response payload at the escrow epoch, then the
-// neighboring epochs. Execution stores under the chain phase epoch, which is
-// usually the escrow epoch or the one after it.
 func (h *Host) loadStoredResponse(ctx context.Context, inferenceID uint64) ([]byte, error) {
 	for _, epoch := range storedResponseEpochs(h.epochID) {
 		body, err := h.storedResponse(ctx, h.escrowID, inferenceID, epoch)
@@ -1402,17 +1143,6 @@ func storedResponseEpochs(epochID uint64) []uint64 {
 	return epochs
 }
 
-// executeAsync runs inference and adds MsgFinishInference to the mempool.
-// Delegates to RunExecution. A later request replays the body from payload storage.
-// The caller must not wait for the inference: it holds a request context whose
-// deadline is far shorter than a long generation, and the executor receipt is
-// already signed. Detaching from cancellation keeps MsgFinishInference on track
-// even after the challenging host hangs up.
-//
-// The detached context still carries a deadline. ReleaseExecution only runs when
-// RunExecution returns, so under a plain uncancellable context a wedged engine
-// would hold h.executing[id] for the process lifetime and permanently block this
-// inference; engine node-acquire loops also treat ctx as their only exit.
 func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 	execCtx, cancel := h.ExecutionContext(ctx)
 	go func() {
@@ -1421,22 +1151,16 @@ func (h *Host) executeAsync(ctx context.Context, job *devshard.ExecuteRequest) {
 	}()
 }
 
-// ExecutionContext detaches a signed execution from the request that started
-// it. Once the receipt is out the inference is owed: a client that leaves must
-// not stop the model run, the payload store, or the Finish.
+// See docs/host.md, "The run is detached from the request".
 func (h *Host) ExecutionContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), h.executionBudget())
 }
 
-// RunExecutionDetached runs job in the background with no client attached.
 func (h *Host) RunExecutionDetached(ctx context.Context, job *devshard.ExecuteRequest) {
 	job.ResponseWriter = nil
 	h.executeAsync(ctx, job)
 }
 
-// executionBudget is the wall clock a detached execution may use. Past
-// ExecutionTimeout verifiers accept an execution timeout for the inference, so
-// work continuing beyond it can no longer be settled.
 func (h *Host) executionBudget() time.Duration {
 	if secs := h.sm.Config().ExecutionTimeout; secs > 0 {
 		return time.Duration(secs) * time.Second
@@ -1450,11 +1174,8 @@ func (h *Host) ReleaseExecution(inferenceID uint64) {
 	h.mu.Unlock()
 }
 
-// RunExecution executes an inference job and adds MsgFinishInference to the mempool.
-// This is the deferred execution path -- used when DeferExecution=true in HandleRequest.
-// The caller typically streams results to the client before calling this.
+// See docs/host.md, "Execution".
 func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (*devshard.ExecuteResult, error) {
-	// Find the internal job metadata for cleanup/mempool.
 	inferenceID := job.InferenceID
 	executorSlot := h.group[inferenceID%uint64(len(h.group))].SlotID
 	diffNonce := h.LatestNonce()
@@ -1542,7 +1263,6 @@ func (h *Host) RunExecution(ctx context.Context, job *devshard.ExecuteRequest) (
 	return result, nil
 }
 
-// validateJob captures data needed to run validateAsync outside the mutex.
 type validateJob struct {
 	inferenceID     uint64
 	validatorSlot   uint32
@@ -1565,11 +1285,7 @@ const (
 	validationFlowChallenged     validationFlow = "challenged"
 )
 
-// collectValidationJobs finds inferences this host still owes a validation for.
-// Membership (status, sampling, self-execution, prior participation) lives in
-// the state machine's owed set, maintained as records are written. This walk
-// only applies host-local filters: model support, in-flight work, cooldown,
-// and mempool. Caller must hold h.mu.
+// See docs/host.md, "What is queued".
 func (h *Host) collectValidationJobs() []validateJob {
 	h.validationLifecycleMu.RLock()
 	q := h.validationQueue
@@ -1610,8 +1326,6 @@ func (h *Host) collectValidationJobs() []validateJob {
 			continue
 		}
 		if until, cooling := h.validationCooldown[infID]; cooling {
-			// A zero time is a hold, not an expiry. A skipped lease is never
-			// reclaimed, so it stays out until the inference leaves the owed set.
 			if until.IsZero() || now.Before(until) {
 				continue
 			}
@@ -1687,13 +1401,9 @@ func (h *Host) validationIsClosed() bool {
 	return h.validationClosed
 }
 
-// validationEnqueueStopped is process-wide. /rpc/release sets it before
-// outbound peers close so this generation does not Acquire a lease the
-// new generation should take.
 var validationEnqueueStopped atomic.Bool
 
-// StopValidationEnqueue stops this process from taking new validation leases.
-// A Validate call that has already started keeps running.
+// See docs/host.md, "Shutdown and rolling update".
 func StopValidationEnqueue() {
 	validationEnqueueStopped.Store(true)
 }
@@ -1702,9 +1412,6 @@ func resetValidationEnqueueForTest() {
 	validationEnqueueStopped.Store(false)
 }
 
-// EnqueueDueValidations offers collectValidationJobs work to the validation
-// queue. GET /mempool catch-up uses this so an HA survivor can re-acquire
-// after the owner Released on graceful stop, without waiting for a new chat.
 func (h *Host) EnqueueDueValidations() {
 	h.mu.Lock()
 	jobs := h.collectValidationJobs()
@@ -1742,11 +1449,6 @@ func (h *Host) enqueueValidation(job validateJob) {
 	}
 }
 
-// hasMempoolValidationOrVote returns true if a MsgValidation or
-// MsgValidationVote for infID from this host is already in the mempool.
-// Caller must hold h.mu.
-// ownMempoolValidationIDs is hasMempoolValidationOrVote for every inference at
-// once: the ids this host already has a validation or vote queued for.
 func (h *Host) ownMempoolValidationIDs() map[uint64]struct{} {
 	var ids map[uint64]struct{}
 	for _, tx := range h.mempool.Txs() {
@@ -1782,10 +1484,7 @@ func (h *Host) hasMempoolValidationOrVote(infID uint64) bool {
 	return false
 }
 
-// validateAsync emits MsgValidation when status is Finished, MsgValidationVote
-// when Challenged. Re-reads status after Validate returns to catch races where
-// another host challenged the inference while this validator was running.
-// Called outside the mutex.
+// See docs/host.md, "Leases and cooldown".
 func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	defer func() {
 		h.mu.Lock()
@@ -1798,8 +1497,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			observability.SetValidationQueueDepth(h.escrowID, len(queue))
 		}
 	}()
-	// Queued work that has not entered Validate must not take a lease after
-	// this generation was released. A call already inside Validate continues.
 	if validationEnqueueStopped.Load() {
 		return
 	}
@@ -1811,8 +1508,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		"validator_slot", job.validatorSlot,
 		"validation_flow", string(job.flow))
 
-	// A job can become obsolete while waiting in the queue. Check before
-	// acquiring a lease, fetching payloads, or dispatching to MLNode.
 	h.mu.Lock()
 	rec, exists := h.sm.GetInference(job.inferenceID)
 	eligible := exists && h.inferenceValidatable(&rec) && !h.hasMempoolValidationOrVote(job.inferenceID)
@@ -1846,10 +1541,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 		errors.As(err, &conflict)
 		leased := conflict != nil || errors.Is(err, devshard.ErrValidationAlreadyLeased)
 		if !h.validationIsClosed() {
-			// A row that is still there, or that we failed to read, waits out
-			// the cooldown. Only a row already gone is retried on the next request.
-			// A skipped row is terminal for this epoch, so the hold lasts until
-			// the inference leaves the validatable set.
 			switch {
 			case conflict != nil && conflict.Status == devshard.LeaseStatusSkipped:
 				h.holdValidationCooldown(job.inferenceID)
@@ -1864,11 +1555,8 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 			observability.IncValidation(observability.StageValidationFinished, observability.MetricStatusDeferred)
 			observability.Log(ctx, observability.LevelInfo, "validation deferred: no credit", observability.StageValidationFinished, observability.WhereHostValidate, h.escrowID, "", nil,
 				"inference_id", job.inferenceID, "model", job.model)
-			return // Keep the obligation eligible after cooldown.
+			return
 		}
-		// Payload already pruned on the executor: the validation window is
-		// effectively over for us. Drop silently -- no MsgValidation, no
-		// challenge, no error in the executor receipt path.
 		if errors.Is(err, devshard.ErrValidationSkipped) {
 			logging.Info("validation skipped: payload pruned",
 				"subsystem", "host",
@@ -2028,10 +1716,6 @@ func (h *Host) validateAsync(ctx context.Context, job validateJob) {
 	}
 }
 
-// leaseConflictSeverity grades a lease conflict. Only two of the outcomes are
-// actionable: a skipped row, which nothing will ever reclaim, and a pending row
-// held past the TTL, which means the holder died without releasing or the retry
-// loop has fallen behind.
 func leaseConflictSeverity(conflict *devshard.LeaseConflict) (observability.Level, string) {
 	switch {
 	case conflict.Status == devshard.LeaseStatusSkipped:
@@ -2045,10 +1729,6 @@ func leaseConflictSeverity(conflict *devshard.LeaseConflict) (observability.Leve
 	}
 }
 
-// logValidationLeaseConflict reports an attempt that stopped because a lease
-// row was already in place. It stays off FailValidationFinished because most of
-// these outcomes are healthy: a submitted row means the duplicate-submit guard
-// did its job, and a young pending row means a validation is in flight.
 func (h *Host) logValidationLeaseConflict(ctx context.Context, job validateJob, conflict *devshard.LeaseConflict) {
 	observability.IncValidation(observability.StageValidationFinished, observability.MetricStatusLeased)
 
@@ -2082,16 +1762,12 @@ func (h *Host) stampValidationCooldown(inferenceID uint64) {
 	h.mu.Unlock()
 }
 
-// holdValidationCooldown keeps the inference out of the validation queue until
-// it is no longer a candidate. Used for a skipped lease, which nothing reclaims.
 func (h *Host) holdValidationCooldown(inferenceID uint64) {
 	h.mu.Lock()
 	h.validationCooldown[inferenceID] = time.Time{}
 	h.mu.Unlock()
 }
 
-// inferenceValidatable reports whether collectValidationJobs would consider rec.
-// A cooldown hold is dropped once this is false.
 func (h *Host) inferenceValidatable(rec *types.InferenceRecord) bool {
 	if rec == nil {
 		return false
@@ -2130,9 +1806,7 @@ func validationResultLabel(valid bool) string {
 	return "invalid"
 }
 
-// AccumulateGossipSig verifies and stores a signature received via gossip.
-// The sig must recover to group[senderSlot] and the stateHash must match the
-// stored DiffRecord for that nonce.
+// See docs/host.md, "Signatures and finalization".
 func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSlot uint32) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2146,7 +1820,6 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		return fmt.Errorf("sender slot %d not in group", senderSlot)
 	}
 
-	// Verify sig recovers to the expected address.
 	sigContent := &types.StateSignatureContent{
 		StateRoot: stateHash,
 		EscrowId:  h.escrowID,
@@ -2164,7 +1837,6 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		return fmt.Errorf("sig from slot %d: expected %s, got %s", senderSlot, expected, addr)
 	}
 
-	// Verify stateHash matches stored record.
 	records, err := h.store.GetDiffs(h.escrowID, nonce, nonce)
 	if err != nil || len(records) == 0 {
 		return fmt.Errorf("no stored diff at nonce %d", nonce)
@@ -2173,7 +1845,6 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 		return fmt.Errorf("state hash mismatch at nonce %d: stored %x, gossip %x", nonce, records[0].StateHash, stateHash)
 	}
 
-	// Store sig for all slots owned by this validator address (use cold address for lookup).
 	storeAddr := addr
 	if addr != expected {
 		storeAddr = expected
@@ -2187,8 +1858,6 @@ func (h *Host) AccumulateGossipSig(nonce uint64, stateHash, sig []byte, senderSl
 	return nil
 }
 
-// ApplyRecoveredDiffs applies diffs fetched during gossip recovery.
-// Returns GossipSig for each successfully applied nonce.
 func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]types.GossipSig, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2200,7 +1869,6 @@ func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]t
 			return sigs, fmt.Errorf("apply recovered diff nonce %d: %w", diff.Nonce, err)
 		}
 
-		// Sign state with acceptance check (same path as HandleRequest).
 		stateSig, root, nonce, err := h.signIfAccepted(nil)
 		if err != nil {
 			return sigs, fmt.Errorf("sign recovered state: %w", err)
@@ -2221,15 +1889,6 @@ func (h *Host) ApplyRecoveredDiffs(ctx context.Context, diffs []types.Diff) ([]t
 	return sigs, nil
 }
 
-// ChallengeReceipt is called by a verifying host to challenge the executor.
-// It applies missing diffs, checks if this host is the executor for the given
-// inference, verifies the payload fields, signs an executor receipt, and triggers
-// async execution. Returns the receipt signature and confirmed_at timestamp,
-// or nil if this host cannot produce a receipt (not executor, inference not pending, etc).
-//
-// On payload validation error, returns (nil, 0, nil) -- not an error, because the
-// executor IS reachable. The verifier should already have caught bad payloads
-// before forwarding (defense-in-depth).
 func (h *Host) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *InferencePayload, diffs []types.Diff) ([]byte, int64, error) {
 	wires, err := diffWiresFromDiffs(diffs)
 	if err != nil {
@@ -2244,7 +1903,6 @@ func (h *Host) LatestNonce() uint64 {
 	return h.sm.LatestNonce()
 }
 
-// LastFinalized returns the highest nonce marked as finalized (>2/3 sigs).
 func (h *Host) LastFinalized() (uint64, error) {
 	if h.store == nil {
 		return 0, fmt.Errorf("no storage configured")
@@ -2252,7 +1910,6 @@ func (h *Host) LastFinalized() (uint64, error) {
 	return h.store.LastFinalized(h.escrowID)
 }
 
-// checkFinalization checks if a nonce has enough sigs (>2/3) and marks it finalized.
 func (h *Host) checkFinalization(nonce uint64) {
 	if h.store == nil {
 		return
@@ -2273,7 +1930,6 @@ func (h *Host) checkFinalization(nonce uint64) {
 	}
 }
 
-// GetSignatures returns accumulated signatures for a nonce from storage.
 func (h *Host) GetSignatures(nonce uint64) (map[uint32][]byte, error) {
 	if h.store == nil {
 		return nil, fmt.Errorf("no storage configured")
@@ -2281,7 +1937,6 @@ func (h *Host) GetSignatures(nonce uint64) (map[uint32][]byte, error) {
 	return h.store.GetSignatures(h.escrowID, nonce)
 }
 
-// signState marshals StateSignatureContent{root, escrowID, nonce} and signs it.
 func (h *Host) signState(nonce uint64, root []byte) ([]byte, error) {
 	sigContent := &types.StateSignatureContent{
 		StateRoot: root,
@@ -2295,7 +1950,6 @@ func (h *Host) signState(nonce uint64, root []byte) ([]byte, error) {
 	return h.signer.Sign(sigData)
 }
 
-// signProposer marshals msg and signs it, returning the proposer signature.
 func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 	data, err := types.CanonicalSignedBytes(msg)
 	if err != nil {
@@ -2304,9 +1958,7 @@ func (h *Host) signProposer(msg proto.Message) ([]byte, error) {
 	return h.signer.Sign(data)
 }
 
-// VerifyPayload checks that an InferencePayload matches the expected on-chain fields
-// and that those accounting fields cover the actual prompt workload.
-// Used by both executor (signReceipt) and verifier (VerifyRefusedTimeout) paths.
+// See docs/host.md, "Payload must cover the reservation".
 func VerifyPayload(p *InferencePayload, promptHash []byte, model string, inputLength, maxTokens uint64) error {
 	return VerifyPayloadForSession(p, promptHash, model, inputLength, maxTokens, "")
 }
@@ -2334,9 +1986,6 @@ func VerifyPayloadForSession(p *InferencePayload, promptHash []byte, model strin
 	return nil
 }
 
-// verifyPayloadWorkload binds signed accounting fields to the prompt body the
-// executor will run: input_length must equal prompt byte length (gateway
-// convention), and declared max_tokens must cover the effective body limit.
 func verifyPayloadWorkload(p *InferencePayload, prompt devshard.PromptCommitment) error {
 	promptLen := uint64(len(p.Prompt))
 	if p.InputLength != promptLen {

@@ -13,8 +13,6 @@ import (
 	"devshard/types"
 )
 
-// Step 5: two machines with empty header maps but identical carried stamp/floor
-// times must agree on the Finished auto-seal clock gate.
 func TestAutoSeal_EmptyMapsAgreeOnCarriedTimes(t *testing.T) {
 	build := func(t *testing.T) *floorDriver {
 		d := newFloorDriver(t)
@@ -62,7 +60,6 @@ func TestDrainCreditUsesCarriedTimesWithEmptyMap(t *testing.T) {
 	id := d.next()
 	require.NoError(t, d.apply(startTxWithTime(id, 100, hash, anchor.Milliseconds())))
 
-	// Not yet due: refund path (TimedOut).
 	d.raiseWithTime(150, []byte{0xdd}, (anchor + refusal - time.Second).Milliseconds())
 	sealNonce := d.next()
 	d.sm.mu.Lock()
@@ -76,7 +73,6 @@ func TestDrainCreditUsesCarriedTimesWithEmptyMap(t *testing.T) {
 	require.Equal(t, types.StatusTimedOut, live.Status)
 	require.Equal(t, balance+live.ReservedCost, d.sm.Balance())
 
-	// Fresh escrow: due → credit Finished.
 	d2 := newFloorDriver(t)
 	d2.sm.SetHeaderTimes(headertime.New())
 	d2.raiseWithTime(100, hash, anchor.Milliseconds())
@@ -116,8 +112,6 @@ func TestMissingFloorTimeIsNotHeaderPending(t *testing.T) {
 	require.NotErrorIs(t, err, types.ErrHeaderPending)
 }
 
-// pairedFloorDrivers returns two machines that share hosts and user so signed
-// diffs and height-sync turns stay interchangeable.
 func pairedFloorDrivers(t *testing.T) (a, b *floorDriver) {
 	t.Helper()
 	hosts := fourHosts(t)
@@ -133,9 +127,6 @@ func pairedFloorDrivers(t *testing.T) (a, b *floorDriver) {
 		&floorDriver{t: t, sm: smB, user: user, hosts: hosts}
 }
 
-// Step 6: auto-seal at a seal nonce with an empty map and no DiffRecord
-// HeaderTimes succeeds when stamps carried times (terminal TimedOut skips the
-// clock gate; nonce gate alone seals).
 func TestAutoSeal_EmptyMapNoHeaderTimesRecord(t *testing.T) {
 	d := newFloorDriver(t)
 	spy := &catchUpTimes{headerTimes: newHeaderTimes()}
@@ -159,8 +150,6 @@ func TestAutoSeal_EmptyMapNoHeaderTimesRecord(t *testing.T) {
 	require.Empty(t, spy.takeEnsured(), "apply must not call EnsureFrom / map catch-up")
 }
 
-// Step 6: drain on settlement with empty map; replay without HeaderTimes
-// matches a replica that never had a map.
 func TestDrainReplay_EmptyMapNoHeaderTimes(t *testing.T) {
 	a, b := pairedFloorDrivers(t)
 	a.sm.SetHeaderTimes(headertime.New())
@@ -203,7 +192,7 @@ func TestDrainReplay_EmptyMapNoHeaderTimes(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, page := range pages {
-		page.HeaderTimesKnown = true // legacy seed must be ignored
+		page.HeaderTimesKnown = true
 		page.HeaderTimes = []types.HeaderTimeRow{{Height: 999, TimeMs: 1}}
 		_, err := b.sm.ApplyLocalPersistedRecord(page)
 		require.NoError(t, err)
@@ -215,7 +204,6 @@ func TestDrainReplay_EmptyMapNoHeaderTimes(t *testing.T) {
 	require.Equal(t, rootA, rootB, "replay without map/HeaderTimes matches live empty-map drain")
 }
 
-// Step 6: catch-up apply of a drain page with empty map is not ErrHeaderPending.
 func TestCatchUpDrainPage_EmptyMapNoHeaderPending(t *testing.T) {
 	leader, follower := pairedFloorDrivers(t)
 	leader.sm.SetHeaderTimes(headertime.New())

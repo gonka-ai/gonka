@@ -28,7 +28,6 @@ func countDiffRows(t *testing.T, pg *Postgres) (diffs, sigs int, latest uint64) 
 	return diffs, sigs, meta.LatestNonce
 }
 
-// holdPool takes every connection the pool may open and returns them.
 func holdPool(t *testing.T, pool *pgxpool.Pool) []*pgxpool.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

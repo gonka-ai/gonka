@@ -9,15 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ValidationCreditStore is the shared balance of validation credits for one
-// participant. HA replicas of the same key spend from this table, so a credit
-// earned by the replica that executed survives that process stopping.
-//
-// Reserve puts a hold on the oldest live credit; a second replica cannot take
-// a held credit. The holder renews the hold while its ML call runs and then
-// spends or refunds it. A hold that is not renewed lapses, so a credit held by
-// a replica that died becomes spendable again. Renew, Spend and Refund act only
-// while the caller's hold token is still on the row.
+// See docs/storage.md, "Validation credits".
 type ValidationCreditStore interface {
 	EarnValidationCredit(ctx context.Context, participant, model string, ttl time.Duration) error
 	ValidationCreditAvailable(ctx context.Context, participant, model string) (bool, error)
@@ -27,14 +19,11 @@ type ValidationCreditStore interface {
 	RefundValidationCredit(ctx context.Context, h ValidationCreditHold) error
 }
 
-// ValidationCreditHold identifies one reserved credit row and the hold on it.
 type ValidationCreditHold struct {
 	ID    int64
 	Token string
 }
 
-// AsValidationCreditStore finds the Postgres credit table behind a storage
-// wrapper. SQLite has no shared table; callers keep the process-local budget.
 func AsValidationCreditStore(s Storage) (ValidationCreditStore, bool) {
 	if s == nil {
 		return nil, false
@@ -127,9 +116,6 @@ func (s *Postgres) ReserveValidationCredit(ctx context.Context, participant, mod
 	return h, true, nil
 }
 
-// RenewValidationCredit extends the hold. It reports false once the hold is
-// gone: the credit was spent, refunded, or taken by another replica after the
-// hold lapsed.
 func (s *Postgres) RenewValidationCredit(ctx context.Context, h ValidationCreditHold, hold time.Duration) (bool, error) {
 	if err := s.WaitReady(ctx); err != nil {
 		return false, err

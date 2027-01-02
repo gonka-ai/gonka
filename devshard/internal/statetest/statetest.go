@@ -1,5 +1,3 @@
-// Package statetest provides test helpers for state.StateMachine without
-// creating an import cycle through devshard/internal/testutil.
 package statetest
 
 import (
@@ -14,7 +12,7 @@ import (
 	"devshard/types"
 )
 
-// MustStateMachine creates a StateMachine backed by an in-memory store for tests.
+// See ../testutil/README.md, "Protocol version".
 func MustStateMachine(
 	t *testing.T,
 	escrowID string,
@@ -26,9 +24,6 @@ func MustStateMachine(
 	opts ...state.SMOption,
 ) *state.StateMachine {
 	t.Helper()
-	// Production sessions use the v7 tag and reject a start while the floor
-	// is empty. Fixtures that are not about that rule stay on v6, and a
-	// version passed in opts still wins.
 	opts = append([]state.SMOption{state.WithStateRootAndProtocolVersion("v6")}, opts...)
 	sm, err := state.NewStateMachine(
 		escrowID, config, group, balance, userAddr, verifier,
@@ -54,7 +49,6 @@ func ArmRefusalDue(t *testing.T, sm *state.StateMachine, inferenceID uint64) {
 		floor = heightsync.NewFloorIndex()
 	}
 	due := uint64(startHeight + st.Config.RefusalTimeout)
-	// Carry TimeMs so TimeoutDue (StoredAt-only under lock) is armed without a map row.
 	floor.Observe(st.LatestNonce, []heightsync.FloorClaim{{
 		Signer: 0, Height: due, Hash: []byte{0x02},
 		TimeMs: int64(due) * testutil.HeightClockBlockMs,

@@ -10,11 +10,7 @@ import (
 	"devshard/storage/migrate"
 )
 
-// postgresMigrationSteps is the ordered forward-only schema for devshard Postgres parents.
-// ApplyPG executes all pending steps in one transaction, so statements that
-// require running outside a transaction (for example CREATE INDEX CONCURRENTLY)
-// need a separate migration primitive. Per-epoch partitions are created lazily
-// via ensurePartition only.
+// See docs/storage.md, "Migrations".
 var postgresMigrationSteps = []migrate.Step{
 	{
 		ID:   1,
@@ -186,8 +182,6 @@ CREATE TABLE IF NOT EXISTS devshard_escrow_cache (
 		},
 	},
 	{
-		// Migration 12 was used by an unreleased HA prototype. Keep the next ID
-		// stable so databases created by that prototype can converge safely.
 		ID:   13,
 		Name: "devshard_storage_identity",
 		Statements: []string{`
@@ -211,8 +205,6 @@ ALTER TABLE devshard_storage_identity
 	    ADD COLUMN IF NOT EXISTS challenged_at TIMESTAMPTZ`},
 	},
 	{
-		// IDs 15–17 are already recorded on devshard-0.2.x-v6. ApplyPG skips a
-		// recorded ID, so a new step must not reuse one.
 		ID:   15,
 		Name: "devshard_validation_lease_identity",
 		Statements: []string{`
@@ -228,8 +220,6 @@ ALTER TABLE devshard_sessions
     ADD COLUMN IF NOT EXISTS obs_rebuild_pending BOOLEAN NOT NULL DEFAULT FALSE`},
 	},
 	{
-		// Credits are participant-scoped, not epoch-scoped: an HA replica must
-		// spend a credit its sibling earned, and epoch prune must not drop it.
 		ID:   17,
 		Name: "devshard_validation_credits",
 		Statements: []string{`
@@ -243,8 +233,6 @@ CREATE TABLE IF NOT EXISTS devshard_validation_credits (
     ON devshard_validation_credits (participant, model, expires_at, id)`,
 		},
 	},
-	// 18 and 19 are unused: peer RPC session tokens are stateless. They stay
-	// so migration IDs are stable; the DDL check forbids a DROP.
 	{
 		ID:   18,
 		Name: "devshard_peer_rpc_sessions",
@@ -285,9 +273,6 @@ ALTER TABLE devshard_peer_rpc_sessions
     ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ`},
 	},
 	{
-		// A reserved credit stays in the table under a hold. A replica that
-		// dies holding it stops renewing, and the credit becomes spendable
-		// again once reserved_until passes.
 		ID:   20,
 		Name: "devshard_validation_credit_holds",
 		Statements: []string{`
@@ -304,7 +289,6 @@ ALTER TABLE devshard_diffs
 	},
 }
 
-// MigratePostgres applies all pending devshard Postgres parent-table migrations.
 func MigratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := migrate.ApplyPG(ctx, pool, postgresMigrationSteps); err != nil {
 		return fmt.Errorf("devshard postgres migrate: %w", err)
@@ -312,9 +296,6 @@ func MigratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// InitializePostgresSchema applies the current schema without starting a
-// devshard server. Versiond uses this as the lock-aware initialization stage
-// before it permits legacy children to start against a fresh shared database.
 func InitializePostgresSchema(ctx context.Context) error {
 	cfg, err := pgxpool.ParseConfig("")
 	if err != nil {
@@ -350,7 +331,6 @@ func InitializePostgresSchema(ctx context.Context) error {
 	return MigratePostgres(migrationCtx, pool)
 }
 
-// PostgresMigrationSteps returns a copy of registered Postgres migration steps (for tests).
 func PostgresMigrationSteps() []migrate.Step {
 	out := make([]migrate.Step, len(postgresMigrationSteps))
 	copy(out, postgresMigrationSteps)

@@ -14,14 +14,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 `
 
-// ApplySQLite runs pending migrations on db in ascending step ID order.
-// Each step runs in its own transaction (BEGIN … COMMIT).
-//
-// Devshard assumes one process owns a given SQLite file (meta sidecar or epoch
-// pool). Per-step transactions serialize migrators inside that process only;
-// two devshardd instances must not share the same store directory. WAL mode
-// (set below) improves cross-connection behavior but does not replace that
-// invariant — delete .pg-bound / use one process per data dir.
 func ApplySQLite(ctx context.Context, db *sql.DB, steps []Step) error {
 	if err := validateSteps(steps); err != nil {
 		return err
@@ -50,9 +42,6 @@ func ApplySQLite(ctx context.Context, db *sql.DB, steps []Step) error {
 	return nil
 }
 
-// ensureSQLiteMigratePragmas matches devshard/storage/sqlite.go pool setup.
-// Idempotent when callers already enabled WAL; required for safe concurrent
-// readers while a migrator holds the writer lock on the same file.
 func ensureSQLiteMigratePragmas(ctx context.Context, db *sql.DB) error {
 	for _, pragma := range []string{
 		"PRAGMA journal_mode=WAL",
@@ -98,7 +87,6 @@ func applySQLiteStep(ctx context.Context, db *sql.DB, step Step) error {
 	return nil
 }
 
-// AppliedSQLite returns the number of rows in schema_migrations.
 func AppliedSQLite(ctx context.Context, db *sql.DB) (int, error) {
 	var n int
 	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)

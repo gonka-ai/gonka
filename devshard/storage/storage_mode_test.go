@@ -66,7 +66,6 @@ func TestWritePGBound_atomic(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	// Simulate a new process: path still readable.
 	ok, err = ReadPGBound(dir)
 	require.NoError(t, err)
 	require.True(t, ok)

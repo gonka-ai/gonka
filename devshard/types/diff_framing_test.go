@@ -50,11 +50,8 @@ func TestCheckDiffContentFraming(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	// Field 2 (txs) length covers a start_inference whose own length overruns it.
 	inner := []byte{0x12, 0x03, 0x0a, 0x05, 0x00}
-	// Field 1 (nonce) sent as a length-delimited blob.
 	wrongType := []byte{0x0a, 0x01, 0x01}
-	// Field 3 (escrow_id) is not UTF-8.
 	badUTF8 := []byte{0x1a, 0x02, 0xff, 0xff}
 
 	cases := []struct {

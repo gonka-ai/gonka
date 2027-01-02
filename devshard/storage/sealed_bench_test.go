@@ -33,7 +33,6 @@ func benchSealedRows(n int, obsPresent bool) []InferenceRow {
 	return rows
 }
 
-// Snapshot restart after steps 1–3: list existing ids, write nothing.
 func BenchmarkSealedInferenceIDs(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -55,7 +54,6 @@ func BenchmarkSealedInferenceIDs(b *testing.B) {
 	}
 }
 
-// Pre-fix recovery: one Exec per sealed id (plus a delete).
 func BenchmarkSealedInferenceIndex_UnbatchedInsert(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -78,7 +76,6 @@ func BenchmarkSealedInferenceIndex_UnbatchedInsert(b *testing.B) {
 	}
 }
 
-// Full-replay repair after steps 1–3: chunked transactions.
 func BenchmarkSealedInferenceIndex_BatchedInsert(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {

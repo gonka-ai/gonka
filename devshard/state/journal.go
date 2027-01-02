@@ -9,42 +9,22 @@ import (
 	"devshard/types"
 )
 
-// mutationJournal records the inverse of every write one apply makes. Apply
-// mutates the live maps in place. Before the first write to a key, the journal
-// saves what that key held, so undo restores only the keys the diff touched.
-// Untouched records, committed blobs, and sealed nonces are never copied.
-//
-// Records and host stats are copied on first write: the journal keeps the old
-// pointer and the live map gets a shallow copy. Undo puts the old pointer
-// back. A record inserted in this apply is new, so later writes in the same
-// diff go to it directly.
-//
-// A trial apply (ValidateDiff, PreviewLocalBestEffort) detaches the journal:
-// it records the post value of every touched key, then undoes. CommitValidated
-// redoes the journal by writing those post values back.
+// See docs/state-machine.md, "Writing state inside an apply".
 type mutationJournal struct {
 	pre, post journalScalars
 
 	inferences journalMap[uint64, *types.InferenceRecord]
 	committed  journalMap[uint64, []byte]
 	sealed     journalMap[uint64, uint64]
-	// owed is the host-local validation-obligation set. It is not part of
-	// post_state_root; it is journaled so a rejected or trial apply cannot
-	// leave a stale id behind.
-	owed      journalMap[uint64, struct{}]
-	hostStats journalMap[uint32, *types.HostStats]
-	warmKeys  journalMap[uint32, string]
+	owed       journalMap[uint64, struct{}]
+	hostStats  journalMap[uint32, *types.HostStats]
+	warmKeys   journalMap[uint32, string]
 
 	trackerCopied bool
 	floorCopied   bool
-	// kept is set when the apply succeeded. closeJournalLocked undoes an
-	// apply that returned without setting it.
-	kept bool
+	kept          bool
 }
 
-// journalScalars is every non-map field an apply can write. The tracker and
-// floor are pointers: observeHeightSyncLocked replaces them with a clone
-// before the first write, so the saved pointer is the pre-state.
 type journalScalars struct {
 	balance       uint64
 	fees          uint64
@@ -68,8 +48,6 @@ type journalScalars struct {
 	heightSyncFloor *heightsync.FloorIndex
 }
 
-// SealedAcc is always replaced with a new slice and never written in place,
-// so keeping the slice header is enough.
 func (sm *StateMachine) readScalarsLocked() journalScalars {
 	st := sm.state
 	return journalScalars{
@@ -121,8 +99,6 @@ type journalSlot[V any] struct {
 	ok bool
 }
 
-// journalMap holds, per touched key, the value before the apply and, once
-// detached, the value after it. ok=false means the key was absent.
 type journalMap[K comparable, V any] struct {
 	pre  map[K]journalSlot[V]
 	post map[K]journalSlot[V]
@@ -133,7 +109,6 @@ func (m *journalMap[K, V]) seen(k K) bool {
 	return ok
 }
 
-// touch saves live[k] the first time k is written in this apply.
 func (m *journalMap[K, V]) touch(live map[K]V, k K) {
 	if m.seen(k) {
 		return
@@ -216,8 +191,6 @@ func (sm *StateMachine) releaseSavepointLocked(sp savepoint) {
 	p.floorCopied = p.floorCopied || c.floorCopied
 }
 
-// beginJournalLocked opens the journal for one apply. Every return after it
-// must go through closeJournalLocked. Caller must hold sm.mu.
 func (sm *StateMachine) beginJournalLocked() (*mutationJournal, error) {
 	if sm.journal != nil {
 		return nil, fmt.Errorf("state: apply journal already open")
@@ -227,7 +200,6 @@ func (sm *StateMachine) beginJournalLocked() (*mutationJournal, error) {
 	return j, nil
 }
 
-// closeJournalLocked stops recording. An apply that did not set kept is undone.
 func (sm *StateMachine) closeJournalLocked(j *mutationJournal) {
 	if sm.journal == j {
 		sm.journal = nil
@@ -248,8 +220,6 @@ func (sm *StateMachine) undoJournalLocked(j *mutationJournal) {
 	sm.writeScalarsLocked(j.pre)
 }
 
-// detachJournalLocked records the post-state of every touched key and then
-// undoes the apply. The post records stay referenced by the journal only.
 func (sm *StateMachine) detachJournalLocked(j *mutationJournal) {
 	j.post = sm.readScalarsLocked()
 	j.inferences.capture(sm.state.Inferences)
@@ -261,15 +231,11 @@ func (sm *StateMachine) detachJournalLocked(j *mutationJournal) {
 	sm.undoJournalLocked(j)
 }
 
-// redoJournalLocked installs a detached journal's post-state. The live state
-// must be the pre-state the journal was recorded against.
 func (sm *StateMachine) redoJournalLocked(j *mutationJournal) {
 	sm.installJournalLocked(j)
 	sm.publishOwedIfTouchedLocked(j)
 }
 
-// installJournalLocked is redoJournalLocked without publishing; a chained
-// trial apply uses it to stand on the previous diff's post-state.
 func (sm *StateMachine) installJournalLocked(j *mutationJournal) {
 	if len(j.sealed.post) > 0 && sm.sealedNonces == nil {
 		sm.sealedNonces = make(map[uint64]uint64, len(j.sealed.post))
@@ -284,8 +250,6 @@ func (sm *StateMachine) installJournalLocked(j *mutationJournal) {
 	sm.writeScalarsLocked(j.post)
 }
 
-// ensureOwedMapLocked allocates the owed set before undo or redo writes a key
-// that was present. delete on a nil map is a no-op; assigning to one panics.
 func (sm *StateMachine) ensureOwedMapLocked(slots map[uint64]journalSlot[struct{}]) {
 	if sm.owed != nil {
 		return
@@ -298,10 +262,7 @@ func (sm *StateMachine) ensureOwedMapLocked(slots map[uint64]journalSlot[struct{
 	}
 }
 
-// inferenceForWriteLocked returns the live record for id, ready to mutate. On
-// the first write in an apply the journal keeps the old record and the live
-// map gets a shallow copy. PromptHash and ResponseHash stay shared: writes
-// replace those slices and never write into them.
+// See docs/state-machine.md, "Writing state inside an apply".
 func (sm *StateMachine) inferenceForWriteLocked(id uint64) (*types.InferenceRecord, bool) {
 	rec, ok := sm.state.Inferences[id]
 	if !ok {
@@ -332,7 +293,6 @@ func (sm *StateMachine) deleteInferenceLocked(id uint64) {
 	sm.syncOwedLocked(id)
 }
 
-// hostStatsForWriteLocked is inferenceForWriteLocked for one host-stats slot.
 func (sm *StateMachine) hostStatsForWriteLocked(slot uint32) *types.HostStats {
 	hs := sm.state.HostStats[slot]
 	j := sm.journal
@@ -362,9 +322,6 @@ func (sm *StateMachine) setWarmKeyLocked(slot uint32, addr string) {
 	sm.state.WarmKeys[slot] = addr
 }
 
-// journalHeightSyncLocked clones the tracker before Observe writes it, and
-// the floor when this diff carries a claim that can raise it. FloorIndex
-// ignores a diff with no claims.
 func (sm *StateMachine) journalHeightSyncLocked(txs []*types.DevshardTx) {
 	j := sm.journal
 	if j == nil {

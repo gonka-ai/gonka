@@ -25,7 +25,6 @@ const (
 	lineStateDropped       lineState = 7
 )
 
-// StreamLine reduces one SSE line as its bytes arrive, then classifies the stand-in with FoldLine.
 type StreamLine struct {
 	standIn        []byte
 	structureBytes int
@@ -43,14 +42,12 @@ type StreamLine struct {
 	lastWasWhitespace bool
 }
 
-// Reset clears the reducer for another line and keeps its buffer.
 func (s *StreamLine) Reset() {
 	standIn := s.standIn[:0]
 	*s = StreamLine{}
 	s.standIn = standIn
 }
 
-// Write consumes the next bytes of the line, without its terminator.
 func (s *StreamLine) Write(chunk []byte) {
 	for len(chunk) > 0 && s.state != lineStateDropped {
 		switch s.state {
@@ -74,7 +71,6 @@ func (s *StreamLine) Write(chunk []byte) {
 	}
 }
 
-// Fold classifies the bytes written so far, folded into prev.
 func (s *StreamLine) Fold(prev LineFold) LineFold {
 	if s.forcedIgnore {
 		return FoldLine(prev, []byte(streamIgnoreLine))

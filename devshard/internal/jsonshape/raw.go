@@ -19,7 +19,6 @@ const (
 	noValueEnd         = 0
 )
 
-// Object calls visit with each member's raw key and value until visit returns false.
 func Object(raw []byte, visit func(key, value []byte) bool) {
 	i := space(raw, 0)
 	if i == len(raw) || raw[i] != '{' {
@@ -47,7 +46,6 @@ func Object(raw []byte, visit func(key, value []byte) bool) {
 	}
 }
 
-// Field returns the raw value of the last member named exactly name, as encoding/json reads it into a map.
 func Field(raw []byte, name string) []byte {
 	var result []byte
 	Object(raw, func(key, value []byte) bool {
@@ -59,7 +57,6 @@ func Field(raw []byte, name string) []byte {
 	return result
 }
 
-// KeyEqual reports whether the raw, possibly escaped, key spells name.
 func KeyEqual(key []byte, name string) bool {
 	return string(key) == name || equalKey(key, name)
 }

@@ -35,7 +35,6 @@ func TestHost_QueuedValidationRechecksEligibility(t *testing.T) {
 			validator := &trackingValidationEngine{valid: true}
 			h, hosts, user := newTwoHostValidationHost(t, validator)
 			applyInferenceTo(t, h, hosts, user, types.StatusFinished)
-			// Collect a valid job without starting workers, then change state while it waits.
 			h.validationQueue = make(chan validateJob, 1)
 			jobs := collectValidationJobsLocked(h)
 			require.Len(t, jobs, 1)

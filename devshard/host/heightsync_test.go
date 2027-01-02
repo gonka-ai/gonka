@@ -22,8 +22,6 @@ func newAckTestHost(t *testing.T, hostIdx int, hosts []*signing.Secp256k1Signer,
 	return newAckTestHostVersion(t, "", hostIdx, hosts, user, opts...)
 }
 
-// newAckTestHostVersion is newAckTestHost with an explicit state-root tag.
-// Empty version keeps the package fixture (v6 via TestMain).
 func newAckTestHostVersion(t *testing.T, version string, hostIdx int, hosts []*signing.Secp256k1Signer, user *signing.Secp256k1Signer, opts ...HostOption) *Host {
 	t.Helper()
 	group := testutil.MakeGroup(hosts)
@@ -453,11 +451,6 @@ func TestHost_HeartbeatAck_DeltaStillCatchingUp(t *testing.T) {
 	require.Equal(t, types.SyncState_CATCHING_UP, acks[0].SyncState)
 }
 
-// TestHost_HeartbeatAck_LagsButClearsHostFloor is the producer-side lift: a host
-// whose own tip sits below a floor *host acks already established* stamps F(m),
-// not its raw tip. A soliciting MsgHeartbeat does not itself raise F (spec §14
-// rule 3), so the bar comes from a prior host-signed stamp, not from the
-// heartbeat the ack answers.
 func TestHost_HeartbeatAck_LagsButClearsHostFloor(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
@@ -468,7 +461,7 @@ func TestHost_HeartbeatAck_LagsButClearsHostFloor(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(90)
 	or.setHash([]byte{0xbb})
-	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or)) // executor(3) = 0
+	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or))
 
 	const slots = uint64(3)
 	const floorTime int64 = 1_600_000_000_000
@@ -492,20 +485,6 @@ func TestHost_HeartbeatAck_LagsButClearsHostFloor(t *testing.T) {
 		"the lag is not hidden: it moves to the label the gateway monitors")
 }
 
-// TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip pins what replaced the
-// producer rule's second escape.
-//
-// The escape said: if F is more than W_conf above my own tip, omit rather than
-// carry, because no plausible chain advance explains the distance. Read from the
-// other side it said something much worse — the first party to stamp a height
-// nobody else can reach silences every other host's stamp for the rest of the
-// session, and nothing lowers a floor. Distance is not evidence, and the carrier
-// is not where a bad height is judged: the floor is visibly in the log with its
-// author attached (L6), and the height only got there through an envelope that
-// had to clear |Δ| > D at admission (§8/§15).
-//
-// So a lagging host carries, at any distance, and reports its real position in
-// sync_state instead.
 func TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),
@@ -516,9 +495,8 @@ func TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip(t *testing.T) {
 	or := &fakeOracle{}
 	or.setHeight(1)
 	or.setHash([]byte{0xbb})
-	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or)) // executor(3) = 0
+	h := newAckTestHost(t, 0, hosts, user, WithChainOracle(or))
 
-	// A peer host-ack sets F = 10_000 in one step against a host still at 1.
 	const slots = uint64(3)
 	const far = uint64(10_000)
 	top := []byte{0xaa}
@@ -527,8 +505,6 @@ func TestHost_HeartbeatAck_CarriesAFloorFarAboveOwnTip(t *testing.T) {
 		signedAckTx(t, hosts[1], 1, 1, 1, far, top),
 		heartbeatDiff(t, user, 2, 2, 0, slots).Txs[0],
 	})
-	// The soliciting heartbeat carries F, as §10.3.1 requires of a user stamp, so
-	// the host is asked to ack a height 10_000 blocks above anything it has seen.
 	d3 := stampedHeartbeatDiff(t, user, 3, 3, far, slots, top)
 	resp, err := h.HandleRequest(context.Background(), HostRequest{Diffs: []types.Diff{d1, d2, d3}})
 	require.NoError(t, err)

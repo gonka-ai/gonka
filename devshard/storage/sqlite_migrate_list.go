@@ -5,7 +5,6 @@ import (
 	"fmt"
 )
 
-// ValidationObsRow is one live or sealed validation-obs counter row.
 type ValidationObsRow struct {
 	InferenceID uint64
 	SlotID      uint32
@@ -13,7 +12,6 @@ type ValidationObsRow struct {
 	Completed   uint32
 }
 
-// validationObsImporter copies obs rows with exact counters (HA migrate).
 type validationObsImporter interface {
 	ImportValidationObs(escrowID string, live, sealed []ValidationObsRow) error
 }
@@ -67,7 +65,6 @@ func (s *SQLite) listValidationObs(escrowID, table string) ([]ValidationObsRow, 
 	if err != nil {
 		return nil, err
 	}
-	// table is a fixed identifier from callers, not user input.
 	query := fmt.Sprintf(
 		`SELECT inference_id, slot_id, required_validations, completed_validations
 		   FROM %s WHERE escrow_id = ? ORDER BY inference_id, slot_id`, table)

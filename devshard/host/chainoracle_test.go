@@ -26,8 +26,8 @@ type fakeOracle struct {
 	stale  atomic.Bool
 
 	latestCalls atomic.Int64
-	hash        atomic.Value // []byte
-	headerTime  atomic.Value // time.Time
+	hash        atomic.Value
+	headerTime  atomic.Value
 }
 
 func (f *fakeOracle) setHeight(h int64) { f.height.Store(h) }

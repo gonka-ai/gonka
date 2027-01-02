@@ -13,26 +13,13 @@ import (
 	"devshard/types"
 )
 
-// HybridStorage routes every escrow to exactly one backend and can serve two
-// backends at once. New escrows are created in Postgres when it is configured
-// (PGHOST set), otherwise in SQLite. Existing escrows are always served by
-// whichever backend physically holds them, so a store can drain legacy SQLite
-// sessions while creating new Postgres sessions without a process restart.
-//
-// Ownership is derived from each backend's own persistent escrow index (SQLite
-// _meta.db, Postgres devshard_session_index) rather than a separate route table
-// that could be lost on reboot. Because CreateSession picks exactly one backend
-// and never falls back, a given escrow only ever lives in one backend, so
-// append logs cannot fork across backends.
+// See docs/storage.md, "One backend per escrow".
 type HybridStorage struct {
 	sqlite   Storage
 	pg       Storage
 	preferPG bool
-	storeDir string // enables .pg-bound maintenance; empty disables it
+	storeDir string
 
-	// degradedOwnerOnly means only already-owned escrows may use the single
-	// SQLite backend. New/unknown escrows fail with newSessionErr instead of
-	// falling back to SQLite while Postgres is unavailable or unconfigured.
 	degradedOwnerOnly bool
 	newSessionErr     error
 
@@ -48,58 +35,34 @@ type HybridStorage struct {
 
 	mu sync.RWMutex
 
-	// markerMu serializes .pg-bound maintenance with the Postgres session-count
-	// changes that drive it, so a prune-driven clear cannot interleave with a
-	// PG CreateSession and leave a live PG session unmarked.
 	markerMu   sync.Mutex
-	pgBoundSet bool // guarded by markerMu: whether .pg-bound is present on disk
+	pgBoundSet bool
 }
 
-// escrowOwner is implemented by backends that can answer whether they hold an
-// escrow in their in-memory routing index.
 type escrowOwner interface {
 	HasEscrow(escrowID string) bool
 }
 
-// sessionPresence is implemented by backends that can report whether they still
-// hold any session. Used to decide when .pg-bound can be cleared.
 type sessionPresence interface {
 	HasAnySessions() bool
 }
 
-// livePresence is implemented by backends that can prove emptiness against the
-// database itself rather than the in-memory index. Required before clearing
-// .pg-bound after a failed create: a timed-out insert may have committed
-// server-side without the in-memory index ever learning about it.
 type livePresence interface {
 	HasAnySessionsLive() (bool, error)
 }
 
-// escrowIDLister is implemented by backends that can expose their in-memory
-// escrow index for duplicate-backend diagnostics.
 type escrowIDLister interface {
 	EscrowIDs() []string
 }
 
-// PostgresPromotionWatcher lets callers react after a degraded router promotes
-// Postgres in-process.
 type PostgresPromotionWatcher interface {
 	OnPostgresPromoted(func())
 }
 
-// readinessReporter is implemented by backends whose serving readiness may lag
-// their construction (Postgres rebuilds its session index asynchronously).
 type readinessReporter interface {
 	Ready() bool
 }
 
-// newHybridRouter wires the per-session router. Either backend may be nil, but
-// at least one must be non-nil. preferPG selects the backend for brand-new
-// escrows when both backends are present. storeDir enables .pg-bound marker
-// maintenance for the Postgres backend.
-
-// NewHybridStorage wraps a single backend. Every call is forwarded to it. Used
-// by unit tests that need a HybridStorage without dual-backend routing.
 func NewHybridStorage(backend Storage) *HybridStorage {
 	h := &HybridStorage{
 		sqlite:            backend,
@@ -151,8 +114,6 @@ func (h *HybridStorage) backends() []Storage {
 	return bs
 }
 
-// backendFor returns the backend that owns escrowID, or nil when neither
-// backend knows it yet. If both backends claim it, the escrow is quarantined.
 func (h *HybridStorage) backendFor(escrowID string) (Storage, error) {
 	h.mu.RLock()
 	sqlite := h.sqlite
@@ -193,11 +154,6 @@ func (h *HybridStorage) postgresBackend() Storage {
 	return h.pg
 }
 
-// Ready reports whether the router can serve. A degraded / SQLite-only router
-// (no Postgres attached) is always ready for the escrows it owns. When Postgres
-// is attached, readiness tracks its async session-index rebuild and live
-// database health. Application-pool saturation is reported separately and does
-// not by itself make the router unready.
 func (h *HybridStorage) Ready() bool {
 	pg := h.postgresBackend()
 	if pg == nil {
@@ -209,7 +165,6 @@ func (h *HybridStorage) Ready() bool {
 	return true
 }
 
-// FatalErrors forwards terminal failures from the active Postgres backend.
 func (h *HybridStorage) FatalErrors() <-chan error {
 	return h.fatalErrors
 }
@@ -256,7 +211,6 @@ func owns(b Storage, escrowID string) bool {
 	return o.HasEscrow(escrowID)
 }
 
-// routed returns the owning backend for an existing escrow, or ErrSessionNotFound.
 func (h *HybridStorage) routed(escrowID string) (Storage, error) {
 	b, err := h.backendFor(escrowID)
 	if err != nil {
@@ -268,9 +222,6 @@ func (h *HybridStorage) routed(escrowID string) (Storage, error) {
 	return b, nil
 }
 
-// newSessionBackend picks the backend for a brand-new escrow: Postgres when it
-// is configured (preferPG), otherwise SQLite. Falls back to whichever backend
-// is present when only one is configured.
 func (h *HybridStorage) newSessionBackend() Storage {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -297,10 +248,6 @@ func (h *HybridStorage) CreateSession(params CreateSessionParams) error {
 
 	pg := h.postgresBackend()
 	if pg != nil && b == pg && h.storeDir != "" {
-		// Postgres-bound session: keep .pg-bound present for as long as PG holds
-		// any session. Write the marker ahead of the insert and hold markerMu
-		// across the insert so a concurrent prune-driven clear cannot observe an
-		// empty index between the write-ahead and the insert landing.
 		h.markerMu.Lock()
 		defer h.markerMu.Unlock()
 		if err := h.ensurePGBoundLocked(); err != nil {
@@ -319,8 +266,6 @@ func (h *HybridStorage) CreateSession(params CreateSessionParams) error {
 	return nil
 }
 
-// ensurePGBoundLocked writes the .pg-bound marker if it is not already present.
-// Caller must hold markerMu.
 func (h *HybridStorage) ensurePGBoundLocked() error {
 	if h.pgBoundSet {
 		return nil
@@ -332,8 +277,7 @@ func (h *HybridStorage) ensurePGBoundLocked() error {
 	return nil
 }
 
-// maybeClearPGBoundLocked removes the write-ahead marker only when Postgres
-// provably has no sessions. Caller must hold markerMu.
+// See docs/storage.md, "The `.pg-bound` marker".
 func (h *HybridStorage) maybeClearPGBoundLocked(reason string, attrs ...any) {
 	pg := h.postgresBackend()
 	if pg == nil || h.storeDir == "" || !h.pgBoundSet || pgHasSessions(pg) {
@@ -447,8 +391,6 @@ func (h *HybridStorage) promotePostgres(pg Storage) error {
 	return nil
 }
 
-// OnPostgresPromoted registers fn to run after a degraded router promotes
-// Postgres. If promotion already happened, fn runs asynchronously immediately.
 func (h *HybridStorage) OnPostgresPromoted(fn func()) {
 	if fn == nil {
 		return
@@ -469,9 +411,6 @@ func (h *HybridStorage) maybeClearPGBound(reason string, attrs ...any) {
 	h.maybeClearPGBoundLocked(reason, attrs...)
 }
 
-// reconcilePGBoundAtBoot aligns the .pg-bound marker with Postgres reality at
-// startup: present when PG holds sessions, absent when it does not. This clears
-// a stale marker left behind after a previous run's escrows fully drained.
 func (h *HybridStorage) reconcilePGBoundAtBoot() error {
 	h.mu.RLock()
 	pg := h.pg
@@ -490,8 +429,6 @@ func (h *HybridStorage) reconcilePGBoundFor(pg Storage) error {
 		return err
 	}
 	h.pgBoundSet = present
-	// At boot and promotion time the Postgres in-memory index was just rebuilt
-	// from devshard_session_index, so it is authoritative for marker reconcile.
 	if pgHasSessions(pg) {
 		return h.ensurePGBoundLocked()
 	}
@@ -504,9 +441,6 @@ func (h *HybridStorage) reconcilePGBoundFor(pg Storage) error {
 	return nil
 }
 
-// pgHasSessions reports whether the Postgres backend still holds any session.
-// When the backend cannot report presence it is treated as non-empty so the
-// marker is retained conservatively.
 func pgHasSessions(b Storage) bool {
 	c, ok := b.(sessionPresence)
 	if !ok {
@@ -579,9 +513,6 @@ func (h *HybridStorage) MarkSettled(escrowID string) error {
 	return b.MarkSettled(escrowID)
 }
 
-// ListActiveSessions unions active sessions across both backends so recovery
-// replays SQLite and Postgres escrows together. If both backends list the same
-// escrow, keep one entry; follow-up reads will quarantine the conflict.
 func (h *HybridStorage) ListActiveSessions() ([]ActiveSession, error) {
 	var out []ActiveSession
 	seen := make(map[string]struct{})
@@ -617,8 +548,6 @@ func (h *HybridStorage) AppendDiffBatch(ctx context.Context, escrowID string, re
 	return appendDiffBatchVia(ctx, b, escrowID, recs)
 }
 
-// appendDiffBatchVia forwards to a DiffBatchWriter, or appends one record at
-// a time when the store has none (each AppendDiff is replay-safe).
 func appendDiffBatchVia(ctx context.Context, store Storage, escrowID string, recs []types.DiffRecord) error {
 	if w, ok := store.(DiffBatchWriter); ok {
 		return w.AppendDiffBatch(ctx, escrowID, recs)
@@ -806,9 +735,6 @@ func (h *HybridStorage) GetValidationObservability(escrowID string) ([]SlotValid
 }
 
 func (h *HybridStorage) PutEscrowCache(info EscrowCacheInfo) error {
-	// Best-effort fan-out to every available backend. Escrow cache is advisory
-	// pre-init data: a write failure must not fail warm, and both SQLite and
-	// Postgres may hold a copy when both are configured.
 	wrote := false
 	for _, b := range h.backends() {
 		if err := b.PutEscrowCache(info); err != nil {
@@ -870,7 +796,6 @@ func escrowCacheBackendName(b Storage) string {
 	}
 }
 
-// PruneEpoch drops the epoch partition in every backend.
 func (h *HybridStorage) PruneEpoch(epochID uint64) error {
 	for _, b := range h.backends() {
 		if err := b.PruneEpoch(epochID); err != nil {

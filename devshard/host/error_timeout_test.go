@@ -17,9 +17,6 @@ import (
 	"devshard/types"
 )
 
-// Compile-time guard: VerifyErrorMiss must not grow a ctx, ExecutorClient,
-// payload fetcher, SessionConfig, or clock. Adding any of those is a protocol
-// regression (verifiers would wait or contact the executor).
 var _ func(
 	types.EscrowState,
 	uint64,
@@ -144,7 +141,7 @@ func TestVerifyErrorMiss_NoNetworkGuard(t *testing.T) {
 		t.Fatal("payload fetcher must not be called")
 	}
 	_ = fetcher
-	var executor ExecutorClient // nil: contacting it would panic
+	var executor ExecutorClient
 	_ = executor
 
 	accept, hash, _, err := VerifyErrorMiss(e.st, 1, e.finishTx, e.payload, nil, e.sm)

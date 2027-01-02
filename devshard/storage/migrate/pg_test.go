@@ -28,9 +28,6 @@ func testPGPoolWithRuntimeParams(t *testing.T, runtimeParams map[string]string) 
 	ctx := context.Background()
 	dsn := os.Getenv("TEST_PG_DSN")
 	if dsn == "" {
-		// Always use an isolated container. Do not honor shell PGHOST/PGPORT —
-		// a developer's local devshard DB leaves schema_migrations rows that
-		// break these unit tests.
 		container := pgtest.MustStart(t, ctx)
 		t.Cleanup(func() { _ = container.Terminate(ctx) })
 

@@ -8,10 +8,6 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// DefaultHostInfoCacheTTL is how long a Participant InferenceUrl may be
-// reused without another chain query. Operators can change the URL; one
-// minute is long enough to absorb recover/bind fan-out and short enough to
-// pick up a move.
 const DefaultHostInfoCacheTTL = time.Minute
 
 const maxHostInfoCacheEntries = 4096
@@ -22,11 +18,7 @@ type hostInfoCacheEntry struct {
 	expiresAt time.Time
 }
 
-// CachingHostInfoBridge is a MainnetBridge wrapper that caches GetHostInfo
-// for DefaultHostInfoCacheTTL. Other methods pass through. Participant-not-found
-// is cached so a bad address cannot hammer the query path; transient errors
-// are not, so a chain blip does not pin a miss. Concurrent misses for one
-// address share a single chain query.
+// See README.md, "Host information cache".
 type CachingHostInfoBridge struct {
 	MainnetBridge
 	ttl    time.Duration
@@ -36,7 +28,6 @@ type CachingHostInfoBridge struct {
 	flight singleflight.Group
 }
 
-// NewCachingHostInfo wraps inner. inner must be non-nil.
 func NewCachingHostInfo(inner MainnetBridge) *CachingHostInfoBridge {
 	return &CachingHostInfoBridge{
 		MainnetBridge: inner,
@@ -53,8 +44,6 @@ func (b *CachingHostInfoBridge) clock() time.Time {
 	return b.now()
 }
 
-// GetHostInfo returns a cached Participant URL when the entry is still
-// fresh. The returned HostInfo is a copy.
 func (b *CachingHostInfoBridge) GetHostInfo(address string) (*HostInfo, error) {
 	if info, err, ok := b.cached(address); ok {
 		return info, err

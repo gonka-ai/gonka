@@ -24,8 +24,6 @@ func captureVerifierWarns(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	// Other host tests replace the process logger with a discard logger and
-	// leave it there. Warn follows that logger, not slog.Default.
 	logging.SetLogger(logging.NewSlogAdapter())
 	t.Cleanup(func() {
 		slog.SetDefault(prev)
@@ -34,7 +32,6 @@ func captureVerifierWarns(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// A stable mismatch counts once per reason. The other reason still counts.
 func TestLegacyVerifierMismatchOncePerReason(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
@@ -74,8 +71,6 @@ func TestLegacyVerifierMismatchOncePerReason(t *testing.T) {
 	require.Equal(t, beforeExecution+1, verifierMismatchCount("execution"))
 }
 
-// Legacy: wall due + stamp missing → challenge may proceed without AnswerWait.
-// The miss is logged once and does not increment the counter.
 func TestLegacyVerifierOpensOnWallDespiteStampMiss(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
@@ -115,11 +110,10 @@ func TestLegacyVerifierOpensOnWallDespiteStampMiss(t *testing.T) {
 	require.Contains(t, text, `"nonce":`)
 }
 
-// Legacy: wall not due → not ready even if stamp would be due; no AnswerWait.
 func TestLegacyVerifierDoesNotOpenWhenWallNotDue(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
-	wallUnix := now.Unix() // wall not past interval
+	wallUnix := now.Unix()
 	stamp := now.Add(-(interval + time.Second))
 
 	m := &scriptMap{
@@ -141,7 +135,6 @@ func TestLegacyVerifierDoesNotOpenWhenWallNotDue(t *testing.T) {
 	require.Greater(t, verifierMismatchCount("refused"), before, "stamp due vs wall not due is a mismatch")
 }
 
-// A signed StartedAt of 0 is the Unix epoch, so the legacy verifier is due.
 func TestLegacyVerifierZeroStartedAtIsDue(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	m := &scriptMap{
@@ -156,18 +149,16 @@ func TestLegacyVerifierZeroStartedAtIsDue(t *testing.T) {
 	require.True(t, ready)
 }
 
-// Header: stamp miss still AnswerWait / feed_behind (no wall short-circuit).
 func TestHeaderVerifierStampMissStillWaitsAnswerWait(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	m := &scriptMap{
 		now:      now,
 		missing:  true,
 		interval: headertime.AnswerWait,
-		// legacyClock false → header mode
 	}
 	rec := &types.InferenceRecord{
 		Status:          types.StatusPending,
-		StartedAt:       now.Add(-time.Hour).Unix(), // wall would be due
+		StartedAt:       now.Add(-time.Hour).Unix(),
 		StartedAtHeight: 100,
 	}
 
@@ -190,7 +181,6 @@ func TestHeaderVerifierStampMissStillWaitsAnswerWait(t *testing.T) {
 		return len(m.timers) > 0 || len(m.watches) > 0
 	}, time.Second, 5*time.Millisecond, "header mode waits on a missing stamp")
 
-	// Advance past AnswerWait → feed_behind, not due.
 	m.mu.Lock()
 	m.now = now.Add(headertime.AnswerWait)
 	for _, ch := range m.timers {
@@ -212,7 +202,6 @@ func TestHeaderVerifierStampMissStillWaitsAnswerWait(t *testing.T) {
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
 
-// Legacy wall and stamp both due: the challenge opens and nothing is logged.
 func TestLegacyVerifierBothDueDoesNotWarn(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
@@ -237,7 +226,6 @@ func TestLegacyVerifierBothDueDoesNotWarn(t *testing.T) {
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
 
-// Header mode with a due stamp does not shadow a wall that is not due.
 func TestHeaderVerifierStampDueDoesNotShadowWall(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
@@ -260,13 +248,12 @@ func TestHeaderVerifierStampDueDoesNotShadowWall(t *testing.T) {
 	require.NotContains(t, logs.String(), "timeout clock mismatch")
 }
 
-// Header execution uses stamp; wall past alone does not open.
 func TestHeaderVerifierExecutionIgnoresWallAlone(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
 	m := &scriptMap{
 		now:      now,
-		stamp:    now, // stamp not yet past interval
+		stamp:    now,
 		interval: interval,
 	}
 	rec := &types.InferenceRecord{
@@ -281,7 +268,6 @@ func TestHeaderVerifierExecutionIgnoresWallAlone(t *testing.T) {
 	require.Equal(t, before, verifierMismatchCount("execution"))
 }
 
-// Duplicate-challenge memory still applies after a legacy Active due accept path.
 func TestLegacyVerifierDuplicateChallengeMemoryUnchanged(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := time.Minute
@@ -297,8 +283,6 @@ func TestLegacyVerifierDuplicateChallengeMemoryUnchanged(t *testing.T) {
 	rec.StartedAt = wallUnix
 	rec.StartedAtHeight = 1
 
-	// Unreachable executor accepts the refusal and remembers the vote (nil
-	// client is a preflight that drops the hold without voting).
 	executor := &pendingExecutor{}
 	payload := testPayload()
 	payload.StartedAt = wallUnix
@@ -307,18 +291,16 @@ func TestLegacyVerifierDuplicateChallengeMemoryUnchanged(t *testing.T) {
 	require.True(t, accept)
 	require.Equal(t, 1, executor.calls)
 
-	// Second challenge while the vote is remembered → duplicate.
 	_, err = VerifyRefusedTimeout(context.Background(), st, 11, rec, payload, nil, executor, nil, m)
 	require.ErrorIs(t, err, ErrDuplicateChallenge)
 }
 
-// Legacy execution opens on wall ConfirmedAt when stamp is not due.
 func TestLegacyVerifierExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	now := time.Unix(1_800_000_600, 0)
 	interval := 5 * time.Minute
 	m := &scriptMap{
 		now:         now,
-		stamp:       now.Add(time.Hour), // stamp not due
+		stamp:       now.Add(time.Hour),
 		interval:    interval,
 		legacyClock: true,
 	}
@@ -334,7 +316,6 @@ func TestLegacyVerifierExecutionOpensOnWallConfirmedAt(t *testing.T) {
 	require.Greater(t, verifierMismatchCount("execution"), before)
 }
 
-// legacyRecordDueIn is a pending record whose wall refusal deadline, on m's clock, is remaining away.
 func legacyRecordDueIn(m *scriptMap, remaining time.Duration) *types.InferenceRecord {
 	return &types.InferenceRecord{
 		Status:          types.StatusPending,

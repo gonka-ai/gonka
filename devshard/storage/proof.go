@@ -8,8 +8,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// ProofOperation is an operation used by deployment preflight to prove that
-// independent devshard processes use the same live writable PostgreSQL.
 type ProofOperation string
 
 const (
@@ -18,9 +16,6 @@ const (
 	ProofReadChallenge  ProofOperation = "read"
 )
 
-// StorageProof reports the durable lineage marker and whether a challenge was
-// observed through this storage handle. Identity alone is not proof of a shared
-// live database because snapshots and replicas preserve it.
 type StorageProof struct {
 	Identity                  string `json:"identity"`
 	Found                     bool   `json:"found,omitempty"`
@@ -29,17 +24,12 @@ type StorageProof struct {
 	ServerReservedConnections int32  `json:"server_reserved_connections,omitempty"`
 }
 
-// ProofProvider is implemented by storage wrappers that can reach the actual
-// PostgreSQL backend used for devshard session traffic.
 type ProofProvider interface {
 	StorageProof(context.Context, ProofOperation, string) (StorageProof, error)
 }
 
 var errPostgresProofUnavailable = errors.New("postgres storage proof is unavailable")
 
-// StorageProof performs the proof through the application pool. Every
-// operation rejects a standby; write additionally proves that this connection
-// can mutate the database.
 func (s *Postgres) StorageProof(ctx context.Context, operation ProofOperation, nonce string) (StorageProof, error) {
 	switch operation {
 	case ProofIdentity, ProofWriteChallenge, ProofReadChallenge:
@@ -113,7 +103,6 @@ func (s *Postgres) StorageProof(ctx context.Context, operation ProofOperation, n
 	return proof, nil
 }
 
-// StorageProof forwards through the currently attached PostgreSQL backend.
 func (h *HybridStorage) StorageProof(ctx context.Context, operation ProofOperation, nonce string) (StorageProof, error) {
 	pg := h.postgresBackend()
 	provider, ok := pg.(ProofProvider)
@@ -123,7 +112,6 @@ func (h *HybridStorage) StorageProof(ctx context.Context, operation ProofOperati
 	return provider.StorageProof(ctx, operation, nonce)
 }
 
-// StorageProof preserves the proof capability through the retention wrapper.
 func (m *ManagedStorage) StorageProof(ctx context.Context, operation ProofOperation, nonce string) (StorageProof, error) {
 	provider, ok := m.inner.(ProofProvider)
 	if !ok {

@@ -11,13 +11,9 @@ import (
 	"devshard/types"
 )
 
-// rootInputInferenceCap is how many inference rows a divergence response may
-// carry. Larger sets are represented by inferences_hash and the counts.
 const rootInputInferenceCap = 8
 
-// RootInputs is the host's post-apply view of every value that enters the
-// state root, plus the component hashes. The gateway compares this with its
-// own view to see which input diverged.
+// See docs/state-root.md, "Reporting a root mismatch".
 type RootInputs struct {
 	Nonce            uint64 `json:"nonce"`
 	LatestNonce      uint64 `json:"latest_nonce"`
@@ -51,7 +47,6 @@ type RootInputs struct {
 	ComputedRoot   string `json:"computed_root"`
 }
 
-// RootHostStat is one slot's contribution to host_stats_hash.
 type RootHostStat struct {
 	Assigned             uint64 `json:"assigned"`
 	Validated            uint32 `json:"validated"`
@@ -64,9 +59,6 @@ type RootHostStat struct {
 	CompletedValidations uint32 `json:"completed_validations"`
 }
 
-// RootDivergenceError is the post_state_root mismatch plus the host inputs
-// that produced the computed root. Error() keeps the existing phrase so
-// callers that match on it still recognize the failure.
 type RootDivergenceError struct {
 	Inputs   RootInputs
 	DiffRoot []byte
@@ -82,7 +74,6 @@ func (e *RootDivergenceError) Error() string {
 
 func (e *RootDivergenceError) Unwrap() error { return types.ErrPostStateRootMismatch }
 
-// AsRootDivergence returns the divergence carried by err, if any.
 func AsRootDivergence(err error) *RootDivergenceError {
 	var div *RootDivergenceError
 	if errors.As(err, &div) {
@@ -91,8 +82,6 @@ func AsRootDivergence(err error) *RootDivergenceError {
 	return nil
 }
 
-// ExportRootInputs snapshots the current state as root inputs. nonce is the
-// diff nonce the caller is comparing, not necessarily LatestNonce.
 func (sm *StateMachine) ExportRootInputs(nonce uint64) RootInputs {
 	if sm == nil {
 		return RootInputs{Nonce: nonce}
@@ -183,7 +172,6 @@ func rootHostStats(src map[uint32]*types.HostStats) []RootHostStat {
 	return out
 }
 
-// ParseHostRootInputs reads host_state from a divergence HTTP body.
 func ParseHostRootInputs(body string) (RootInputs, bool) {
 	var wrap struct {
 		HostState *RootInputs `json:"host_state"`
@@ -194,8 +182,6 @@ func ParseHostRootInputs(body string) (RootInputs, bool) {
 	return *wrap.HostState, true
 }
 
-// DiffRootInputs lists inputs that differ. local is the gateway, host is the
-// value the host returned. Empty means every compared field matches.
 func DiffRootInputs(local, host RootInputs) []string {
 	var out []string
 	cmp := func(name, a, b string) {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// BuildGroupFromEscrow constructs slot assignments from an already-fetched escrow.
-// Slots come from the chain (stored in DevshardEscrow), no re-derivation needed.
 func BuildGroupFromEscrow(escrow *EscrowInfo) ([]types.SlotAssignment, error) {
 	if escrow == nil {
 		return nil, fmt.Errorf("escrow is nil")
@@ -26,7 +24,6 @@ func BuildGroupFromEscrow(escrow *EscrowInfo) ([]types.SlotAssignment, error) {
 	return group, nil
 }
 
-// BuildGroup fetches escrow data and constructs a session group.
 func BuildGroup(escrowID string, b MainnetBridge) ([]types.SlotAssignment, error) {
 	escrow, err := b.GetEscrow(escrowID)
 	if err != nil {

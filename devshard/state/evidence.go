@@ -6,11 +6,6 @@ import (
 	"devshard/types"
 )
 
-// EvidenceSequence is the order a ConfirmStart and a Finish are checked in.
-// Verifiers and the gateway both build it, then call CheckEvidence, so the
-// two cannot grow a second opinion of what would apply. A finish for a record
-// that is still pending is checked behind confirm; with no confirm there is
-// nothing to check, because that finish cannot apply.
 func EvidenceSequence(rec *types.InferenceRecord, confirm, tx *types.DevshardTx) []*types.DevshardTx {
 	if rec == nil || tx == nil {
 		return nil
@@ -24,28 +19,15 @@ func EvidenceSequence(rec *types.InferenceRecord, confirm, tx *types.DevshardTx)
 	return []*types.DevshardTx{tx}
 }
 
-// CheckEvidence reports whether txs, a ConfirmStart and/or a Finish for one
-// inference applied in order to rec, would all land: the checks
-// applyConfirmStart and applyFinishInference run, then the log plane. Evidence
-// that passes here but fails apply would reject a timeout that nothing can
-// close, so the two share their checks. Verifiers call this. The gateway calls
-// CheckEvidenceCached, which is the same function with the resolver off.
-//
-// Nothing is mutated and no warm key is bound: WarmKeys is part of the state
-// root. A key the executor slot has not bound goes to the resolver, without
-// sm.mu held.
+// See docs/state-machine.md, "Judging challenge evidence".
 func (sm *StateMachine) CheckEvidence(rec *types.InferenceRecord, txs ...*types.DevshardTx) error {
 	return sm.checkEvidence(rec, txs, true)
 }
 
-// CheckEvidenceCached is CheckEvidence with the resolver off. The gateway calls
-// this while holding the session lock. A key the executor slot has not bound
-// fails, and the call makes no bridge request.
 func (sm *StateMachine) CheckEvidenceCached(rec *types.InferenceRecord, txs ...*types.DevshardTx) error {
 	return sm.checkEvidence(rec, txs, false)
 }
 
-// unboundSigner is a recovered key that only the resolver can admit.
 type unboundSigner struct {
 	recovered, expected string
 	err                 error
@@ -76,8 +58,6 @@ func (sm *StateMachine) checkEvidenceState(rec *types.InferenceRecord, txs []*ty
 		return nil, fmt.Errorf("%w: slot %d", types.ErrSlotNotInGroup, rec.ExecutorSlot)
 	}
 	var unbound []unboundSigner
-	// The apply-path SlotActors check, with the resolver deferred: a slot with
-	// its own binding accepts only that key, as apply does.
 	allowed := func(slot uint32, recovered string) bool {
 		if sm.hostSignerCachedLocked(slot, recovered) {
 			return true
@@ -139,9 +119,6 @@ func (sm *StateMachine) checkEvidenceState(rec *types.InferenceRecord, txs []*ty
 			unbound[j].err = fmt.Errorf("%w: expected %s (slot %d), got %s", sigErr, expected, rec.ExecutorSlot, unbound[j].recovered)
 		}
 	}
-	// Compose drops a tx the log plane rejects, such as a stamp below the
-	// height floor at its inference id. That floor is fixed by the diffs
-	// before the start, so every replica computes the same verdict.
 	if _, err := sm.logPlaneErrLocked(sm.state.LatestNonce+1, txs); err != nil {
 		return nil, err
 	}

@@ -82,7 +82,6 @@ func TestHost_ValidateInferenceDisappearedLogsFinishObs(t *testing.T) {
 	require.False(t, obs.at.IsZero())
 
 	validator.beforeReturn = func() {
-		// Seal after validation starts, so the post-validation diagnostic is exercised.
 		require.NoError(t, h.sm.SealInference(1))
 		_, stillLive := h.sm.GetInference(1)
 		require.False(t, stillLive)
@@ -119,12 +118,10 @@ func TestHost_FinishObsPruneIsThrottled(t *testing.T) {
 	retention := h.finishObsRetention()
 	t0 := time.Now()
 	h.recordFinishObsLocked(1, 1, t0)
-	h.recordFinishObsLocked(2, 2, t0.Add(retention-30*time.Second)) // sweeps, 1 still live
-	// Within the sweep interval an expired entry may linger...
+	h.recordFinishObsLocked(2, 2, t0.Add(retention-30*time.Second))
 	h.recordFinishObsLocked(3, 3, t0.Add(retention+time.Second))
 	_, ok := h.finishObs[1]
 	require.True(t, ok)
-	// ...and is dropped by the next sweep.
 	h.recordFinishObsLocked(4, 4, t0.Add(retention+31*time.Second))
 	_, ok = h.finishObs[1]
 	require.False(t, ok)

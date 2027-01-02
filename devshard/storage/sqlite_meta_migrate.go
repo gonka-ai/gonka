@@ -43,7 +43,6 @@ CREATE TABLE IF NOT EXISTS escrow_cache (
 	},
 }
 
-// MigrateMeta applies schema migrations for _meta.db.
 func MigrateMeta(ctx context.Context, db *sql.DB) error {
 	if err := migrate.ApplySQLite(ctx, db, sqliteMetaMigrationSteps); err != nil {
 		return fmt.Errorf("devshard sqlite meta migrate: %w", err)
@@ -51,7 +50,6 @@ func MigrateMeta(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// SQLiteMetaMigrationSteps returns a copy of meta migration steps (for tests).
 func SQLiteMetaMigrationSteps() []migrate.Step {
 	out := make([]migrate.Step, len(sqliteMetaMigrationSteps))
 	copy(out, sqliteMetaMigrationSteps)

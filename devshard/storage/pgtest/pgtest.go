@@ -1,11 +1,4 @@
-// Package pgtest starts an isolated Postgres testcontainer.
-//
-// go test ./... runs packages in parallel processes, and each storage test
-// used to call postgres.Run at once. Docker then timed out inspecting the
-// container (empty mapped port, docker.sock deadline) — the migration
-// assertions never ran. A process-wide flock serializes starts; a few retries
-// cover a busy daemon. Failed attempts terminate the container they created;
-// a missing Docker host is an error (and a skip via MustStart), not a panic.
+// See docs/storage.md, "Test Postgres".
 package pgtest
 
 import (
@@ -32,8 +25,6 @@ const (
 	terminateWait  = 15 * time.Second
 )
 
-// ErrDockerUnavailable is returned when testcontainers panics because it
-// cannot reach a Docker host (missing socket, permission denied).
 var ErrDockerUnavailable = errors.New("docker host unavailable")
 
 func waitStrategy() wait.Strategy {
@@ -44,7 +35,6 @@ func waitStrategy() wait.Strategy {
 	).WithStartupTimeout(startupTimeout)
 }
 
-// MustStart is Run, skipping the test when Docker is not reachable.
 func MustStart(t testing.TB, ctx context.Context) *postgres.PostgresContainer {
 	t.Helper()
 	container, err := Run(ctx)
@@ -57,7 +47,6 @@ func MustStart(t testing.TB, ctx context.Context) *postgres.PostgresContainer {
 	return container
 }
 
-// Run starts postgres:18.1-bookworm with testdb/testuser/testpass.
 func Run(ctx context.Context) (*postgres.PostgresContainer, error) {
 	if ctx == nil {
 		ctx = context.Background()

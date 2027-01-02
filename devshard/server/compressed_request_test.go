@@ -17,8 +17,6 @@ const (
 	gzipEncodingName          = "gzip"
 )
 
-// A gzip header that is not gzip is still the sender's fault, before the
-// retired handler answers.
 func TestMalformedGzipRequestIsTheSendersFault(t *testing.T) {
 	e := echo.New()
 	RegisterLazySessionRoutes(e.Group(""), payloadsOnlyResolver{resolves: compressedRequestEscrowID}, countingBinder{n: new(int)}, nil)

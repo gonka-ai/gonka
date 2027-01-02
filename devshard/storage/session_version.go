@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// requireSessionVersion rejects empty session version tags at storage boundaries.
 func requireSessionVersion(version string) (string, error) {
 	if strings.TrimSpace(version) == "" {
 		return "", ErrSessionVersionRequired
@@ -13,7 +12,6 @@ func requireSessionVersion(version string) (string, error) {
 	return version, nil
 }
 
-// finalizeSessionMeta ensures persisted session metadata includes a version tag.
 func finalizeSessionMeta(meta *SessionMeta) error {
 	if meta == nil {
 		return ErrSessionVersionRequired

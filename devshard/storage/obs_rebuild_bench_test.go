@@ -21,7 +21,6 @@ func benchSealedIDs(n int) []uint64 {
 	return ids
 }
 
-// The drain the rebuild used to do: one transaction per sealed id.
 func BenchmarkValidationObsDrain_PerID(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -43,7 +42,6 @@ func BenchmarkValidationObsDrain_PerID(b *testing.B) {
 	}
 }
 
-// The batched form: chunked set-at-a-time move plus delete.
 func BenchmarkValidationObsDrain_Batched(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
@@ -63,8 +61,6 @@ func BenchmarkValidationObsDrain_Batched(b *testing.B) {
 	}
 }
 
-// The record half: one call per journal record, which the rebuild used to do,
-// versus the accumulated chunks it does now.
 func BenchmarkValidationObsRecord_PerDiff(b *testing.B) {
 	for _, n := range []int{2_000, 20_000} {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {

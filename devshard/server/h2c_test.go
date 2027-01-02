@@ -173,7 +173,7 @@ func TestH2C_HTTP1JSONStillWorks(t *testing.T) {
 func TestH2C_WithoutH2CFailsClosed(t *testing.T) {
 	e := echo.New()
 	e.GET("/rpc/", func(c echo.Context) error { return c.NoContent(http.StatusOK) })
-	srv := httptest.NewServer(e) // Echo only — cleartext HTTP/2 is off
+	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
 
 	resp, err := http.Get(srv.URL + "/rpc/")
@@ -198,9 +198,6 @@ func TestH2C_MultiplexesConcurrentStreams(t *testing.T) {
 }
 
 func TestH2C_MoreThan100StreamsShareOneTCP(t *testing.T) {
-	// The child advertises 16384 streams. Until the client has read that
-	// SETTINGS frame it assumes 100 and may dial a second TCP, so the burst
-	// below starts only after one request has completed on this transport.
 	assertH2COverlappingStreamsShareOneTCP(t, 101)
 }
 

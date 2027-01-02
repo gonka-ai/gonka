@@ -6,22 +6,9 @@ import (
 	"time"
 )
 
-// ErrEscrowQueryTimeout means GetEscrow did not answer within the caller's budget.
 var ErrEscrowQueryTimeout = errors.New("escrow query timed out")
 
-// SettledWithin reports whether the chain says escrowID is already settled,
-// giving up after timeout.
-//
-// MainnetBridge.GetEscrow takes no context and the gRPC implementations call it
-// with context.Background(), so a chain node that accepts the connection but
-// never answers would block the caller forever. Callers on paths that must not
-// hang (host startup recovery, the host-events dispatch loop) use this instead
-// of calling GetEscrow directly. On timeout the stray goroutine writes to a
-// buffered channel and exits on its own.
-//
-// It returns true only for an unambiguous positive. A nil bridge, a nil info, a
-// query failure, or a timeout all return false with a non-nil error, so callers
-// fail open and keep serving work they have already bound.
+// See README.md, "Calls that cannot be cancelled".
 func SettledWithin(b MainnetBridge, escrowID string, timeout time.Duration) (bool, error) {
 	if b == nil {
 		return false, errors.New("no chain bridge configured")

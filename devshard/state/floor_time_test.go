@@ -15,7 +15,6 @@ func TestFloorPoint_StoresAckTimeWithoutMap(t *testing.T) {
 	const want int64 = 1_700_000_000_000
 	d.raiseWithTime(100, hash, want)
 
-	// Clear any header map so the floor time must come from the stamp alone.
 	d.sm.SetHeaderTimes(headertime.New())
 
 	p, known := d.sm.HeightSyncFloorPointAsOf(d.next())
@@ -31,7 +30,6 @@ func TestFloorPoint_SameTimeStableAcrossHosts(t *testing.T) {
 	const want int64 = 5_000
 	d.raiseWithTime(100, hash, want)
 
-	// Second host confirms the same floor height/hash/time (no raise).
 	d.turn++
 	ref := d.next()
 	require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
@@ -48,7 +46,6 @@ func TestFloorPoint_DisagreeKeepsFirst(t *testing.T) {
 	hash := []byte{0xa3}
 	d.raiseWithTime(100, hash, 7_000)
 
-	// Second host confirms the same floor with a disagreeing time; first wins.
 	d.turn++
 	ref := d.next()
 	require.NoError(t, d.apply(divHeartbeatTx(0, nil)))
@@ -63,7 +60,7 @@ func TestFloorPoint_DisagreeKeepsFirst(t *testing.T) {
 func TestFloorPoint_LegacyZeroUntilFilled(t *testing.T) {
 	d := newFloorDriver(t)
 	hash := []byte{0xa4}
-	d.raiseWithTime(100, hash, 0) // legacy stamp with no carried time
+	d.raiseWithTime(100, hash, 0)
 	p, known := d.sm.HeightSyncFloorPointAsOf(d.next())
 	require.True(t, known)
 	require.Zero(t, p.TimeMs)

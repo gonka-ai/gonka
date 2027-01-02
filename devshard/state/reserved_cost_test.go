@@ -11,8 +11,6 @@ import (
 	"devshard/types"
 )
 
-// The gateway routes on ReservedCost before an escrow ever sees the request, so the number it
-// predicts must be the number StartInference takes off the balance.
 func TestReservedCostIsWhatStartInferenceTakesOffTheBalance(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{
 		testutil.MustGenerateKey(t),

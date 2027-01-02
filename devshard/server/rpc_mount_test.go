@@ -165,8 +165,6 @@ func TestRPCMount_ConnectHandlesItsOwnRequestGzip(t *testing.T) {
 
 	httpSrv := httptest.NewServer(e)
 	t.Cleanup(httpSrv.Close)
-	// WithSendGzip sets Content-Encoding: gzip, which the Echo group's
-	// decompression middleware would otherwise consume before Connect sees it.
 	client := rpcpbconnect.NewPeerAuthServiceClient(httpSrv.Client(), httpSrv.URL+"/sessions/1/rpc",
 		connect.WithSendGzip())
 
@@ -188,8 +186,6 @@ func TestRPCMount_ConnectHandlesItsOwnRequestGzip(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, signer.Address(), peer)
 
-	// A body that claims gzip but is not must be rejected by Connect, not by
-	// Echo's decompression middleware — proof the middleware never ran here.
 	bad, err := http.NewRequest(http.MethodPost,
 		httpSrv.URL+"/sessions/1/rpc"+rpcpbconnect.PeerAuthServiceAttachProcedure,
 		strings.NewReader("not gzip"))
