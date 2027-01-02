@@ -72,15 +72,6 @@ var peerRPCRollingSequences = []peerRPCRollingSequence{
 	},
 }
 
-// TestPeerRPCRollingDeployCompatibility checks that protocol changes remain
-// safe across realistic component-ordering during an upgrade or rollback.
-// Each sequence starts from its first state, applies one transition at a time,
-// and probes both versiond hosts after every transition. A native-gRPC request
-// must succeed, or the rollout must be visibly blocked; an UP host returning a
-// 502 is treated as a compatibility failure.
-//
-// This test is part of citest-peerrpc-cross-version-compat, alongside the
-// versiond and router compatibility matrices.
 func TestPeerRPCRollingDeployCompatibility(t *testing.T) {
 	legacySrc := requirePeerRPCCompatibilityEnv(t)
 	for _, sequence := range peerRPCRollingSequences {
@@ -212,9 +203,6 @@ func probeRollingState(
 	require.Equal(t, harness.RouterSlotUp, routerState["versiond-1"], "versiond-1 left the router pool")
 
 	if state.routerLegacy {
-		// The legacy router has no :8081 h2c frontend. A failed request here is
-		// the expected explicit rollout block; a successful request would mean
-		// traffic unexpectedly bypassed the native-gRPC capability boundary.
 		harness.WaitGETOK(t, client, gatewayURL+"/v1/status", 2*time.Minute,
 			"gateway HTTP while legacy router blocks native gRPC", stack)
 		_, err := harness.TryPostGatewayChatCompletion(client, gatewayURL,

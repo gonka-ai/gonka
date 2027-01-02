@@ -1,8 +1,3 @@
-// Package verifier validates a blocks.Header against a pinned chain
-// ID and validator set.
-//
-// The same verifier runs in every runtime (producer + consumer) so
-// tampering is caught at ingest regardless of who served the header.
 package verifier
 
 import (
@@ -17,31 +12,20 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-// ErrStale signals that a header is older than the last verified height.
-// Consumers may use this to reject out-of-order headers without treating
-// them as an integrity violation.
 var ErrStale = errors.New("blockoracle: stale header")
 
-// Validator describes one participant of the validator set pinned in a
-// consumer. Power must be positive; addresses are the 20-byte form
-// produced by blocks.AddressBytes.
 type Validator struct {
 	Address []byte
 	Power   int64
 }
 
-// ValidatorSet is the consumer-side pinned set used to verify commit
-// signatures. It is immutable after construction.
 type ValidatorSet struct {
 	ChainID    string
 	validators []Validator
-	byAddress  map[string]Validator // key = hex(Address)
+	byAddress  map[string]Validator
 	totalPower int64
 }
 
-// NewValidatorSet copies the input slice and pre-computes the lookup
-// index. It returns an error if any validator is malformed or the set is
-// empty.
 func NewValidatorSet(chainID string, validators []Validator) (*ValidatorSet, error) {
 	if chainID == "" {
 		return nil, errors.New("validator set: empty chain id")
@@ -73,32 +57,17 @@ func NewValidatorSet(chainID string, validators []Validator) (*ValidatorSet, err
 	return vs, nil
 }
 
-// TotalPower returns the sum of voting power across the pinned validators.
 func (vs *ValidatorSet) TotalPower() int64 { return vs.totalPower }
 
-// Len returns the number of pinned validators.
 func (vs *ValidatorSet) Len() int { return len(vs.validators) }
 
-// Verifier enforces chain-id equality, commit-signature recovery, and the
-// strict > 2/3 voting-power rule. It is safe for concurrent use.
 type Verifier struct {
 	set *ValidatorSet
 }
 
-// New constructs a Verifier bound to a fixed validator set.
 func New(set *ValidatorSet) *Verifier { return &Verifier{set: set} }
 
-// Verify enforces all header-integrity invariants:
-//
-//   - ChainID matches the pinned value.
-//   - The canonical digest over header fields is well-formed.
-//   - Every CommitSig in header.Commit recovers to a pinned validator and
-//     signs the canonical digest.
-//   - Accumulated voting power of verified signatures is strictly > 2/3
-//     of the pinned total.
-//
-// Callers that track a "last verified height" should pass lastHeight > 0
-// to reject replays; pass 0 on the first call.
+// See ../../README.md, "Verification".
 func (v *Verifier) Verify(h *blocks.Header, lastHeight int64) error {
 	if h == nil {
 		return errors.New("verify: nil header")
@@ -152,7 +121,6 @@ func (v *Verifier) Verify(h *blocks.Header, lastHeight int64) error {
 		accumulated += val.Power
 	}
 
-	// Strict > 2/3 rule: 3 * accumulated > 2 * total.
 	if 3*accumulated <= 2*v.set.totalPower {
 		return fmt.Errorf("verify: insufficient voting power: %d of %d (need > 2/3)",
 			accumulated, v.set.totalPower)
@@ -160,5 +128,4 @@ func (v *Verifier) Verify(h *blocks.Header, lastHeight int64) error {
 	return nil
 }
 
-// ChainID returns the chain id this verifier is pinned to.
 func (v *Verifier) ChainID() string { return v.set.ChainID }

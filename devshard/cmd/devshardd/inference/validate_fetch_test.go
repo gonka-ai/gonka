@@ -54,7 +54,6 @@ func TestFetchPayloadsFromExecutor_HostInfoErrorIsNotExecutorFault(t *testing.T)
 	require.NotErrorIs(t, err, errExecutorPayloadFault)
 }
 
-// hostURLBridge answers GetHostInfo and refuses every other bridge call.
 type hostURLBridge struct {
 	url string
 	err error
@@ -185,8 +184,6 @@ func TestFetchPayloadsHTTPWithRetry(t *testing.T) {
 	})
 }
 
-// The executor URL comes from the chain, so a redirect must not be followed:
-// it would let a registered executor point the validator at its own network.
 func TestFetchPayloadsHTTPWithRetry_DoesNotFollowRedirect(t *testing.T) {
 	prev := payloadFetchRetryBackoff
 	payloadFetchRetryBackoff = 0
@@ -208,7 +205,6 @@ func TestFetchPayloadsHTTPWithRetry_DoesNotFollowRedirect(t *testing.T) {
 	_, err := fetchPayloadsHTTPWithRetry(context.Background(), client, executor.URL, "val", 1, 10, "sig", 0)
 	require.Error(t, err)
 	assert.Equal(t, int32(0), internalHits.Load())
-	// A redirecting executor is a non-200 non-404 response: executor fault.
 	assert.False(t, errors.Is(err, commonvalidation.ErrPayloadGone))
 	assert.ErrorIs(t, tagExecutorPayloadFault(err), errExecutorPayloadFault)
 }
@@ -222,7 +218,6 @@ func TestFetchPayloadsHTTPWithRetry_StopsOnTooLarge(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		// Never terminate the JSON document: the cap must stop the read.
 		w.Write([]byte(`{"prompt_payload":"`))
 		flusher, _ := w.(http.Flusher)
 		chunk := bytes.Repeat([]byte("A"), 1<<20)
@@ -239,7 +234,6 @@ func TestFetchPayloadsHTTPWithRetry_StopsOnTooLarge(t *testing.T) {
 
 	_, err := fetchPayloadsHTTPWithRetry(context.Background(), srv.Client(), srv.URL, "val", 1, 10, "sig", 2<<20)
 	require.ErrorIs(t, err, commonvalidation.ErrPayloadTooLarge)
-	// Retrying costs another full transfer for a deterministic failure.
 	assert.Equal(t, int32(1), n.Load())
 }
 
@@ -256,7 +250,6 @@ func TestFetchPayloadsHTTPWithRetry_BackoffRespectsContext(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	// Cancel after the first attempt so the backoff select exits on ctx.Done.
 	go func() {
 		for n.Load() == 0 {
 			time.Sleep(time.Millisecond)
@@ -295,9 +288,6 @@ func TestPayloadFetchClient_HeaderTimeoutFailsFast(t *testing.T) {
 	assert.Equal(t, int32(payloadFetchAttempts), n.Load())
 }
 
-// net/http silently ignores ResponseHeaderTimeout on HTTP/2, so an executor
-// that negotiated h2 would get the full body timeout to produce headers and the
-// TTFB bound would not apply.
 func TestPayloadFetchClient_PinsHTTP1SoHeaderTimeoutApplies(t *testing.T) {
 	t.Parallel()
 	client := newPayloadFetchClient()
@@ -323,9 +313,6 @@ func (s stubRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	return s.resp, s.err
 }
 
-// TTFB is only recorded for round trips that produced headers. A blackholing
-// executor must not contribute samples pinned at the header timeout, since that
-// inflates the p99 the timeout is sized from.
 func TestTTFBRoundTripper_PropagatesFailureWithoutResponse(t *testing.T) {
 	t.Parallel()
 	want := errors.New("dial tcp: i/o timeout")

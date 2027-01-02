@@ -139,8 +139,6 @@ func setPayloadRateLimitRetryDelay(t *testing.T, delay, maxDelay time.Duration) 
 	})
 }
 
-// rateLimitedRPC is a 429 whose Retry-After exceeds rpcRetry's 5s budget, so
-// GetPayload returns it at once instead of retrying inside the transport.
 func rateLimitedRPC() error {
 	ce := connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
 	ce.Meta().Set("Retry-After", "10")
@@ -273,9 +271,6 @@ func TestPayloadRateLimitWait(t *testing.T) {
 	require.Equal(t, time.Minute, payloadRateLimitWait(lookupErr), "the lookup budget is a sliding minute and sends no Retry-After")
 }
 
-// A deferral used to expire, so a 429 that arrived after the grace window was
-// forgiven and an executor could answer 429 forever. There is no record and
-// no window: a later validation still votes false.
 func TestFetchPayloadsWithRateLimitRetry_LaterAttemptStillVotesFalse(t *testing.T) {
 	setPayloadRateLimitRetryDelay(t, time.Millisecond, time.Millisecond)
 	phase := new(chain.Phase)

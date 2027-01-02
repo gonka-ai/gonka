@@ -30,10 +30,6 @@ func TestHeartbeatConfig_Defaults(t *testing.T) {
 		"one lost turnover must never arm a host")
 }
 
-// TestHeartbeatConfig_AckWindowFollowsTheSchedule: D_ack is not a shipped
-// constant but the millisecond schedule expressed in the only unit the log can
-// check (proposal §20). The old constant of one block was shorter than the
-// turnover it was meant to cover at every block time we ship.
 func TestHeartbeatConfig_AckWindowFollowsTheSchedule(t *testing.T) {
 	cfg := heightsync.DefaultHeartbeatConfig()
 	require.Equal(t, time.Second, cfg.BlockTime, "the assumption is explicit, not implicit")
@@ -43,15 +39,12 @@ func TestHeartbeatConfig_AckWindowFollowsTheSchedule(t *testing.T) {
 		"the log must not disown a turn its producer is still working on")
 	require.NoError(t, cfg.Validate(heightsync.DefaultOriginatorFreshness))
 
-	// Slower blocks buy the same wall clock with fewer of them.
 	require.Equal(t, uint64(3), heightsync.AckDeadlineBlocksFor(9*time.Second, 5*time.Second))
 	slow := heightsync.HeartbeatConfig{BlockTime: 5 * time.Second}
 	require.NoError(t, slow.Validate(heightsync.DefaultOriginatorFreshness))
 	require.Equal(t, 80*time.Second, slow.AckWindow(),
 		"72s turnover at 5s blocks is 15 blocks plus the boundary")
 
-	// A longer interval carries the window with it: nothing is left behind at an
-	// absolute default that the schedule has outgrown.
 	slower := heightsync.HeartbeatConfig{Interval: 10 * time.Second}
 	require.Equal(t, 30*time.Second, slower.TurnoverBudget())
 	require.Equal(t, 31*time.Second, slower.AckWindow())
@@ -63,30 +56,24 @@ func TestHeartbeatConfig_ValidateRejectsBadOverride(t *testing.T) {
 	require.NoError(t, ok.Validate(heightsync.DefaultOriginatorFreshness))
 
 	badIdle := ok
-	badIdle.IdleTimeout = ok.Interval + ok.TurnTimeout // not strictly greater
+	badIdle.IdleTimeout = ok.Interval + ok.TurnTimeout
 	require.Error(t, badIdle.Validate(heightsync.DefaultOriginatorFreshness))
 
-	// Overriding the interval alone stays valid: the derived knobs follow it
-	// instead of being left behind at an absolute default.
 	slower := heightsync.HeartbeatConfig{Interval: 5 * time.Second}
 	require.NoError(t, slower.Validate(heightsync.DefaultOriginatorFreshness))
 
-	// The pre-step-4 shipped value, now rejected on the shipped schedule: two
-	// blocks of window against seventy-two seconds of turnover budget is the mismatch
-	// that flagged honest acks late and fired repair probes in steady state.
 	dAck2 := ok
 	dAck2.AckDeadlineBlocks = 2
 	err := dAck2.Validate(heightsync.DefaultOriginatorFreshness)
 	require.ErrorContains(t, err, "ack window")
 	require.ErrorContains(t, err, "1m12s")
 
-	// The same D_ack is fine where blocks are slow enough to mean it.
 	dAck2Slow := dAck2
 	dAck2Slow.BlockTime = 40 * time.Second
 	require.NoError(t, dAck2Slow.Validate(heightsync.DefaultOriginatorFreshness))
 
 	badCadence := ok
-	badCadence.Interval = 40 * time.Second // 2 * 40s = 80s > F = 60s
+	badCadence.Interval = 40 * time.Second
 	badCadence.IdleTimeout = 5 * time.Minute
 	require.Error(t, badCadence.Validate(60*time.Second))
 }
@@ -95,9 +82,6 @@ func TestHeartbeatConfig_FromSnapshotZeroUsesDefaults(t *testing.T) {
 	got := heightsync.HeartbeatConfigFromSnapshot(commrc.Snapshot{})
 	require.Equal(t, heightsync.DefaultHeartbeatConfig(), got)
 
-	// Scheduling knobs overlay; evaluation knobs stay compiled. IntervalMs=2000
-	// derives TurnTimeout/IdleTimeout, keeps the compiled D_ack=73, and still
-	// passes Validate (6s budget inside a 73s window, 8s idle > 6s).
 	overlay := heightsync.OverlayHeartbeatConfig(commrc.Snapshot{
 		HeightSync: commrc.HeightSyncParams{
 			IntervalMs: 2000, BlockTimeMs: 6000, AckDeadlineBlocks: 7,
@@ -166,8 +150,6 @@ func TestDevshardTx_HeartbeatFieldNumbers(t *testing.T) {
 	require.NoError(t, proto.Unmarshal(raw, &decoded))
 	require.Equal(t, hb.ObservedHeight, decoded.GetHeartbeat().GetObservedHeight())
 
-	// A turn is named by its span-start nonce, so neither message carries a turn
-	// id. Field 1 stays reserved on both so a sequencer-chosen one cannot return.
 	for _, name := range []string{"MsgHeartbeat", "MsgHeightAck"} {
 		msg := md.ParentFile().Messages().ByName(protoreflect.Name(name))
 		require.NotNil(t, msg, name)

@@ -408,3 +408,11 @@ OpenAI path: `POST /v1/chat/completions` → gateway → versiond-router (sticky
 | Protocol mismatch in versiond logs | Rebuild: `DEVSHARD_VERSION=v2 DEVSHARD_BINARY_VERSION=0.2.13-v2-r2` |
 | devshardd keyring error | Re-run `make gen-compose`; shared `./keyring/keyhash` exists |
 | compose config fails | `make test-compose` |
+
+## Config and compose generation
+
+`config.yaml` feeds both mock-chain (chain-seed fields) and `gencompose` (hosts, users, network). Identity is decided by `KEY_NAME`: hosts sharing one are replicas of a single participant, not extra identities, so slots, the sticky router pool and the participant roster follow it, and `gencompose` writes the resolved names back so the grouping is explicit. Multi mode must place every escrow slot on an on-chain identity, never on a replica that owns no key. The sticky pool is the replicas of the first replicated identity (every host when none is replicated); solo participants are reached by direct `InferenceURL`. In multi mode a host whose identity has more than one replica is declared `ha`, because a sibling can serve the same escrow. A host's `env` replaces the default of the same key, since YAML rejects duplicate keys.
+
+Escrow metadata lives in `escrows[]`, and refusal, execution and header-clock settings apply both to params and to the seeded escrow, so the escrow live at boot has them; an unset header clock is the legacy wall clock. A model mix needs one escrow per model. With per-participant Postgres each identity has its own database, shared by its replicas. Keyrings are materialised with enough newline-terminated passphrase copies that `gencompose` never prompts, and derived addresses must match the configured ones.
+
+Only the proxy overlay (`TESTENV_PROXY_OVERLAY`) puts a public proxy in front of the router; by default peers dial `versiond-router:8080`, which speaks prior-knowledge HTTP/2 on the same listen as JSON.

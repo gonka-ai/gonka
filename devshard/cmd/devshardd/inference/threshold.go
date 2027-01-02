@@ -11,15 +11,10 @@ import (
 	"devshard/bridge"
 )
 
-// thresholdSnapshotSource is the subset of the runtime-params provider used to
-// read per-model validation thresholds carried on the long-poll snapshot.
 type thresholdSnapshotSource interface {
 	Snapshot() commrc.Snapshot
 }
 
-// ValidationThresholdResolver returns the per-model similarity pass threshold
-// for an (epoch, model). It prefers the long-poll RuntimeConfig snapshot served
-// by decentralized-api and falls back to a direct chain query on miss.
 type ValidationThresholdResolver interface {
 	Resolve(ctx context.Context, epochID uint64, model string) (float64, error)
 }
@@ -36,10 +31,6 @@ type thresholdCacheEntry struct {
 	expiresAt time.Time
 }
 
-// snapshotThresholdResolver reads thresholds from the runtime-config snapshot
-// (no chain query in the hot path) and falls back to the mainnet bridge, caching
-// fallback results per (epoch, model) so a missing snapshot entry costs at most
-// one chain query per epoch+model.
 type snapshotThresholdResolver struct {
 	source thresholdSnapshotSource
 	bridge bridge.MainnetBridge
@@ -49,8 +40,6 @@ type snapshotThresholdResolver struct {
 	cache map[thresholdCacheKey]thresholdCacheEntry
 }
 
-// NewValidationThresholdResolver builds a resolver. source may be nil (always
-// use the bridge); bridge may be nil (snapshot only, error on miss).
 func NewValidationThresholdResolver(source thresholdSnapshotSource, br bridge.MainnetBridge) ValidationThresholdResolver {
 	return &snapshotThresholdResolver{
 		source: source,
@@ -65,9 +54,6 @@ func (r *snapshotThresholdResolver) Resolve(ctx context.Context, epochID uint64,
 		return 0, fmt.Errorf("validation threshold resolver is nil")
 	}
 
-	// Prefer the long-poll snapshot, but only when it is pinned to the requested
-	// epoch — thresholds are per-epoch+model, so a stale-epoch snapshot must not
-	// be trusted; fall through to the direct chain query instead.
 	if r.source != nil {
 		snap := r.source.Snapshot()
 		if snap.CurrentEpochID == epochID {

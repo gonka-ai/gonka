@@ -11,8 +11,6 @@ import (
 	"devshard/memwatch"
 )
 
-// TestStatsMemoryJSONFields keeps the /stats/memory names fixed. The process
-// fields and the session fields are one flat object.
 func TestStatsMemoryJSONFields(t *testing.T) {
 	l := memwatch.New(memwatch.Config{
 		Inventory: func() memwatch.Inventory {

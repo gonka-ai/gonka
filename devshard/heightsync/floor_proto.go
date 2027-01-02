@@ -7,8 +7,6 @@ import (
 	"devshard/types"
 )
 
-// ToProto serializes the derived floor for the snapshot envelope. It is not
-// hashed into the state root. cfg is omitted; it is retention only.
 func (f *FloorIndex) ToProto() *types.FloorIndexProto {
 	if f == nil {
 		return nil
@@ -29,20 +27,9 @@ func (f *FloorIndex) ToProto() *types.FloorIndexProto {
 	}
 }
 
-// ErrFloorBlobInvalid marks a snapshot floor that cannot be a fold of any diff
-// sequence. Callers must discard it and rebuild from the journal (or fail
-// closed) rather than serve L0 verdicts from it.
 var ErrFloorBlobInvalid = errors.New("height-sync floor blob invalid")
 
-// FloorIndexFromProto reconstructs a FloorIndex from a snapshot blob.
-// A nil proto means the snapshot omitted the floor (legacy); callers must
-// fall back to a journal replay. An empty proto is a valid fold (no entries).
-//
-// The blob is validated before it is trusted. AsOf binary-searches entries and
-// reads the last one as a running maximum, so a blob whose nonces or heights are
-// out of order would answer F(m) with a height the log never established — and
-// unlike a GetDiffs failure, nothing downstream would notice. Restore treats a
-// present blob as authoritative, so this is the only place that check can live.
+// See README.md, "Floor".
 func FloorIndexFromProto(cfg FloorConfig, p *types.FloorIndexProto) (*FloorIndex, error) {
 	if p == nil {
 		return nil, nil

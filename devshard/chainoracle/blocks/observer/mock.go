@@ -14,49 +14,26 @@ import (
 	"devshard/signing"
 )
 
-// MockValidator pins one participant of the fabricated validator set.
-// Signer produces the commit signature; Address is the 20-byte address
-// derived from Signer.PublicKeyBytes(); Power is the voting power used to
-// compute the > 3/4 quorum floor.
 type MockValidator struct {
 	Signer  *signing.Secp256k1Signer
 	Address []byte
 	Power   int64
 }
 
-// MockConfig pins a deterministic, fabricated-header observer.
-//
-// BlockInterval controls Run cadence; tests drive the observer with
-// AdvanceOne instead. Same Seed + same Validators produce byte-identical
-// headers, which the determinism test depends on.
-//
-// The mock simulates a multi-validator Cosmos chain: every block is
-// multi-signed by (most of) the pinned validator set. Each block
-// deliberately omits a deterministic pseudorandom subset of signatures
-// so consumers exercise the partial-quorum code path, while guaranteeing
-// the retained power is strictly > 3/4 of the total (stricter than the
-// verifier's > 2/3 rule to leave headroom).
 type MockConfig struct {
-	ChainID       string
-	Validators    []MockValidator
-	BlockInterval time.Duration
-	// BlockIntervalDelta adds symmetric jitter around BlockInterval.
-	// Example: 1s ± 250ms => [750ms, 1250ms]. ≤0 disables jitter.
+	ChainID            string
+	Validators         []MockValidator
+	BlockInterval      time.Duration
 	BlockIntervalDelta time.Duration
 	Seed               int64
 	Start              time.Time
-	InitialHeight      int64 // default 1
+	InitialHeight      int64
 }
 
-// Mock is a testenv-only observer that fabricates signed block headers on
-// a fixed cadence. It implements both observer.Observer and
-// blocks.BlockOracle, so height-sync can mount it directly with
-// server.Mount.
+// See ../../README.md, "Mock chain".
 type Mock struct {
-	cfg        MockConfig
-	totalPower int64
-	// maxDropPower is the largest total power the mock may remove from a
-	// block while still keeping the remainder strictly > 3/4 of total.
+	cfg          MockConfig
+	totalPower   int64
 	maxDropPower int64
 
 	mu      sync.RWMutex
@@ -67,22 +44,15 @@ type Mock struct {
 	closed  bool
 }
 
-// subBufSize is the per-subscriber channel buffer. A full buffer drops the
-// subscription (catch-up or live) rather than blocking producers.
 const subBufSize = 16
 
 type subscription struct {
 	ch     chan *blocks.Header
 	from   int64
 	cancel context.CancelFunc
-	// live is set only after catch-up finishes. Fanout ignores non-live
-	// subs so historical replay cannot race with new headers on ch.
-	live bool
+	live   bool
 }
 
-// NewMock constructs a mock observer. The constructor validates the
-// configuration but does not produce any headers; call AdvanceOne for
-// one-shot tests or Run for the cadence loop.
 func NewMock(cfg MockConfig) (*Mock, error) {
 	if cfg.ChainID == "" {
 		return nil, errors.New("mock observer: empty chain id")
@@ -133,8 +103,6 @@ func NewMock(cfg MockConfig) (*Mock, error) {
 		cfg.Start = cfg.Start.UTC()
 	}
 
-	// Strict > 3T/4 remaining <=> dropped < T/4 (integer: dropped ≤ (T-1)/4).
-	// For T=1..3 this is 0 — we always sign with every validator.
 	maxDropPower := (total - 1) / 4
 	if maxDropPower < 0 {
 		maxDropPower = 0
@@ -149,11 +117,7 @@ func NewMock(cfg MockConfig) (*Mock, error) {
 	}, nil
 }
 
-// Run fabricates one header per BlockInterval tick until ctx is
-// cancelled. It returns ctx.Err() when cancelled.
 func (m *Mock) Run(ctx context.Context) error {
-	// Emit the genesis header immediately so subscribers have something
-	// to anchor on before the first tick fires.
 	if _, err := m.AdvanceOne(); err != nil {
 		return err
 	}
@@ -180,8 +144,6 @@ func (m *Mock) Run(ctx context.Context) error {
 	}
 }
 
-// AdvanceOne produces and returns the next fabricated header. It is a
-// test hook and is safe for concurrent use.
 func (m *Mock) AdvanceOne() (*blocks.Header, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -237,13 +199,12 @@ func (m *Mock) intervalForHeight(height int64) time.Duration {
 		return base
 	}
 
-	// Deterministic jitter from (seed, height) so runs are reproducible.
 	var seedBuf [16]byte
 	binary.BigEndian.PutUint64(seedBuf[:8], uint64(m.cfg.Seed)^0x9e3779b97f4a7c15)
 	binary.BigEndian.PutUint64(seedBuf[8:], uint64(height))
 	state := sha256.Sum256(append([]byte("mock-interval-jitter:"), seedBuf[:]...))
 
-	span := uint64(2*deltaNs + 1) // [-delta, +delta]
+	span := uint64(2*deltaNs + 1)
 	j := int64(binary.BigEndian.Uint64(state[:8])%span) - deltaNs
 	d := base + time.Duration(j)
 	if d <= 0 {
@@ -252,16 +213,10 @@ func (m *Mock) intervalForHeight(height int64) time.Duration {
 	return d
 }
 
-// signCommit returns a deterministic subset of the pinned validators'
-// signatures over the canonical header bytes. At least one validator is
-// always present, and the signing set's total power is strictly
-// > 3/4 of the configured total (stricter than the verifier's > 2/3).
 func (m *Mock) signCommit(h *blocks.Header, height int64, t time.Time) ([]blocks.CommitSig, error) {
 	canonical := blocks.CanonicalHeaderBytes(h)
 	dropped := m.pickDropSet(height)
 
-	// Preserve the configured validator order in Commit.Signatures so
-	// the canonical header bytes are deterministic across restarts.
 	sigs := make([]blocks.CommitSig, 0, len(m.cfg.Validators))
 	for i, v := range m.cfg.Validators {
 		if _, skip := dropped[i]; skip {
@@ -278,40 +233,26 @@ func (m *Mock) signCommit(h *blocks.Header, height int64, t time.Time) ([]blocks
 		})
 	}
 	if len(sigs) == 0 {
-		// Defensive: pickDropSet guarantees at least one remaining, but
-		// keep an explicit error so regressions are loud.
 		return nil, errors.New("mock observer: no validators left to sign")
 	}
 	return sigs, nil
 }
 
-// pickDropSet returns a deterministic set of validator indices to skip
-// for this height. The choice is a function of (seed, height) so two
-// observers with the same config emit byte-identical headers.
-//
-// Invariant: the total power of the returned set is ≤ maxDropPower,
-// i.e. remaining power is strictly > 3/4 of the configured total.
 func (m *Mock) pickDropSet(height int64) map[int]struct{} {
 	if m.maxDropPower == 0 || len(m.cfg.Validators) <= 1 {
 		return nil
 	}
 
-	// Seed a deterministic stream from (seed, height).
 	var seedBuf [16]byte
 	binary.BigEndian.PutUint64(seedBuf[:8], uint64(m.cfg.Seed))
 	binary.BigEndian.PutUint64(seedBuf[8:], uint64(height))
 	state := sha256.Sum256(append([]byte("mock-drop:"), seedBuf[:]...))
 
-	// Draw a power budget uniformly in [0, maxDropPower]. This yields a
-	// mix of "all signatures present" (budget=0) and "trim some out"
-	// (budget>0) blocks.
 	budget := int64(state[0]) % (m.maxDropPower + 1)
 	if budget == 0 {
 		return nil
 	}
 
-	// Fisher-Yates shuffle indices using state as the randomness source,
-	// rehashing the state as we go so the stream is unbounded.
 	n := len(m.cfg.Validators)
 	perm := make([]int, n)
 	for i := range perm {
@@ -343,10 +284,7 @@ func (m *Mock) pickDropSet(height int64) map[int]struct{} {
 	return dropped
 }
 
-// Validators returns the pinned validators in config order. Consumers
-// that want to drive a verifier can build ValidatorSet from this slice.
 func (m *Mock) Validators() []MockValidator {
-	// Return a deterministic copy so callers cannot mutate internal state.
 	out := make([]MockValidator, len(m.cfg.Validators))
 	for i, v := range m.cfg.Validators {
 		out[i] = MockValidator{
@@ -358,10 +296,8 @@ func (m *Mock) Validators() []MockValidator {
 	return out
 }
 
-// TotalPower returns the sum of voting power across the pinned validators.
 func (m *Mock) TotalPower() int64 { return m.totalPower }
 
-// deriveHash is deterministic in (tag, seed, height).
 func (m *Mock) deriveHash(tag string, height int64) []byte {
 	var hb [8]byte
 	binary.BigEndian.PutUint64(hb[:], uint64(height))
@@ -375,8 +311,6 @@ func (m *Mock) deriveHash(tag string, height int64) []byte {
 	return sum[:]
 }
 
-// Latest returns the most recent fabricated header or an error if the
-// observer hasn't produced any yet.
 func (m *Mock) Latest(_ context.Context) (*blocks.Header, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -386,8 +320,6 @@ func (m *Mock) Latest(_ context.Context) (*blocks.Header, error) {
 	return cloneHeader(m.latest), nil
 }
 
-// At returns the header at a specific height. Out-of-range heights
-// return an error.
 func (m *Mock) At(_ context.Context, height int64) (*blocks.Header, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -398,10 +330,6 @@ func (m *Mock) At(_ context.Context, height int64) (*blocks.Header, error) {
 	return cloneHeader(h), nil
 }
 
-// Prove returns a minimal, deterministic proof for testenv scenarios.
-// The proof is not an IAVL proof; it binds (path, height) to the
-// header's AppHash so consumers can exercise the wire format without
-// requiring a real state tree.
 func (m *Mock) Prove(_ context.Context, path string, height int64) (*blocks.Proof, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -419,13 +347,6 @@ func (m *Mock) Prove(_ context.Context, path string, height int64) (*blocks.Proo
 	}, nil
 }
 
-// Subscribe returns a channel that first catches up (replay snapshot, then
-// any gap that appeared while sending), then receives every new header until
-// ctx is cancelled. The channel is closed when the subscription ends.
-//
-// Catch-up is the sole sender until live; fanout only delivers after that.
-// A full subscriber buffer drops the sub (cancel) without closing ch from
-// fanout — the Subscribe goroutine is the sole closer.
 func (m *Mock) Subscribe(ctx context.Context, fromHeight int64) (<-chan *blocks.Header, error) {
 	m.mu.Lock()
 	if m.closed {
@@ -440,7 +361,7 @@ func (m *Mock) Subscribe(ctx context.Context, fromHeight int64) (<-chan *blocks.
 	}
 	id := m.nextSub
 	m.nextSub++
-	m.subs[id] = sub // live=false until catch-up finishes
+	m.subs[id] = sub
 
 	replay := m.snapshotFromLocked(fromHeight)
 	m.mu.Unlock()
@@ -463,7 +384,6 @@ func (m *Mock) Subscribe(ctx context.Context, fromHeight int64) (<-chan *blocks.
 	return sub.ch, nil
 }
 
-// snapshotFromLocked copies history[fromHeight..] while m.mu is held.
 func (m *Mock) snapshotFromLocked(fromHeight int64) []*blocks.Header {
 	replay := make([]*blocks.Header, 0)
 	if m.latest == nil {
@@ -481,9 +401,6 @@ func (m *Mock) snapshotFromLocked(fromHeight int64) []*blocks.Header {
 	return replay
 }
 
-// catchUpAndGoLive sends any headers produced after lastSent, then marks the
-// sub live under the same lock so AdvanceOne cannot insert a gap between
-// catch-up and fanout eligibility.
 func (m *Mock) catchUpAndGoLive(ctx context.Context, id int, lastSent int64) bool {
 	for {
 		select {
@@ -540,8 +457,6 @@ func (m *Mock) headersAfterLocked(after, from int64) []*blocks.Header {
 	return out
 }
 
-// trySendHeader delivers h without blocking. A full buffer drops the slow
-// subscriber (caller tears down). ctx cancel also aborts.
 func trySendHeader(ctx context.Context, ch chan *blocks.Header, h *blocks.Header) bool {
 	select {
 	case <-ctx.Done():
@@ -553,7 +468,6 @@ func trySendHeader(ctx context.Context, ch chan *blocks.Header, h *blocks.Header
 	}
 }
 
-// finishSub is the sole closer of sub.ch. Fanout / Mock.close only cancel.
 func (m *Mock) finishSub(id int, sub *subscription) {
 	m.mu.Lock()
 	delete(m.subs, id)
@@ -571,8 +485,6 @@ func (m *Mock) fanoutLocked(h *blocks.Header) {
 		select {
 		case sub.ch <- cp:
 		default:
-			// Slow live consumer: stop delivering and cancel so the
-			// Subscribe goroutine can close ch safely.
 			delete(m.subs, id)
 			sub.cancel()
 		}
@@ -617,5 +529,4 @@ func cloneHeader(h *blocks.Header) *blocks.Header {
 	return &cp
 }
 
-// Compile-time assertion that Mock implements the shared BlockOracle.
 var _ blocks.BlockOracle = (*Mock)(nil)

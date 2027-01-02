@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ObservabilityEndpoints are host-published URLs for the testenv observability overlay.
 type ObservabilityEndpoints struct {
 	Profile        ObsProfile
 	Jaeger         string
@@ -33,7 +32,6 @@ type ObservabilityEndpoints struct {
 	StartedAt      time.Time
 }
 
-// TraceQueryBase is the host base URL used by WaitTrace* helpers.
 func (o ObservabilityEndpoints) TraceQueryBase() string {
 	if o.Profile.TraceBackend() == "tempo" {
 		return o.Tempo
@@ -41,12 +39,10 @@ func (o ObservabilityEndpoints) TraceQueryBase() string {
 	return o.Jaeger
 }
 
-// DefaultObservabilityEndpoints matches host bindings for the given profile.
 func DefaultObservabilityEndpoints() ObservabilityEndpoints {
 	return ObservabilityEndpointsFor(ResolveObsProfile())
 }
 
-// ObservabilityEndpointsFor returns host URLs for a profile (unused backends stay set for convenience).
 func ObservabilityEndpointsFor(profile ObsProfile) ObservabilityEndpoints {
 	host := hostPublishedAddr("")
 	return ObservabilityEndpoints{
@@ -60,8 +56,7 @@ func ObservabilityEndpointsFor(profile ObsProfile) ObservabilityEndpoints {
 	}
 }
 
-// PrepareObservabilityOverlay copies observability configs into the stack workdir and
-// patches Prometheus scrape targets / OTEL env / profile-specific Alloy exporter.
+// See README.md, "Observability".
 func (s *Stack) PrepareObservabilityOverlay(t *testing.T, cfg *config.File) {
 	t.Helper()
 	s.Observability = true
@@ -88,7 +83,6 @@ func (s *Stack) PrepareObservabilityOverlay(t *testing.T, cfg *config.File) {
 	require.NoError(t, os.WriteFile(promPath, []byte(replaced), 0o644))
 
 	if s.ObsProfile.UsesAlloy() {
-		// Alloy `run` accepts only one config file — merge base + profile exporter.
 		mergeAlloyConfig(t, filepath.Join(dst, "alloy"), s.ObsProfile)
 	}
 
@@ -157,7 +151,6 @@ func patchLokiDerivedFields(t *testing.T, obsDir string, profile ObsProfile) {
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)
 	uid := profile.LokiTraceDatasourceUID()
-	// Default committed file points at tempo; rewrite for jaeger profiles.
 	patched := strings.ReplaceAll(string(body), "datasourceUid: tempo", "datasourceUid: "+uid)
 	patched = strings.ReplaceAll(patched, "datasourceUid: jaeger", "datasourceUid: "+uid)
 	require.NoError(t, os.WriteFile(path, []byte(patched), 0o644))
@@ -195,7 +188,6 @@ func writeObservabilityIPOverride(t *testing.T, workDir string, cfg *config.File
 	require.NoError(t, os.WriteFile(path, []byte(b.String()), 0o644))
 }
 
-// WaitObservabilityReady polls readiness endpoints for the active profile.
 func writeIsolatedObservabilityCompose(t *testing.T, s *Stack) {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join(s.TestenvDir, "docker-compose.observability.yml"))
@@ -268,9 +260,6 @@ func insertPromtailProjectKeep(cfg, project string) (string, bool) {
 	return cfg[:loc[1]] + insert + cfg[loc[1]:], true
 }
 
-// ObservabilityHostEndpoints reads Docker-assigned ports for the services this
-// profile actually started. A tempo profile has no jaeger container, and a
-// promtail profile has no alloy container.
 func (s *Stack) ObservabilityHostEndpoints(t *testing.T) ObservabilityEndpoints {
 	t.Helper()
 	profile := s.ObsProfile
@@ -317,8 +306,6 @@ func WaitObservabilityReady(t *testing.T, obs ObservabilityEndpoints, timeout ti
 		}
 		switch obs.Profile.TraceBackend() {
 		case "tempo":
-			// Tempo 2.7.1 can panic in statusHandler for /status/buildinfo in this
-			// local-blocks test config, while /ready correctly gates trace reads.
 			if !httpReady(client, obs.Tempo+"/ready") {
 				return false
 			}
@@ -328,7 +315,6 @@ func WaitObservabilityReady(t *testing.T, obs ObservabilityEndpoints, timeout ti
 			}
 		}
 		if obs.Profile.UsesAlloy() {
-			// Alloy UI is enough to prove the process is up; OTLP is not HTTP-probed here.
 			if !httpReady(client, obs.Alloy+"/-/ready") && !httpReady(client, obs.Alloy+"/") {
 				return false
 			}
@@ -338,7 +324,6 @@ func WaitObservabilityReady(t *testing.T, obs ObservabilityEndpoints, timeout ti
 	require.True(t, ok, "observability stack (profile=%s) not ready within %s", obs.Profile, timeout)
 }
 
-// WaitLokiSubstring polls Loki until a log line from versiond services contains text.
 func WaitLokiSubstring(t *testing.T, obs ObservabilityEndpoints, substring string, timeout time.Duration) {
 	t.Helper()
 	if timeout == 0 {
@@ -358,7 +343,6 @@ func WaitLokiSubstring(t *testing.T, obs ObservabilityEndpoints, substring strin
 		substring, timeout, obs.Grafana)
 }
 
-// RequireMetricsBody GETs a Prometheus exposition endpoint and requires a metric name substring.
 func RequireMetricsBody(t *testing.T, client *http.Client, metricsURL, contains string) {
 	t.Helper()
 	if client == nil {
@@ -373,9 +357,6 @@ func RequireMetricsBody(t *testing.T, client *http.Client, metricsURL, contains 
 	require.Contains(t, string(body), contains, "GET %s metrics body", metricsURL)
 }
 
-// RequireDevsharddMetricSample scrapes each versiond host's /{version}/metrics
-// (not the sticky router path, which can land on the idle replica). HistogramVec
-// names only appear after Observe, so _count means this process handled work.
 func RequireDevsharddMetricSample(t *testing.T, stack *Stack, cfg *config.File, metric string) {
 	t.Helper()
 	require.NotNil(t, cfg)

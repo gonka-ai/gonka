@@ -13,7 +13,6 @@ import (
 
 const servedBindingWindow = 30 * time.Second
 
-// requireEveryStreamBound keeps serving until the gateway checked both streams, and asserts each matched a hash its executor signed.
 func requireEveryStreamBound(t *testing.T, client *http.Client, clientURL string) {
 	t.Helper()
 	bindings := testutil.WaitServedBindingsWhileServing(t, client, clientURL, servedBindingWindow, func(bindings testutil.ServedBindings) bool {
@@ -23,7 +22,6 @@ func requireEveryStreamBound(t *testing.T, client *http.Client, clientURL string
 	require.Zero(t, bindings["mismatch"], "an honest executor's stream was not bound: %v", bindings)
 }
 
-// startProcessedStreamEnv brings up a stand whose hosts answer through the executor's own processor.
 func startProcessedStreamEnv(t *testing.T, logprobsOptimization string, header bool) (*e2eEnv, *http.Client) {
 	t.Helper()
 	hostEnv := map[string]string{e2econfig.StubInferenceProcessedStreamEnv: "true"}

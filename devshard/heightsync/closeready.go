@@ -5,15 +5,11 @@ import (
 	"time"
 )
 
-// CloseReadyView is the producer half of spec §12. Finalization consumes it;
-// this package never emits a vote, round, or mainnet tx on arming.
 type CloseReadyView interface {
 	Armed() (armed bool, armedAtHeight uint64)
 	TimeoutEvidence() UserTimeoutEvidence
 }
 
-// UserTimeoutEvidence is retained silence toward this host. DegradedTurns
-// are context, not fraud.
 type UserTimeoutEvidence struct {
 	Slot                  uint32
 	LastSignalHeight      uint64
@@ -22,16 +18,11 @@ type UserTimeoutEvidence struct {
 	LastCompleteTurnStart uint64
 	DegradedTurns         []uint64
 
-	// SilentFor is the measured silence that armed this host, and LastSignalAt
-	// its start. Arming is a local decision on a local clock, so these are
-	// this host's account of the gap, not a value other hosts can recompute.
 	LastSignalAt time.Time
 	ArmedAt      time.Time
 	SilentFor    time.Duration
 }
 
-// ArmedInterval is one [armed_at, disarmed_at) gap retained after contact.
-// Times are the arming clock; heights are evidence for finalization.
 type ArmedInterval struct {
 	ArmedAt        uint64
 	DisarmedAt     uint64
@@ -40,12 +31,7 @@ type ArmedInterval struct {
 	SilentFor      time.Duration
 }
 
-// CloseReady is the level-triggered arming machine (spec §12).
-//
-// Silence is measured on this host's wall clock: a host that has heard nothing
-// from the user cannot observe mainnet height advancing either, so it cannot
-// count blocks of silence. It can only count elapsed time. Arming stays
-// silence-only — a missing ack is never a reason — and still emits nothing.
+// See README.md, "Close-ready".
 type CloseReady struct {
 	mu sync.Mutex
 
@@ -66,15 +52,13 @@ type CloseReady struct {
 	armedAtHeight uint64
 	intervals     []ArmedInterval
 
-	forceArmed bool // test injection
+	forceArmed bool
 }
 
-// NewCloseReady constructs an unarmed tracker for slot.
 func NewCloseReady(slot uint32, cfg HeartbeatConfig) *CloseReady {
 	return &CloseReady{cfg: cfg.withDefaults(), slot: slot, now: time.Now}
 }
 
-// SetClock replaces the arming clock (tests).
 func (c *CloseReady) SetClock(now func() time.Time) {
 	if c == nil || now == nil {
 		return
@@ -84,9 +68,6 @@ func (c *CloseReady) SetClock(now func() time.Time) {
 	c.now = now
 }
 
-// NoteContact records user-signed traffic (applied diff, heartbeat, or this
-// host's mempool tx included). Any contact disarms and restarts the silence
-// budget. hNow is recorded as evidence only.
 func (c *CloseReady) NoteContact(hNow, userClaim uint64) {
 	if c == nil {
 		return
@@ -119,7 +100,6 @@ func (c *CloseReady) NoteContact(hNow, userClaim uint64) {
 	}
 }
 
-// SetTurnContext copies turn-tracker facts into TimeoutEvidence.
 func (c *CloseReady) SetTurnContext(lastCompleteTurnStart uint64, degraded []uint64) {
 	if c == nil {
 		return
@@ -130,9 +110,6 @@ func (c *CloseReady) SetTurnContext(lastCompleteTurnStart uint64, degraded []uin
 	c.degradedTurns = append([]uint64(nil), degraded...)
 }
 
-// Evaluate refreshes arming and records hNow as the height to attach to
-// evidence if this host arms. Arming itself keys on elapsed silence, so callers
-// need no oracle and no tick to stay correct — Armed re-evaluates on read.
 func (c *CloseReady) Evaluate(hNow uint64) {
 	if c == nil {
 		return
@@ -145,8 +122,6 @@ func (c *CloseReady) Evaluate(hNow uint64) {
 	c.evaluateLocked()
 }
 
-// evaluateLocked arms when silence has exceeded T_idle after at least one
-// contact. A missing ack is never a reason. Emits nothing.
 func (c *CloseReady) evaluateLocked() {
 	if c.forceArmed {
 		c.armed = true
@@ -176,8 +151,6 @@ func (c *CloseReady) nowLocked() time.Time {
 	return c.now()
 }
 
-// Armed implements CloseReadyView. It re-evaluates the silence level on read so
-// a host arms from elapsed time alone, with no ticker and no inbound event.
 func (c *CloseReady) Armed() (bool, uint64) {
 	if c == nil {
 		return false, 0
@@ -191,7 +164,6 @@ func (c *CloseReady) Armed() (bool, uint64) {
 	return armed, at
 }
 
-// SilentFor is how long this host has gone without user contact.
 func (c *CloseReady) SilentFor() time.Duration {
 	if c == nil {
 		return 0
@@ -204,7 +176,6 @@ func (c *CloseReady) SilentFor() time.Duration {
 	return c.nowLocked().Sub(c.lastSignalAt)
 }
 
-// TimeoutEvidence implements CloseReadyView.
 func (c *CloseReady) TimeoutEvidence() UserTimeoutEvidence {
 	if c == nil {
 		return UserTimeoutEvidence{}
@@ -233,7 +204,6 @@ func (c *CloseReady) TimeoutEvidence() UserTimeoutEvidence {
 	}
 }
 
-// Intervals returns retained [armed_at, disarmed_at) gaps (spec §12).
 func (c *CloseReady) Intervals() []ArmedInterval {
 	if c == nil {
 		return nil
@@ -243,7 +213,6 @@ func (c *CloseReady) Intervals() []ArmedInterval {
 	return append([]ArmedInterval(nil), c.intervals...)
 }
 
-// ForceArmed is a test seam. Production never calls it.
 func (c *CloseReady) ForceArmed(armed bool) {
 	if c == nil {
 		return

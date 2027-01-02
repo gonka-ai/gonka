@@ -51,9 +51,6 @@ type cpuProfiler struct {
 	once              sync.Once
 }
 
-// pprof is on the child's private admin listener, not the versiond session
-// proxy. Read only its admin address; never emit the remaining environment.
-// The testenv runs one devshardd child per host; reject ambiguous processes.
 const hostCPUProfileScript = `found=0
 addr=
 for p in "$2"/[0-9]*; do

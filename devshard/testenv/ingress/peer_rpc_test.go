@@ -1,8 +1,5 @@
 //go:build ingressintegration && devshard_test
 
-// These tests render the production entrypoints and run real nginx/HAProxy.
-// Only listen ports, DNS membership and filesystem paths are adapted to an
-// isolated local fixture. Protocol policy and routing rules are not replaced.
 package ingress_test
 
 import (
@@ -79,9 +76,6 @@ func run(t *testing.T, env []string, command string, args ...string) string {
 }
 func freePort(t *testing.T) string {
 	t.Helper()
-	// Containers bind after rendering. Closing each probe immediately lets the
-	// OS return the same port to another listener in this fixture before either
-	// container starts, producing duplicate nginx/HAProxy listen directives.
 	for range 128 {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
@@ -125,8 +119,6 @@ func waitHTTP(t *testing.T, url string, code int) {
 	}, 8*time.Second, 50*time.Millisecond, "%s must return %d", url, code)
 }
 
-// origin models versiond. current selects a build with h2c on its listen;
-// childH2 selects a child that serves peer RPC over HTTP/2.
 type origin struct {
 	server         *httptest.Server
 	current        atomic.Bool
@@ -158,9 +150,6 @@ func newOrigin(t *testing.T, current bool, h2HealthGate ...<-chan struct{}) *ori
 					return
 				}
 			}
-			// down fails only the HTTP/2 health check. Policy nginx probes
-			// /readyz over HTTP/1.1; a 503 there leaves policy_http down
-			// and HAProxy /readyz never turns 200.
 			if o.down.Load() && r.ProtoMajor == 2 {
 				http.Error(w, "not ready", http.StatusServiceUnavailable)
 			} else if r.URL.Query().Get("peer-rpc") == "1" && o.current.Load() && o.childH2.Load() {
@@ -263,7 +252,6 @@ func startProxy(t *testing.T, mode string, o *origin, extraEnv ...string) *fixtu
 			s = strings.ReplaceAll(s, "http-check connect port 8081 ", "http-check connect port "+rpc+" ")
 		}
 	}
-	// Numeric membership is known in this fixture; retain all production checks.
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		if strings.Contains(line, "127.0.0.1:") {
@@ -273,7 +261,6 @@ func startProxy(t *testing.T, mode string, o *origin, extraEnv ...string) *fixtu
 	s = strings.Join(lines, "\n")
 	write(t, cfg, s)
 	startContainer(t, "-v", dir+":"+dir, "-v", filepath.Join(repo, "proxy-router/grpc-exhausted.http")+":/etc/haproxy/grpc-exhausted.http:ro", "-v", filepath.Join(repo, "proxy-router/grpc-unavailable.http")+":/etc/haproxy/grpc-unavailable.http:ro", "haproxy:3.2-alpine", "haproxy", "-W", "-db", "-f", cfg)
-	// Render nginx with its real entrypoint, then adapt only isolated ports.
 	includes := filepath.Join(dir, "includes")
 	require.NoError(t, os.Mkdir(includes, 0755))
 	nginxCfg := filepath.Join(dir, "nginx.conf")
@@ -284,8 +271,6 @@ func startProxy(t *testing.T, mode string, o *origin, extraEnv ...string) *fixtu
 	s = strings.NewReplacer("127.0.0.1:80 ", "127.0.0.1:"+nginx+" ", "127.0.0.1:443 ", "127.0.0.1:"+nginxTLS+" ", "127.0.0.1:8081;", "127.0.0.1:"+freePort(t)+";", "127.0.0.1:18081 ", "127.0.0.1:"+private+" ", "127.0.0.1:8082/", "127.0.0.1:"+port+"/").Replace(string(raw))
 	write(t, nginxCfg, s)
 	startContainer(t, "--entrypoint", "nginx", "-v", includes+":/etc/nginx/conf.d:ro", "-v", nginxCfg+":/etc/nginx/nginx.conf:ro", "-v", dir+":/etc/nginx/ssl:ro", policyImage, "-g", "daemon off;")
-	// Even HTTPS-only configurations have nginx's internal health listener;
-	// probe policy availability through HAProxy's own readiness.
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, file := range []string{cfg, nginxCfg} {
@@ -368,8 +353,6 @@ func stats(t *testing.T, socket, command string) string {
 	return string(out)
 }
 
-// waitChecked waits until every server of backend has completed a health
-// check and is UP (up) or DOWN (!up).
 func waitChecked(t *testing.T, socket, backend string, up bool) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -430,7 +413,6 @@ func TestProtocolMatrixAndSharedBudgets(t *testing.T) {
 					line, err := bufio.NewReader(r.Body).ReadString('\n')
 					require.NoError(t, err)
 					require.Equal(t, "first\n", line)
-					// The origin cannot finish until the client observes its first chunk.
 					o.streamRelease <- struct{}{}
 					drain(r)
 				})
@@ -468,7 +450,6 @@ func TestProtocolMatrixAndSharedBudgets(t *testing.T) {
 				}
 			}
 
-			// A procedure refusal must not exhaust unrelated Chat or JSON traffic.
 			r := request(t, clients[0], urls[0]+chat, nil)
 			require.Equal(t, 200, r.StatusCode)
 			drain(r)
@@ -483,7 +464,6 @@ func TestProtocolMatrixAndSharedBudgets(t *testing.T) {
 	}
 }
 
-// A versiond without h2c opens the bounded HTTP/1.1 hop.
 func TestH2ToLegacyH1BoundedAcrossVersions(t *testing.T) {
 	o := newOrigin(t, false)
 	f := startProxy(t, "http", o)
@@ -518,11 +498,9 @@ func TestH2ToLegacyH1BoundedAcrossVersions(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return o.active.Load() == 8 && refused.Load() >= 52 }, 3*time.Second, 10*time.Millisecond)
 	require.Equal(t, int32(8), o.peak.Load(), "one global fallback budget, not eight per version")
-	// JSON uses a separate capacity path while all RPC fallback slots are busy.
 	r := request(t, f.client(t, "h1"), f.httpURL+"/devshard/v6/healthz", nil)
 	require.Equal(t, 200, r.StatusCode)
 	drain(r)
-	// Runtime queue is empty after its short deadline, even while Watch-like work stays open.
 	for _, line := range strings.Split(f.stats(t, "show stat"), "\n") {
 		if strings.HasPrefix(line, "rpc_h1_fallback,BACKEND,") {
 			require.Equal(t, "0", strings.Split(line, ",")[2])
@@ -536,9 +514,6 @@ func TestH2ToLegacyH1BoundedAcrossVersions(t *testing.T) {
 	require.Equal(t, int32(52), refused.Load())
 }
 
-// Behind a versiond with h2c the HTTP/1.1 hop stays closed. Peer RPC with no
-// HTTP/2 server is refused at once, and HTTP/2 RPC to a child without h2c
-// gets versiond's own 503. Neither reaches a child.
 func TestH2VersiondNeverUsesH1Fallback(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -605,7 +580,6 @@ func TestShortHTTP10AndFragmentedH2(t *testing.T) {
 		require.True(t, ok)
 		c.Close()
 	}
-	// HTTP-only TLS probes must not consume the cleartext RPC connection table.
 	require.Eventually(t, func() bool { return !regexp.MustCompile(`conn_cur=[1-9]`).MatchString(f.stats(t, "show table rpc_h2")) }, time.Second, 10*time.Millisecond)
 	f.stats(t, "clear table rpc_h2")
 	for range 5 {
@@ -630,7 +604,6 @@ func startInner(t *testing.T, o *origin) innerRouter {
 	raw, err := os.ReadFile(cfg)
 	require.NoError(t, err)
 	s := strings.NewReplacer("bind :8080 ", "bind 127.0.0.1:"+data+" ", "bind :8081 ", "bind 127.0.0.1:"+rpc+" ", "dst_port 8081", "dst_port "+rpc, "bind :8404", "bind 127.0.0.1:"+admin, "bind 127.0.0.1:8404", "bind 127.0.0.1:"+admin, "127.0.0.1:8405", "127.0.0.1:"+metrics, "/var/run/haproxy/", dir+"/", "abns@", "abns@"+strconv.Itoa(os.Getpid())+"-inner-"+data+"-", "init-addr none", "init-addr last,libc,none", "mode 660", "mode 666").Replace(string(raw))
-	// With no front bind host the renderer emits only one loopback admin bind.
 	write(t, cfg, s)
 	startContainer(t, "-v", dir+":"+dir, "haproxy:3.2-alpine", "haproxy", "-W", "-db", "-f", cfg)
 	waitHTTP(t, "http://127.0.0.1:"+data+"/v6/healthz", 200)
@@ -640,12 +613,8 @@ func startInner(t *testing.T, o *origin) innerRouter {
 func TestMixedVersionUpgradeAndRollback(t *testing.T) {
 	o := newOrigin(t, false)
 	router := startInner(t, o)
-	// The new inner router must keep old versiond's H1 forwarding available,
-	// while its RPC data health correctly refuses admission to the H2 pool.
 	waitHTTP(t, "http://127.0.0.1:"+router.rpc+"/v6/healthz", 503)
 	f := startProxy(t, "http", o, "VERSIOND_ROUTER_POOL_HOST=127.0.0.1", "VERSIOND_ROUTER_FLEET_CAPACITY=1", "VERSIOND_ROUTER_PORT="+router.data, "VERSIOND_ROUTER_ADMIN_PORT="+router.admin, "VERSIOND_VERSIONS=v6", "FIXTURE_ROUTER_RPC_PORT="+router.rpc)
-	// The proxy hands HTTP/2 RPC to any router with the :8081 listen; that
-	// router's own gate opens its bounded H1 hop to the old versiond.
 	waitChecked(t, router.socket, "versiond_h1_only", true)
 	waitChecked(t, f.socket, "rpc_h2_routers", true)
 	h1, h2 := f.client(t, "h1"), f.client(t, "h2c")
@@ -696,8 +665,6 @@ func TestMixedVersionUpgradeAndRollback(t *testing.T) {
 	check("1")
 }
 
-// A new inner router can receive H2 from an already-updated public proxy while
-// all children are still H1-only. Its own admission must bound that fan-out.
 func TestInnerRouterBoundsLegacyFanout(t *testing.T) {
 	o := newOrigin(t, false)
 	router := startInner(t, o)
@@ -769,9 +736,6 @@ func TestNonHACapabilityCheckPending(t *testing.T) {
 	var release sync.Once
 	defer release.Do(func() { close(gate) })
 	o := newOrigin(t, true, gate)
-	// Hold the first HTTP/2 check until requests have been observed. A longer
-	// check timeout prevents a slow CI startup from accidentally testing a
-	// completed failed check instead of the initial, unverified state.
 	f := startProxy(t, "http", o, "FIXTURE_CHECK_TIMEOUT_SECONDS=60")
 	select {
 	case <-o.h2CheckStarted:
@@ -800,11 +764,6 @@ func TestNonHACapabilityCheckPending(t *testing.T) {
 	}, 8*time.Second, 50*time.Millisecond)
 }
 
-// The production HTTP/1.1 fallback budget is 512. versiond here is the real
-// proxy handler's job: HTTP/2 on its listen, Attach forwarded to a real v6
-// child, v4.2 JSON forwarded to an HTTP/1.1 child. More v6 streams than that
-// budget stay on the HTTP/2 upstream. They do not take fallback slots and do
-// not get the fallback 503.
 func TestNonHAV6StreamsStayOffProductionFallback(t *testing.T) {
 	httpguard.SetAllowPrivate(true)
 	t.Cleanup(func() { httpguard.SetAllowPrivate(false) })
@@ -890,10 +849,6 @@ func TestNonHAV6StreamsStayOffProductionFallback(t *testing.T) {
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-		// HTTP/2 buffers a small write until the handler returns. A Watch
-		// beat is smaller than that buffer and the handler stays open, so
-		// the client never sees response headers and PeerConn.Close waits
-		// on the stream until the test timeout.
 		buf := make([]byte, 32<<10)
 		flusher, _ := w.(http.Flusher)
 		for {
@@ -921,7 +876,6 @@ func TestNonHAV6StreamsStayOffProductionFallback(t *testing.T) {
 		"PROXY_ROUTER_RPC_FALLBACK_QUEUE_MS=200")
 	waitChecked(t, f.socket, "rpc_h2_upstream", true)
 	waitChecked(t, f.socket, "rpc_h1_only", false)
-	// slim is the server's configured maxconn. show stat has no maxconn column.
 	require.Equal(t, "512", statValue(t, f.stats(t, "show stat"), "rpc_h1_fallback", "local", "slim"))
 
 	pc := transport.NewPeerConn(transport.PeerConnConfig{

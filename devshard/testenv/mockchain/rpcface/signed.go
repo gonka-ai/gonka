@@ -14,8 +14,6 @@ import (
 	"github.com/cometbft/cometbft/version"
 )
 
-// signedBlocks is one testenv validator and the headers it has signed.
-// NewBlock, /header, /commit, /validators, and BlockchainInfo share these.
 type signedBlocks struct {
 	mu      sync.Mutex
 	vals    *cmttypes.ValidatorSet

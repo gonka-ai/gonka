@@ -9,31 +9,17 @@ import (
 
 const defaultAuditRingCapacity = 1024
 
-// AttestationTrust classifies where the host's (mainnet_height, block_hash) pair
-// came from: oracle-backed emission vs ahead-of-oracle peer sync vs peer at/below oracle.
+// See README.md, "Origin signatures and freshness".
 type AttestationTrust string
 
 const (
-	// TrustOracle is the host's own Anchor filled from the local block oracle (outbound response).
-	TrustOracle AttestationTrust = "trusted_oracle"
-	// TrustUntrustedPeer is an inbound Anchor whose height is strictly greater than the
-	// local oracle height at observation time (ahead-of-oracle sync).
-	TrustUntrustedPeer AttestationTrust = "untrusted_peer"
-	// TrustPeerAligned is an inbound Anchor at or below the local oracle height at observation time.
-	TrustPeerAligned AttestationTrust = "peer_aligned"
-	// TrustDisputeCarrier marks an inbound carry-forward Anchor rejected by the
-	// receiver (e.g. stale originator timestamp); dispute evidence only.
-	TrustDisputeCarrier AttestationTrust = "dispute_carrier"
-	// TrustForceRequestAnchorMissing is a sentinel local-only audit marker recorded
-	// when an inbound request whose nonce falls inside an active forced sync turn
-	// arrives without a valid Anchor section. The entry carries no oracle data
-	// (MainnetHeight=0, MainnetBlockHash=nil) and serves as dispute evidence: the
-	// user signed a MsgForceHeightSyncTurn that opened the window, then chose not
-	// to honour it on the wire. Hosts MUST still serve the request normally.
+	TrustOracle                    AttestationTrust = "trusted_oracle"
+	TrustUntrustedPeer             AttestationTrust = "untrusted_peer"
+	TrustPeerAligned               AttestationTrust = "peer_aligned"
+	TrustDisputeCarrier            AttestationTrust = "dispute_carrier"
 	TrustForceRequestAnchorMissing AttestationTrust = "force_request_anchor_missing"
 )
 
-// IsAnchorSection reports whether hs is a PoC Anchor (height-anchor-v1 with height and hash).
 func IsAnchorSection(hs *HeightSyncSection) bool {
 	if hs == nil || hs.ProofType != AnchorProofType {
 		return false
@@ -44,7 +30,6 @@ func IsAnchorSection(hs *HeightSyncSection) bool {
 	return true
 }
 
-// InboundTrust classifies an inbound Anchor vs the local oracle tip at receipt time.
 func InboundTrust(hs *HeightSyncSection, oracleHdr *blocks.Header) AttestationTrust {
 	if !IsAnchorSection(hs) {
 		return ""
@@ -59,28 +44,20 @@ func InboundTrust(hs *HeightSyncSection, oracleHdr *blocks.Header) AttestationTr
 	return TrustPeerAligned
 }
 
-// AnchorAttestation captures one observed peer anchor claim.
 type AnchorAttestation struct {
-	PeerID           string
-	Direction        string
-	MainnetHeight    int64
-	MainnetBlockHash []byte
-	ObservedAtUnixMs int64
-	SourceMessage    string
-	Trust            AttestationTrust
-	// Tag is cadence vs lazy for accepted inbound request Anchors (empty otherwise).
-	Tag AnchorCadenceTag
-	// OriginatorSenderID is the first observer of (height, hash) on carry-forward
-	// request Anchors (empty for host-oracle emissions and legacy entries).
-	OriginatorSenderID string
-	// OriginatorTimestampMs is when the originator observed the pair (freshness F).
-	OriginatorTimestampMs int64
-	// OriginSignedBlobAvailable is true when the user cached a verified response-leg
-	// signed blob for this attestation (spec §15).
+	PeerID                    string
+	Direction                 string
+	MainnetHeight             int64
+	MainnetBlockHash          []byte
+	ObservedAtUnixMs          int64
+	SourceMessage             string
+	Trust                     AttestationTrust
+	Tag                       AnchorCadenceTag
+	OriginatorSenderID        string
+	OriginatorTimestampMs     int64
 	OriginSignedBlobAvailable bool
 }
 
-// AuditRing stores recent attestations in bounded per-peer rings.
 type AuditRing struct {
 	mu       sync.RWMutex
 	capacity int
@@ -93,8 +70,6 @@ type peerRing struct {
 	size  int
 }
 
-// NewAuditRing creates a ring indexed by peer_id. If capacity<=0,
-// a default per-peer capacity is used.
 func NewAuditRing(capacity int) *AuditRing {
 	if capacity <= 0 {
 		capacity = defaultAuditRingCapacity
@@ -105,8 +80,6 @@ func NewAuditRing(capacity int) *AuditRing {
 	}
 }
 
-// Append inserts one attestation, dropping the oldest entry for that peer
-// when the configured capacity is reached.
 func (r *AuditRing) Append(a AnchorAttestation) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -130,7 +103,6 @@ func (r *AuditRing) Append(a AnchorAttestation) {
 	pr.start = (pr.start + 1) % len(pr.buf)
 }
 
-// List returns a snapshot in insertion order (oldest->newest) for one peer.
 func (r *AuditRing) List(peerID string) []AnchorAttestation {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -149,7 +121,6 @@ func (r *AuditRing) List(peerID string) []AnchorAttestation {
 	return out
 }
 
-// ListPeers returns known peer ids. Order is unspecified.
 func (r *AuditRing) ListPeers() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

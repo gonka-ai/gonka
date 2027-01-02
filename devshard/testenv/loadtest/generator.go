@@ -42,8 +42,7 @@ type RequestResult struct {
 	Model             string        `json:"model,omitempty"`
 	Stream            bool          `json:"stream,omitempty"`
 	MaxTokens         int64         `json:"max_tokens,omitempty"`
-	// StreamOutcome classifies a streamed response, one of the stream* values.
-	StreamOutcome string `json:"stream_outcome,omitempty"`
+	StreamOutcome     string        `json:"stream_outcome,omitempty"`
 }
 
 type Summary struct {
@@ -68,8 +67,6 @@ type Summary struct {
 	StreamOutcomes          map[string]int  `json:"stream_outcomes,omitempty"`
 }
 
-// Windows group requests by start time; drops are included in offered RPS,
-// but excluded from latency. Durations are nanoseconds, as in Summary.
 type LatencyWindow struct {
 	StartedAt    time.Time     `json:"started_at"`
 	Duration     time.Duration `json:"duration"`
@@ -130,9 +127,6 @@ func RunGenerator(ctx context.Context, cfg GeneratorConfig) (Summary, error) {
 
 const workloadProgressSteps = 10
 
-// startWorkloadProgress logs time-based workload progress independently from
-// request throughput. This keeps long or overloaded runs observable even when
-// the generator is dropping requests or waiting for slow responses.
 func startWorkloadProgress(ctx context.Context, started time.Time, duration time.Duration) func() {
 	done := make(chan struct{})
 	stopped := make(chan struct{})
@@ -228,19 +222,13 @@ func runRateProfile(ctx context.Context, cfg GeneratorConfig, started, deadline 
 	requests.Wait()
 }
 
-// rateClock is the time source of the rate loop; tests drive a fake one.
 type rateClock struct {
 	now  func() time.Time
 	wait func(ctx context.Context, at time.Time) bool
 }
 
-// maxCatchUp bounds how far behind a late wake-up still sends its slots, so a
-// long stall releases at most one second's worth of arrivals at once.
 const maxCatchUp = time.Second
 
-// paceArrivals schedules each slot from the previous slot, not from the wake-up,
-// so late ticks catch up. Every slot before the deadline goes to send or, when
-// it is more than maxCatchUp behind or left at the deadline, to miss.
 func paceArrivals(ctx context.Context, profile TrafficProfile, workload time.Duration, started, deadline time.Time, clock rateClock, send, miss func(slot time.Time)) {
 	slot := started
 	following := func(slot time.Time) time.Time {
@@ -290,8 +278,6 @@ func droppedRequest(scenario Scenario, index uint64) RequestResult {
 	}
 }
 
-// generatorBehind is the Error of a planned arrival the generator never offered
-// because it fell behind its schedule; it counts as dropped_by_generator.
 const generatorBehind = "generator_behind"
 
 func behindRequest(scenario Scenario, index uint64, slot time.Time) RequestResult {
@@ -432,7 +418,6 @@ func validateGatewayResponse(body []byte) error {
 	return nil
 }
 
-// Stream outcome classes. Only streamCompleted counts as a successful request.
 const (
 	streamCompleted     = "completed"
 	streamEmpty         = "empty_stream"
@@ -447,9 +432,6 @@ type sseResult struct {
 	Err          error
 }
 
-// readSSE consumes a chat-completion stream. completed needs content and
-// [DONE]; empty_stream is a clean end with no content; partial is a stream
-// cut or garbled before [DONE]; error_envelope is an in-stream error event.
 func readSSE(body io.Reader) sseResult {
 	var result sseResult
 	scanner := bufio.NewScanner(body)
@@ -500,7 +482,6 @@ func readSSE(body io.Reader) sseResult {
 	return result
 }
 
-// requestSpec is the sampled body of one generated request.
 type requestSpec struct {
 	Model       string
 	Stream      bool
@@ -511,8 +492,6 @@ type requestSpec struct {
 	Messages    []Message
 }
 
-// sampleRequest draws the request for one sequence index. The draw depends
-// only on the seed and the index, so a rerun sends the same mix.
 func sampleRequest(scenario Scenario, index uint64) requestSpec {
 	request := scenario.Workload.Request
 	spec := requestSpec{Model: request.Model, Stream: request.Stream, MaxTokens: int64(request.MaxTokens), Messages: request.Messages}
@@ -544,8 +523,6 @@ func sampleRequest(scenario Scenario, index uint64) requestSpec {
 	return spec
 }
 
-// pickWeighted always consumes one draw so each dimension keeps its place in
-// the random sequence whether or not earlier dimensions are configured.
 func pickWeighted[T any](rng *rand.Rand, choices []Weighted[T]) (T, bool) {
 	draw := rng.Float64()
 	var zero T

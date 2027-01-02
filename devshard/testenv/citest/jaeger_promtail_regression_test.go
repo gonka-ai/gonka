@@ -10,8 +10,6 @@ import (
 	"devshard/testenv/config"
 )
 
-// TestJaegerPromtailRegression keeps the legacy jaeger-promtail profile green
-// while tempo-alloy is the e2e default.
 func TestJaegerPromtailRegression(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

@@ -1,14 +1,8 @@
-// Package observability provides OpenTelemetry tracing and Prometheus metrics
-// for the devshard host process (devshardd). It mirrors the design of the
-// decentralized-api observability package: a small typed façade so call sites
-// don't reach into OTel/Prometheus directly.
 package observability
 
 import "log/slog"
 
 const (
-	// ServiceName is the default OTel service.name and Prometheus label
-	// namespace for the devshard host.
 	ServiceName = "devshardd"
 
 	subsystem = "observability"

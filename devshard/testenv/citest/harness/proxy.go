@@ -19,15 +19,10 @@ const (
 	grpcExhaustedFile    = "grpc-exhausted.http"
 )
 
-// ProxyOverlayFromEnv is §9.1. Default citest leaves it unset and peers dial
-// versiond-router:8080. The overlay rerun sets TESTENV_PROXY_OVERLAY=1, and
-// gencompose then makes http://proxy:8080 the pooled InferenceUrl.
 func ProxyOverlayFromEnv() bool {
 	return config.ProxyOverlayFromEnv()
 }
 
-// ensureProxyOverlay attaches docker-compose.proxy.yml when §9.1 requested it.
-// BootProxyOverlayStack already prepared the file; do not copy it twice.
 func (s *Stack) ensureProxyOverlay(t *testing.T) {
 	t.Helper()
 	if s == nil || s.ProxyOverlay || !ProxyOverlayFromEnv() {
@@ -37,9 +32,6 @@ func (s *Stack) ensureProxyOverlay(t *testing.T) {
 	pinProxyOverlayIP(t, s, s.LoadConfig(t))
 }
 
-// PrepareProxyOverlay copies the public-proxy overlay into the stack workdir.
-// Default citest (RunGencompose / Up) must not call this unless
-// TESTENV_PROXY_OVERLAY is set.
 func (s *Stack) PrepareProxyOverlay(t *testing.T) {
 	t.Helper()
 	s.ProxyOverlay = true
@@ -50,11 +42,6 @@ func (s *Stack) PrepareProxyOverlay(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "copy proxy overlay config: %s", out)
 
-	// The overlay compose file is written into the stack workdir. A
-	// ../../proxy-router mount is correct only while that file stays in
-	// testenv/. From the workdir it misses the repo, HAProxy exits, and
-	// the proxy port is never published. Keep the error file beside the
-	// copied cfg.
 	exhausted, err := os.ReadFile(filepath.Join(s.TestenvDir, "..", "..", "proxy-router", grpcExhaustedFile))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dstCfg, grpcExhaustedFile), exhausted, 0o644))
@@ -72,8 +59,6 @@ func rewriteProxyCompose(src string) string {
 	return strings.ReplaceAll(out, "../../proxy-router/"+grpcExhaustedFile, "./proxy/"+grpcExhaustedFile)
 }
 
-// pinProxyOverlayIP moves the overlay's static address onto this stack's
-// subnet. 172.30.0.70 is the default; a non-default base_ip must follow.
 func pinProxyOverlayIP(t *testing.T, s *Stack, cfg *config.File) {
 	t.Helper()
 	base := "172.30.0"
@@ -88,9 +73,6 @@ func pinProxyOverlayIP(t *testing.T, s *Stack, cfg *config.File) {
 	require.NoError(t, os.WriteFile(path, []byte(next), 0o644))
 }
 
-// rpcProxyTestLimits are stick-table ceilings for a one-off HAProxy
-// fixture. Production haproxy-rpc.cfg stays high (R8). These exist so
-// GetDiffs / Attach floods finish in one test.
 type rpcProxyTestLimits struct {
 	ConnCur    int
 	ConnRate   int
@@ -103,9 +85,6 @@ func defaultRPCProxyTestLimits() rpcProxyTestLimits {
 	return rpcProxyTestLimits{ConnRate: 50, AttachRate: 2, DiffsRate: 3, ChatRate: 50}
 }
 
-// rewriteRPCProxyForTest keeps the public TCP hand-off, the production
-// ACLs / tables / X-Real-IP, and points the rpc_h2 backend at a local
-// server. The test fixture drops docker DNS and lowers path-zone ceilings.
 func rewriteRPCProxyForTest(src, backend string, lim rpcProxyTestLimits) string {
 	if lim.ConnCur <= 0 {
 		lim.ConnCur = 32
@@ -123,8 +102,6 @@ func rewriteRPCProxyForTest(src, backend string, lim rpcProxyTestLimits) string 
 		lim.ChatRate = 50
 	}
 	out := src
-	// Connection rules key direct clients. Session rules key a PROXY client
-	// after the preamble. Both ceilings have to move together.
 	out = strings.ReplaceAll(out,
 		"sc_conn_cur(0) gt 32",
 		fmt.Sprintf("sc_conn_cur(0) gt %d", lim.ConnCur))
@@ -155,14 +132,6 @@ func rewriteRPCProxyForTest(src, backend string, lim rpcProxyTestLimits) string 
 	return out
 }
 
-// RejectProxyH2 rewrites the overlay HAProxy file in a booted stack so the
-// public port resets a connection that opens with the HTTP/2 preface
-// instead of handing it to rpc_h2. The reject takes the place of the
-// preface accept, so it is evaluated before any accept ends the
-// inspection; the hand-off rule below it is then never reached. JSON
-// passthrough is unchanged. That is a public port whose wrapping does not
-// speak HTTP/2: peers must fall back to Connect over HTTP/1.1 through the
-// same port. Recreate proxy afterwards.
 func RejectProxyH2(t *testing.T, s *Stack) {
 	t.Helper()
 	path := filepath.Join(s.WorkDir, "proxy", "haproxy-rpc.cfg")
@@ -177,9 +146,6 @@ func RejectProxyH2(t *testing.T, s *Stack) {
 	require.NoError(t, os.WriteFile(path, []byte(out), 0o644))
 }
 
-// LowerProxyRPCRates rewrites the overlay HAProxy file in a booted stack.
-// Production ceilings stay in the source tree. Recreate proxy afterwards.
-// Zero values fall back to a one-off flood (conn 3, attach 2, diffs 3, chat 50).
 func LowerProxyRPCRates(t *testing.T, s *Stack, connRate, attachRate, diffsRate, chatRate int) {
 	lim := rpcProxyTestLimits{ConnRate: connRate, AttachRate: attachRate, DiffsRate: diffsRate, ChatRate: chatRate}
 	t.Helper()
@@ -235,15 +201,11 @@ func proxyOverlayPath(s *Stack) string {
 	return overlay
 }
 
-// ProxyH2HTTP is the host-published overlay proxy URL. Peer RPC (HTTP/2
-// preface) and JSON share it, as they share join's public port.
 func (s *Stack) ProxyH2HTTP(t *testing.T) string {
 	t.Helper()
 	return "http://" + s.composePublishedAddr(t, config.DefaultProxyService, config.DefaultProxyPort)
 }
 
-// RouterH2HTTP is the host-published versiond-router data URL. The router
-// speaks prior-knowledge HTTP/2 on the same :8080 that serves JSON.
 func (s *Stack) RouterH2HTTP(t *testing.T) string {
 	t.Helper()
 	return "http://" + s.composePublishedAddr(t, "versiond-router", config.DefaultVersiondRouterPort)

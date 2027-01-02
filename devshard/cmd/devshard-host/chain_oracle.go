@@ -15,29 +15,13 @@ import (
 	"devshard/state"
 )
 
-// headerFollowInterval is how often the e2e host polls Latest and backfills
-// missing heights into the header-time map. Mock-chain advances about once a
-// second; this keeps StampHeaderTime(startH) findable before AnswerWait.
 const headerFollowInterval = 500 * time.Millisecond
 
-// headerBackfillLimit is how many heights below the seeded tip are stored
-// before the host serves. A restart seeds Latest, and a timeout vote reads
-// the confirmation height already behind that tip.
 const headerBackfillLimit = 2048
 
-// headerBackfillBudget bounds the startup walk so a tall chain cannot hold
-// /health for the whole history.
 const headerBackfillBudget = 30 * time.Second
 
-// chainOracleFromEnv attaches the chain the e2e stack points at. Without it
-// a heartbeat ack has no block, and the gateway chat gate stays unseeded.
-// An empty env keeps the standalone host unchanged.
-//
-// Production devshardd fills the same map from Comet NewBlock + dapi poll.
-// This binary only seeded Latest once, so after mock-chain's ticker moved
-// past that tip VerifyTimeout waited AnswerWait on a permanent miss. The
-// follow goroutine Observes each new tip (and backfills gaps) for the life
-// of ctx.
+// See ../devshardd/README.md, "Devshard-host".
 func chainOracleFromEnv(ctx context.Context) (blocks.BlockOracle, state.HeaderTimeSource) {
 	rpc := strings.TrimSpace(os.Getenv("NODE_RPC_URL"))
 	if rpc == "" {
@@ -74,9 +58,6 @@ func chainOracleFromEnv(ctx context.Context) (blocks.BlockOracle, state.HeaderTi
 	return oracle, src
 }
 
-// backfillChainHeaders stores confirmation heights behind the seeded tip so
-// a timeout vote can read them. The follow loop then keeps heights the tip
-// moves past.
 func backfillChainHeaders(ctx context.Context, oracle blocks.BlockOracle, src *headertime.Source, tip int64) {
 	if oracle == nil || src == nil || tip <= 1 {
 		return
@@ -102,8 +83,6 @@ func backfillChainHeaders(ctx context.Context, oracle blocks.BlockOracle, src *h
 	}
 }
 
-// followChainHeaders keeps the header-time map aligned with the advancing
-// chain tip. last is the highest height already Observed (0 if seed missed).
 func followChainHeaders(ctx context.Context, oracle blocks.BlockOracle, src *headertime.Source, last int64) {
 	if oracle == nil || src == nil {
 		return
@@ -120,8 +99,6 @@ func followChainHeaders(ctx context.Context, oracle blocks.BlockOracle, src *hea
 	}
 }
 
-// observeChainProgress stores tip and any skipped heights between last and tip.
-// Returns the new last Observed height.
 func observeChainProgress(ctx context.Context, oracle blocks.BlockOracle, src *headertime.Source, last int64) int64 {
 	if oracle == nil || src == nil {
 		return last

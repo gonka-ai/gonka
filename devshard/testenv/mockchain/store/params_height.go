@@ -1,13 +1,11 @@
 package store
 
-// ParamsBlockHeight returns the chain height at which runtime params were last published.
 func (s *Store) GetParamsBlockHeight() int64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.ParamsBlockHeight
 }
 
-// SetParamsBlockHeight sets the published params revision height (tests).
 func (s *Store) SetParamsBlockHeight(height int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

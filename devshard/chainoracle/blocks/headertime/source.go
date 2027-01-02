@@ -25,21 +25,13 @@ const (
 	DefaultMissWait      = 250 * time.Millisecond
 	DefaultBlockInterval = time.Second
 
-	// blockIntervalSample is how many header-time gaps BlockInterval medians,
-	// and how many entries must exist before that median replaces the default.
 	blockIntervalSample = 20
 
-	// catchUpBatch is how many missing heights one catch-up read collects
-	// before they are stored together.
 	catchUpBatch = 20
 
-	// catchMissLimit is how many times one catch-up job asks for a height
-	// that came back missing. The next attempt is a new job, behind ranges
-	// that can still be stored.
 	catchMissLimit = 3
 )
 
-// Origin is who wrote a header into the map.
 type Origin string
 
 const (
@@ -48,7 +40,6 @@ const (
 	OriginChain Origin = "chain"
 )
 
-// Record is one stored header time.
 type Record struct {
 	Hash     []byte
 	TimeMs   int64
@@ -65,10 +56,7 @@ type entry struct {
 	epoch    uint64
 }
 
-// Source is the header-time map: height → hash, time in ms, writer, verified.
-// A miss asks the Filler and waits DefaultMissWait. Entries below the floor
-// function are dropped. A lookup below the floor asks the filler and returns
-// the time without storing. DefaultCapacity is the hard cap when the floor is 0.
+// See README.md, "The map".
 type Source struct {
 	filler        Filler
 	fetchTimeout  time.Duration
@@ -78,60 +66,39 @@ type Source struct {
 	floor         func() uint64
 	gateway       bool
 
-	conflicts atomic.Uint64
-	// cachedFloor is the retention floor last set on a write (Observe,
-	// catch-up apply, SetFloorHeight). Readers use it without sampling.
+	conflicts   atomic.Uint64
 	cachedFloor atomic.Uint64
 
 	floorMu sync.Mutex
 
-	mu       sync.Mutex
-	entries  map[uint64]entry
-	order    []uint64
-	inflight map[uint64]*fetchFlight
-	// resolved keeps a fetched or seeded header after the retention floor
-	// has dropped it, so a decision can still read that height.
-	resolved map[uint64]entry
-	// runBase is the lowest height of the contiguous tip run. tip is its top.
-	// catchFloor is the lowest anchor whose gap has been applied. A queued
-	// job fills from its anchor up to this floor. The floor stays put until
-	// that apply connects. One catch-up job runs.
-	runBase    uint64
-	tip        uint64
-	catchFloor uint64
-	catchOn    bool
-	catchQ     []catchSpan
-	// pendingCatchFrom is an EnsureFrom height asked before a tip existed.
-	// The next Observe that sets a tip queues the gap from this height.
+	mu               sync.Mutex
+	entries          map[uint64]entry
+	order            []uint64
+	inflight         map[uint64]*fetchFlight
+	resolved         map[uint64]entry
+	runBase          uint64
+	tip              uint64
+	catchFloor       uint64
+	catchOn          bool
+	catchQ           []catchSpan
 	pendingCatchFrom uint64
-	// minHeight is the lowest stored height. pruneFloorLocked returns at
-	// once when the floor is at or below it.
-	minHeight uint64
-	// intervalGaps is the last 20 consecutive header-time gaps at the top
-	// of the run, newest last. BlockInterval reads it without a sort.
-	intervalGaps []int64
+	minHeight        uint64
+	intervalGaps     []int64
 
 	cache     Cache
 	restoring bool
 
-	// listeners are told, outside s.mu, after a header time is stored.
 	listeners []*headerListener
 
-	// hostAcks are hashes accepted from host acks. They are not header rows:
-	// an ack has no timestamp. A later poll whose hash differs is logged.
 	hostAcks  map[uint64]hostAckClaim
 	hostWarns []hostHashWarn
 }
 
-// hostAckClaim is one accepted host hash. warned is the polled hash already
-// logged against it, so the same disagreement is not logged again.
 type hostAckClaim struct {
 	hash   []byte
 	warned []byte
 }
 
-// hostHashWarn is one disagreement to log after the map lock is released.
-// A later version should open a dispute from it.
 type hostHashWarn struct {
 	msg    string
 	height uint64
@@ -139,14 +106,10 @@ type hostHashWarn struct {
 	other  []byte
 }
 
-// headerListener is one Watch registration.
 type headerListener struct {
 	fn func()
 }
 
-// catchSpan is one queued catch-up. A backward job stores its anchor and
-// reads the catch floor when it starts. A forward job stores a fixed span.
-// tries is how many times this job has already failed.
 type catchSpan struct {
 	anchor  uint64
 	from    uint64
@@ -155,8 +118,6 @@ type catchSpan struct {
 	tries   int
 }
 
-// fetchFlight is one shared miss. hit is the filler's header, including when
-// the hard cap drops that height before the caller reads the map.
 type fetchFlight struct {
 	done chan struct{}
 	ms   int64
@@ -178,8 +139,6 @@ func WithCapacity(n int) Option {
 	return func(s *Source) { s.capacity = n }
 }
 
-// WithBlockInterval sets the block interval used until 20 entries exist,
-// and when the median gap is 0.
 func WithBlockInterval(d time.Duration) Option {
 	return func(s *Source) {
 		if d > 0 {
@@ -188,15 +147,10 @@ func WithBlockInterval(d time.Duration) Option {
 	}
 }
 
-// WithFloor drops entries below the returned height. Zero keeps the hard cap
-// as the only bound. The function runs on writes, not on lookups, and may
-// call HighWater and BlockInterval.
 func WithFloor(fn func() uint64) Option {
 	return func(s *Source) { s.floor = fn }
 }
 
-// WithGateway keeps the first header when two writes disagree. Devshardd
-// replaces a dapi header with a comet or chain header.
 func WithGateway() Option {
 	return func(s *Source) { s.gateway = true }
 }
@@ -222,8 +176,6 @@ func New(opts ...Option) *Source {
 	return s
 }
 
-// SetFiller binds the miss path. The poller calls this when it takes over
-// from OracleFiller.
 func (s *Source) SetFiller(f Filler) {
 	if s == nil {
 		return
@@ -233,16 +185,10 @@ func (s *Source) SetFiller(f Filler) {
 	s.mu.Unlock()
 }
 
-// Observe stores a header. A dummy header, a zero time, or an empty hash is
-// ignored. The same hash upgrades origin and verified, except on the gateway a
-// verified dapi origin ranks above chain so a filler read does not relabel it
-// and a later dapi page can mark a comet-verified tip as dapi. A different hash
-// follows the devshardd or gateway conflict rule.
 func (s *Source) Observe(h *blocks.Header, origin Origin, verified bool) {
 	s.ObserveEpoch(h, origin, verified, 0)
 }
 
-// ObserveEpoch is Observe with the chain epoch_index from a BLOCK payload.
 func (s *Source) ObserveEpoch(h *blocks.Header, origin Origin, verified bool, epoch uint64) {
 	if s == nil || h == nil || h.Height <= 0 {
 		return
@@ -268,8 +214,6 @@ func (s *Source) ObserveEpoch(h *blocks.Header, origin Origin, verified bool, ep
 	}
 }
 
-// Watch registers fn to run after a header time is stored. The returned
-// cancel removes it. fn runs outside the map lock.
 func (s *Source) Watch(fn func()) (cancel func()) {
 	if s == nil || fn == nil {
 		return func() {}
@@ -305,8 +249,6 @@ func (s *Source) notifyListeners() {
 	}
 }
 
-// StoredAt returns the header at height after dropping entries below the floor.
-// It does not ask the filler.
 func (s *Source) StoredAt(height uint64) (Record, bool) {
 	if s == nil || height == 0 {
 		return Record{}, false
@@ -330,9 +272,6 @@ func (s *Source) StoredAt(height uint64) (Record, bool) {
 	}, true
 }
 
-// DecisionAt is the header a seal, drain, or timeout decision may read.
-// It includes a row the retention floor has already dropped, once a fetch
-// or Seed has remembered it.
 func (s *Source) DecisionAt(height uint64) (Record, bool) {
 	if s == nil || height == 0 {
 		return Record{}, false
@@ -351,9 +290,6 @@ func (s *Source) DecisionAt(height uint64) (Record, bool) {
 	return Record{}, false
 }
 
-// EnsureHeights starts a fetch for each height that is not already readable
-// by DecisionAt. It does not wait. A height the retention floor will drop
-// is still remembered for DecisionAt.
 func (s *Source) EnsureHeights(heights []uint64) {
 	if s == nil || len(heights) == 0 {
 		return
@@ -389,8 +325,6 @@ func (s *Source) EnsureHeights(heights []uint64) {
 	}
 }
 
-// Seed stores a header resolved with a local diff record. A hash that
-// disagrees with a row already stored is a conflict.
 func (s *Source) Seed(height uint64, hash []byte, ms int64) error {
 	if s == nil || height == 0 || ms <= 0 {
 		return nil
@@ -431,8 +365,6 @@ func (s *Source) Seed(height uint64, hash []byte, ms int64) error {
 	return nil
 }
 
-// StoredHash is the hash stored at height. It does not ask the filler.
-// A miss means this process has not polled that height yet.
 func (s *Source) StoredHash(height uint64) ([]byte, bool) {
 	rec, ok := s.StoredAt(height)
 	if !ok || len(rec.Hash) == 0 {
@@ -441,7 +373,6 @@ func (s *Source) StoredHash(height uint64) ([]byte, bool) {
 	return rec.Hash, true
 }
 
-// HostAckHash is the hash accepted from a host ack at height.
 func (s *Source) HostAckHash(height uint64) ([]byte, bool) {
 	if s == nil || height == 0 {
 		return nil, false
@@ -455,9 +386,6 @@ func (s *Source) HostAckHash(height uint64) ([]byte, bool) {
 	return append([]byte(nil), c.hash...), true
 }
 
-// NoteHostAck records a hash accepted from a host ack. The first hash at a
-// height is kept. A different hash, or a polled row that already differs, is
-// logged. A later version should open a dispute from that disagreement.
 func (s *Source) NoteHostAck(height uint64, hash []byte) {
 	if s == nil || height == 0 || len(hash) == 0 {
 		return
@@ -518,7 +446,6 @@ func (s *Source) flushHostWarns() {
 	s.hostWarns = nil
 	s.mu.Unlock()
 	for _, w := range warns {
-		// A later version should open a dispute from this disagreement.
 		logging.Warn(w.msg, "headertime",
 			"height", w.height,
 			"host_hash", hex.EncodeToString(w.host),
@@ -526,7 +453,6 @@ func (s *Source) flushHostWarns() {
 	}
 }
 
-// Conflicts is how many different-hash writes this map has seen.
 func (s *Source) Conflicts() uint64 {
 	if s == nil {
 		return 0
@@ -534,8 +460,6 @@ func (s *Source) Conflicts() uint64 {
 	return s.conflicts.Load()
 }
 
-// LatestStored is the highest height still in the map and that block's time.
-// A row the retention floor has dropped does not count. An empty map returns ok false.
 func (s *Source) LatestStored() (height uint64, timeMs int64, ok bool) {
 	if s == nil {
 		return 0, 0, false
@@ -562,9 +486,6 @@ func (s *Source) LatestStored() (height uint64, timeMs int64, ok bool) {
 	return best, ms, found
 }
 
-// HighWater is the highest height with every height from the contiguous run
-// present. A stored height below that run does not move it. The walk starts
-// at the stored run, not at a missing floor height. An empty map returns 0.
 func (s *Source) HighWater() uint64 {
 	if s == nil {
 		return 0
@@ -574,9 +495,6 @@ func (s *Source) HighWater() uint64 {
 	return s.highWaterLocked()
 }
 
-// BlockInterval is the median of the last 20 gaps between consecutive heights,
-// in header time. Fewer than 20 entries, no consecutive pair, or a median of
-// 0 returns the configured default. It does not call the floor function.
 func (s *Source) BlockInterval() time.Duration {
 	if s == nil {
 		return DefaultBlockInterval
@@ -586,8 +504,6 @@ func (s *Source) BlockInterval() time.Duration {
 	return s.blockIntervalLocked()
 }
 
-// blockIntervalLocked reads the gaps already kept at the top of the run.
-// The caller holds s.mu.
 func (s *Source) blockIntervalLocked() time.Duration {
 	if len(s.entries) < blockIntervalSample || s.blockInterval <= 0 {
 		if s.blockInterval <= 0 {
@@ -710,8 +626,6 @@ func (s *Source) fetchInto(height uint64, flight *fetchFlight, filler Filler) {
 	}
 }
 
-// fetched returns the stored header, or the filler result when the hard cap
-// dropped that height before this read.
 func (s *Source) fetched(height uint64, hash []byte, flight *fetchFlight) (int64, error) {
 	s.mu.Lock()
 	e, ok := s.entries[height]
@@ -808,9 +722,6 @@ func (s *Source) putLocked(height uint64, hash []byte, at time.Time, origin Orig
 	return note, &row, pruned
 }
 
-// EnsureFrom asks the filler to fill from height up toward the tip. It does
-// not block. With no tip yet the height is remembered until Observe sets one.
-// A height already at or above the catch floor is a no-op.
 func (s *Source) EnsureFrom(height uint64) {
 	if s == nil || height == 0 {
 		return
@@ -841,10 +752,7 @@ func (s *Source) ensureFromLocked(height uint64) {
 	s.enqueueBackwardLocked(height)
 }
 
-// noteHeightLocked extends the tip run, or queues the gap under it.
-// The caller holds s.mu. A height below the run is already stored. Its job
-// fills from that anchor up to the catch floor. The floor moves when the job
-// connects, not when the anchor is stored.
+// See README.md, "Filling".
 func (s *Source) noteHeightLocked(height uint64) {
 	if s.runBase == 0 || s.tip == 0 {
 		s.runBase = height
@@ -875,7 +783,6 @@ func (s *Source) noteHeightLocked(height uint64) {
 	s.pullBaseLocked()
 }
 
-// pullBaseLocked walks the contiguous run down through heights already stored.
 func (s *Source) pullBaseLocked() {
 	for s.runBase > 1 {
 		if _, ok := s.entries[s.runBase-1]; !ok {
@@ -885,8 +792,6 @@ func (s *Source) pullBaseLocked() {
 	}
 }
 
-// gapConnectedLocked reports that every height from anchor up to the catch
-// floor is already stored. The caller holds s.mu.
 func (s *Source) gapConnectedLocked(anchor uint64) bool {
 	if anchor == 0 || s.catchFloor == 0 || anchor >= s.catchFloor {
 		return false
@@ -899,8 +804,6 @@ func (s *Source) gapConnectedLocked(anchor uint64) bool {
 	return true
 }
 
-// advanceCatchFloorLocked moves the catch floor down to anchor when the gap
-// now connects. A queued retry above the new floor is dropped when it starts.
 func (s *Source) advanceCatchFloorLocked(anchor uint64) bool {
 	if !s.gapConnectedLocked(anchor) {
 		return false
@@ -929,8 +832,6 @@ func (s *Source) enqueueForwardLocked(from, to uint64) {
 	s.insertJobLocked(catchSpan{forward: true, from: from, to: to})
 }
 
-// insertJobLocked places a first attempt ahead of retries. A retry stays at
-// the back, behind a forward hole and behind a lower range.
 func (s *Source) insertJobLocked(job catchSpan) {
 	if job.tries > 0 {
 		s.catchQ = append(s.catchQ, job)
@@ -989,10 +890,6 @@ func (s *Source) runCatch(job catchSpan) {
 	s.runBackward(job)
 }
 
-// runBackward fills from the anchor up to just below the catch floor as it
-// stands when the job starts. Already-stored heights are skipped, so the same
-// path covers an Observe that already wrote the anchor and an EnsureFrom that
-// has not. A miss is queued again behind work that can still be stored.
 func (s *Source) runBackward(job catchSpan) {
 	s.mu.Lock()
 	floor := s.catchFloor
@@ -1035,8 +932,6 @@ func (s *Source) spanStoredLocked(from, to uint64) bool {
 	return true
 }
 
-// fillSpanUp fills a hole above the run, low end first, so each apply extends
-// the contiguous heights HighWater already walks. Stored heights are skipped.
 func (s *Source) fillSpanUp(from, to uint64) {
 	for from <= to && from != 0 {
 		s.mu.Lock()
@@ -1050,9 +945,6 @@ func (s *Source) fillSpanUp(from, to uint64) {
 	}
 }
 
-// fillSpanDown fills a hole below the run, high end first, so the first apply
-// moves the run base down before the lower heights are stored. Stored heights
-// are skipped.
 func (s *Source) fillSpanDown(from, to uint64) {
 	for to >= from && to != 0 {
 		s.mu.Lock()
@@ -1069,8 +961,6 @@ func (s *Source) fillSpanDown(from, to uint64) {
 	}
 }
 
-// nextMissingLocked is the next contiguous missing run in from..to, at most
-// n heights. The caller holds s.mu.
 func (s *Source) nextMissingLocked(from, to uint64, n int) (start, end uint64, ok bool) {
 	if n <= 0 || from == 0 || to < from {
 		return 0, 0, false
@@ -1092,8 +982,6 @@ func (s *Source) nextMissingLocked(from, to uint64, n int) (start, end uint64, o
 	return 0, 0, false
 }
 
-// prevMissingLocked is the last contiguous missing run in from..to, at most
-// n heights. The caller holds s.mu.
 func (s *Source) prevMissingLocked(from, to uint64, n int) (start, end uint64, ok bool) {
 	if n <= 0 || from == 0 || to < from {
 		return 0, 0, false
@@ -1128,8 +1016,6 @@ type cachedHeader struct {
 	verified bool
 }
 
-// fillBatch reads from..to into the job cache, then stores that cache in one apply.
-// The requested height's own lookup does not use this path.
 func (s *Source) fillBatch(from, to uint64) {
 	s.mu.Lock()
 	filler := s.filler
@@ -1212,9 +1098,6 @@ func cacheFromFills(got []Fill, from, to uint64) []cachedHeader {
 	return out
 }
 
-// applyCacheLocked stores every cached header, then lets the run base walk
-// down through the heights that now connect. Eviction runs after that walk,
-// so a height is not dropped while its neighbors are still only in the cache.
 func (s *Source) applyCacheLocked(cache []cachedHeader, floor uint64) ([]Row, bool) {
 	pruned := s.pruneFloorLocked(floor)
 	var rows []Row
@@ -1248,8 +1131,6 @@ func (s *Source) applyCacheLocked(cache []cachedHeader, floor uint64) ([]Row, bo
 	return rows, pruned
 }
 
-// evictCapacityLocked drops the lowest heights below the contiguous run, then
-// the lowest heights inside it, until the map fits the hard cap.
 func (s *Source) evictCapacityLocked() {
 	if s.capacity <= 0 || len(s.entries) <= s.capacity {
 		return
@@ -1276,8 +1157,6 @@ func (s *Source) evictCapacityLocked() {
 	s.refreshIntervalLocked()
 }
 
-// advanceBaseLocked moves the run up when its base height was removed.
-// A height still stored below the new base does not become the base.
 func (s *Source) advanceBaseLocked() {
 	if len(s.entries) == 0 {
 		s.runBase = 0
@@ -1403,8 +1282,6 @@ func (s *Source) rebuildOrderLocked() {
 	s.order = next
 }
 
-// SetFloor replaces the window function and applies it once. Lookups use
-// the cached value until the next write.
 func (s *Source) SetFloor(fn func() uint64) {
 	if s == nil {
 		return
@@ -1419,8 +1296,6 @@ func (s *Source) SetFloor(fn func() uint64) {
 	s.SetFloorHeight(fn())
 }
 
-// SetFloorHeight caches floor and drops stored heights below it. The poller
-// calls this when a BLOCK moves the epoch window.
 func (s *Source) SetFloorHeight(floor uint64) {
 	if s == nil {
 		return
@@ -1435,7 +1310,6 @@ func (s *Source) SetFloorHeight(floor uint64) {
 	}
 }
 
-// Floor is the cached retention floor. It does not sample the floor function.
 func (s *Source) Floor() uint64 {
 	if s == nil {
 		return 0
@@ -1458,8 +1332,6 @@ func (s *Source) writeFloor() uint64 {
 	return v
 }
 
-// SetCache restores rows from c into the map, then persists later writes.
-// A previous cache is closed. Nil detaches persistence.
 func (s *Source) SetCache(c Cache) {
 	if s == nil {
 		return
@@ -1496,7 +1368,6 @@ func (s *Source) SetCache(c Cache) {
 	}
 }
 
-// CloseCache detaches and closes the on-disk cache.
 func (s *Source) CloseCache() error {
 	if s == nil {
 		return nil
@@ -1511,8 +1382,6 @@ func (s *Source) CloseCache() error {
 	return c.Close()
 }
 
-// StoredEpochFloor is EpochFloor from the epochs already stored. epoch 0
-// rows (Comet, catch-up) are ignored. Unknown previous start returns 0.
 func (s *Source) StoredEpochFloor() uint64 {
 	if s == nil {
 		return 0
@@ -1596,9 +1465,6 @@ func originRank(o Origin) int {
 	}
 }
 
-// sameHashRank is originRank, except a verified dapi header on the gateway
-// ranks above chain so a filler read of the same hash does not relabel it and
-// a later dapi page can mark a comet-verified tip as dapi.
 func (s *Source) sameHashRank(o Origin, verified bool) int {
 	if s != nil && s.gateway && verified && o == OriginDAPI {
 		return originRank(OriginChain) + 1

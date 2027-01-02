@@ -20,69 +20,36 @@ import (
 
 const holeBatch = 20
 
-// HoleReader fills block holes with header-only reads. Header is one Comet
-// /header. BlockchainInfo is one batch of at most holeBatch heights.
-// GetBlockByHeight and GetBlockHeader are not part of this interface.
 type HoleReader interface {
 	Header(ctx context.Context, height int64) (*blocks.Header, error)
 	BlockchainInfo(ctx context.Context, from, to int64) ([]*blocks.Header, error)
 }
 
-// PollerConfig is one GetHostEvents loop shared by devshardd and the gateway.
 type PollerConfig struct {
 	Config
-	// Source is the process header-time map. Nil skips block writes.
-	Source *headertime.Source
-	// IncludeEscrow adds the two escrow kinds. The gateway leaves this false.
-	IncludeEscrow bool
-	// BlocksVerified writes dapi BLOCK events into Source as verified. devshardd
-	// sets this because dapi is the host's own. The gateway sets it when Comet
-	// seed failed and NODE_MANAGER_ADDR is set: that dapi is trusted. When
-	// Comet seed succeeded, the gateway leaves this false and sets Verify.
+	Source         *headertime.Source
+	IncludeEscrow  bool
 	BlocksVerified bool
-	// StartAtHead, when the map has no high-water and no floor, sends
-	// after_height at head instead of 0. 0 would replay the oldest retained
-	// events. The gateway sets this whenever NODE_MANAGER_ADDR is set.
-	StartAtHead bool
-	// Escrow receives escrow and, when set, warm-key events.
-	Escrow Sink
-	// Warm is the warm-key log copy. The gateway applies events here. devshardd's
-	// escrow sink applies them too. A gap resets completeness. The next read
-	// of a granter loads that granter.
-	Warm *bridge.WarmKeyLogCopy
-	// Holes fills heights the feed skipped. Nil leaves misses to the map's
-	// existing filler.
-	Holes HoleReader
-	// EpochFloor overrides the epoch window built from BLOCK payloads.
-	// Tests set it. Production leaves it nil.
-	EpochFloor func() uint64
-	// Verify checks dapi BLOCK pages before they reach Source. The gateway
-	// sets it. It is not called when BlocksVerified is true.
-	Verify BlockVerifier
+	StartAtHead    bool
+	Escrow         Sink
+	Warm           *bridge.WarmKeyLogCopy
+	Holes          HoleReader
+	EpochFloor     func() uint64
+	Verify         BlockVerifier
 }
 
-// BlockVerifier takes one response's BLOCK events and publishes the ones it
-// verifies. LinkBuffered walks the pending buffer down from the trusted header
-// when dapi is no longer offering the connecting pages.
+// See README.md, "Blocks".
 type BlockVerifier interface {
 	OfferDAPI(page []observer.DAPIBlock) error
 	LinkBuffered()
 }
 
 const (
-	// DAPIBlockPenalty is how long blocks use the fallback after a dapi
-	// header fails verification.
-	DAPIBlockPenalty = 5 * time.Minute
-	// AfterHeightHead is after_height when the poller must sit at dapi head
-	// instead of replaying the oldest retained events. GetHostEvents treats
-	// a value above emitted_height as start-at-head.
-	AfterHeightHead = ^uint64(0)
-	// BlockFeedLiveMetric is the Prometheus name for whether dapi is the
-	// primary BLOCK writer.
+	DAPIBlockPenalty    = 5 * time.Minute
+	AfterHeightHead     = ^uint64(0)
 	BlockFeedLiveMetric = "devshard_hostevents_block_feed_live"
 )
 
-// HeaderTimeView is the operator snapshot of the header-time map and dapi feed.
 type HeaderTimeView struct {
 	HighWater     uint64 `json:"high_water"`
 	TipHeight     uint64 `json:"tip_height"`
@@ -91,7 +58,7 @@ type HeaderTimeView struct {
 	BlockFeedLive bool   `json:"block_feed_live"`
 }
 
-// Poller is the one GetHostEvents loop.
+// See README.md, "Delivery and recovery".
 type Poller struct {
 	PollerConfig
 	blockLive       atomic.Bool
@@ -102,7 +69,6 @@ type Poller struct {
 	epochs          epochWindow
 }
 
-// NewPoller returns a poller. Run owns the loop.
 func NewPoller(cfg PollerConfig) *Poller {
 	if cfg.Clock == nil {
 		cfg.Clock = realClock{}
@@ -112,8 +78,6 @@ func NewPoller(cfg PollerConfig) *Poller {
 	return p
 }
 
-// SuppressBlocks treats dapi as having no live block feed for d. Warm-key and
-// escrow events are still applied.
 func (p *Poller) SuppressBlocks(d time.Duration) {
 	if p == nil {
 		return
@@ -130,8 +94,6 @@ func (p *Poller) linkBuffered() {
 	p.Verify.LinkBuffered()
 }
 
-// DAPIBlockRejected counts a dapi header that failed verification and
-// suppresses blocks for DAPIBlockPenalty.
 func (p *Poller) DAPIBlockRejected(error) {
 	dapiBlocksRejected.Inc()
 	p.SuppressBlocks(DAPIBlockPenalty)
@@ -183,7 +145,6 @@ func (p *Poller) offerBlocks(events []*gen.HostEvent) {
 	}
 }
 
-// SubscribeSet is the kinds this process asks for. Maintenance is never included.
 func SubscribeSet(includeEscrow bool) []gen.HostEventKind {
 	kinds := []gen.HostEventKind{
 		gen.HostEventKind_HOST_EVENT_KIND_BLOCK,
@@ -199,7 +160,6 @@ func SubscribeSet(includeEscrow bool) []gen.HostEventKind {
 	return kinds
 }
 
-// BlockFeedLive reports whether dapi is the primary block writer.
 func (p *Poller) BlockFeedLive() bool {
 	if p == nil || (!p.BlocksVerified && p.Verify == nil) {
 		return false
@@ -233,7 +193,6 @@ func (p *Poller) publishBlockLive(live bool, logFlip bool) {
 	p.Log.Info("hostevents: block feed not live")
 }
 
-// HeaderTimeView reports the map tip and whether dapi is the primary writer.
 func (p *Poller) HeaderTimeView() HeaderTimeView {
 	if p == nil {
 		return HeaderTimeView{}
@@ -252,9 +211,6 @@ func (p *Poller) HeaderTimeView() HeaderTimeView {
 	return v
 }
 
-// TrustedWarmKeyMessage is the gateway startup line. NODE_MANAGER_ADDR names a
-// dapi the gateway operator trusts for warm-key events and, when Comet seed
-// failed, for block times. Unset means dapi is never contacted.
 func TrustedWarmKeyMessage(addr string) string {
 	if addr == "" {
 		return "NODE_MANAGER_ADDR is unset; dapi is never used"
@@ -262,8 +218,6 @@ func TrustedWarmKeyMessage(addr string) string {
 	return "NODE_MANAGER_ADDR is the trusted source of warm-key events and block times"
 }
 
-// Run long-polls until ctx is canceled. A nil client does not dial. Unimplemented
-// does not stop the loop.
 func (p *Poller) Run(ctx context.Context) {
 	if p == nil {
 		return
@@ -484,9 +438,6 @@ func (p *Poller) fallback() {
 	}
 }
 
-// WarmFeedLive reports whether the last GetHostEvents answer listed both
-// warm-key kinds. It does not gate the Comet socket: that socket always
-// applies. A quiet stretch with no grant stays live.
 func (p *Poller) WarmFeedLive() bool {
 	if p == nil {
 		return false
@@ -532,9 +483,6 @@ func supportsWarm(kinds []gen.HostEventKind) bool {
 	return grant && revoke
 }
 
-// OfferCometWarm applies warm-key entries from the process Comet socket.
-// dapi being the live writer does not drop them. Apply is idempotent, and an
-// ended id stays ended.
 func (p *Poller) OfferCometWarm(entries []bridge.WarmKeyEntry) {
 	if p == nil || len(entries) == 0 {
 		return
@@ -544,9 +492,6 @@ func (p *Poller) OfferCometWarm(entries []bridge.WarmKeyEntry) {
 	}
 }
 
-// OnCometConnected marks the copy incomplete after the socket connects or
-// reconnects. The next read of a granter loads that granter. It does not
-// query the chain itself.
 func (p *Poller) OnCometConnected() {
 	if p == nil || p.Warm == nil {
 		return
@@ -554,10 +499,6 @@ func (p *Poller) OnCometConnected() {
 	p.Warm.Reset()
 }
 
-// NoteCometHeight records a NewBlock height from this process's Comet socket.
-// The first height is not a gap. A later height more than one above the last
-// resets the warm-key copy and does not read the chain. The next read of a
-// granter loads that granter.
 func (p *Poller) NoteCometHeight(height int64) {
 	if p == nil || height <= 0 {
 		return
@@ -739,8 +680,6 @@ func (p *Poller) noteEpoch(epoch, height uint64) {
 	p.epochs.Note(epoch, height)
 }
 
-// epochWindow tracks the current and previous epoch starts from BLOCK
-// payloads. Floor is the first height of epoch current−1.
 type epochWindow struct {
 	mu            sync.Mutex
 	current       uint64

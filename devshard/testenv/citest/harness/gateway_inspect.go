@@ -29,7 +29,6 @@ const (
 	bearerPrefix                 = "Bearer "
 )
 
-// GatewaySessionSnapshot captures gateway-visible session state for restart citest.
 type GatewaySessionSnapshot struct {
 	EscrowID       string
 	SessionNonce   uint64
@@ -40,7 +39,6 @@ type GatewaySessionSnapshot struct {
 	OpenHolds      int
 }
 
-// GatewayHostStats is one slot's ledger row from GET /devshard/{id}/v1/debug/state.
 type GatewayHostStats struct {
 	Missed               uint32 `json:"Missed"`
 	Invalid              uint32 `json:"Invalid"`
@@ -51,14 +49,12 @@ type GatewayHostStats struct {
 	Finished             uint32 `json:"Finished"`
 }
 
-// GatewayLedgerSnapshot is session balance, producing nonce, and per-slot host stats from one debug state read.
 type GatewayLedgerSnapshot struct {
 	Balance     uint64
 	LatestNonce uint64
 	HostStats   map[string]GatewayHostStats
 }
 
-// GatewayDebugInference is one record from GET /devshard/{id}/v1/debug/inferences.
 type GatewayDebugInference struct {
 	Status       string
 	ExecutorSlot uint32
@@ -117,12 +113,10 @@ type gatewayStatusBody struct {
 	Devshards []gatewayStatusEscrow `json:"devshards"`
 }
 
-// GatewayEscrowURL is the escrow-scoped gateway route for escrowID, e.g. /devshard/{id}/v1/state.
 func GatewayEscrowURL(gatewayURL, escrowID, route string) string {
 	return strings.TrimRight(gatewayURL, "/") + devshardRoutePrefix + url.PathEscape(escrowID) + route
 }
 
-// GetGatewaySessionSnapshot reads /devshard/{id}/v1/state and /devshard/{id}/v1/debug/pending.
 func GetGatewaySessionSnapshot(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) GatewaySessionSnapshot {
 	t.Helper()
 	require.NotEmpty(t, escrowID, "escrow id is required")
@@ -146,7 +140,6 @@ func GetGatewaySessionSnapshot(t *testing.T, client *http.Client, gatewayURL, ad
 	}
 }
 
-// openHolds counts pending and started records: challenged ones are already charged, and their refund must not gate settle.
 func openHolds(entries []gatewayInferenceEntry) int {
 	holds := 0
 	for _, entry := range entries {
@@ -166,7 +159,6 @@ func getGatewayDebugState(t *testing.T, client *http.Client, gatewayURL, adminAP
 	return body
 }
 
-// GetGatewayLedgerSnapshot reads host stats, balance and latest nonce from one /devshard/{id}/v1/debug/state.
 func GetGatewayLedgerSnapshot(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) GatewayLedgerSnapshot {
 	t.Helper()
 	body := getGatewayDebugState(t, client, gatewayURL, adminAPIKey, escrowID)
@@ -182,7 +174,6 @@ func GetGatewayLedgerSnapshot(t *testing.T, client *http.Client, gatewayURL, adm
 	}
 }
 
-// GetGatewayFeePerNonce reads the session's frozen FeePerNonce from /devshard/{id}/v1/debug/state.
 func GetGatewayFeePerNonce(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) uint64 {
 	t.Helper()
 	feePerNonce := getGatewayDebugState(t, client, gatewayURL, adminAPIKey, escrowID).Config.FeePerNonce
@@ -190,7 +181,6 @@ func GetGatewayFeePerNonce(t *testing.T, client *http.Client, gatewayURL, adminA
 	return feePerNonce
 }
 
-// GetGatewayDebugInferences reads /devshard/{id}/v1/debug/inferences keyed by nonce.
 func GetGatewayDebugInferences(t *testing.T, client *http.Client, gatewayURL, adminAPIKey, escrowID string) map[string]GatewayDebugInference {
 	t.Helper()
 	require.NotEmpty(t, escrowID, "escrow id is required")
@@ -211,7 +201,6 @@ func GetGatewayDebugInferences(t *testing.T, client *http.Client, gatewayURL, ad
 	return records
 }
 
-// GetGatewayStatusEscrows reads the routable escrows from GET /v1/status.
 func GetGatewayStatusEscrows(client *http.Client, gatewayURL string) ([]gatewayStatusEscrow, error) {
 	if client == nil {
 		client = HTTPClient()
@@ -223,7 +212,6 @@ func GetGatewayStatusEscrows(client *http.Client, gatewayURL string) ([]gatewayS
 	return status.Devshards, nil
 }
 
-// GetGatewayEscrowID returns the first routable escrow on GET /v1/status.
 func GetGatewayEscrowID(t *testing.T, client *http.Client, gatewayURL string) string {
 	t.Helper()
 	escrows, err := GetGatewayStatusEscrows(client, gatewayURL)
@@ -242,7 +230,6 @@ func statusListsEscrow(escrows []gatewayStatusEscrow, escrowID string) bool {
 	return false
 }
 
-// GetGatewayAdminJSON GETs an admin-gated gateway route with the testenv admin key and decodes the answer.
 func GetGatewayAdminJSON(client *http.Client, requestURL string, dest any) error {
 	return getGatewayJSONWithKey(client, requestURL, TestenvAdminAPIKey, dest)
 }
@@ -274,7 +261,6 @@ func getGatewayJSONWithKey(client *http.Client, requestURL, adminAPIKey string, 
 	return nil
 }
 
-// GatewayStatusError is a gateway answer outside 2xx, kept typed so a caller can branch on its status.
 type GatewayStatusError struct {
 	Method     string
 	URL        string
@@ -286,7 +272,6 @@ func (e *GatewayStatusError) Error() string {
 	return fmt.Sprintf("%s %s: %d %s", e.Method, e.URL, e.StatusCode, e.Body)
 }
 
-// setAdminBearer authorises request with key; noAdminAPIKey leaves it unauthenticated.
 func setAdminBearer(request *http.Request, key string) {
 	if key != noAdminAPIKey {
 		request.Header.Set(authorizationHeader, bearerPrefix+key)

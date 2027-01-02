@@ -10,25 +10,18 @@ import (
 	"time"
 )
 
-// faultBurnReasons are the burns a fault causes: the gateway ejected or cut off the slot's host, or
-// its session holds no client for a host the chain did not list when the escrow opened.
 var faultBurnReasons = map[string]bool{"participant_ejected_no_send": true, "participant_cut_off_no_send": true, "participant_absent_from_chain_no_send": true}
 
-// budgetBurnReasons are the burns of a host that refuses Chats over its peer budget: the gateway
-// throttles it, and it falls behind on state it never got. Such a fault is often a background marker
-// that lasts the whole run, so its burns are left out in background windows too.
 var budgetBurnReasons = map[string]bool{"participant_throttled_no_send": true, "participant_catching_up_no_send": true}
 
-// gatewayBurn is one nonce the gateway committed and never sent (a ghost), from its log.
 type gatewayBurn struct {
 	At       time.Time `json:"at"`
 	EscrowID string    `json:"escrow_id"`
 	Nonce    string    `json:"nonce"`
-	Host     string    `json:"host"` // user.Session.HostLabel: the last 8 characters of the participant address
+	Host     string    `json:"host"`
 	Reason   string    `json:"reason"`
 }
 
-// readGatewayBurns returns every gatewayBurnMessage line of a compose log, in the text or the JSON log format, in log order.
 func readGatewayBurns(path string) ([]gatewayBurn, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -69,7 +62,6 @@ func parseGatewayBurn(line string) (gatewayBurn, bool, error) {
 	return burn, true, nil
 }
 
-// logLineFields returns the string and number fields of one log line, JSON or key=value.
 func logLineFields(line string) map[string]string {
 	fields := map[string]string{}
 	if start := strings.Index(line, "{"); start >= 0 && json.Valid([]byte(line[start:])) {
@@ -95,8 +87,6 @@ func logLineFields(line string) map[string]string {
 	return fields
 }
 
-// ghostSet maps escrow to burned nonce to whether the ghost rate leaves it out. Escrow "" holds
-// every burn, for a runtime read without its escrow.
 type ghostSet map[string]map[string]bool
 
 func newGhostSet(burns []gatewayBurn, excused func(gatewayBurn) bool) ghostSet {
@@ -116,9 +106,6 @@ func (g ghostSet) escrow(id string) map[string]bool {
 	return g[id]
 }
 
-// burnExcuse reports whether the ghost rate leaves a burn out: the gateway ejected or cut off the
-// slot's host inside one of its graced fault windows, or throttled it inside a peer-budget fault
-// window, so the fault caused it.
 func burnExcuse(in InvariantInputs) func(gatewayBurn) bool {
 	c := newInvariantContext(in)
 	return func(burn gatewayBurn) bool {
@@ -142,7 +129,6 @@ func burnExcuse(in InvariantInputs) func(gatewayBurn) bool {
 	}
 }
 
-// burnedNonces maps escrow to the nonces the gateway burned.
 func burnedNonces(burns []gatewayBurn) map[string]map[string]bool {
 	out := map[string]map[string]bool{}
 	for _, burn := range burns {

@@ -6,14 +6,12 @@ import (
 	"strings"
 )
 
-// MLNode is one mock (or real) ML endpoint in the AcquireMLNode pool (T7).
 type MLNode struct {
 	ID            string
 	Endpoint      string
-	MaxConcurrent int // 0 means unlimited
+	MaxConcurrent int
 }
 
-// ParseMLNodesEnv parses MOCK_ML_NODES: "id=url,id=url".
 func ParseMLNodesEnv(raw string) ([]MLNode, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -45,8 +43,6 @@ func ParseMLNodesEnv(raw string) ([]MLNode, error) {
 	return out, nil
 }
 
-// MLNodeFromEndpoint builds a single-node pool entry from MOCK_ML_ENDPOINT.
-// Node id is the URL hostname (e.g. mock-openai / mock-openai-0).
 func MLNodeFromEndpoint(endpoint string) (MLNode, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {

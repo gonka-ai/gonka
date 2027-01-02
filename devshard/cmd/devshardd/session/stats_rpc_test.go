@@ -77,7 +77,6 @@ func TestStatsRPCIdentityWithoutGzipHeader(t *testing.T) {
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
-	// Empty snapshot JSON is under the 1 KiB floor.
 	require.Empty(t, rec.Header().Get("Content-Encoding"))
 	require.True(t, strings.Contains(rec.Body.String(), `"host"`))
 }

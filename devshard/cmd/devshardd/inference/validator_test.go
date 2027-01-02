@@ -24,15 +24,14 @@ import (
 	"devshard/transport"
 )
 
-// stubLeases implements leaseOps for testing.
 type stubLeases struct {
 	acquireFn      func(ctx context.Context, escrowId string, inferenceId uint64, epochId uint64, owner storage.LeaseOwner) (bool, error)
 	describeFn     func(ctx context.Context, escrowId string, inferenceId, epochId uint64) (storage.LeaseInfo, bool, error)
 	setResultFn    func(ctx context.Context, escrowId string, inferenceId, epochId uint64, status storage.LeaseStatus, owner storage.LeaseOwner) error
 	ownsFn         func(ctx context.Context, escrowId string, inferenceId, epochId uint64, owner storage.LeaseOwner) (bool, error)
 	releaseFn      func(ctx context.Context, escrowId string, inferenceId, epochId uint64, owner storage.LeaseOwner) error
-	setResultCalls []string // records "escrowId/inferenceId/epochId/status"
-	releaseCalls   []string // records "escrowId/inferenceId/epochId/instanceAddr"
+	setResultCalls []string
+	releaseCalls   []string
 	acquireEpochs  []uint64
 	describeCalls  int
 }
@@ -81,7 +80,6 @@ func makeReq() devshardpkg.ValidateRequest {
 	}
 }
 
-// stubValidator implements devshardpkg.ValidationEngine for testing.
 type stubValidator struct {
 	fn func(context.Context, devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error)
 }
@@ -90,8 +88,6 @@ func (s *stubValidator) Validate(ctx context.Context, req devshardpkg.ValidateRe
 	return s.fn(ctx, req)
 }
 
-// newTestLeaseValidator builds a LeaseValidator wrapping a stub ValidationEngine.
-// phase is always a zero *chain.Phase (EpochID returns 0).
 func testLeaseOwner() storage.LeaseOwner {
 	return storage.LeaseOwner{Address: "validator-addr", InstanceID: "validator-proc", Hostname: "versiond"}
 }
@@ -100,7 +96,6 @@ func newTestLeaseValidator(leases leaseOps, innerFn func(context.Context, devsha
 	return NewLeaseValidator(&stubValidator{fn: innerFn}, new(chain.Phase), leases, testLeaseOwner(), time.Hour)
 }
 
-// successInner returns a valid result.
 func successInner(_ context.Context, _ devshardpkg.ValidateRequest) (*devshardpkg.ValidateResult, error) {
 	return &devshardpkg.ValidateResult{Valid: true}, nil
 }
@@ -135,9 +130,6 @@ func TestLeaseValidator_AcquireUsesRequestEpoch(t *testing.T) {
 	require.Equal(t, []uint64{5, 11}, store.acquireEpochs, "unset request epoch falls back to phase")
 }
 
-// TestLeaseValidator_InvalidResult_DoesNotSetSubmitted verifies that an
-// inner Valid:false result (hash mismatch or executor payload fault, converted
-// in Validator.Validate) is passed through without completing the lease.
 func TestLeaseValidator_InvalidResult_DoesNotSetSubmitted(t *testing.T) {
 	store := &stubLeases{
 		acquireFn: func(_ context.Context, _ string, _ uint64, _ uint64, _ storage.LeaseOwner) (bool, error) {
@@ -156,8 +148,6 @@ func TestLeaseValidator_InvalidResult_DoesNotSetSubmitted(t *testing.T) {
 	require.Empty(t, store.releaseCalls, "executor-fault verdict is submitted by the caller; do not release")
 }
 
-// TestLeaseValidator_LeaseLost_ReturnsLeasedEachCall verifies that every call
-// goes to Postgres; losing the lease always returns ErrValidationAlreadyLeased.
 func TestLeaseValidator_LeaseLost_ReturnsLeasedEachCall(t *testing.T) {
 	acquireCalls := 0
 	store := &stubLeases{
@@ -176,10 +166,6 @@ func TestLeaseValidator_LeaseLost_ReturnsLeasedEachCall(t *testing.T) {
 	require.Empty(t, store.releaseCalls, "never acquired, so must not release")
 }
 
-// TestLeaseValidator_RefusedAcquire_ReportsConflictingRow covers the diagnosis
-// path: Acquire only reports that some row was in the way, so the refusal is
-// explained by reading the row back. Stale is graded against the lease TTL, not
-// against a wall-clock constant.
 func TestLeaseValidator_RefusedAcquire_ReportsConflictingRow(t *testing.T) {
 	claimedAt := time.Now().Add(-45 * time.Minute)
 	tests := []struct {
@@ -201,10 +187,8 @@ func TestLeaseValidator_RefusedAcquire_ReportsConflictingRow(t *testing.T) {
 			wantStale: true,
 		},
 		{
-			name: "submitted is never stale",
-			info: storage.LeaseInfo{InstanceAddr: "gonka1peer", Status: storage.LeaseStatusSubmitted, ClaimedAt: claimedAt},
-			// Only a pending row can be reclaimed on age alone, so a submitted
-			// row well past the TTL must not be graded as stale.
+			name:      "submitted is never stale",
+			info:      storage.LeaseInfo{InstanceAddr: "gonka1peer", Status: storage.LeaseStatusSubmitted, ClaimedAt: claimedAt},
 			leaseTTL:  time.Minute,
 			wantStale: false,
 		},
@@ -247,9 +231,6 @@ func TestLeaseValidator_RefusedAcquire_ReportsConflictingRow(t *testing.T) {
 	}
 }
 
-// TestLeaseValidator_RefusedAcquire_UnreadableRow verifies the error still
-// carries the sentinel, and claims no status, when the row cannot be read. A
-// vanished row and a failed read are different diagnoses and must not collapse.
 func TestLeaseValidator_RefusedAcquire_UnreadableRow(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -295,8 +276,6 @@ func TestLeaseValidator_RefusedAcquire_UnreadableRow(t *testing.T) {
 	}
 }
 
-// TestLeaseValidator_LeaseDBError_FailsClosed verifies that a lease store
-// failure prevents validation from running without cross-instance deduplication.
 func TestLeaseValidator_LeaseDBError_FailsClosed(t *testing.T) {
 	store := &stubLeases{
 		acquireFn: func(_ context.Context, _ string, _ uint64, _ uint64, _ storage.LeaseOwner) (bool, error) {
@@ -315,8 +294,6 @@ func TestLeaseValidator_LeaseDBError_FailsClosed(t *testing.T) {
 	assert.Equal(t, 0, innerCalls)
 }
 
-// TestLeaseValidator_Success_DoesNotSetSubmitted verifies that validation
-// execution does not complete the lease before MsgValidation is submitted.
 func TestLeaseValidator_Success_DoesNotSetSubmitted(t *testing.T) {
 	store := &stubLeases{
 		acquireFn: func(_ context.Context, _ string, _ uint64, _ uint64, _ storage.LeaseOwner) (bool, error) {
@@ -331,9 +308,6 @@ func TestLeaseValidator_Success_DoesNotSetSubmitted(t *testing.T) {
 	require.Empty(t, store.setResultCalls)
 }
 
-// TestLeaseValidator_CachesResult_SkipsInnerOnRetry covers the Phase-B
-// optimization: after a successful Validate, a later acquire of the same
-// (escrow, inference) returns the cached verdict without re-running ML/payload work.
 func TestLeaseValidator_CachesResult_SkipsInnerOnRetry(t *testing.T) {
 	store := &stubLeases{
 		acquireFn: func(_ context.Context, _ string, _ uint64, _ uint64, _ storage.LeaseOwner) (bool, error) {
@@ -362,8 +336,6 @@ func TestLeaseValidator_CachesResult_SkipsInnerOnRetry(t *testing.T) {
 	require.Equal(t, 2, len(store.acquireEpochs), "each Validate still acquires a lease")
 }
 
-// TestLeaseValidator_InnerError_NotCached verifies failed attempts do not
-// poison the cache: a later successful Validate still runs the engine.
 func TestLeaseValidator_InnerError_NotCached(t *testing.T) {
 	store := &stubLeases{
 		acquireFn: func(_ context.Context, _ string, _ uint64, _ uint64, _ storage.LeaseOwner) (bool, error) {
@@ -835,8 +807,6 @@ func TestValidator_Validate_ExecutorFaultClassification(t *testing.T) {
 			wantFalse:  true,
 		},
 		{
-			// PoC window: phase is LatestEpoch (11 from poc_start), the escrow
-			// is still on EffectiveEpoch 10 until set_new_validators.
 			name:       "404 at phase epoch+1 votes false",
 			fetch:      taggedFetch(fmt.Errorf("payload not found: %w", commonvalidation.ErrPayloadGone)),
 			voteFalse:  true,
@@ -1013,9 +983,6 @@ func TestValidator_UntaggedRateLimitDoesNotVote(t *testing.T) {
 	}
 }
 
-// One participant runs HA replicas under one address. The rate-limit wait
-// runs inside Validate, so the replica that waits holds the pending lease
-// and a sibling cannot start a second deferral for the same inference.
 func TestLeaseValidator_SiblingCannotTakeLeaseDuringRateLimitWait(t *testing.T) {
 	store := storage.NewMemory()
 	waiting := make(chan struct{})
@@ -1093,9 +1060,6 @@ func TestLeaseValidator_PeerNotReadyReleasesForNextAcquire(t *testing.T) {
 	require.Equal(t, 2, calls)
 }
 
-// The D2 window must follow the epoch the payload was actually requested for.
-// req.EpochID is zero whenever the caller leaves it unset, and Validate then
-// resolves it from the phase.
 func TestExecutorFaultVerdict_UnsetRequestEpochUsesResolvedEpoch(t *testing.T) {
 	gone := fmt.Errorf("payload not found: %w", commonvalidation.ErrPayloadGone)
 	v := newFaultTestValidator(10, true, taggedFetch(gone), nil, nil)

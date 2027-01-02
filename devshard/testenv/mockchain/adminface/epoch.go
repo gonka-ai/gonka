@@ -6,12 +6,10 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// EpochAdvancer performs a catch-up epoch transition with simulated block production.
 type EpochAdvancer interface {
 	AdvanceEpoch(ctx context.Context) (*EpochAdvanceResponse, error)
 }
 
-// EpochAdvanceResponse is returned by POST /testenv/epoch with advance=true.
 type EpochAdvanceResponse struct {
 	Epoch                   inferencetypes.Epoch `json:"epoch"`
 	FromBlockHeight         int64                `json:"from_block_height"`

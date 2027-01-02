@@ -6,8 +6,6 @@ import (
 	cmtlog "github.com/cometbft/cometbft/libs/log"
 )
 
-// cometSlog routes Comet's WS client (nop by default) into slog so unmarshal
-// failures and full subscription channels are visible next to our own logs.
 type cometSlog struct{}
 
 func (cometSlog) Debug(msg string, keyvals ...interface{}) {

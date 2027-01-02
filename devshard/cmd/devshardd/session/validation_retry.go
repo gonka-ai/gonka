@@ -14,13 +14,11 @@ import (
 	"devshard/types"
 )
 
-// sessionManager abstracts *HostManager for testing.
 type sessionManager interface {
 	ActiveEscrowIDs() []string
 	hostSnapshot(escrowID string) (hostSnap, bool)
 }
 
-// staleLeaseStore abstracts storage.LeaseStore for testing.
 type staleLeaseStore interface {
 	AcquireOneStale(ctx context.Context, escrowId string, owner storage.LeaseOwner, ttl time.Duration) (uint64, uint64, error)
 	AcquireOneStaleAmong(ctx context.Context, escrowId string, epochID uint64, inferenceIDs []uint64, owner storage.LeaseOwner, ttl time.Duration) (uint64, uint64, error)
@@ -29,7 +27,6 @@ type staleLeaseStore interface {
 	Release(ctx context.Context, escrowId string, inferenceId, epochId uint64, owner storage.LeaseOwner) error
 }
 
-// hostSnap abstracts *host.Host state reads for testing.
 type hostSnap interface {
 	SnapshotState() types.EscrowState
 	Group() []types.SlotAssignment
@@ -40,13 +37,10 @@ const (
 	DefaultValidationLeaseTTL      = 32 * time.Minute
 )
 
-// ValidationRetryLoop scans for stale validation leases and re-runs validation for each
-// active in-memory session. A lease is stale when status is pending/submitted and
-// claimed_at < now() - leaseTTL (default 32m). FOR UPDATE SKIP LOCKED in the
-// underlying query ensures concurrent instances each pick a different row.
+// See README.md, "Validation retry".
 type ValidationRetryLoop struct {
 	leases   staleLeaseStore
-	inner    devshardpkg.ValidationEngine // no lease wrapping: lease already held
+	inner    devshardpkg.ValidationEngine
 	manager  sessionManager
 	phase    *chain.Phase
 	owner    storage.LeaseOwner
@@ -54,9 +48,6 @@ type ValidationRetryLoop struct {
 	interval time.Duration
 }
 
-// NewValidationRetryLoop recovers stale Postgres validation leases for loaded
-// sessions. inner must be a Validator without lease wrapping: this loop already
-// holds the lease via AcquireOneStale.
 func NewValidationRetryLoop(
 	leases storage.LeaseStore,
 	inner devshardpkg.ValidationEngine,
@@ -75,19 +66,16 @@ func NewValidationRetryLoop(
 	}
 }
 
-// WithInterval overrides the default retry interval. Used in tests and config-driven tuning.
 func (r *ValidationRetryLoop) WithInterval(d time.Duration) *ValidationRetryLoop {
 	r.interval = d
 	return r
 }
 
-// WithLeaseTTL overrides the default lease TTL. Used in tests and config-driven tuning.
 func (r *ValidationRetryLoop) WithLeaseTTL(d time.Duration) *ValidationRetryLoop {
 	r.leaseTTL = d
 	return r
 }
 
-// Run starts the retry ticker. Blocks until ctx is cancelled.
 func (r *ValidationRetryLoop) Run(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
@@ -107,16 +95,10 @@ func (r *ValidationRetryLoop) retryStaleValidationsOnce(ctx context.Context) {
 	}
 }
 
-// retryStaleValidationsForEscrow claims stale validation leases for this escrow
-// until AcquireOneStale returns none. A failed catch-up reclaims only leases
-// for inferences the in-memory snapshot already shows as owed.
 func (r *ValidationRetryLoop) retryStaleValidationsForEscrow(ctx context.Context, escrowID string) {
 	caughtUp := false
 	var models map[string]struct{}
 	for {
-		// Don't claim work this process cannot do. The snapshot can still
-		// unload between this check and AcquireOneStale; retryStaleValidation
-		// releases if that happens.
 		snap, ok := r.manager.hostSnapshot(escrowID)
 		if !ok {
 			return
@@ -125,10 +107,6 @@ func (r *ValidationRetryLoop) retryStaleValidationsForEscrow(ctx context.Context
 		if !caughtUp {
 			if live, ok := snap.(*host.Host); ok {
 				if err := live.CatchUpFromStore(ctx); err != nil {
-					// The snapshot may be behind the store. An inference we
-					// cannot see would be marked skipped, and skipped is
-					// terminal. Reclaim only rows the snapshot already shows
-					// as owed; leave the rest pending.
 					slog.Warn("devshardd: validation retry: catch-up from store failed, reclaiming owed leases only",
 						"escrow", escrowID, "error", err)
 					r.retryOwedStaleValidations(ctx, escrowID, live, &models)
@@ -148,16 +126,12 @@ func (r *ValidationRetryLoop) retryStaleValidationsForEscrow(ctx context.Context
 			return
 		}
 		if inferenceID == 0 {
-			return // no more stale leases for this escrow
+			return
 		}
 		r.handleStaleClaim(ctx, escrowID, inferenceID, leaseEpochID)
 	}
 }
 
-// retryOwedStaleValidations reclaims stale leases for inferences this host
-// owes a validation for in memory: finished and sampled, or challenged. The set
-// is read once per tick. A claimed row is no longer stale, so it is not picked
-// again; inferences that become owed later wait for the next tick.
 func (r *ValidationRetryLoop) retryOwedStaleValidations(ctx context.Context, escrowID string, live *host.Host, models *map[string]struct{}) {
 	ids := live.OwedValidationIDs()
 	if len(ids) == 0 {
@@ -186,11 +160,6 @@ func (r *ValidationRetryLoop) retryOwedStaleValidations(ctx context.Context, esc
 }
 
 func (r *ValidationRetryLoop) handleStaleClaim(ctx context.Context, escrowID string, inferenceID, leaseEpochID uint64) {
-	// Sessions are epoch-bounded: validation is no longer useful once the
-	// chain advances beyond the inference epoch. Rows may be retained longer
-	// for history and cleanup, but retry should stop after epoch+1: the
-	// phase reaches epoch+1 at poc_start, while escrows of the lease epoch
-	// still serve until set_new_validators.
 	if r.phase != nil && r.phase.EpochID() > leaseEpochID+1 {
 		slog.Info("devshardd: validation retry: epoch stale, skipping validation",
 			"escrow", escrowID, "inference", inferenceID,
@@ -201,8 +170,6 @@ func (r *ValidationRetryLoop) handleStaleClaim(ctx context.Context, escrowID str
 
 	if err := r.retryStaleValidation(ctx, escrowID, inferenceID, leaseEpochID); err != nil {
 		if errors.Is(err, devshardpkg.ErrValidationDeferred) {
-			// The claim is no longer stale, even if release failed. Keep looking
-			// for other models; the availability check stops us once all are empty.
 			return
 		}
 		slog.Warn("devshardd: validation retry: validation failed",
@@ -210,9 +177,6 @@ func (r *ValidationRetryLoop) handleStaleClaim(ctx context.Context, escrowID str
 	}
 }
 
-// validationModelsAvailable reports whether this process can validate at least
-// one model present in the snapshot. Engines without a credit gate are always
-// available. models caches the snapshot's model set for the rest of the tick.
 func (r *ValidationRetryLoop) validationModelsAvailable(snap hostSnap, models *map[string]struct{}) bool {
 	gate, gated := r.inner.(devshardpkg.ValidationAvailability)
 	if !gated {
@@ -255,11 +219,6 @@ func (r *ValidationRetryLoop) releaseOwnedLease(ctx context.Context, escrowID st
 	}
 }
 
-// retryStaleValidation reconstructs a ValidateRequest from in-memory session state, runs
-// validation via the inner engine, submits the result to the host's mempool,
-// and marks the lease submitted. Stale submitted leases remain retryable because
-// the mempool tx is not durable until it is applied as a diff. Challenged
-// inferences are released so the hot path can publish MsgValidationVote.
 func (r *ValidationRetryLoop) retryStaleValidation(ctx context.Context, escrowID string, inferenceID, epochID uint64) error {
 	acquiredAt := time.Now()
 	h, ok := r.manager.hostSnapshot(escrowID)
@@ -369,8 +328,6 @@ func validationAlreadyInMempool(h *host.Host, inferenceID uint64) bool {
 	return false
 }
 
-// lookupValidateTarget reconstructs a ValidateRequest from the host's current
-// in-memory state snapshot. found is false when the inference is absent.
 func lookupValidateTarget(h hostSnap, escrowID string, inferenceID, epochID uint64) (devshardpkg.ValidateRequest, types.InferenceStatus, bool) {
 	st := h.SnapshotState()
 	rec, ok := st.Inferences[inferenceID]
@@ -397,9 +354,6 @@ func lookupValidateTarget(h hostSnap, escrowID string, inferenceID, epochID uint
 	}, rec.Status, true
 }
 
-// submitValidationToMempool signs and inserts a MsgValidation into the host's
-// in-memory mempool using exported APIs only (no modification to host.go).
-// The tx is delivered to the client in the next HostResponse.Mempool.
 func submitValidationToMempool(h *host.Host, inferenceID uint64, valid bool) error {
 	msg := &types.MsgValidation{
 		InferenceId:   inferenceID,

@@ -199,8 +199,6 @@ func TestEscrowWarmSink_OnEscrowSettledDropsCache(t *testing.T) {
 	require.ErrorIs(t, err, devshardstorage.ErrEscrowCacheNotFound)
 }
 
-// perEscrowBridge answers GetEscrow from a fixed table so a rehydrate sweep can
-// mix settled, open, and unreachable escrows in one pass.
 type perEscrowBridge struct {
 	bridge.MainnetBridge
 	mu       sync.Mutex
@@ -250,8 +248,6 @@ func newActiveSessionStore(t *testing.T, escrowIDs ...string) *devshardstorage.M
 	return store
 }
 
-// A settlement that landed while the host's cursor was unservable is gone from
-// the dapi ring forever. The reset sweep is the only thing that notices.
 func TestEscrowWarmSink_RehydrateFinalizesChainSettledSessions(t *testing.T) {
 	store := newActiveSessionStore(t, "1", "2")
 	br := &perEscrowBridge{settled: map[string]bool{"1": true}}
@@ -287,8 +283,6 @@ func TestEscrowWarmSink_RehydrateKeepsSessionsWhenChainUnreachable(t *testing.T)
 	require.Len(t, active, 1)
 }
 
-// A dapi stuck in a reset loop would otherwise re-query every open escrow on
-// every poll.
 func TestEscrowWarmSink_RehydrateThrottlesRepeatSweeps(t *testing.T) {
 	store := newActiveSessionStore(t, "1")
 	br := &perEscrowBridge{}
@@ -301,8 +295,6 @@ func TestEscrowWarmSink_RehydrateThrottlesRepeatSweeps(t *testing.T) {
 	require.Equal(t, 1, br.callCount(), "second sweep inside the throttle window must not re-query")
 }
 
-// An incomplete sweep leaves escrows unresolved, so the throttle must not defer
-// the retry by a full interval.
 func TestEscrowWarmSink_RehydrateRetriesAfterIncompleteSweep(t *testing.T) {
 	store := newActiveSessionStore(t, "1")
 	br := &perEscrowBridge{errs: map[string]error{"1": errors.New("chain down")}}
@@ -324,8 +316,6 @@ func TestEscrowWarmSink_RehydrateRetriesAfterIncompleteSweep(t *testing.T) {
 	require.Empty(t, active)
 }
 
-// RehydrateOpenEscrows runs inline on the host-events loop, so a chain that
-// accepts connections but never answers must not stall event delivery.
 func TestEscrowWarmSink_RehydrateHungChainDoesNotStallEventLoop(t *testing.T) {
 	store := newActiveSessionStore(t, "1")
 	br := &perEscrowBridge{settled: map[string]bool{"1": true}, delay: time.Minute}

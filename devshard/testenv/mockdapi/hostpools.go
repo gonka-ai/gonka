@@ -13,16 +13,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// unmappedHost is the stats key for callers whose peer IP has no host ID.
 const unmappedHost = "unmapped"
 
 const (
-	// nameRefreshEvery throttles DNS re-resolution triggered by one unknown peer.
 	nameRefreshEvery  = time.Second
 	nameLookupTimeout = 2 * time.Second
 )
 
-// HostStats is one host's row in GET /testenv/host-stats.
 type HostStats struct {
 	Challenged          bool              `json:"challenged"`
 	Nodes               []string          `json:"nodes,omitempty"`
@@ -32,29 +29,24 @@ type HostStats struct {
 	AcquireErrors       uint64            `json:"acquire_errors"`
 }
 
-// hostPools binds ML nodes to hosts so an ML fault lands on one participant,
-// like production where each participant's dapi owns its nodes.
+// See README.md, "ML node pool".
 type hostPools struct {
-	addrs     map[string]string   // peer IP -> host ID
-	names     map[string]string   // DNS name (compose service) -> host ID
-	pools     map[string][]string // host ID -> bound node IDs
-	shared    []string            // fallback pool for unmapped or unbound hosts
-	allNodes  []string
-	mu        sync.Mutex
-	cursor    map[string]int // host ID -> next preferred node index
-	challenge map[string]bool
-	stats     map[string]*HostStats
-	// lookup resolves names; resolved maps their current IPs to hosts.
+	addrs      map[string]string
+	names      map[string]string
+	pools      map[string][]string
+	shared     []string
+	allNodes   []string
+	mu         sync.Mutex
+	cursor     map[string]int
+	challenge  map[string]bool
+	stats      map[string]*HostStats
 	lookup     func(ctx context.Context, name string) ([]string, error)
 	nameIPs    map[string][]string
 	resolved   map[string]string
-	lastTry    map[string]time.Time // unknown peer IP -> last refresh it triggered
+	lastTry    map[string]time.Time
 	minRefresh time.Duration
 }
 
-// newHostPools builds the binding. hostAddrs keys are peer IPs or DNS names,
-// resolved lazily since hosts start later with dynamic IPs. Unbound nodes are the
-// fallback pool, or every node when all are bound, so no caller is starved.
 func newHostPools(nodes []MLNode, nodeHosts, hostAddrs map[string]string) *hostPools {
 	p := &hostPools{
 		addrs:      make(map[string]string, len(hostAddrs)),
@@ -90,8 +82,6 @@ func newHostPools(nodes []MLNode, nodeHosts, hostAddrs map[string]string) *hostP
 	return p
 }
 
-// hostFor maps the gRPC caller to a host ID, or "" when its IP is not mapped.
-// An unknown IP re-resolves the host names, at most once per minRefresh per IP.
 func (p *hostPools) hostFor(ctx context.Context) string {
 	pr, ok := peer.FromContext(ctx)
 	if !ok || pr.Addr == nil {
@@ -120,8 +110,6 @@ func (p *hostPools) hostFor(ctx context.Context) string {
 	return host
 }
 
-// refresh re-resolves every host name and returns the host now owning ip.
-// A name that fails to resolve keeps its previous IPs.
 func (p *hostPools) refresh(ip string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), nameLookupTimeout)
 	defer cancel()
@@ -145,12 +133,6 @@ func (p *hostPools) refresh(ip string) string {
 	return p.resolved[ip]
 }
 
-// scope narrows req to host's pool by excluding every other node, so the
-// params server keeps its lock table and stage logs. preferred allows only the
-// host's next node in its own rotation, because the params round-robin cursor
-// is shared by all hosts and would skew a small pool; the caller retries with
-// the full pool (preferred=nil) when that node is busy. Both are nil when the
-// pool is the whole node list or p is nil.
 func (p *hostPools) scope(host string, req *gen.AcquireMLNodeRequest) (preferred, full *gen.AcquireMLNodeRequest) {
 	if p == nil {
 		return nil, nil
@@ -232,7 +214,6 @@ func (p *hostPools) record(host, nodeID string, err error, rejected bool) {
 	}
 }
 
-// snapshot lists every configured host, plus any host or unmapped caller seen.
 func (p *hostPools) snapshot() map[string]HostStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()

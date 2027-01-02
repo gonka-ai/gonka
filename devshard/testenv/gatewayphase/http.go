@@ -1,5 +1,3 @@
-// Package gatewayphase serves minimal public-API stubs for the gateway's
-// ChainPhaseGate in the testenv (epochs/latest + current participants).
 package gatewayphase
 
 import (
@@ -10,29 +8,18 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// Config tunes the stub epoch/participant responses.
 type Config struct {
-	BlockHeight int64
-	EpochIndex  uint64
-	// PoCStartBlockHeight is latest_epoch.poc_start_block_height.
-	PoCStartBlockHeight int64
-	// Phase is latest_epoch's epoch phase; empty means Inference, the phase that blocks nothing.
-	Phase string
-	// ConfirmationPoCActive drives is_confirmation_poc_active, the other half of the blocking state.
+	BlockHeight           int64
+	EpochIndex            uint64
+	PoCStartBlockHeight   int64
+	Phase                 string
 	ConfirmationPoCActive bool
-	// Participants is what current/participants reports; empty means no weights and everyone preserved.
-	Participants []Participant
-	// Live, when set, is read per request; without it the values are those of the moment Mount ran.
-	Live func() Config
-	// Source, when set, supplies live chain state on every request and the
-	// static fields above are ignored. A Source error answers 503.
-	Source Source
-	// Schedule overrides the reported phase and is exposed as GET/POST
-	// /testenv/phase; nil reports Inference, or Live's phase when Live is set.
-	Schedule *Schedule
+	Participants          []Participant
+	Live                  func() Config
+	Source                Source
+	Schedule              *Schedule
 }
 
-// Participant is one entry of the current-participants response; the weight rides on an ML node.
 type Participant struct {
 	Address      string
 	InferenceURL string
@@ -41,7 +28,6 @@ type Participant struct {
 	Preserved    bool
 }
 
-// State is the chain view the stub reports.
 type State struct {
 	BlockHeight         int64
 	EpochIndex          uint64
@@ -49,12 +35,8 @@ type State struct {
 	Participants        []Participant
 }
 
-// Source reads the chain state behind the stub.
 type Source func(ctx context.Context) (State, error)
 
-// participantPoCWeight is each Source participant's single ML-node poc_weight. The
-// gateway allows floor(weight * 5 / 10000) requests per participant by
-// default, so 1 gave zero capacity; this gives 5000. Equal weights keep routing even.
 const participantPoCWeight = 10_000_000
 
 func (p Participant) render() map[string]any {
@@ -92,7 +74,6 @@ func (p Participant) renderSourced() map[string]any {
 	}
 }
 
-// phaseOf keeps Inference the default.
 func phaseOf(cfg Config) string {
 	if cfg.Phase == "" {
 		return PhaseInference
@@ -113,8 +94,7 @@ func withDefaults(cfg Config) Config {
 	return cfg
 }
 
-// Mount registers GET /v1/epochs/latest and GET /v1/epochs/current/participants,
-// plus GET/POST /testenv/phase unless Live is set: a Live caller owns that route.
+// See ../mockdapi/README.md, "Gateway public API stubs".
 func Mount(g *echo.Group, mounted Config) {
 	if g == nil {
 		return

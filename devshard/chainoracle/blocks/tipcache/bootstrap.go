@@ -6,8 +6,6 @@ import (
 	"common/chainoracle/blocks"
 )
 
-// WithBootstrap is Latest from the Comet cache, falling back to a chain
-// adapter until the first NewBlock arrives. Subscribe is cache-only.
 type WithBootstrap struct {
 	Live *Cache
 	Boot blocks.BlockOracle

@@ -10,37 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// MultiConfigOpts customizes WriteMultiConfig skeletons.
-// ValidationRate 0 omits the field so gencompose/ApplyDefaults use the
-// testenv default (6000 bps). Pass a non-zero value (e.g. 10000) per scenario.
 type MultiConfigOpts struct {
-	Hosts          int
-	EscrowSlots    int
-	MaxNonce       uint32 // 0 = default; else params.max_nonce
-	EscrowAmount   uint64 // 0 = default; else the seed escrow's balance (gencompose default: 1_000_000)
-	ValidationRate uint32 // 0 = default; else params + seed escrow snapshot
-	MLNodes        int    // 0 = default (1); >1 boots a multi mock-openai pool
-	// RefusalTimeout and ExecutionTimeout are seconds; 0 = default. Both reach
-	// params and the seed escrow, so the escrow live at boot already has them.
-	RefusalTimeout   int64
-	ExecutionTimeout int64
-	// HeightsyncTimeoutClock nil leaves the seed on the legacy wall clock.
-	// A set value is written on params and the seed escrow together.
+	Hosts                  int
+	EscrowSlots            int
+	MaxNonce               uint32
+	EscrowAmount           uint64
+	ValidationRate         uint32
+	MLNodes                int
+	RefusalTimeout         int64
+	ExecutionTimeout       int64
 	HeightsyncTimeoutClock *bool
 }
 
-// WriteStackConfig writes the standard two-versiond stack config.
-// Service ports are selected at runtime and published on Docker-assigned
-// localhost ports, so citest can coexist with local-test-net and dev stacks.
-// It uses the default validation_rate rather than the lease-race 100% rate.
 func WriteStackConfig(t *testing.T, dir string) {
 	t.Helper()
 	WriteMultiConfig(t, dir, MultiConfigOpts{Hosts: 2, EscrowSlots: 2})
 }
 
-// WriteValidationLeaseRaceConfig writes a three-host validation lease config:
-// hosts[0]+hosts[1] = HA same KEY_NAME; hosts[2] = solo executor participant.
-// Seeds validation_rate=10000 (100%) for dense lease races.
 func WriteValidationLeaseRaceConfig(t *testing.T, dir string) {
 	t.Helper()
 	WriteMultiConfig(t, dir, MultiConfigOpts{
@@ -50,9 +36,6 @@ func WriteValidationLeaseRaceConfig(t *testing.T, dir string) {
 	})
 }
 
-// WritePayloadWithholdingConfig writes HA pair + two solo participants (3
-// distinct addresses) so a Phase-A false vote can still reach VoteThreshold in
-// Phase B. Seeds validation_rate=10000.
 func WritePayloadWithholdingConfig(t *testing.T, dir string) {
 	t.Helper()
 	WriteMultiConfig(t, dir, MultiConfigOpts{
@@ -62,7 +45,6 @@ func WritePayloadWithholdingConfig(t *testing.T, dir string) {
 	})
 }
 
-// WriteMultiConfig writes a multi-versiond citest skeleton with the given opts.
 func WriteMultiConfig(t *testing.T, dir string, opts MultiConfigOpts) {
 	t.Helper()
 	if opts.Hosts < 2 {
@@ -164,7 +146,6 @@ grantees:
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(skeleton), 0o644))
 }
 
-// WriteSingleVersiondConfig writes a single-host config for the gateway smoke test.
 func WriteSingleVersiondConfig(t *testing.T, dir string) {
 	t.Helper()
 	skeleton := strings.TrimPrefix(`chain_id: gonka-test

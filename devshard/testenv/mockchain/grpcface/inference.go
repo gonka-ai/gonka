@@ -15,13 +15,12 @@ import (
 	"devshard/testenv/mockchain/store"
 )
 
-// InferenceServer implements the inference module Query gRPC surface needed for Phase 3a.
+// See ../README.md, "gRPC face".
 type InferenceServer struct {
 	inferencetypes.UnimplementedQueryServer
 	store *store.Store
 }
 
-// NewInferenceServer returns a QueryServer backed by store.
 func NewInferenceServer(st *store.Store) *InferenceServer {
 	return &InferenceServer{store: st}
 }
@@ -68,8 +67,6 @@ func (s *InferenceServer) Participant(_ context.Context, req *inferencetypes.Que
 	}
 	switch s.store.GetParticipantMode(req.GetIndex()) {
 	case store.ParticipantModeUnavailable:
-		// Not codes.Unavailable: common/chain reads that as "gRPC down" and moves
-		// every query to CometBFT RPC for 30 min, which mock-chain does not serve.
 		return nil, status.Error(codes.DeadlineExceeded, "participant query unavailable (testenv)")
 	case store.ParticipantModeAbsent:
 		return nil, status.Errorf(codes.NotFound, "participant %s not found (testenv)", req.GetIndex())
@@ -117,19 +114,16 @@ func (s *InferenceServer) WarmKeyEntry(_ context.Context, req *inferencetypes.Qu
 	return &inferencetypes.QueryWarmKeyEntryResponse{Entry: entry}, nil
 }
 
-// CometServer implements cmtservice for GetLatestBlock (Phase 3a) and GetBlockByHeight.
 type CometServer struct {
 	cmtservice.UnimplementedServiceServer
 	store *store.Store
 	rpc   *rpcface.Service
 }
 
-// NewCometServer returns a cmtservice server backed by store. With rpc set, blocks carry the time and hash the CometBFT RPC serves at the same height; without it GetBlockByHeight is unimplemented.
 func NewCometServer(st *store.Store, rpc *rpcface.Service) *CometServer {
 	return &CometServer{store: st, rpc: rpc}
 }
 
-// GetNodeInfo answers with the chain id as "network"; the gateway reads it before signing anything.
 func (s *CometServer) GetNodeInfo(_ context.Context, _ *cmtservice.GetNodeInfoRequest) (*cmtservice.GetNodeInfoResponse, error) {
 	return &cmtservice.GetNodeInfoResponse{
 		DefaultNodeInfo: &p2p.DefaultNodeInfo{Network: s.store.GetChainID()},

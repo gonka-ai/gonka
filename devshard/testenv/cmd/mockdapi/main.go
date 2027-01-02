@@ -16,13 +16,9 @@ import (
 	"devshard/testenv/mockdapi"
 )
 
-// ServiceName is the OTel service.name and matches the compose service label
-// Alloy/Promtail stamp, so Tempo and Loki filters use the same string.
 const ServiceName = "mock-dapi"
 
 func main() {
-	// Default json so stage=mlnode_acquire/release are Loki | json fields even
-	// when compose forgets LOG_FORMAT (text mode puts stage only in msg).
 	observability.InstallLogger(envOr("LOG_FORMAT", "json"))
 
 	cfg := mockdapi.DefaultConfig()
@@ -76,8 +72,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Init installs the W3C propagator even with OTel disabled, which is what
-	// lets inbound traceparent metadata reach the acquire/release log lines.
 	shutdownObs, err := observability.Init(ctx, observability.Config{ServiceName: ServiceName})
 	if err != nil {
 		log.Printf("mock-dapi: observability init: %v", err)

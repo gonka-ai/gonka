@@ -13,9 +13,6 @@ import (
 	"devshard/signing"
 )
 
-// chainIdentity wraps a common/chain.Client with signing identity metadata.
-// It satisfies both session.PayloadAuthClient and inference.PayloadAuthClient
-// without depending on the ignite client for gRPC connectivity.
 type chainIdentity struct {
 	client      *chain.Client
 	accountAddr string

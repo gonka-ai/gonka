@@ -16,15 +16,11 @@ import (
 )
 
 const (
-	defaultScannerBufferSize = 64 * 1024 // 64KB initial scanner buffer
+	defaultScannerBufferSize = 64 * 1024
 
-	// mlNodeHTTPTimeout covers the full ML-node chat completion, including
-	// streaming the response body. It matches the 32-minute session
-	// ExecutionTimeout so the HTTP client does not abort a live inference.
 	mlNodeHTTPTimeout = 32 * time.Minute
 )
 
-// NewNoRedirectClient returns an HTTP client that does not follow redirects.
 func NewNoRedirectClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
@@ -34,7 +30,7 @@ func NewNoRedirectClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// An error means the answer is partial and must not be stored.
+// See README.md, "Proxy".
 func proxyResponse(
 	resp *http.Response,
 	w http.ResponseWriter,
@@ -85,10 +81,6 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 				logging.Error("Failed to process streamed response line", types.Inferences,
 					"inferenceId", inferenceId, "error", err, "line", line,
 				)
-				// Headers are already on the wire. A raw error string would land
-				// inside the signed SSE body; write one sanitized event instead.
-				// A non-blank line already written is still an open event, so
-				// close it before the error or the two lines become one event.
 				if !clientGone {
 					if eventOpen {
 						_, _ = io.WriteString(w, "\n")
@@ -109,7 +101,6 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 		if clientGone {
 			continue
 		}
-		// The caller leaving does not undo the work: the rest of the stream is still read, stored and committed.
 		if _, err := fmt.Fprintln(w, lineToProxy); err != nil {
 			logging.Warn("The caller stopped reading, finishing the inference without it", types.Inferences,
 				"inferenceId", inferenceId, "error", err)
@@ -117,7 +108,6 @@ func proxyTextStreamResponse(resp *http.Response, w http.ResponseWriter, respons
 			continue
 		}
 		eventOpen = lineToProxy != ""
-		// An event ends at its blank line, so flushing there sends it whole in one write.
 		if canFlush && line == "" {
 			flusher.Flush()
 		}

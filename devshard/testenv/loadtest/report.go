@@ -16,27 +16,23 @@ const (
 	reportMissing  = "—"
 )
 
-// reportStatusOrder is the order of the verdict counts and of the every-check table.
 var reportStatusOrder = []string{statusFix, "XPASS", statusInvalid, "XFAIL", statusNotJudged, statusPass}
 
 var endStatePrefixes = []string{"devshard.", "escrow_rotation.", "invariants.escrow-accounting-reconciles.", "invariants.no-nonce-left-pending.", "invariants.no-runtime-for-deactivated-escrow."}
 
 type runReport struct {
-	summary Summary
-	passed  bool
-	checks  []AssertionResult
-	events  []EventRecord
-	windows []requestWindowStats
-	ladder  ladderReport
-	latency runLatency
-	health  *harnessHealth
-	inputs  RunInputs
-	// scenario is the run's run.yaml; nil when it is missing or does not load.
+	summary  Summary
+	passed   bool
+	checks   []AssertionResult
+	events   []EventRecord
+	windows  []requestWindowStats
+	ladder   ladderReport
+	latency  runLatency
+	health   *harnessHealth
+	inputs   RunInputs
 	scenario *Scenario
 }
 
-// WriteReport renders the run's fixed-template report from its artifacts
-// into report.md and returns it; it reads only files the run wrote.
 func WriteReport(outputDir string) (string, error) {
 	run, err := loadRunReport(outputDir)
 	if err != nil {
@@ -140,7 +136,6 @@ func (r runReport) checkCells(name string) (status, expected, actual string) {
 	return reportStatus(check), check.Expected, check.Actual
 }
 
-// verdict is the run's overall result as the report heads it.
 func (r runReport) verdict() string {
 	if r.passed {
 		return statusPass
@@ -173,8 +168,6 @@ func (r runReport) render(runName string) string {
 	return out.String()
 }
 
-// renderStalledShare puts the run's stalled share under the verdict: only
-// fault-window checks can turn INVALID, so the counts alone hide a void run.
 func (r runReport) renderStalledShare(out *strings.Builder) {
 	if r.health == nil {
 		out.WriteString("Stalled: not recorded (invariants.json has no harness_health).\n\n")
@@ -255,7 +248,6 @@ func shareOf(part, whole int) string {
 	return fmt.Sprintf("%d of %d (%.2f%%)", part, whole, float64(part)/float64(whole)*100)
 }
 
-// percentBound turns an assertion bound like "<= 0.1200 (12.00%)" into "<= 12.00%".
 func percentBound(expected string) string {
 	open, closing := strings.Index(expected, "("), strings.LastIndex(expected, ")")
 	if open < 0 || closing < open {

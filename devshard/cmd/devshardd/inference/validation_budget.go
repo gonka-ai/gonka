@@ -13,9 +13,6 @@ import (
 	"devshard/storage"
 )
 
-// creditProbeFresh is how long a shared-credit lookup can be reused. The
-// check runs while the host lock is held, so a collect over many inferences
-// must not query once per inference.
 const creditProbeFresh = time.Second
 
 type creditProbe struct {
@@ -25,14 +22,9 @@ type creditProbe struct {
 
 const defaultValidationCreditTTL = 60 * time.Minute
 
-// defaultValidationCreditHold is how long a reserved shared credit stays out
-// of the siblings' reach without a renewal.
 const defaultValidationCreditHold = 2 * time.Minute
 
-// validationBudget is shared by all escrows using this process's Engine.
-// Credits expire individually and are spent oldest first. The process-local
-// budget starts empty on restart. Replicas of one participant use the shared
-// store instead, so a credit outlives the process that earned it.
+// See README.md, "Validation credits".
 type validationBudget struct {
 	mu      sync.Mutex
 	ttl     time.Duration
@@ -44,7 +36,6 @@ func newValidationBudget(ttl time.Duration) *validationBudget {
 	return &validationBudget{ttl: ttl, credits: make(map[string][]time.Time), now: time.Now}
 }
 
-// live must be called with mu held.
 func (b *validationBudget) live(model string, now time.Time) []time.Time {
 	credits := b.credits[model]
 	for len(credits) > 0 && !credits[0].After(now) {
@@ -60,8 +51,6 @@ func (b *validationBudget) earn(model string) {
 	b.credits[model] = append(b.live(model, now), now.Add(b.ttl))
 }
 
-// available avoids payload fetching for an exhausted model. reserve is the
-// authoritative check: concurrent workers cannot reserve the same credit.
 func (b *validationBudget) available(model string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -74,8 +63,6 @@ func (b *validationBudget) available(model string) bool {
 	return true
 }
 
-// reserve takes a credit before node acquisition. The credit is spent unless
-// refund runs.
 func (b *validationBudget) reserve(model string) (refund func(), ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -100,16 +87,12 @@ func (b *validationBudget) reserve(model string) (refund func(), ok bool) {
 				return
 			}
 			credits := b.live(model, now)
-			// Other workers may return reservations out of order. Preserve FIFO expiry.
 			i := sort.Search(len(credits), func(i int) bool { return !credits[i].Before(expiry) })
 			b.credits[model] = slices.Insert(credits, i, expiry)
 		})
 	}, true
 }
 
-// UseSharedValidationCredits spends this participant's credits from store.
-// store is the Postgres table shared by replicas of participant. A nil store
-// or an empty participant keeps the process-local budget.
 func (e *Engine) UseSharedValidationCredits(store storage.ValidationCreditStore, participant string) {
 	if e == nil || store == nil || participant == "" {
 		return
@@ -170,8 +153,6 @@ func (e *Engine) dropCreditProbe(model string) {
 	e.creditMu.Unlock()
 }
 
-// validationCredit is one reserved credit. The first of spend and refund
-// settles it and the other becomes a no-op. A nil credit costs nothing.
 type validationCredit struct {
 	once     sync.Once
 	spendFn  func()
@@ -197,10 +178,6 @@ func (e *Engine) sharedCreditHold() time.Duration {
 	return defaultValidationCreditHold
 }
 
-// reserveValidationCredit takes one credit for a validation before node
-// acquisition. The caller spends it once an ML node answers and refunds it
-// otherwise. Paths other than validation get a nil credit.
-// ErrValidationDeferred means there is no credit to take.
 func (e *Engine) reserveValidationCredit(ctx context.Context, path observability.Path, model string) (*validationCredit, error) {
 	if path != observability.PathValidate {
 		return nil, nil
@@ -241,9 +218,6 @@ func (e *Engine) reserveValidationCredit(ctx context.Context, path observability
 	}, nil
 }
 
-// renewValidationCredit keeps h held until the returned stop runs. An ML call
-// may outlast many holds; a replica that dies stops renewing and the credit
-// returns to its siblings once the hold lapses.
 func (e *Engine) renewValidationCredit(h storage.ValidationCreditHold, model string, hold time.Duration) (stop func()) {
 	done := make(chan struct{})
 	go func() {

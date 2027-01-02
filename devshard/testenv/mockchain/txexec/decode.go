@@ -13,13 +13,11 @@ const (
 	SettleEscrowMsgTypeURL = "/inference.inference.MsgSettleDevshardEscrow"
 )
 
-// DecodedMsg is one inference message extracted from a signed tx.
 type DecodedMsg struct {
 	Create *inferencetypes.MsgCreateDevshardEscrow
 	Settle *inferencetypes.MsgSettleDevshardEscrow
 }
 
-// DecodeTxMessages parses a signed TxRaw and returns supported inference messages.
 func DecodeTxMessages(txBytes []byte) ([]DecodedMsg, error) {
 	var raw txtypes.TxRaw
 	if err := proto.Unmarshal(txBytes, &raw); err != nil {

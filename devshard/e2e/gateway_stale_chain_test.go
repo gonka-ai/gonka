@@ -12,7 +12,6 @@ import (
 	"devshard/e2e/testutil"
 )
 
-// staleSnapshotLimitSeconds sits above the observer's refresh cadence.
 const staleSnapshotLimitSeconds = 40
 
 // Test flow:

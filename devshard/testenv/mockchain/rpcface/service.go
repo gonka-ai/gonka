@@ -23,14 +23,13 @@ import (
 
 const defaultBlockInterval = time.Second
 
-// Config tunes the CometBFT RPC face (Phase 3b).
 type Config struct {
 	BlockInterval      time.Duration
 	BlockIntervalDelta time.Duration
 	BlockSeed          int64
 }
 
-// Service owns the event bus, block ticker, and tx event publishing for mock-chain RPC.
+// See ../README.md, "Headers and epochs".
 type Service struct {
 	store *store.Store
 	bus   *cmttypes.EventBus
@@ -47,7 +46,6 @@ type Service struct {
 	stopOnce sync.Once
 }
 
-// NewService wires a CometBFT RPC service over st. Caller must call Serve to listen.
 func NewService(st *store.Store, config Config) (*Service, error) {
 	if st == nil {
 		return nil, fmt.Errorf("mockchain rpc: nil store")
@@ -81,13 +79,10 @@ func NewService(st *store.Store, config Config) (*Service, error) {
 	return s, nil
 }
 
-// Store returns the backing chain store.
 func (s *Service) Store() *store.Store {
 	return s.store
 }
 
-// BlockStamp is the hash and time published on JSON-RPC /block and NewBlock
-// for height. Hosts that read the chain over gRPC stamp this same pair.
 func (s *Service) BlockStamp(height int64) (hash []byte, at time.Time, err error) {
 	if s == nil || height <= 0 {
 		return nil, time.Time{}, fmt.Errorf("mockchain rpc: no signed header at %d", height)
@@ -99,12 +94,10 @@ func (s *Service) BlockStamp(height int64) (hash []byte, at time.Time, err error
 	return append([]byte(nil), id.Hash...), header.Time, nil
 }
 
-// EventBus exposes the CometBFT event bus (tests).
 func (s *Service) EventBus() *cmttypes.EventBus {
 	return s.bus
 }
 
-// PutEscrowAndEmit stores an escrow and publishes a devshard_escrow_created Tx event.
 func (s *Service) PutEscrowAndEmit(e *inferencetypes.DevshardEscrow) error {
 	if e == nil || e.Id == 0 {
 		return fmt.Errorf("mockchain rpc: invalid escrow")
@@ -113,7 +106,6 @@ func (s *Service) PutEscrowAndEmit(e *inferencetypes.DevshardEscrow) error {
 	return s.publishEscrowCreated(e)
 }
 
-// PublishEscrowCreated emits devshard_escrow_created for an existing escrow record.
 func (s *Service) PublishEscrowCreated(id uint64) error {
 	e := s.store.GetEscrow(id)
 	if e == nil {
@@ -130,7 +122,6 @@ func (s *Service) publishEscrowCreated(e *inferencetypes.DevshardEscrow) error {
 	return s.bus.PublishEventTx(txResult(height, escrowCreatedEvent(e)))
 }
 
-// PublishEscrowSettled emits devshard_escrow_settled for an escrow id.
 func (s *Service) PublishEscrowSettled(id uint64, settler string, totalPayout, fees, remainder uint64) error {
 	height := s.store.GetBlockHeight()
 	if height == 0 {
@@ -189,7 +180,6 @@ func (s *Service) routes() map[string]*rpcserver.RPCFunc {
 	}
 }
 
-// Serve listens on addr until ctx is cancelled.
 func (s *Service) Serve(ctx context.Context, addr string) error {
 	s.mu.Lock()
 	if s.started {
@@ -246,7 +236,6 @@ func (s *Service) Stop() {
 	})
 }
 
-// AttachInProcess exposes RPC+websocket for an existing service (tests).
 func (s *Service) AttachInProcess(ctx context.Context) (string, func(), error) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -272,7 +261,6 @@ func (s *Service) AttachInProcess(ctx context.Context) (string, func(), error) {
 	return "http://" + lis.Addr().String(), cleanup, nil
 }
 
-// NewInProcessServer starts RPC on a random localhost port for tests.
 func NewInProcessServer(st *store.Store, cfg Config) (*Service, string, func(), error) {
 	svc, err := NewService(st, cfg)
 	if err != nil {

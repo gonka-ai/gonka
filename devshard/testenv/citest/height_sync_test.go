@@ -17,9 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestHeightSync_MockDapiBlockAt is the 0.2.15-v5 stand-in: mock-dapi
-// mounts GET /block/:height. Real dapi cannot replace mock-dapi in this
-// stack because mock-chain is not CometBFT.
 func TestHeightSync_MockDapiBlockAt(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -47,8 +44,6 @@ func TestHeightSync_MockDapiBlockAt(t *testing.T) {
 	require.Greater(t, h2, h1, "mock-dapi /block/:height should advance")
 }
 
-// TestHeightSync_CadenceEmitsAnchor is height-sync against new dapi (0.2.15-v5
-// /block/*). First inference is a session-start Anchor.
 func TestHeightSync_CadenceEmitsAnchor(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -162,10 +157,6 @@ func TestHeightSync_FeedStoppedOmitsThenRecovers(t *testing.T) {
 	require.Contains(t, recovered, "heightsync: emit")
 }
 
-// TestHeightSync_LegacyDapiChatCompletes is the 0.2.15 stand-in: mock-dapi
-// omits /block/* the way a dapi built from ak/height-sync-protocol (no mount)
-// does. Chat still completes; Strong is never claimed. Direct-chain failover
-// cannot Anchor on mock-chain (no Comet /block), so emit is Omit — same as D7.
 func TestHeightSync_LegacyDapiChatCompletes(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -204,12 +195,8 @@ func TestContainerE2E_HeightSync_QuietEscrowHeartbeat(t *testing.T) {
 	})
 	harness.WaitStackHealthy(t, stack, eps)
 	harness.WaitGatewayChatReady(t, client, eps.GatewayHTTP, 3*time.Minute, stack)
-	// §10.3.1: F is host-signed and lands on the next nonce. Seed only warms
-	// the envelope; a session that never infers never heartbeats.
 	seedHeightSyncFloor(t, cfg, eps)
 
-	// skipped_no_height is expected until F exists; after the bootstrap the
-	// first quiet turn is due one Interval later (6s).
 	escrowID := harness.GetGatewayEscrowID(t, nil, eps.GatewayHTTP)
 	waitHeartbeatOpened(t, eps, escrowID)
 	logs, err := stack.ComposeLogsTail(800, "gateway")
@@ -221,8 +208,6 @@ func TestContainerE2E_HeightSync_QuietEscrowHeartbeat(t *testing.T) {
 		return len(view.PeerSeen) > 0
 	})
 
-	// Anchor seal / empty-height counters move once the tip has passed D_ack
-	// (H44/H45). Either is enough — tip motion is not under our control.
 	harness.WaitHeightSyncView(t, client, eps.GatewayHTTP, escrowID, heightSyncWait, func(view harness.HeightSyncView) bool {
 		return view.AnchorsLastSealed != nil || view.BlocksWithoutAnchor > 0
 	})
@@ -232,10 +217,6 @@ func TestContainerE2E_HeightSync_OneHostStopped(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
 
-	// H43 is one unreachable slot. The default 2-container stack is an HA pair
-	// of one identity: versiond-0 owns every slot and versiond-1 owns none, so
-	// stopping the replica still lets Q complete. HA pair + solo (3 containers,
-	// 2 slots) makes stopping the solo drop a real roster slot.
 	stack, cfg, eps := harness.BootHeightSyncHAPlusSoloStack(t, "citest-hs-h27-*")
 	solo := harness.FirstSoloHostID(t, cfg)
 	client := harness.GatewayChatClient()
@@ -268,27 +249,15 @@ func TestContainerE2E_HeightSync_OneHostStopped(t *testing.T) {
 	require.NotContains(t, logs, "close_ready_armed=1",
 		"a live host still receiving heartbeats must not arm just because a peer is down")
 
-	// One unreachable slot must show up as a planned cadence disposition, not
-	// silent reopen. Compose mock-chain usually seals D_ack before TurnTimeout,
-	// so the producer SettleTurn path emits turn_settled_degraded (plan §8.12.3).
-	// abandoned turns are the TurnTimeout path; unit H43 covers that in
-	// isolation. Either count moving means the stuck turn was accounted for.
 	harness.WaitHeightSyncView(t, client, eps.GatewayHTTP, escrowID, heightSyncWait, func(view harness.HeightSyncView) bool {
 		return view.AbandonedTurns >= 1 || view.CadenceCount(heightsync.CadenceTurnSettledDegraded) >= 1
 	})
 }
 
-// TestContainerE2E_HeightSync_BusyEscrowDischarge is H42 on compose. The
-// producer sleeps until lastTurnover+Interval, so stamped traffic keeps that
-// deadline ahead of the clock and heartbeat_opened stays put. A quiet interval
-// after the stamps is when the next heartbeat opens.
 func TestContainerE2E_HeightSync_BusyEscrowDischarge(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
 
-	// Q stamp turnover needs two distinct SlotIDs. The default 2-container
-	// stack is one identity: versiond-0 owns both slots and heartbeat acks
-	// already take Q. HA pair + solo is two executors, matching unit H2.
 	stack, cfg, eps := harness.BootHeightSyncHAPlusSoloStack(t, "citest-hs-h42-*")
 	client := harness.GatewayChatClient()
 	t.Cleanup(func() {
@@ -302,10 +271,6 @@ func TestContainerE2E_HeightSync_BusyEscrowDischarge(t *testing.T) {
 
 	escrowID := harness.GetGatewayEscrowID(t, nil, eps.GatewayHTTP)
 	interval := heightsync.DefaultHeartbeatInterval
-	// One pair stamps both slots (nonce%2) and arms the deadline at
-	// lastTurnover+Interval. Sample after that, then keep both slots stamped
-	// for a full interval. Boot may already have opened quiet heartbeats, so
-	// the assertion is that this counter does not move.
 	postHeightSyncChat(t, cfg, eps, "citest height-sync busy discharge seed slot-a")
 	postHeightSyncChat(t, cfg, eps, "citest height-sync busy discharge seed slot-b")
 	opened := heartbeatOpenedCount(t, eps, escrowID)
@@ -323,9 +288,6 @@ func TestContainerE2E_HeightSync_BusyEscrowDischarge(t *testing.T) {
 	})
 }
 
-// TestContainerE2E_HeightSync_StaleClaimSpread is H40: after a host stops
-// acking past freshness F, its claim turns stale while the height spread keeps
-// counting it, so the alertable number does not silently shrink.
 func TestContainerE2E_HeightSync_StaleClaimSpread(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -351,8 +313,6 @@ func TestContainerE2E_HeightSync_StaleClaimSpread(t *testing.T) {
 	harness.Step(t, "stop versiond-1 so its tip goes stale past F")
 	stack.StopService(t, "versiond-1")
 
-	// DefaultOriginatorFreshness is 120s. Keep the live host talking so the
-	// gateway tip and the remaining claim stay fresh.
 	deadline := time.Now().Add(150 * time.Second)
 	for time.Now().Before(deadline) {
 		postHeightSyncChat(t, cfg, eps, "citest height-sync keep live tip fresh")
@@ -368,11 +328,6 @@ func TestContainerE2E_HeightSync_StaleClaimSpread(t *testing.T) {
 		"spread must not silently shrink when a host goes quiet")
 }
 
-// seedHeightSyncFloor is citest's §10.3.1 bootstrap. Chat 1's start is
-// hashless; confirm/finish ride chat 2 and raise F. After this the escrow
-// still owes Interval of quiet before heartbeat_opened: executor stamps
-// set lastTurnoverFromStamp, so extra chat during that wait substitutes
-// discharged_by_inference instead.
 func seedHeightSyncFloor(t *testing.T, cfg *config.File, eps harness.Endpoints) {
 	t.Helper()
 	postHeightSyncChat(t, cfg, eps, "citest height-sync seed floor a")

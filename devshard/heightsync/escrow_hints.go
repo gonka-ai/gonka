@@ -2,8 +2,6 @@ package heightsync
 
 import "devshard/types"
 
-// EscrowHintsFromState builds DecideHints escrow attachment from session state.
-// defaultK/defaultSlots come from the local AnchorScheduler when escrow snapshots are zero.
 func EscrowHintsFromState(st *types.EscrowState, defaultK, defaultSlots uint64) *EscrowHeightSyncHints {
 	if st == nil {
 		return nil

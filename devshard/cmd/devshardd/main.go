@@ -1,7 +1,3 @@
-// Command devshardd is a standalone devshard host process managed by versiond.
-//
-// Versiond invokes this binary with `--port <N>` and `--data-dir <PATH>` as
-// its process contract. Everything else is configured via environment variables.
 package main
 
 import (
@@ -17,14 +13,9 @@ import (
 	"devshard/profiling"
 )
 
-// Version is the devshard protocol name (approved_versions.name). Set at build
-// via `make devshardd-build DEVSHARD_VERSION=...` / -X main.Version=... .
-// Defaults to "dev" for local builds without an ldflags override.
+// See README.md, "Identity and version".
 var Version = "dev"
 
-// BinaryVersion is the release/build identifier (e.g. 0.2.13-v2-r2). Same
-// protocol can ship multiple binaries; this value is for logs only.
-// Set via DEVSHARD_BINARY_VERSION at build / -X main.BinaryVersion=... .
 var BinaryVersion = "dev-log"
 
 func main() {
@@ -51,8 +42,6 @@ func run(parent context.Context, args []string, protocolVersion, binaryVersion s
 	installHostLogger(os.Getenv("LOG_FORMAT"), cfg.BinaryLogVersion)
 
 	observability.SetRuntime(cfg.BinaryLogVersion, cfg.ProtocolVersion, "standalone")
-	// Init degrades in-process on exporter/resource failure (Ready=false);
-	// never couple host availability to OTel config.
 	shutdownObs, err := observability.Init(parent, observability.Config{
 		ServiceName:    observability.ServiceName,
 		ServiceVersion: cfg.ProtocolVersion,

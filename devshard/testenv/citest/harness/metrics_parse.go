@@ -12,14 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ParsedMetric is one sample from a Prometheus text exposition.
 type ParsedMetric struct {
 	Name   string
 	Labels map[string]string
 	Value  float64
 }
 
-// FetchMetricsText GETs a Prometheus exposition endpoint.
 func FetchMetricsText(t *testing.T, client *http.Client, metricsURL string) string {
 	t.Helper()
 	if client == nil {
@@ -34,8 +32,6 @@ func FetchMetricsText(t *testing.T, client *http.Client, metricsURL string) stri
 	return string(body)
 }
 
-// ParseMetricsText parses a subset of Prometheus text format (gauges/counters/untyped).
-// Histogram/summary lines with `le`/`quantile` labels are included as ordinary samples.
 func ParseMetricsText(body string) []ParsedMetric {
 	var out []ParsedMetric
 	sc := bufio.NewScanner(strings.NewReader(body))
@@ -54,7 +50,6 @@ func ParseMetricsText(body string) []ParsedMetric {
 }
 
 func parseMetricLine(line string) (name string, labels map[string]string, value float64, ok bool) {
-	// name{labels} value  OR  name value
 	rest := line
 	brace := strings.IndexByte(rest, '{')
 	if brace >= 0 {
@@ -129,7 +124,6 @@ func labelsContain(have, want map[string]string) bool {
 	return true
 }
 
-// FindMetric returns the first sample matching name + required labels.
 func FindMetric(metrics []ParsedMetric, name string, labels map[string]string) (ParsedMetric, bool) {
 	for _, m := range metrics {
 		if m.Name != name {
@@ -142,7 +136,6 @@ func FindMetric(metrics []ParsedMetric, name string, labels map[string]string) (
 	return ParsedMetric{}, false
 }
 
-// RequireNoMetric fails if any sample of name has all of labels.
 func RequireNoMetric(t *testing.T, metrics []ParsedMetric, name string, labels map[string]string) {
 	t.Helper()
 	if _, ok := FindMetric(metrics, name, labels); ok {
@@ -150,7 +143,6 @@ func RequireNoMetric(t *testing.T, metrics []ParsedMetric, name string, labels m
 	}
 }
 
-// WaitMetricGauge polls until a gauge matching name+labels satisfies pred.
 func WaitMetricGauge(t *testing.T, client *http.Client, metricsURL, name string, labels map[string]string, pred func(float64) bool, timeout time.Duration) float64 {
 	t.Helper()
 	var last float64
@@ -167,7 +159,6 @@ func WaitMetricGauge(t *testing.T, client *http.Client, metricsURL, name string,
 	return last
 }
 
-// WaitMetricAbsent polls until no sample matches name+labels.
 func WaitMetricAbsent(t *testing.T, client *http.Client, metricsURL, name string, labels map[string]string, timeout time.Duration) {
 	t.Helper()
 	require.Eventually(t, func() bool {
@@ -177,11 +168,9 @@ func WaitMetricAbsent(t *testing.T, client *http.Client, metricsURL, name string
 	}, timeout, 200*time.Millisecond, "wait absent %s %v", name, labels)
 }
 
-// HistogramSampleCount returns `_count` for a histogram (name_count or sample with no le label).
 func HistogramSampleCount(metrics []ParsedMetric, name string) float64 {
 	if m, ok := FindMetric(metrics, name+"_count", nil); ok {
 		return m.Value
 	}
-	// Some expositions emit the histogram as name_bucket + name_count.
 	return 0
 }

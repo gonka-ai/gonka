@@ -49,8 +49,7 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
-	// Peer URLs are participant-controlled. Default secure; e2e/compose opt
-	// out via DEVSHARD_ALLOW_PRIVATE_ADDRESSES so Docker-internal gossip works.
+	// Peer URLs are participant-controlled, so the dial-time SSRF guard stays on unless this variable opts out.
 	allowPrivate, err := boolEnv("DEVSHARD_ALLOW_PRIVATE_ADDRESSES", false)
 	if err != nil {
 		log.Fatalf("DEVSHARD_ALLOW_PRIVATE_ADDRESSES: %v", err)
@@ -89,8 +88,6 @@ func main() {
 	}
 }
 
-// registerLiveness mounts the public gateway catalog probe and its internal
-// router form. GET /health is the container start probe, not catalog admission.
 func registerLiveness(e *echo.Echo, version string) {
 	ok := func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
@@ -103,8 +100,7 @@ func registerLiveness(e *echo.Echo, version string) {
 	}
 }
 
-// registerServer mounts Connect on the single pre-bound e2e session.
-// Peer HTTP session routes are retired; the gateway dials /sessions/:id/rpc/.
+// See ../devshardd/README.md, "Devshard-host".
 func registerServer(g *echo.Group, srv *transport.Server, gsp *gossip.Gossip, escrowID, hostAddress string, stubInferenceHTTPStatus int, stubInferenceHTTPMessage string) {
 	core := e2eSessionCore{
 		Server:      srv,
@@ -143,7 +139,6 @@ func registerServer(g *echo.Group, srv *transport.Server, gsp *gossip.Gossip, es
 	})
 }
 
-// e2eSessionResolver serves the observability GETs for the one pre-bound session.
 type e2eSessionResolver struct {
 	escrowID string
 	srv      *transport.Server
@@ -156,8 +151,6 @@ func (r e2eSessionResolver) SessionServerExisting(id string) (*transport.Server,
 	return r.srv, nil
 }
 
-// e2eHostLookup is that same session for Connect. Chat, gossip, and receipts
-// resolve it without CreateSession.
 type e2eHostLookup struct {
 	escrowID string
 	core     e2eSessionCore
@@ -182,8 +175,6 @@ func (l e2eHostLookup) SessionForStartProof(id, _ string, _ func() ([]types.Diff
 	return l.SessionServerExisting(id)
 }
 
-// e2eSessionCore is the pre-bound host. A configured stub HTTP status fails
-// Connect chat the way the retired Echo handler failed the POST.
 type e2eSessionCore struct {
 	*transport.Server
 	stubStatus  int
@@ -331,8 +322,6 @@ func buildServer(ctx context.Context, cfg hostConfig) (*transport.Server, *gossi
 		return nil, nil, err
 	}
 	if stubEngine, ok := inferenceEngine.(*stub.InferenceEngine); ok {
-		// This E2E-only switch simulates an executor that acknowledged the work
-		// with a receipt but never completes model execution.
 		stubEngine.BlockUntilContextDone = cfg.stubExecutionHang
 	}
 	sseErrorMessage, err := e2econfig.StringFromEnv(e2econfig.StubInferenceSSEErrorEnv)
@@ -458,9 +447,6 @@ func recoverHostState(store storage.Storage, sm *state.StateMachine, escrowID st
 		if err != nil {
 			return fmt.Errorf("unmarshal snapshot nonce %d: %w", snapNonce, err)
 		}
-		// A rejected blob degrades to a journal replay; if that cannot run
-		// either, RestoreStateWithFloor fails closed rather than serving L0
-		// from a floor we could not verify.
 		floor, floorErr := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, floorProto)
 		if floorErr != nil {
 			log.Printf("recover_host escrow=%s snapshot_nonce=%d floor_blob_rejected=%v (rebuilding from diffs)",
@@ -529,17 +515,12 @@ func (e sseErrorInferenceEngine) Execute(_ context.Context, req devshardpkg.Exec
 	return nil, errors.New(e.message)
 }
 
-// timeoutClockDebug is the e2e host's bound session clock. The value is the
-// one sessionConfigFromEnv froze, which matches the escrow flag.
 func timeoutClockDebug(c echo.Context, clock bool) error {
 	return c.JSON(http.StatusOK, map[string]any{
 		"heightsync_timeout_clock": clock,
 	})
 }
 
-// sessionConfigFromEnv mirrors bridge.SessionConfigAtBind so e2e hosts stay
-// aligned with the gateway when escrow params come from mock-chain gRPC.
-// DEVSHARD_HEIGHTSYNC_TIMEOUT_CLOCK is that escrow flag. Unset is legacy.
 func sessionConfigFromEnv(groupSize int) (types.SessionConfig, error) {
 	clock, err := boolEnv("DEVSHARD_HEIGHTSYNC_TIMEOUT_CLOCK", false)
 	if err != nil {

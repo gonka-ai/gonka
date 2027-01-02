@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// PatchGatewayForceUpstreamStreaming sets force_upstream_streaming via POST /v1/admin/settings.
 func PatchGatewayForceUpstreamStreaming(t *testing.T, client *http.Client, gatewayURL string, enabled bool) {
 	t.Helper()
 	if client == nil {
@@ -35,7 +34,6 @@ func PatchGatewayForceUpstreamStreaming(t *testing.T, client *http.Client, gatew
 	require.Equal(t, enabled, got["force_upstream_streaming"], "force_upstream_streaming not applied: %s", string(raw))
 }
 
-// SSEChunksHaveTopLevelUsage reports whether any chunk carries a non-null usage object.
 func SSEChunksHaveTopLevelUsage(chunks []map[string]any) bool {
 	for _, chunk := range chunks {
 		u, ok := chunk["usage"]
@@ -49,7 +47,6 @@ func SSEChunksHaveTopLevelUsage(chunks []map[string]any) bool {
 	return false
 }
 
-// CountSSEUsageOnlyChunks counts chunks that have usage and no choices (or empty choices).
 func CountSSEUsageOnlyChunks(chunks []map[string]any) int {
 	n := 0
 	for _, chunk := range chunks {
@@ -69,14 +66,11 @@ func CountSSEUsageOnlyChunks(chunks []map[string]any) int {
 	return n
 }
 
-// BodyMentionsForbiddenLogprobKeys reports client-leaked logprob field names.
 func BodyMentionsForbiddenLogprobKeys(body []byte) bool {
 	s := string(body)
 	for _, key := range []string{`"logprobs"`, `"top_logprobs"`, `"token_ids"`, `"prompt_logprobs"`} {
 		if strings.Contains(s, key) {
-			// Allow "logprobs":null which OpenAI sometimes emits.
 			if key == `"logprobs"` && (strings.Contains(s, `"logprobs":null`) || strings.Contains(s, `"logprobs": null`)) {
-				// Still fail if a non-null logprobs object appears.
 				if strings.Contains(s, `"logprobs":{`) || strings.Contains(s, `"logprobs": {`) {
 					return true
 				}
@@ -91,8 +85,6 @@ func BodyMentionsForbiddenLogprobKeys(body []byte) bool {
 	return false
 }
 
-// LogprobContentEntryCount returns len(choices[0].logprobs.content) from a JSON body
-// or SSE chunk map. Returns -1 when absent.
 func LogprobContentEntryCount(payload map[string]any) int {
 	choices, _ := payload["choices"].([]any)
 	if len(choices) == 0 {
@@ -110,7 +102,6 @@ func LogprobContentEntryCount(payload map[string]any) int {
 	return len(content)
 }
 
-// AnyChoiceCarriesLogprobs reports whether a choice holds a logprobs object; the fold path writes null when none arrived.
 func AnyChoiceCarriesLogprobs(payload map[string]any) bool {
 	choices, _ := payload["choices"].([]any)
 	for _, raw := range choices {
@@ -122,7 +113,6 @@ func AnyChoiceCarriesLogprobs(payload map[string]any) bool {
 	return false
 }
 
-// MaxTopLogprobsWidth returns the widest top_logprobs array under logprobs.content.
 func MaxTopLogprobsWidth(payload map[string]any) int {
 	choices, _ := payload["choices"].([]any)
 	if len(choices) == 0 {

@@ -401,7 +401,6 @@ func TestChatCompletions_StreamLogprobTokensAreNumericIDs(t *testing.T) {
 		"streamed logprobs must be token IDs: %+v", enforced)
 }
 
-// readDataLine returns the next SSE data line, skipping the blank line between events.
 func readDataLine(t *testing.T, scanner *bufio.Scanner, which string) string {
 	t.Helper()
 	for scanner.Scan() {

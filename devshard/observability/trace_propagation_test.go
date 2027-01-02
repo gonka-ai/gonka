@@ -10,16 +10,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// TestTracePropagation_W3CExtractInject verifies the two halves of the
-// distributed-trace contract:
-//  1. ExtractRequestContext reads a W3C `traceparent` header and produces a
-//     context whose StartRequest span inherits that trace id (parent id).
-//  2. InjectRequestContext writes the active context back into outgoing
-//     HTTP headers so downstream services see the same trace id.
 func TestTracePropagation_W3CExtractInject(t *testing.T) {
-	// Install a real (in-memory) tracer provider so spans are sampled and
-	// have non-zero ids. Restore the previous global on exit so other
-	// tests that rely on the default no-op provider stay deterministic.
 	prev := otel.GetTracerProvider()
 	prevProp := otel.GetTextMapPropagator()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
@@ -54,7 +45,6 @@ func TestTracePropagation_W3CExtractInject(t *testing.T) {
 	if tp2 == "" {
 		t.Fatalf("InjectRequestContext did not set traceparent header")
 	}
-	// The injected header must reference the same trace id.
 	if !containsTraceID(tp2, incomingTraceID) {
 		t.Fatalf("outgoing traceparent %q does not carry trace id %q",
 			tp2, incomingTraceID)
@@ -62,8 +52,6 @@ func TestTracePropagation_W3CExtractInject(t *testing.T) {
 }
 
 func containsTraceID(traceparent, traceID string) bool {
-	// W3C format: "00-<traceID>-<spanID>-<flags>"; the trace id is the
-	// second dash-separated segment.
 	parts := splitDash(traceparent)
 	return len(parts) >= 2 && parts[1] == traceID
 }

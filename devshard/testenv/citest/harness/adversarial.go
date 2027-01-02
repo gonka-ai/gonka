@@ -37,7 +37,6 @@ const (
 	rotationWatchWindow       = 30 * time.Second
 )
 
-// BootAdversarialStack boots the standard stack and waits for gateway chat readiness.
 func BootAdversarialStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack, cfg, eps := BootStack(t, prefix)
@@ -48,8 +47,6 @@ func BootAdversarialStack(t *testing.T, prefix string) (*Stack, *config.File, En
 	return stack, cfg, eps
 }
 
-// BootErrorMissAdversarialStack boots HA + two solos so error-finish-miss
-// votes from two non-executor identities exceed VoteThreshold.
 func BootErrorMissAdversarialStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack, cfg, eps := BootErrorMissStack(t, prefix)
@@ -60,7 +57,6 @@ func BootErrorMissAdversarialStack(t *testing.T, prefix string) (*Stack, *config
 	return stack, cfg, eps
 }
 
-// PatchMockOpenAIFault posts runtime fault knobs to mock-openai /testenv/fault.
 func PatchMockOpenAIFault(t *testing.T, client *http.Client, mockOpenAIURL string, patch mockopenai.FaultPatch) {
 	t.Helper()
 	if client == nil {
@@ -74,7 +70,6 @@ func PatchMockOpenAIFault(t *testing.T, client *http.Client, mockOpenAIURL strin
 	require.Equal(t, http.StatusOK, resp.StatusCode, "POST mock-openai /testenv/fault")
 }
 
-// ResetMockOpenAIFault clears mock-openai fault injection knobs.
 func ResetMockOpenAIFault(t *testing.T, client *http.Client, mockOpenAIURL string) {
 	t.Helper()
 	zero := 0
@@ -104,7 +99,6 @@ func ReleaseMockOpenAIStreams(t *testing.T, client *http.Client, mockOpenAIURL s
 	require.Equal(t, http.StatusOK, resp.StatusCode, "POST mock-openai stream release")
 }
 
-// PatchTestenvGrantees replaces warm-key grantees for a validator via mock-dapi.
 func PatchTestenvGrantees(t *testing.T, client *http.Client, mockDapiHTTP string, req adminface.GranteesRequest) {
 	t.Helper()
 	if client == nil {
@@ -119,7 +113,6 @@ func PatchTestenvGrantees(t *testing.T, client *http.Client, mockDapiHTTP string
 	require.Equal(t, http.StatusOK, resp.StatusCode, "POST /testenv/grantees: %s", string(body))
 }
 
-// RequireWarmKeyRevoked asserts the warm grantee is no longer authorized for a validator granter.
 func RequireWarmKeyRevoked(t *testing.T, eps Endpoints, granter, warmAddress string) {
 	t.Helper()
 	conn := dialMockChainGRPC(t, eps.MockChainGRPC)
@@ -134,13 +127,6 @@ func RequireWarmKeyRevoked(t *testing.T, eps Endpoints, granter, warmAddress str
 	}
 }
 
-// RequireWarmKeyTransportRejected asserts Connect gossip denies a revoked warm key.
-// Echo POST /sessions/:id/gossip/nonce is retired (410 before auth). Peers call
-// GossipService.Nonce. Membership is VerifyWarmKey: Attach runs it before a
-// token exists, and Nonce runs it again for a peer that already has one.
-// A revoked grantee therefore comes back permission-denied. A valid key is
-// not: this does not accept "no handshake" (unauthenticated), which every
-// caller without a token would see.
 func RequireWarmKeyTransportRejected(t *testing.T, stack *Stack, cfg *config.File, eps Endpoints, warmPrivateKeyHex string) {
 	t.Helper()
 	require.NotNil(t, stack)
@@ -202,7 +188,6 @@ func signedWarmKeyAttach(t *testing.T, signer signing.Signer, hostAddr string) *
 	}
 }
 
-// routerH2Client speaks prior-knowledge HTTP/2 to versiond-router's h2 bind.
 func routerH2Client(t *testing.T) *http.Client {
 	t.Helper()
 	tr := &http2.Transport{
@@ -216,7 +201,6 @@ func routerH2Client(t *testing.T) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 20 * time.Second}
 }
 
-// DialMockChainGRPC dials the mock-chain inference gRPC port from a citest config.
 func DialMockChainGRPC(t *testing.T, eps Endpoints) *grpc.ClientConn {
 	t.Helper()
 	return dialMockChainGRPC(t, eps.MockChainGRPC)
@@ -230,7 +214,6 @@ func dialMockChainGRPC(t *testing.T, addr string) *grpc.ClientConn {
 	return conn
 }
 
-// RequireEscrowSettledOnChain queries mock-chain gRPC and requires the escrow is marked settled.
 func RequireEscrowSettledOnChain(t *testing.T, eps Endpoints, id uint64) {
 	t.Helper()
 	conn := dialMockChainGRPC(t, eps.MockChainGRPC)
@@ -241,7 +224,6 @@ func RequireEscrowSettledOnChain(t *testing.T, eps Endpoints, id uint64) {
 	require.True(t, resp.GetEscrow().GetSettled(), "escrow %d not settled on mock-chain", id)
 }
 
-// PatchTestenvEscrowSettle marks an escrow settled on mock-chain (via mock-dapi proxy).
 func PatchTestenvEscrowSettle(t *testing.T, client *http.Client, mockDapiHTTP string, id uint64) {
 	t.Helper()
 	if client == nil {
@@ -256,7 +238,6 @@ func PatchTestenvEscrowSettle(t *testing.T, client *http.Client, mockDapiHTTP st
 	require.Equal(t, http.StatusOK, resp.StatusCode, "POST /testenv/escrow: %s", string(body))
 }
 
-// WaitGatewayEscrowRetired polls GET /v1/status until escrowID is no longer a routable escrow.
 func WaitGatewayEscrowRetired(t *testing.T, client *http.Client, gatewayURL, escrowID string, timeout time.Duration) {
 	t.Helper()
 	if timeout == 0 {
@@ -270,7 +251,6 @@ func WaitGatewayEscrowRetired(t *testing.T, client *http.Client, gatewayURL, esc
 	require.True(t, ok, "escrow %s still routable on /v1/status after %s", escrowID, timeout)
 }
 
-// RequireGatewayEscrowNotRotated asserts /v1/status picked up no new escrow after previousEscrowID died: it either still lists previousEscrowID alone or lists nothing.
 func RequireGatewayEscrowNotRotated(t *testing.T, client *http.Client, gatewayURL, previousEscrowID string) {
 	t.Helper()
 	deadline := time.Now().Add(rotationWatchWindow)
@@ -291,7 +271,6 @@ func RequireGatewayEscrowNotRotated(t *testing.T, client *http.Client, gatewayUR
 	}
 }
 
-// PatchAdversarialFastTimeouts lowers refusal/execution timeouts so gateway adversarial paths fail quickly.
 func PatchAdversarialFastTimeouts(t *testing.T, client *http.Client, mockDapiHTTP string) {
 	t.Helper()
 	refusal := int64(5)
@@ -344,7 +323,6 @@ func postGatewayChatHTTPStatus(client *http.Client, gatewayURL, adminAPIKey stri
 	return resp.StatusCode, nil, string(raw)
 }
 
-// PostGatewayChatExpectFailure posts non-stream chat and requires HTTP status >= 400 or transport timeout.
 func PostGatewayChatExpectFailure(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) int {
 	t.Helper()
 	status, transportErr, body := postGatewayChatHTTPStatus(client, gatewayURL, adminAPIKey, req)
@@ -359,8 +337,6 @@ func PostGatewayChatExpectFailure(t *testing.T, client *http.Client, gatewayURL,
 	return status
 }
 
-// PostGatewayChatFailure posts non-stream chat and requires HTTP status >= 400.
-// Unlike PostGatewayChatExpectFailure, a transport timeout is a test failure.
 func PostGatewayChatFailure(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest) (int, string) {
 	t.Helper()
 	status, transportErr, body := postGatewayChatHTTPStatus(client, gatewayURL, adminAPIKey, req)
@@ -369,9 +345,6 @@ func PostGatewayChatFailure(t *testing.T, client *http.Client, gatewayURL, admin
 	return status, body
 }
 
-// WaitGatewayChatExpectFailure polls until gateway chat returns HTTP >= 400 or a transport error.
-// Each attempt uses a unique request body so a single early 200 cannot freeze the
-// wait on gateway chat-response cache hits (TTL is long).
 func WaitGatewayChatExpectFailure(t *testing.T, client *http.Client, gatewayURL, adminAPIKey string, req ChatCompletionRequest, wait time.Duration) int {
 	t.Helper()
 	if client == nil {
@@ -399,8 +372,6 @@ func WaitGatewayChatExpectFailure(t *testing.T, client *http.Client, gatewayURL,
 	return status
 }
 
-// uniquifyChatRequest returns a shallow copy of req whose last user message
-// content is tagged with attempt, changing the gateway chat cache key.
 func uniquifyChatRequest(req ChatCompletionRequest, attempt int) ChatCompletionRequest {
 	out := req
 	if len(req.Messages) == 0 {

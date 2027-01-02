@@ -175,16 +175,7 @@ Evaluation — logged heights, deterministic under replay:
 | ---- | -------- | ------- | ----------------- |
 | `D_ack` | `AckDeadlineBlocks` | derived: `73` | The turn's ack window after `h_req`. An ack is late iff `observed_height > h_req + D_ack`; the turn **degrades** when the window has closed and counting acks `< Q`, and only then is a repair probe due. Derived from `Interval + TurnTimeout` through `BlockTime` so the log never disowns a turn its own producer is still working on. Missing acks are not fraud. |
 | `D` | `DeltaBlocks` | `2` | How far a host’s oracle tip may sit from the heartbeat’s `h_ref` and still report `SYNCED`. Farther → `CATCHING_UP`. Strong escalation on that value is Phase F; E only reports it. |
-`W_conf` used to be here as `HeartbeatConfig.WindowBlocks`, bounding how far one
-signer could raise `F` and how far above its own tip a producer would carry it.
-Both bounds are **removed** and the field no longer exists (spec §14 *Why no
-`W_conf` on the floor*). The height a stamp carries was already bounded where it
-entered the system — the envelope, where `|Δ| > D` demands Strong — so a second
-distance test on the log bought nothing, while its failure mode was real: a
-first host that poisons `F` at height `1` leaves every later honest host, now at
-`10 000`, unable to raise the floor and unwilling to carry it. `W_conf` survives
-only as the confirmation-index window in §17, which is not compiled into
-`HeartbeatConfig`.
+`W_conf` is not a parameter: no compiled field or constant carries it. The height a stamp carries is checked where it enters the system: at the envelope `|Δ| > D` is marked (L5a), and compose refuses a host stamp more than `HostRaiseRejectBlocks` (10, or `D` if larger) above the polled tip. A second distance test on the log would buy nothing and could not be repaired: a first host that poisons `F` at height `1` would leave every later honest host at `10 000` unable to raise the floor.
 
 `DeltaBlocks` is not on the snapshot; it stays the compiled default, waiting on
 Strong / `StrongPolicy.D`. It gates a consensus check (envelope admission), so
@@ -277,12 +268,11 @@ plane (Phases A–D) and the log plane reuses them.
 
 | Spec | Default | What it regulates |
 | ---- | ------- | ----------------- |
-| `K` | `8` (scheduler; testenv often `10`) | **Nonce** cadence of Anchor envelopes. Independent of the heartbeat `Interval`. |
+| `K` | `10` (scheduler default; `DEVSHARD_HEIGHTSYNC_K` overrides it on a host and on the gateway) | **Nonce** cadence of Anchor envelopes. Independent of the heartbeat `Interval`. |
 | `slots_num` | escrow group size | Width of every turn (cadence, forced, heartbeat). `executor(n) = n mod slots_num`, so any consecutive span of this length addresses every slot once. |
 | `Q` | `ceil(2/3 × N_hosts)` | Quorum for **turn completion** only. The floor takes no vote — any single host-signed claim sets it (spec §14). Envelope `(C-quorum)` / `IsStrictlyConfirmed` is **withdrawn** (spec §17); consumers use local oracle readiness. |
-| `F` | `60s` | Originator freshness. Carry-forward older than `F` is `stale_origin`. Also the window used by `peer_seen` bit expiry. |
-| `W_conf` | `256` heights | Confirmation-index window (`[tip − W_conf, tip]`) and nothing else. No longer a floor or producer bound. |
-| `StaleAfter` | `10s` (oracle client) | Quiet oracle with a cached tip → `ORACLE_STALE` / degraded Anchor, not `ORACLE_UNAVAILABLE`. |
+| `F` | `120s` | Originator freshness. Carry-forward older than `F` is `stale_origin`. Also the window used by `peer_seen` bit expiry. |
+| `StaleAfter` | `20s` on a host (`CometMaxAge`); the tip cache itself defaults to `10s` | Quiet oracle with a cached tip → `ORACLE_STALE` / degraded Anchor, not `ORACLE_UNAVAILABLE`. |
 
 ---
 

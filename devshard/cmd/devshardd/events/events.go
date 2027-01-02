@@ -7,7 +7,6 @@ import (
 	abci "github.com/cometbft/cometbft/abci/types"
 )
 
-// Emitted by x/inference/keeper/msg_server_create_devshard_escrow.go.
 type DevshardEscrowCreatedEvent struct {
 	BlockHeight int64
 	EscrowID    string
@@ -30,7 +29,6 @@ func (DevshardEscrowCreatedEvent) fromEvent(height int64, ev abci.Event) Devshar
 	}
 }
 
-// Emitted by x/inference/keeper/msg_server_settle_devshard_escrow.go.
 type DevshardEscrowSettledEvent struct {
 	BlockHeight int64
 	EscrowID    string
@@ -55,27 +53,18 @@ func (DevshardEscrowSettledEvent) fromEvent(height int64, ev abci.Event) Devshar
 	}
 }
 
-// NewBlockEvent is emitted for every committed block. Hash and Time come
-// from the Comet header so height-sync can use this feed as its tip oracle
-// (no /block/latest or /block/stream). Empty hash and zero Time mean the
-// event had no header payload (should not happen on a real Comet node).
+// See README.md, "Block events".
 type NewBlockEvent struct {
-	BlockHeight int64
-	BlockHash   []byte
-	Time        time.Time
-	ChainID     string
-	// Header is the protobuf-encoded tendermint Header (cmtproto.Header).
-	Header []byte
-	// FinalizeEvents is ResultFinalizeBlock.Events. EndBlock warm-key
-	// expiries are in this slice; they are not transactions.
+	BlockHeight    int64
+	BlockHash      []byte
+	Time           time.Time
+	ChainID        string
+	Header         []byte
 	FinalizeEvents []abci.Event
 }
 
-// DevshardEscrowCreatedHandler is called for each devshard_escrow_created event received.
 type DevshardEscrowCreatedHandler func(ctx context.Context, e DevshardEscrowCreatedEvent)
 
-// DevshardEscrowSettledHandler is called for each devshard_escrow_settled event received.
 type DevshardEscrowSettledHandler func(ctx context.Context, e DevshardEscrowSettledEvent)
 
-// NewBlockHandler is called for each new committed block.
 type NewBlockHandler func(ctx context.Context, e NewBlockEvent)

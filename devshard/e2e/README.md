@@ -94,3 +94,12 @@ chain's half-hour execution deadline stands, and no scenario that ends in an app
 Each test uses a unique Docker network name so stale networks from interrupted
 runs do not break the next run. If Docker state still gets messy, prune stopped
 containers/networks with Docker's standard cleanup tools before rerunning.
+
+## Stand behaviour
+
+- The mock dapi follows mock-chain blocks over CometBFT and feeds them to the gateway's header-time map, so chain changes reach the gateway the way production delivers them; epoch tests drive a real transition rather than patching a field.
+- The stand opens `DEVSHARD_ALLOW_PRIVATE_ADDRESSES` because hosts are Docker names; production keeps the dial-time SSRF guard. The chat gate's requirement for a seeded tip is off, since the stand has no catalog or oracle; the heartbeat cadence stays on.
+- Host session settings must match `mock-chain-config.yaml`, or gateway and hosts disagree. Chain params are patched before an escrow is opened, because a session takes its deadlines at open.
+- Restarting the gateway reassigns published ports. Its `/tmp` storage survives a restart only in a scenario that gives it a named volume (`gatewayVolumeName`); otherwise it is a tmpfs and comes back empty. Waits poll `/metrics`.
+- The nonce ledger is the only account of where money went: one client request can spend several nonces and some nonces belong to no request, so assertions wait for the ledger to classify the nonces they judge. The state-divergence check matches the text of `ErrPostStateRootMismatch` (`state/diagnostic.go`), so a stubbed host error reproduces it verbatim.
+- Scenarios that wait out a protocol deadline take minutes and stay out of the default suite. Finalization retries on 409 (work in flight) and on a 503 whose body says `inference completion pending`.

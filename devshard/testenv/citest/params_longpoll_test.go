@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestParamsLongPoll verifies mock-chain /testenv/params → mock-dapi chain poll →
-// GetRuntimeConfig long-poll wake while devshardd children are running in the stack.
 func TestParamsLongPoll(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

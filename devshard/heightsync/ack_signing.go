@@ -10,8 +10,6 @@ import (
 	"devshard/types"
 )
 
-// DomainHeightAck is the canonical signing domain for MsgHeightAck (all fields
-// except host_sig, including observed_time_ms).
 const DomainHeightAck = "heightsync.ack.v1"
 
 var (
@@ -20,8 +18,6 @@ var (
 	ErrAckVerify = errors.New("heightsync: ack signature verification failed")
 )
 
-// CanonicalAckBytes returns DomainHeightAck || deterministic proto of the ack
-// with host_sig cleared (height, hash, time, and the other ack fields).
 func CanonicalAckBytes(ack *types.MsgHeightAck) ([]byte, error) {
 	if ack == nil {
 		return nil, ErrAckEmpty
@@ -38,7 +34,6 @@ func CanonicalAckBytes(ack *types.MsgHeightAck) ([]byte, error) {
 	return append([]byte(DomainHeightAck), body...), nil
 }
 
-// SignAck sets host_sig over CanonicalAckBytes.
 func SignAck(signer signing.Signer, ack *types.MsgHeightAck) error {
 	if signer == nil {
 		return errors.New("heightsync: nil signer")
@@ -55,7 +50,6 @@ func SignAck(signer signing.Signer, ack *types.MsgHeightAck) error {
 	return nil
 }
 
-// RecoverAckSigner returns the address that produced host_sig over fields 1–7.
 func RecoverAckSigner(verifier signing.Verifier, ack *types.MsgHeightAck) (string, error) {
 	if verifier == nil {
 		return "", errors.New("heightsync: nil verifier")
@@ -77,9 +71,6 @@ func RecoverAckSigner(verifier signing.Verifier, ack *types.MsgHeightAck) (strin
 	return recovered, nil
 }
 
-// VerifyAck checks host_sig recovers to slotKey. Exact match: callers that
-// already resolved the acting address (cold or warm) pass that address.
-// Production identity (cold / bound warm / sibling / authz) is VerifyAckAllowed.
 func VerifyAck(verifier signing.Verifier, ack *types.MsgHeightAck, slotKey string) error {
 	if ack == nil {
 		return ErrAckEmpty
@@ -87,8 +78,7 @@ func VerifyAck(verifier signing.Verifier, ack *types.MsgHeightAck, slotKey strin
 	return VerifyAckAllowed(verifier, ack, signing.Exact(ack.SlotId, slotKey))
 }
 
-// VerifyAckAllowed recovers host_sig and checks it against the same actor set
-// as log-plane L2 (and confirm/finish/vote).
+// See README.md, "Log-plane checks".
 func VerifyAckAllowed(verifier signing.Verifier, ack *types.MsgHeightAck, actors signing.SlotActors) error {
 	recovered, err := RecoverAckSigner(verifier, ack)
 	if err != nil {

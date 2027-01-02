@@ -13,8 +13,6 @@ const (
 	envTestenvOracleFabricateHash = "DEVSHARD_TESTENV_ORACLE_FABRICATE_HASH"
 )
 
-// parseOracleOverlay reads the testenv oracle knobs. A zero delta and a
-// false fabricate flag mean "do not wrap". Invalid delta strings are ignored.
 func parseOracleOverlay(deltaRaw, fabRaw string) (delta int64, fabricate bool) {
 	if raw := strings.TrimSpace(deltaRaw); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
@@ -28,10 +26,7 @@ func parseOracleOverlay(deltaRaw, fabRaw string) (delta int64, fabricate bool) {
 	return delta, fabricate
 }
 
-// wrapTestenvOracleOverlay shifts Latest() (and only Latest) so citest can
-// make one host lag or claim a future / fabricated tip without a second
-// chain. At/Prove/Subscribe stay canonical so L6 reconciliation still sees
-// the real header once the follower reaches the claimed height.
+// See README.md, "Height-sync wiring".
 func wrapTestenvOracleOverlay(inner blocks.BlockOracle, delta int64, fabricate bool) blocks.BlockOracle {
 	if inner == nil || (delta == 0 && !fabricate) {
 		return inner

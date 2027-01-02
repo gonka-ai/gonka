@@ -16,8 +16,6 @@ import (
 )
 
 const (
-	// A reservation costs (normalized body bytes + max_tokens) * token price, so the balances below sit
-	// either side of oversizedReservation with room for the body.
 	oversizedMaxTokens   = 2048
 	oversizedReservation = oversizedMaxTokens * config.DefaultTokenPrice
 	fittingMaxTokens     = 128
@@ -192,7 +190,6 @@ func bootFundingFallbackEnv(t *testing.T, prefix string, firstBalance, secondBal
 	return env
 }
 
-// A fresh escrow warms its hosts in the background, which moves a nonce and a balance on its own.
 func waitForSettledEscrows(t *testing.T, env fundingFallbackEnv, expectedEscrows int) fundingFallbackStatus {
 	t.Helper()
 	var previous, status fundingFallbackStatus
@@ -226,7 +223,6 @@ func requireEscrowUntouched(t *testing.T, before, after fundingRuntimeStatus) {
 	require.Equal(t, before.Balance, after.Balance, "escrow %s consumed balance for a refused reservation", after.ID)
 }
 
-// requirePickerSkippedUnfundableEscrow checks the request record: the race ran on the chosen escrow, never on the one that cannot fund it.
 func requirePickerSkippedUnfundableEscrow(t *testing.T, env fundingFallbackEnv, requestID, skipped, chosen string) {
 	t.Helper()
 	require.NotEmpty(t, requestID, "gateway response did not carry X-Request-Id")

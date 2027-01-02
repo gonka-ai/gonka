@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLostFirstChunk verifies streaming chat survives mock-openai dropping the first SSE chunk.
 func TestLostFirstChunk(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

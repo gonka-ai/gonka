@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// LeaseSnapshot is a point-in-time view of devshard_validation_leases.
 type LeaseSnapshot struct {
 	Total           int
 	Pending         int
@@ -29,7 +28,6 @@ type LeaseSnapshot struct {
 	Rows            []LeaseRow
 }
 
-// LeaseRow is one validation lease.
 type LeaseRow struct {
 	InferenceID     uint64
 	InstanceAddress string
@@ -37,11 +35,8 @@ type LeaseRow struct {
 	ClaimedAt       string
 }
 
-// leaseSnapshotExecTimeout bounds each psql so the under-load poller can
-// observe the ~500ms D7-off pending window instead of blocking on a 2m exec.
 const leaseSnapshotExecTimeout = 5 * time.Second
 
-// PostgresLeaseSnapshot queries shared Postgres for lease exclusivity evidence.
 func (s *Stack) PostgresLeaseSnapshot(t *testing.T, cfg *config.File) LeaseSnapshot {
 	t.Helper()
 	snap, err := s.TryPostgresLeaseSnapshot(cfg)
@@ -49,7 +44,6 @@ func (s *Stack) PostgresLeaseSnapshot(t *testing.T, cfg *config.File) LeaseSnaps
 	return snap
 }
 
-// TryPostgresLeaseSnapshot is safe to call from worker goroutines (no testing.T).
 func (s *Stack) TryPostgresLeaseSnapshot(cfg *config.File) (LeaseSnapshot, error) {
 	user, db, pass := postgresCreds(cfg)
 	dupRaw, err := s.ComposeExecOutputTimeout(leaseSnapshotExecTimeout, "devshard-postgres",
@@ -149,7 +143,6 @@ func postgresCreds(cfg *config.File) (user, db, pass string) {
 	return user, db, pass
 }
 
-// RequireLeaseExclusivityPass asserts no duplicate lease keys and enough rows.
 func RequireLeaseExclusivityPass(t *testing.T, snap LeaseSnapshot, minLeases int) {
 	t.Helper()
 	require.Equal(t, 0, snap.DuplicateGroups,
@@ -162,8 +155,6 @@ func RequireLeaseExclusivityPass(t *testing.T, snap LeaseSnapshot, minLeases int
 		snap.Total, snap.Pending, snap.Submitted, snap.Skipped)
 }
 
-// RequireLeaseOneOwnerPerInference asserts each inference_id in the snapshot
-// rows maps to a single instance_address (pending and terminal alike).
 func RequireLeaseOneOwnerPerInference(t *testing.T, snap LeaseSnapshot) {
 	t.Helper()
 	if err := leaseOneOwnerConflict(snap); err != nil {
@@ -187,17 +178,11 @@ func leaseOneOwnerConflict(snap LeaseSnapshot) error {
 	return nil
 }
 
-// invalidMockVoteMarkers are the versiond log lines of a validator that voted
-// against an honest mock reply: refused before the replay, or replayed and
-// found invalid.
 var invalidMockVoteMarkers = []string{
 	"not sent to the validator node",
 	"validation_result=invalid",
 }
 
-// RequireMockValidationsPassed fails when any versiond voted invalid on a
-// fault-free run. Lease waits only cover in-flight Validate while every mock
-// reply reaches the ML replay and passes it.
 func RequireMockValidationsPassed(t *testing.T, stack *Stack, cfg *config.File) {
 	t.Helper()
 	services := make([]string, 0, len(cfg.Hosts))
@@ -218,8 +203,6 @@ func RequireMockValidationsPassed(t *testing.T, stack *Stack, cfg *config.File) 
 
 var voteInferenceID = regexp.MustCompile(`\binference_?[iI]d=(\d+)\b`)
 
-// validationLinesFor returns the versiond lines that name the same inference as
-// vote, so the failure shows that inference's validation and vote.
 func validationLinesFor(lines []string, vote string) string {
 	m := voteInferenceID.FindStringSubmatch(vote)
 	if m == nil {
@@ -234,23 +217,17 @@ func validationLinesFor(lines []string, vote string) string {
 	return strings.Join(out, "\n")
 }
 
-// SetValidationRate posts chain params validation_rate (bps) via mock-dapi.
-// Call before escrow create so the escrow snapshots the new rate.
 func SetValidationRate(t *testing.T, client *http.Client, mockDapiHTTP string, rateBps uint32) {
 	t.Helper()
 	rate := rateBps
 	PatchTestenvParams(t, client, mockDapiHTTP, adminface.ParamsRequest{ValidationRate: &rate})
 }
 
-// SetValidationRate100 configures a 100% rate for dense lease races.
 func SetValidationRate100(t *testing.T, client *http.Client, mockDapiHTTP string) {
 	t.Helper()
 	SetValidationRate(t, client, mockDapiHTTP, 10000)
 }
 
-// WarmEscrowOnBothReplicas GETs session /mempool on each versiond so lazy load /
-// RecoverSessions brings the Host up on every HA replica (sticky router alone
-// would keep one cold). Session routes have no /healthz — see WaitVersiondSessionHealthy.
 func WarmEscrowOnBothReplicas(t *testing.T, stack *Stack, cfg *config.File, escrowID string) {
 	t.Helper()
 	for _, h := range cfg.Hosts {
@@ -258,9 +235,6 @@ func WarmEscrowOnBothReplicas(t *testing.T, stack *Stack, cfg *config.File, escr
 	}
 }
 
-// WarmEscrowOnHost GETs /mempool on one versiond to lazy-load / catch up the Host.
-// Sticky seed only hits the HA pair; a solo host often 404s until RecoverSessions
-// catches up, so this retries until wget gets HTTP 200.
 func WarmEscrowOnHost(t *testing.T, stack *Stack, cfg *config.File, hostID, escrowID string) {
 	t.Helper()
 	require.NotEmpty(t, escrowID)
@@ -290,13 +264,8 @@ func WarmEscrowOnHost(t *testing.T, stack *Stack, cfg *config.File, hostID, escr
 	t.Logf("citest: warm %s → %s (%d bytes)", hostID, url, len(lastOut))
 }
 
-// hostDiffProbeCeil is how far WaitHostDurableNonce walks the journal.
-// One GET covers at most DiffPageMaxNonces nonces, so the walk is paged.
 const hostDiffProbeCeil uint64 = 10000
 
-// WaitHostDurableNonce polls GET /sessions/{escrow}/diffs on a versiond host
-// until the highest durable nonce is at least want. Mempool byte length is not
-// a catch-up signal (empty can mean caught-up or still at the seed nonce).
 func WaitHostDurableNonce(t *testing.T, stack *Stack, cfg *config.File, hostID, escrowID string, want uint64, timeout time.Duration) uint64 {
 	t.Helper()
 	require.NotEmpty(t, escrowID)
@@ -331,9 +300,6 @@ func WaitHostDurableNonce(t *testing.T, stack *Stack, cfg *config.File, hostID, 
 	return last
 }
 
-// hostDurableNonce walks GET /diffs in windows the server will accept.
-// A request with to-from >= DiffPageMaxNonces is HTTP 400, so the old
-// from=1&to=10000 probe could never observe a caught-up host.
 func hostDurableNonce(stack *Stack, ver, hostID, escrowID string, want uint64) (uint64, error) {
 	var max uint64
 	for from := uint64(1); from <= hostDiffProbeCeil; {
@@ -390,7 +356,6 @@ func truncateForLog(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// DriveLeaseRaceLoad posts non-stream + stream chats through the gateway.
 func DriveLeaseRaceLoad(t *testing.T, client *http.Client, gatewayURL, model string, nonStream, stream int) {
 	t.Helper()
 	if client == nil {
@@ -421,30 +386,18 @@ func DriveLeaseRaceLoad(t *testing.T, client *http.Client, gatewayURL, model str
 	}
 }
 
-// PatchVersiondLeaseTTL sets lease TTL + retry interval on all versiond services.
 func PatchVersiondLeaseTTL(t *testing.T, composePath, leaseTTL, retryInterval string) {
 	t.Helper()
 	PatchComposeEnvKey(t, composePath, "DEVSHARD_VALIDATION_LEASE_TTL", leaseTTL)
 	PatchComposeEnvKey(t, composePath, "DEVSHARD_VALIDATION_RETRY_INTERVAL", retryInterval)
 }
 
-// PauseMockOpenAI forces mock-openai HTTP 503. That is a local ML failure, so
-// after lease-release-on-error the Postgres row is deleted rather than left
-// pending. Use SlowMockOpenAI to hold a lease in-flight.
 func PauseMockOpenAI(t *testing.T, client *http.Client, mockOpenAIURL string) {
 	t.Helper()
 	status := 503
 	PatchMockOpenAIFault(t, client, mockOpenAIURL, mockopenai.FaultPatch{HTTPStatus: &status})
 }
 
-// SlowMockOpenAI stretches Validate so leases stay pending without delaying
-// Execute's first stream chunk. Two knobs (see FaultPatch):
-//
-//   - latency_ms → Validate only (non-stream JSON or an enforced-token replay)
-//   - stream_chunk_delay_ms / stream_ttft_ms → 0 so gateway first-token stays green
-//
-// Under always-stream upstream, client stream and non-stream are interchangeable:
-// both talk stream to ML, so load must not rely on "client stream avoids latency."
 func SlowMockOpenAI(t *testing.T, client *http.Client, mockOpenAIURL string, latencyMs int) {
 	t.Helper()
 	zero := 0
@@ -455,12 +408,6 @@ func SlowMockOpenAI(t *testing.T, client *http.Client, mockOpenAIURL string, lat
 	})
 }
 
-// HoldLeasePendingStretch requires pending to stay ≥ minPending for hold while
-// load is still running, sampling exclusivity each tick. Returns the peak
-// pending snapshot observed in the window.
-//
-// onTick runs each sample (including the initial one) while pending is still
-// elevated — use it to observe Execute success concurrent with the Validate hold.
 func HoldLeasePendingStretch(t *testing.T, stack *Stack, cfg *config.File, minPending int, hold, tick time.Duration, onTick func(LeaseSnapshot)) LeaseSnapshot {
 	t.Helper()
 	if tick <= 0 {
@@ -498,9 +445,6 @@ func HoldLeasePendingStretch(t *testing.T, stack *Stack, cfg *config.File, minPe
 	return peak
 }
 
-// WaitLeasePendingDrain waits until pending==0 and terminal rows (submitted+
-// skipped) grew by at least pendingAtHold — Validate finished rather than stuck.
-// Skipped counts too: a completed Validate that votes skip still drains the hold.
 func WaitLeasePendingDrain(t *testing.T, stack *Stack, cfg *config.File, terminalAtHold, pendingAtHold int, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	floor := terminalAtHold + pendingAtHold
@@ -522,7 +466,7 @@ func WaitLeasePendingDrain(t *testing.T, stack *Stack, cfg *config.File, termina
 	return last
 }
 
-// WaitLeasePending polls until at least minPending leases are pending (or timeout).
+// See README.md, "Readiness and waiting".
 func WaitLeasePending(t *testing.T, stack *Stack, cfg *config.File, minPending int, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -539,10 +483,6 @@ func WaitLeasePending(t *testing.T, stack *Stack, cfg *config.File, minPending i
 	return last
 }
 
-// WaitLeasePendingUnderLoad is WaitLeasePending for work that holds the row
-// only while traffic is in flight. D7-off payload 500 acquires then DELETE's
-// after the fetch retry (~500ms); polling after chats return misses that
-// window. load must return when stop is closed (finish the in-flight call).
 func WaitLeasePendingUnderLoad(t *testing.T, stack *Stack, cfg *config.File, minPending int, timeout time.Duration, load func(stop <-chan struct{})) LeaseSnapshot {
 	t.Helper()
 	stop := make(chan struct{})
@@ -603,7 +543,6 @@ func WaitLeasePendingUnderLoad(t *testing.T, stack *Stack, cfg *config.File, min
 	return hit
 }
 
-// WaitLeasePendingZero polls until pending==0 (released rows are deleted).
 func WaitLeasePendingZero(t *testing.T, stack *Stack, cfg *config.File, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -620,7 +559,6 @@ func WaitLeasePendingZero(t *testing.T, stack *Stack, cfg *config.File, timeout 
 	return last
 }
 
-// WaitLeaseSubmittedGrowth waits until submitted count is >= minSubmitted.
 func WaitLeaseSubmittedGrowth(t *testing.T, stack *Stack, cfg *config.File, minSubmitted int, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -638,7 +576,6 @@ func WaitLeaseSubmittedGrowth(t *testing.T, stack *Stack, cfg *config.File, minS
 	return last
 }
 
-// WaitLeaseTerminal waits until submitted+skipped >= minTerminal (validations finish).
 func WaitLeaseTerminal(t *testing.T, stack *Stack, cfg *config.File, minTerminal int, timeout time.Duration) LeaseSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

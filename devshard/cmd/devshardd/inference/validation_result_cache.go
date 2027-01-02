@@ -20,15 +20,7 @@ type validationResultCacheEntry struct {
 	expires time.Time
 }
 
-// validationResultCache stores local Validate verdicts so a host that already
-// completed payload/ML work can publish a Phase-B MsgValidationVote without
-// re-running the job. A hit lasts until the entry's own expires time.
-//
-// cur is the open window and prev is the one before it. The next put or get
-// after validationResultCacheTTL promotes cur to prev and drops the generation
-// before that in one assignment, so unread keys do not stay until process
-// exit. A gap of two TTLs drops both windows: every entry in them is already
-// past expires. Rotation does not scan.
+// See README.md, "Fault attribution".
 type validationResultCache struct {
 	mu       sync.Mutex
 	cur      map[validationResultCacheKey]validationResultCacheEntry
@@ -36,7 +28,6 @@ type validationResultCache struct {
 	curStart time.Time
 }
 
-// rotateLocked rolls the windows forward. Caller holds c.mu.
 func (c *validationResultCache) rotateLocked(now time.Time) {
 	if c.curStart.IsZero() {
 		c.curStart = now
@@ -88,9 +79,6 @@ func (c *validationResultCache) put(escrowID string, inferenceID uint64, result 
 	}
 }
 
-// lookupValidationResult returns a live entry. An expired key is removed so a
-// later read of that same key does not keep the slot; unread keys leave with
-// their generation on rotate.
 func lookupValidationResult(gen map[validationResultCacheKey]validationResultCacheEntry, key validationResultCacheKey, now time.Time) (valid bool, reason string, ok bool) {
 	ent, found := gen[key]
 	if !found {

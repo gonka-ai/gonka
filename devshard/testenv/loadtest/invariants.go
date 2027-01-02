@@ -17,57 +17,38 @@ import (
 
 const (
 	defaultInvariantSteadyAfter = 2 * time.Minute
-	// Sweep constants of the gateway: executionTimeoutSweepGrace plus
-	// user.TimeoutBuffer, checked on the 30 s balance tick.
-	gatewaySweepGrace = 2*time.Minute + 5*time.Second
-	gatewaySweepTick  = 30 * time.Second
-	// defaultChainPhasePollInterval of the gateway's phase gate: it admits
-	// until its next poll sees the blocking phase.
-	gatewayPhasePoll = 5 * time.Second
+	gatewaySweepGrace           = 2*time.Minute + 5*time.Second
+	gatewaySweepTick            = 30 * time.Second
+	gatewayPhasePoll            = 5 * time.Second
 
-	quietErrorRate     = 0.005
-	quietP50Factor     = 1.5
-	quietP99Factor     = 3.0
-	faultErrorRate     = 0.02
-	recoveryBucket     = 30 * time.Second
-	recoveryLimit      = 60 * time.Second
-	restartRecoveryLim = 90 * time.Second
-	goroutineGrowthMul = 1.2
-	goroutineGrowthAdd = 50
-	heapSlopeLimit     = float64(1 << 20)
-	// heapFloorBucket: the heap slope is fitted over the lowest heap_alloc of each bucket, the live
-	// heap after a GC; heap in use also holds garbage up to the GC goal, about twice the live heap.
-	heapFloorBucket = 30 * time.Second
-	// heapFloorOffsets: the slope is the median over this many evenly shifted bucket grids, because
-	// which GC lands in which bucket moves one grid's slope by about 1 MiB/min on the same data.
-	heapFloorOffsets = 6
-	// heapMinSteady: a shorter steady window spreads the slope wider than heapSlopeLimit, so it is not judged.
-	heapMinSteady      = 8 * time.Minute
-	gatewayCacheFamily = "devshard_gateway_cache_bytes"
-	// gatewayCacheSettle: the chat cache is full once it rises by less than heapSlopeLimit bytes over this long.
-	gatewayCacheSettle = 2 * time.Minute
-	// A host keeps one runtime per escrow until the epoch is evicted (devshardd EvictBefore), each
-	// with host.defaultValidationWorkers goroutines and a defaultValidationQueueSize-slot queue of
-	// 176-byte validateJob values, so it grows by these for every escrow the run creates.
+	quietErrorRate           = 0.005
+	quietP50Factor           = 1.5
+	quietP99Factor           = 3.0
+	faultErrorRate           = 0.02
+	recoveryBucket           = 30 * time.Second
+	recoveryLimit            = 60 * time.Second
+	restartRecoveryLim       = 90 * time.Second
+	goroutineGrowthMul       = 1.2
+	goroutineGrowthAdd       = 50
+	heapSlopeLimit           = float64(1 << 20)
+	heapFloorBucket          = 30 * time.Second
+	heapFloorOffsets         = 6
+	heapMinSteady            = 8 * time.Minute
+	gatewayCacheFamily       = "devshard_gateway_cache_bytes"
+	gatewayCacheSettle       = 2 * time.Minute
 	hostValidationWorkers    = 20
 	hostValidationQueueBytes = 20_000 * 176
-	// hostServingFamily counts the requests a host finished; a host is serving once it rises above 0.
-	hostServingFamily = "devshard_request_terminal_total"
-	pendingPollEvery  = 10 * time.Second
-	// pendingSettle: clean_end_state judges an escrow on its first two clean polls this soon after drain,
-	// so a tx batch still in flight at the drain end is not read as left pending.
-	pendingSettle     = 30 * time.Second
-	pendingSettlePoll = time.Second
-	// pendingPostDrain is how long the pending poller keeps polling after drain, to record how long the rest takes to clear.
-	pendingPostDrain   = 60 * time.Second
-	hostStatsPollEvery = 30 * time.Second
-	dapiHostsPollEvery = 10 * time.Second
-	stateRootRecovery  = 60 * time.Second
-	// sqliteLeaseExclusion is why no-skipped-validation-leases skips a sqlite host: its lease store is a no-op (storage/leases.go).
-	sqliteLeaseExclusion = "sqlite storage keeps no validation leases"
+	hostServingFamily        = "devshard_request_terminal_total"
+	pendingPollEvery         = 10 * time.Second
+	pendingSettle            = 30 * time.Second
+	pendingSettlePoll        = time.Second
+	pendingPostDrain         = 60 * time.Second
+	hostStatsPollEvery       = 30 * time.Second
+	dapiHostsPollEvery       = 10 * time.Second
+	stateRootRecovery        = 60 * time.Second
+	sqliteLeaseExclusion     = "sqlite storage keeps no validation leases"
 )
 
-// invariantSettings are the resolved invariant bounds for one run.
 type invariantSettings struct {
 	Grace         time.Duration
 	MaxPendingAge time.Duration
@@ -78,9 +59,6 @@ type invariantSettings struct {
 	Cases         map[string]string
 }
 
-// resolveInvariantSettings applies the defaults: grace g = refusal + execution
-// + sweep grace + sweep tick, because a stuck nonce is only voted timed out by
-// the sweep that long after its window; the pending-age bound adds 30 s.
 func resolveInvariantSettings(s Scenario) invariantSettings {
 	refusal, _ := time.ParseDuration(s.Protocol.RefusalTimeout)
 	execution, _ := time.ParseDuration(s.Protocol.ExecutionTimeout)
@@ -113,52 +91,42 @@ func parseInvariantWindow(window InvariantWindow, fallback [2]time.Duration) [2]
 	return [2]time.Duration{from, to}
 }
 
-// InvariantHost maps a versiond container to the on-chain participant it serves.
 type InvariantHost struct {
 	ID          string `json:"id"`
 	Participant string `json:"participant"`
 }
 
-// InvariantInputs is everything the evaluators read; nil slices mean the
-// source was not collected. Field comments name the source as in the design.
 type InvariantInputs struct {
 	Started            time.Time
 	Workload           time.Duration
 	Settings           invariantSettings
-	Hosts              []InvariantHost                      // generated config
-	NodeHosts          map[string]string                    // scenario mock_ml binding
-	Events             []EventRecord                        // Events: events.json
-	Requests           []RequestResult                      // Requests: requests.jsonl
-	Accounting         []AccountingSnapshot                 // GW-acct: stats /api/v1/epochs/current/participants
-	Pending            []PendingSample                      // GW-dbg: /v1/state + /v1/debug/inferences
-	PendingSettleFrom  time.Time                            // drain end, when the pending poller turned to settle polls; zero in runs before them
-	HostStats          []HostStatsSample                    // Host-stats: /stats/shards[/:id], /stats/rpc
-	DapiHosts          []DapiHostSample                     // mock-dapi: /testenv/host-stats
-	ReconcileTicks     map[string][]time.Time               // versiond "reconcile desired versions" lines
-	Metrics            []MetricsSample                      // GW-prom and runtime: metrics.jsonl
-	SettleTxs          []ledgerface.TxView                  // Chain: /testenv/txs?type=settle
-	Escrows            []ledgerface.EscrowView              // Chain: /testenv/escrows
-	Devshards          []GatewayDevshard                    // GW-dbg: /v1/admin/devshards after drain
-	Inferences         map[string]map[string]DebugInference // GW-dbg: /v1/debug/inferences after drain
-	SettlementDisabled map[string]bool                      // scenario escrow_rotation
-	Leases             []LeaseCount                         // Postgres devshard_validation_leases
+	Hosts              []InvariantHost
+	NodeHosts          map[string]string
+	Events             []EventRecord
+	Requests           []RequestResult
+	Accounting         []AccountingSnapshot
+	Pending            []PendingSample
+	PendingSettleFrom  time.Time
+	HostStats          []HostStatsSample
+	DapiHosts          []DapiHostSample
+	ReconcileTicks     map[string][]time.Time
+	Metrics            []MetricsSample
+	SettleTxs          []ledgerface.TxView
+	Escrows            []ledgerface.EscrowView
+	Devshards          []GatewayDevshard
+	Inferences         map[string]map[string]DebugInference
+	SettlementDisabled map[string]bool
+	Leases             []LeaseCount
 	LeasesError        string
-	// LeaseExcluded maps a host no-skipped-validation-leases cannot see to the reason, e.g. a sqlite host.
-	LeaseExcluded map[string]string
-	ChainError    string
-	// ChainMaxNonce is the mock-chain devshard max_nonce; zero skips escrow-accounting-reconciles.final_nonce_le_max.
-	ChainMaxNonce uint32
-	// EscrowMissing lists the escrows the gateway marked inactive as "escrow gone from chain, taken out of service"; nil when not read.
-	EscrowMissing []string
-	// DidNotCompress is the responses-compress count in compose-pre-drain.log; negative when unreadable.
-	DidNotCompress int
-	// PayloadFiles is the payload-files-are-zstd sample per sqlite host: docker exec tar of {data-dir}/payloads.
-	PayloadFiles map[string]PayloadFileStats
-	// Burns are the nonces the gateway committed and never sent, from compose-pre-drain.log.
-	Burns []gatewayBurn
+	LeaseExcluded      map[string]string
+	ChainError         string
+	ChainMaxNonce      uint32
+	EscrowMissing      []string
+	DidNotCompress     int
+	PayloadFiles       map[string]PayloadFileStats
+	Burns              []gatewayBurn
 }
 
-// timeSpan is a closed interval of wall-clock time.
 type timeSpan struct {
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`
@@ -166,25 +134,20 @@ type timeSpan struct {
 
 func (s timeSpan) contains(t time.Time) bool { return !t.Before(s.From) && !t.After(s.To) }
 
-// overlapsAfter treats (from, to] as half-open: a delta between two snapshots
-// belongs to a window that is still open after the earlier snapshot.
 func (s timeSpan) overlapsAfter(from, to time.Time) bool {
 	return s.To.After(from) && !s.From.After(to)
 }
 
-// faultWindow is one fired event attributed to a participant. Span is the
-// real window; Graced extends its end by the grace period.
 type faultWindow struct {
 	Event       EventRecord
 	Host        string
 	Participant string
 	Span        timeSpan
 	Graced      timeSpan
-	// Background windows yield to the other windows of their participant (see isBackground).
-	Background bool
+	Background  bool
 }
 
-// invariantContext is the window and attribution engine over events.json.
+// See README.md, "Why the checks judge this way".
 type invariantContext struct {
 	in           InvariantInputs
 	hostToPart   map[string]string
@@ -192,9 +155,8 @@ type invariantContext struct {
 	honest       map[string]bool
 	windows      []faultWindow
 	runEnd       time.Time
-	// stalls are harness heartbeat gaps; invalid are their graced windows.
-	stalls  []harnessStall
-	invalid []timeSpan
+	stalls       []harnessStall
+	invalid      []timeSpan
 }
 
 func newInvariantContext(in InvariantInputs) *invariantContext {
@@ -235,8 +197,6 @@ func newInvariantContext(in InvariantInputs) *invariantContext {
 	return c
 }
 
-// eventTarget resolves an event to its host and participant. Global events
-// and ML nodes without a host binding attribute to nobody.
 func (c *invariantContext) eventTarget(record EventRecord) (string, string) {
 	switch eventActions[record.Action].target {
 	case targetHost:
@@ -272,7 +232,6 @@ func (c *invariantContext) runCase(invariant string) string {
 	return c.in.Settings.Cases[invariant]
 }
 
-// checkCase lets one check, such as "escrow-accounting-reconciles.final_nonce_le_max", carry its own case.
 func (c *invariantContext) checkCase(invariant, check string) string {
 	if caseID, ok := c.in.Settings.Cases[invariant+"."+check]; ok {
 		return caseID
@@ -280,7 +239,6 @@ func (c *invariantContext) checkCase(invariant, check string) string {
 	return c.runCase(invariant)
 }
 
-// inForegroundWindow reports whether span overlaps a non-background window of participant.
 func (c *invariantContext) inForegroundWindow(participant string, from, to time.Time) bool {
 	for _, w := range c.faultyDuring(participant, from, to) {
 		if !w.Background {
@@ -294,7 +252,6 @@ func invariantCheck(name, caseID string, passed bool, expected, actual, details 
 	return AssertionResult{Name: "invariants." + name, Case: caseID, Passed: passed, Expected: expected, Actual: actual, Details: details}
 }
 
-// InvariantReport is written to invariants.json.
 type InvariantReport struct {
 	Grace   string            `json:"grace"`
 	Honest  []string          `json:"honest"`
@@ -316,7 +273,6 @@ type faultWindowView struct {
 	Invalid     bool      `json:"invalid,omitempty"`
 }
 
-// invariantEvaluators run in this order; each name prefixes its checks and keys its table in invariants.json.
 var invariantEvaluators = []struct {
 	name string
 	fn   func(*invariantContext) ([]AssertionResult, any)
@@ -338,7 +294,6 @@ var invariantEvaluators = []struct {
 	{"no-escrow-falsely-marked-missing", evalNoEscrowFalselyMarkedMissing},
 }
 
-// evaluateInvariants runs the invariants and returns the checks and the report.
 func evaluateInvariants(in InvariantInputs) ([]AssertionResult, InvariantReport) {
 	c := newInvariantContext(in)
 	report := InvariantReport{Grace: in.Settings.Grace.String(), Honest: c.honestList(), Tables: map[string]any{}}
@@ -366,8 +321,6 @@ func writeInvariantReport(outputDir string, report InvariantReport) error {
 	}
 	return os.WriteFile(filepath.Join(outputDir, "invariants.json"), append(body, '\n'), 0o644)
 }
-
-// ---- misses-only-in-fault-windows: misses only charged to faulty hosts (GW-acct, Chain + Host-stats group) ----
 
 type missDelta struct {
 	Participant string    `json:"participant"`
@@ -402,8 +355,6 @@ func usableAccounting(snapshots []AccountingSnapshot) []AccountingSnapshot {
 	return out
 }
 
-// accountingDeltas diffs consecutive snapshots of one epoch; a change of
-// epoch or a decreasing counter is a reset, not a delta.
 func (c *invariantContext) accountingDeltas() ([]missDelta, int) {
 	snapshots := usableAccounting(c.in.Accounting)
 	var deltas []missDelta
@@ -497,7 +448,6 @@ func evalMissesOnlyInFaultWindows(c *invariantContext) ([]AssertionResult, any) 
 	return checks, table
 }
 
-// slotOwners maps escrow -> slot -> participant from Host-stats groups.
 func (c *invariantContext) slotOwners() map[string]map[uint32]string {
 	owners := map[string]map[uint32]string{}
 	for _, s := range c.in.HostStats {
@@ -540,27 +490,22 @@ func (c *invariantContext) chainHonestMisses() ([]string, int) {
 	return hits, unmapped
 }
 
-// ---- escrow-accounting-reconciles: escrow accounting reconciles (Chain, GW-dbg devshards and inferences) ----
-
 type escrowReconciliation struct {
-	EscrowID     string `json:"escrow_id"`
-	Model        string `json:"model"`
-	Active       bool   `json:"active"`
-	Settlement   bool   `json:"settlement_enabled"`
-	SettleTxs    int    `json:"settle_txs"`
-	Expected     string `json:"expected_settles"`
-	Amount       uint64 `json:"amount"`
-	Cost         uint64 `json:"cost"`
-	Fees         uint64 `json:"fees"`
-	Refund       int64  `json:"refund"`
-	SettledNonce uint64 `json:"settled_nonce,omitempty"`
-	GatewayNonce uint64 `json:"gateway_nonce,omitempty"`
-	// FinalNonce is the highest of the resident, settled and observed nonces (escrow-accounting-reconciles.final_nonce_le_max).
-	FinalNonce    uint64 `json:"final_nonce"`
-	InferenceCost *int64 `json:"inference_cost,omitempty"`
-	// ByStatus breaks the gateway's inference records down per status, so a
-	// cost mismatch can be traced to the statuses that carry it.
-	ByStatus map[string]*statusCost `json:"by_status,omitempty"`
+	EscrowID      string                 `json:"escrow_id"`
+	Model         string                 `json:"model"`
+	Active        bool                   `json:"active"`
+	Settlement    bool                   `json:"settlement_enabled"`
+	SettleTxs     int                    `json:"settle_txs"`
+	Expected      string                 `json:"expected_settles"`
+	Amount        uint64                 `json:"amount"`
+	Cost          uint64                 `json:"cost"`
+	Fees          uint64                 `json:"fees"`
+	Refund        int64                  `json:"refund"`
+	SettledNonce  uint64                 `json:"settled_nonce,omitempty"`
+	GatewayNonce  uint64                 `json:"gateway_nonce,omitempty"`
+	FinalNonce    uint64                 `json:"final_nonce"`
+	InferenceCost *int64                 `json:"inference_cost,omitempty"`
+	ByStatus      map[string]*statusCost `json:"by_status,omitempty"`
 }
 
 type statusCost struct {
@@ -663,8 +608,6 @@ func evalEscrowAccountingReconciles(c *invariantContext) ([]AssertionResult, any
 					sc.Count++
 					sc.Actual += inference.ActualCost
 					sc.Reserved += inference.ReservedCost
-					// A challenged record keeps its cost in host_stats until the vote
-					// resolves, and settlement seals it as it stands.
 					switch inference.Status {
 					case "finished", "validated", "challenged":
 						sum += int64(inference.ActualCost)
@@ -704,8 +647,6 @@ func containsDevshard(devshards []GatewayDevshard, id string) bool {
 	}
 	return false
 }
-
-// ---- honest-hosts-agree-on-state: honest hosts agree on state roots (Host-stats, Chain, GW-prom fork counter) ----
 
 func evalHonestHostsAgreeOnState(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("honest-hosts-agree-on-state")
@@ -781,8 +722,6 @@ func evalHonestHostsAgreeOnState(c *invariantContext) ([]AssertionResult, any) {
 	}, map[string]any{"conflicts": conflicts, "compared_groups": compared, "fork_deltas": forks}
 }
 
-// recentlyFaulty excludes a faulty host's sample until it has had
-// stateRootRecovery to catch up after its window and grace.
 func (c *invariantContext) recentlyFaulty(participant string, at time.Time) bool {
 	for _, w := range c.windows {
 		if w.Participant == participant && !w.Background && !at.Before(w.Span.From) && !at.After(w.Graced.To.Add(stateRootRecovery)) {
@@ -801,7 +740,6 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
-// domainSum adds every Domain series of one family in a sample.
 func domainSum(sample MetricsSample, family string) (float64, bool) {
 	total, found := 0.0, false
 	for key, value := range sample.Domain {
@@ -813,7 +751,6 @@ func domainSum(sample MetricsSample, family string) (float64, bool) {
 	return total, found
 }
 
-// forkDeltas sums increases per target; a decrease is a process restart.
 func (c *invariantContext) forkDeltas() map[string]float64 {
 	out := map[string]float64{}
 	last := map[string]float64{}
@@ -845,8 +782,6 @@ func sortedMetrics(samples []MetricsSample) []MetricsSample {
 	return out
 }
 
-// ---- no-nonce-left-pending: no nonce stays Pending forever (GW-dbg pending and inferences) ----
-
 func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("no-nonce-left-pending")
 	var usable []PendingSample
@@ -862,7 +797,6 @@ func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	burned := burnedNonces(c.in.Burns)
 	var worst PendingSample
 	var overSpans []timeSpan
-	// A record is one escrow's oldest open inference; its polls over the bound count once.
 	records := map[[2]string]*pendingRecord{}
 	samplesOver := 0
 	var burnedMax float64
@@ -911,15 +845,12 @@ func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	}
 	final := settledPending(usable, settleFrom, burned)
 	if len(final) == 0 {
-		// One final sample per escrow: the poller can land twice inside the window.
 		for _, s := range usable {
 			if latest.Sub(s.At) <= pendingPollEvery/2 && s.At.After(final[s.EscrowID].At) {
 				final[s.EscrowID] = s
 			}
 		}
 	}
-	// A burned nonce stays open until its escrow closes, and an escrow created during the drain holds
-	// only its warm-up probe, whose finish waits for the next request's diff; both are reported apart.
 	var dirty, apart []string
 	for _, s := range final {
 		open := openUnburned(s, burned)
@@ -948,7 +879,6 @@ func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	lines = append(lines, unanchoredLines(unanchored)...)
 	stuck := len(over) + len(unanchored)
 	age := withSpans(invariantCheck("no-nonce-left-pending.max_pending_age", caseID, stuck == 0, fmt.Sprintf("max pending/started age <= %s at every sample and every open nonce anchored, burned nonces apart", c.in.Settings.MaxPendingAge), fmt.Sprintf("max=%.0fs records_over=%d samples_over=%d unanchored=%d burned_max=%.0fs burned_samples_over=%d", worst.MaxAgeSeconds, len(over), samplesOver, len(unanchored), burnedMax, burnedOver), strings.Join(firstN(lines, 10), "; ")), overSpans...)
-	// One stuck nonce is chance often enough (2 of 3 gateway prod-like runs) that only a repeat is a FIX.
 	age.fixOnRepeat = stuck == 1
 	table := pendingTable(worst, limit, samplesOver, burnedMax, burnedOver, legacy)
 	table["records_over"] = len(over)
@@ -962,7 +892,6 @@ func evalNoNonceLeftPending(c *invariantContext) ([]AssertionResult, any) {
 	}, table
 }
 
-// pendingRecord is one inference open past max_pending_age: its oldest poll, and where it ran.
 type pendingRecord struct {
 	Escrow, Inference, Status string
 	Age                       float64
@@ -972,9 +901,6 @@ type pendingRecord struct {
 	Faults                    []string
 }
 
-// pendingRecords returns records oldest first, each with its executor's host from the Host-stats
-// groups and the events that overlap its open time: global ones and those on its executor, or all
-// of them when the executor is unknown.
 func (c *invariantContext) pendingRecords(records map[[2]string]*pendingRecord) []pendingRecord {
 	owners := c.slotOwners()
 	out := make([]pendingRecord, 0, len(records))
@@ -1021,9 +947,6 @@ func (c *invariantContext) pendingRecords(records map[[2]string]*pendingRecord) 
 	return out
 }
 
-// settledPending returns each escrow's poll that clean_end_state judges among the polls of the first
-// pendingSettle after from: the second of two clean polls in a row, else its last poll. It is empty
-// when from is zero or no poll falls in that window.
 func settledPending(samples []PendingSample, from time.Time, burned map[string]map[string]bool) map[string]PendingSample {
 	final := map[string]PendingSample{}
 	if from.IsZero() {
@@ -1050,7 +973,6 @@ func settledPending(samples []PendingSample, from time.Time, burned map[string]m
 	return final
 }
 
-// openUnburned is the open count of s less the nonces the gateway burned.
 func openUnburned(s PendingSample, burned map[string]map[string]bool) int {
 	open := s.Open
 	for id := range s.OpenStarted {
@@ -1066,7 +988,6 @@ func openUnburned(s PendingSample, burned map[string]map[string]bool) int {
 	return open
 }
 
-// unanchoredLines names each open nonce that no sample could age, in escrow and nonce order.
 func unanchoredLines(unanchored map[[2]string]bool) []string {
 	lines := make([]string, 0, len(unanchored))
 	for key := range unanchored {
@@ -1076,9 +997,6 @@ func unanchoredLines(unanchored map[[2]string]bool) []string {
 	return lines
 }
 
-// withoutBurned returns the sample with its oldest open nonce recomputed over the nonces the gateway
-// did not burn, and the oldest burned age. A burned nonce is never sent, so no timeout is voted on
-// it and it stays pending until the escrow closes. A sample without per-nonce start times is kept.
 func withoutBurned(s PendingSample, burned map[string]bool) (PendingSample, float64) {
 	if s.OpenStarted == nil || len(burned) == 0 {
 		return s, 0
@@ -1119,8 +1037,6 @@ func firstN(values []string, n int) []string {
 	return values
 }
 
-// ---- no-runtime-for-deactivated-escrow: no resident runtime for a deactivated escrow (GW-dbg /v1/admin/devshards) ----
-
 func evalNoRuntimeForDeactivatedEscrow(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("no-runtime-for-deactivated-escrow")
 	if c.in.Devshards == nil {
@@ -1137,7 +1053,6 @@ func evalNoRuntimeForDeactivatedEscrow(c *invariantContext) ([]AssertionResult, 
 	}, map[string]any{"resident_deactivated": resident}
 }
 
-// parseDomainKey splits name{a="x",b="y"} into its labels.
 func parseDomainKey(key string) (string, map[string]string) {
 	name, rest, found := strings.Cut(key, "{")
 	labels := map[string]string{}
@@ -1169,10 +1084,6 @@ func unquotePrefix(s string) (string, string, error) {
 	return value, s[len(prefix):], err
 }
 
-// ---- error-rate-and-latency: latency and error-rate bounds per window (Requests, Events) ----
-
-// requestWindowStats counts the requests sent to the gateway; Dropped are the
-// ones the generator never sent, kept out of Requests and the error rate.
 type requestWindowStats struct {
 	Window       string        `json:"window"`
 	Requests     int           `json:"requests"`
@@ -1214,8 +1125,6 @@ func windowStats(name string, requests []RequestResult) requestWindowStats {
 	return stats
 }
 
-// eventErrorBound is params.max_error_rate, or 100% for a gateway restart
-// (recovery-after-fault judges its recovery), else the racing bound of 2%.
 func eventErrorBound(record EventRecord) float64 {
 	if bound, ok := numberParam(record.Params, "max_error_rate"); ok {
 		return bound
@@ -1226,9 +1135,6 @@ func eventErrorBound(record EventRecord) float64 {
 	return faultErrorRate
 }
 
-// activeEnd is when record stops failing requests. A gateway restart is up at
-// EndedAt but may not serve yet, so it lasts to the first request start after
-// EndedAt that succeeded, capped at restartRecoveryLim.
 func (c *invariantContext) activeEnd(record EventRecord) time.Time {
 	if record.EndedAt == nil {
 		return c.runEnd
@@ -1246,7 +1152,6 @@ func (c *invariantContext) activeEnd(record EventRecord) time.Time {
 	return serving
 }
 
-// allEventSpans covers every fired event, global ones included, with grace.
 func (c *invariantContext) allEventSpans() []struct {
 	record EventRecord
 	span   timeSpan
@@ -1256,7 +1161,6 @@ func (c *invariantContext) allEventSpans() []struct {
 		span   timeSpan
 	}
 	for _, record := range c.in.Events {
-		// A background marker is the whole run; the run-level bounds judge it.
 		if record.StartedAt == nil || isBackground(record.Params) {
 			continue
 		}
@@ -1281,11 +1185,6 @@ func evalErrorRateAndLatency(c *invariantContext) ([]AssertionResult, any) {
 		activeEnds[i] = c.activeEnd(s.record)
 	}
 	var baseline, quiet []RequestResult
-	// A request belongs to the faults active while it ran, else to the graced
-	// tails its start falls in; one already running when an active fault began
-	// belongs to both, since the fault it started under may have caused it.
-	// One fault judges it against that fault's bound; several report it under
-	// their overlap, judged by none.
 	perEvent := map[string][]RequestResult{}
 	perOverlap := map[string][]RequestResult{}
 	overlapsByEvent := map[string][]string{}
@@ -1382,15 +1281,6 @@ func evalErrorRateAndLatency(c *invariantContext) ([]AssertionResult, any) {
 	return checks, tables
 }
 
-// gatewayErrorClassChecks counts two gateway answers that the error-rate bounds would absorb, each
-// under its own name and allowed none, wherever in the run they fall:
-//   - rotation_gap_errors: 400 "unsupported model" (503 "temporarily unavailable" when the model is in
-//     model_limits). Routing skips an escrow at its nonce limit, and the gateway deactivates it before it
-//     creates the replacement on chain, so with one escrow per model no runtime serves the model until
-//     the replacement is resident.
-//   - max_nonce_errors: 502 "nonce exceeds chain max_nonce limit". The gateway stops routing to an
-//     escrow a fixed 200 nonces before its hosts' active cap, and requests already routed to it can need
-//     more nonces than that.
 func gatewayErrorClassChecks(c *invariantContext) []AssertionResult {
 	var gapSeconds, overrunSeconds []string
 	gapStatus, gapModels := map[int]int{}, map[string]int{}
@@ -1429,7 +1319,6 @@ func gatewayErrorClassChecks(c *invariantContext) []AssertionResult {
 	}
 }
 
-// secondsWithCounts lists each second once, in order, with how many entries fell in it.
 func secondsWithCounts(seconds []string) string {
 	counts := map[string]int{}
 	for _, second := range seconds {
@@ -1441,8 +1330,6 @@ func secondsWithCounts(seconds []string) string {
 	}
 	return strings.Join(out, ", ")
 }
-
-// ---- recovery-after-fault: recovery time after each event (Requests, Events) ----
 
 func evalRecoveryAfterFault(c *invariantContext) ([]AssertionResult, any) {
 	var checks []AssertionResult
@@ -1498,30 +1385,22 @@ func evalRecoveryAfterFault(c *invariantContext) ([]AssertionResult, any) {
 	return checks, recoveries
 }
 
-// ---- no-restarts-or-resource-growth: no goroutine or memory growth trend (Runtime metrics.jsonl) ----
-
 type trendRow struct {
-	Target          string `json:"target"`
-	Samples         int    `json:"steady_samples"`
-	Restarts        int    `json:"restarts"`
-	AllowedRestarts int    `json:"allowed_restarts"`
-	// SteadyFrom is set when a host started serving late or the process restarted, so its steady samples start later.
+	Target            string  `json:"target"`
+	Samples           int     `json:"steady_samples"`
+	Restarts          int     `json:"restarts"`
+	AllowedRestarts   int     `json:"allowed_restarts"`
 	SteadyFrom        string  `json:"steady_from,omitempty"`
 	EscrowsCreated    int     `json:"escrows_created_between_windows,omitempty"`
 	EarlyGoroutines   float64 `json:"early_goroutines_median"`
 	LateGoroutines    float64 `json:"late_goroutines_median"`
 	HeapSlopeBytesMin float64 `json:"heap_live_slope_bytes_per_min"`
-	// HeapSteadyFrom is set when the gateway's heap is judged from a later sample than its goroutines: the chat cache filled then.
-	HeapSteadyFrom string `json:"heap_steady_from,omitempty"`
-	// HeapMinusCache is set when the heap slope was taken with devshard_gateway_cache_bytes subtracted.
-	HeapMinusCache   bool    `json:"heap_minus_cache,omitempty"`
-	RSSSlopeBytesMin float64 `json:"rss_slope_bytes_per_min"`
-	Note             string  `json:"note,omitempty"`
+	HeapSteadyFrom    string  `json:"heap_steady_from,omitempty"`
+	HeapMinusCache    bool    `json:"heap_minus_cache,omitempty"`
+	RSSSlopeBytesMin  float64 `json:"rss_slope_bytes_per_min"`
+	Note              string  `json:"note,omitempty"`
 }
 
-// nextFaultAfter is the first moment from end on that another fault is
-// active, or the run end; recovery after record is only judged before it.
-// It uses EndedAt, not activeEnd: a restart's serving tail is error-rate-and-latency attribution.
 func (c *invariantContext) nextFaultAfter(record EventRecord, end time.Time) (time.Time, string) {
 	cutoff, cutBy := c.runEnd, "the workload end"
 	for _, other := range c.in.Events {
@@ -1592,8 +1471,6 @@ func evalNoRestartsOrResourceGrowth(c *invariantContext) ([]AssertionResult, any
 		if row.Restarts > row.AllowedRestarts {
 			restartBad = append(restartBad, fmt.Sprintf("%s restarted %d times, %d injected", target, row.Restarts, row.AllowedRestarts))
 		}
-		// A host that serves nothing yet, such as the idle replica of an HA pair, is not warm:
-		// its steady samples start SteadyAfter after its first finished request.
 		steadyFrom := c.in.Started.Add(c.in.Settings.SteadyAfter)
 		if serving, ok := firstServing(samples); host && ok && serving.Add(c.in.Settings.SteadyAfter).After(steadyFrom) {
 			steadyFrom = serving.Add(c.in.Settings.SteadyAfter)
@@ -1603,7 +1480,6 @@ func evalNoRestartsOrResourceGrowth(c *invariantContext) ([]AssertionResult, any
 		chosenFrom, heapFrom, heapTo := steadyFrom, steadyFrom, c.runEnd
 		cacheFilling := false
 		for i, segment := range segments {
-			// A restarted process is cold again: its first SteadyAfter is warm-up, as at the run start.
 			from := steadyFrom
 			if warm := segment[0].At.Add(c.in.Settings.SteadyAfter); warm.After(from) {
 				from = warm
@@ -1617,7 +1493,6 @@ func evalNoRestartsOrResourceGrowth(c *invariantContext) ([]AssertionResult, any
 			if len(candidate) > len(steady) {
 				steady, chosenFrom = candidate, from
 			}
-			// The gateway chat cache costs more heap than its byte count, so the heap is judged once it is full.
 			if !host {
 				filled, ok := cacheFilled(segment, from)
 				if !ok {
@@ -1710,7 +1585,6 @@ func evalNoRestartsOrResourceGrowth(c *invariantContext) ([]AssertionResult, any
 	}, rows
 }
 
-// firstServing is the first sample at which a host has finished a request.
 func firstServing(samples []MetricsSample) (time.Time, bool) {
 	for _, s := range samples {
 		if served, ok := domainSum(s, hostServingFamily); ok && served > 0 {
@@ -1720,7 +1594,6 @@ func firstServing(samples []MetricsSample) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// countBetween counts the times in (from, to].
 func countBetween(times []time.Time, from, to time.Time) int {
 	n := 0
 	for _, t := range times {
@@ -1762,9 +1635,6 @@ func (c *invariantContext) seriesSlope(points []metricPoint) (float64, bool) {
 	return slope, ok
 }
 
-// cacheFilled returns the first sample at or after from from which devshard_gateway_cache_bytes
-// rises by less than heapSlopeLimit over the next gatewayCacheSettle, the zero time when samples carry
-// no cache series, and false when the cache is still rising gatewayCacheSettle before the last sample.
 func cacheFilled(samples []MetricsSample, from time.Time) (time.Time, bool) {
 	var points []metricPoint
 	for _, s := range samples {
@@ -1796,8 +1666,6 @@ func cacheFilled(samples []MetricsSample, from time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// heapSlope returns the median slope of heapFloor over heapFloorOffsets bucket grids, and
-// heapFloor's minusCache and note.
 func (c *invariantContext) heapSlope(target string, samples []MetricsSample, queues []time.Time) (float64, bool, bool, string) {
 	var slopes []float64
 	var minusCache bool
@@ -1816,11 +1684,6 @@ func (c *invariantContext) heapSlope(target string, samples []MetricsSample, que
 	return median(slopes), true, minusCache, note
 }
 
-// heapFloor returns the live heap of each heapFloorBucket of the grid at origin: the lowest heap_alloc in it, less
-// devshard_gateway_cache_bytes and less the validation queue of every escrow in queues created
-// after the first sample. The gateway chat cache fills to its cap and then stays flat, and a host
-// keeps each escrow's queue for the epoch, so counting either reads bounded memory as growth. A
-// gateway sample set where any sample lacks the cache series is left whole, with a note.
 func heapFloor(target string, samples []MetricsSample, queues []time.Time, origin time.Time) ([]metricPoint, bool, string) {
 	var heap []metricPoint
 	missing := 0
@@ -1851,8 +1714,6 @@ func heapFloor(target string, samples []MetricsSample, queues []time.Time, origi
 	return heap, false, fmt.Sprintf("%s missing in %d steady samples, so the chat cache (1 h TTL, 256 MiB cap) cannot be told from growth", gatewayCacheFamily, missing)
 }
 
-// ---- faults-fired-and-ml-nodes-bound: every fault actually fired (all sources) ----
-
 func evalFaultsFiredAndMLNodesBound(c *invariantContext) ([]AssertionResult, any) {
 	var checks []AssertionResult
 	signals := map[string]string{}
@@ -1863,8 +1724,6 @@ func evalFaultsFiredAndMLNodesBound(c *invariantContext) ([]AssertionResult, any
 			signal, ok = c.firedSignal(record)
 		}
 		signals[record.ID] = signal
-		// No Case: a fault that never fired invalidates the run, so a
-		// known_bug marker must not turn it into XFAIL.
 		details := ""
 		if record.Case != "" {
 			details = "case " + record.Case
@@ -1888,7 +1747,6 @@ func evalFaultsFiredAndMLNodesBound(c *invariantContext) ([]AssertionResult, any
 	return checks, signals
 }
 
-// boundHosts lists the hosts the scenario binds at least one ML node to.
 func boundHosts(s Scenario) map[string]bool {
 	out := map[string]bool{}
 	for _, node := range s.Topology.MockML.Nodes {
@@ -1899,9 +1757,6 @@ func boundHosts(s Scenario) map[string]bool {
 	return out
 }
 
-// bindingProblems says why the ML-node binding is not in effect: unmapped
-// allocations since base (nil: since start), or no bound host allocated at all.
-// A bound host may legitimately stay idle, e.g. an HA standby.
 func bindingProblems(base *DapiHostSample, last DapiHostSample, bound map[string]bool) []string {
 	var problems []string
 	unmapped := last.Hosts[dapiUnmappedHost].Allocations
@@ -1932,8 +1787,6 @@ func (c *invariantContext) usableDapi() []DapiHostSample {
 	return out
 }
 
-// hostBindingCheck is the RC-A meta-check: with ML nodes bound to hosts,
-// mock-dapi must attribute every allocation after warm-up to a host.
 func (c *invariantContext) hostBindingCheck() (AssertionResult, bool) {
 	bound := map[string]bool{}
 	for _, host := range c.in.NodeHosts {
@@ -1966,8 +1819,6 @@ func (c *invariantContext) hostBindingCheck() (AssertionResult, bool) {
 	return invariantCheck("faults-fired-and-ml-nodes-bound.host_binding", "", len(problems) == 0, expected, actual, strings.Join(problems, "; ")), true
 }
 
-// dapiIncrease is the growth of a cumulative mock-dapi counter over span:
-// the highest value inside it minus the last value before it.
 func (c *invariantContext) dapiIncrease(span timeSpan, value func(map[string]DapiHostRow) uint64) uint64 {
 	var before, after uint64
 	for _, s := range c.usableDapi() {
@@ -1984,8 +1835,6 @@ func (c *invariantContext) dapiIncrease(span timeSpan, value func(map[string]Dap
 	return after - before
 }
 
-// mlNodeServed checks through mock-dapi that a faulted node was acquired by
-// its own host during the window and by no other caller.
 func (c *invariantContext) mlNodeServed(node, host string, span timeSpan) (string, bool) {
 	own := c.dapiIncrease(span, func(hosts map[string]DapiHostRow) uint64 { return hosts[host].NodeAllocations[node] })
 	var others []string
@@ -2011,8 +1860,6 @@ func (c *invariantContext) mlNodeServed(node, host string, span timeSpan) (strin
 	return "", true
 }
 
-// firedSignal looks for the positive effect of an applied event. Actions
-// whose effect no collected source shows pass on the apply alone.
 func (c *invariantContext) firedSignal(record EventRecord) (string, bool) {
 	start := *record.StartedAt
 	end := c.runEnd
@@ -2086,8 +1933,6 @@ func isHostRateLimited(name string, labels map[string]string) bool {
 	return name == "devshard_request_terminal_total" && labels["reason"] == "rate_limited" && labels["terminal"] == "no_receipt_interrupted"
 }
 
-// domainIncrease sums the increase of matching Domain series of target over
-// span; a counter that drops (process restart) restarts from zero.
 func (c *invariantContext) domainIncrease(target string, span timeSpan, match func(string, map[string]string) bool) float64 {
 	increase := 0.0
 	previous := map[string]float64{}
@@ -2127,8 +1972,6 @@ func (c *invariantContext) processChangedIn(target string, span timeSpan) bool {
 	return false
 }
 
-// attemptFailuresIncreased sums the counter's increases into the span; a drop is a gateway restart and
-// counts its new value, and a sample without the participant's series is skipped.
 func (c *invariantContext) attemptFailuresIncreased(participant string, span timeSpan) bool {
 	previous, increase := 0.0, 0.0
 	for _, s := range sortedMetrics(c.in.Metrics) {
@@ -2154,8 +1997,6 @@ func (c *invariantContext) attemptFailuresIncreased(participant string, span tim
 	return increase > 0
 }
 
-// ---- no-skipped-validation-leases: no owed validation skipped (Postgres lease table; sqlite hosts excluded) ----
-
 func evalNoSkippedValidationLeases(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("no-skipped-validation-leases")
 	expected := "0 skipped validation leases for honest hosts"
@@ -2179,7 +2020,6 @@ func evalNoSkippedValidationLeases(c *invariantContext) ([]AssertionResult, any)
 	}
 	actual := fmt.Sprintf("violations=%d", len(bad))
 	if c.in.LeasesError != "" {
-		// An unreadable Postgres hides its participant's leases, so the check cannot pass.
 		expected = "lease counts available from every Postgres service; " + expected
 		actual = strings.TrimPrefix(actual+", unavailable", "violations=0, ")
 		bad = append(bad, c.in.LeasesError)
@@ -2189,7 +2029,6 @@ func evalNoSkippedValidationLeases(c *invariantContext) ([]AssertionResult, any)
 	}, map[string]any{"skipped_by_instance": skipped, "excluded_hosts": c.in.LeaseExcluded}
 }
 
-// leaseExcluded names the hosts no-skipped-validation-leases cannot see, sorted, e.g. "versiond-4 excluded (sqlite ...)".
 func (c *invariantContext) leaseExcluded() string {
 	hosts := make([]string, 0, len(c.in.LeaseExcluded))
 	for host := range c.in.LeaseExcluded {
@@ -2203,8 +2042,6 @@ func (c *invariantContext) leaseExcluded() string {
 	return strings.Join(parts, ", ")
 }
 
-// addressParticipant maps a lease instance address to its participant; HA
-// replicas share the participant identity.
 func (c *invariantContext) addressParticipant(address string) (string, bool) {
 	for _, host := range c.in.Hosts {
 		if host.Participant == address || host.ID == address {
@@ -2213,8 +2050,6 @@ func (c *invariantContext) addressParticipant(address string) (string, bool) {
 	}
 	return "", false
 }
-
-// ---- no-admission-during-poc: no admission during PoC-blocking phases (GW-dbg inferences, Events) ----
 
 func evalNoAdmissionDuringPoC(c *invariantContext) ([]AssertionResult, any) {
 	var checks []AssertionResult
@@ -2226,8 +2061,6 @@ func evalNoAdmissionDuringPoC(c *invariantContext) ([]AssertionResult, any) {
 			checks = append(checks, invariantCheck("no-admission-during-poc."+record.ID+".no_admission", record.Case, false, "gateway inferences available", "unavailable", ""))
 			continue
 		}
-		// started_at has one-second resolution, so trim a second from each edge,
-		// and one phase poll from the start.
 		from, to := record.StartedAt.Add(time.Second+gatewayPhasePoll), record.EndedAt.Add(-time.Second)
 		admitted := 0
 		for _, inferences := range c.in.Inferences {
@@ -2243,8 +2076,6 @@ func evalNoAdmissionDuringPoC(c *invariantContext) ([]AssertionResult, any) {
 	return checks, nil
 }
 
-// ---- responses-compress: responses compress (compose.log) ----
-
 func evalResponsesCompress(c *invariantContext) ([]AssertionResult, any) {
 	caseID := c.runCase("responses-compress")
 	if c.in.DidNotCompress < 0 {
@@ -2252,8 +2083,6 @@ func evalResponsesCompress(c *invariantContext) ([]AssertionResult, any) {
 	}
 	return []AssertionResult{invariantCheck("responses-compress.responses_compress", caseID, c.in.DidNotCompress == 0, "0 'did not compress' log lines", fmt.Sprintf("lines=%d", c.in.DidNotCompress), "")}, nil
 }
-
-// ---- payload-files-are-zstd: payload files are zstd on sqlite hosts (docker exec sample of {data-dir}/payloads) ----
 
 func evalPayloadFilesAreZstd(c *invariantContext) ([]AssertionResult, any) {
 	if len(c.in.PayloadFiles) == 0 {
@@ -2272,7 +2101,6 @@ func evalPayloadFilesAreZstd(c *invariantContext) ([]AssertionResult, any) {
 		if stats.Error != "" {
 			problems = append(problems, "sample: "+stats.Error)
 		}
-		// An empty dir means the file path never ran, which is a failure, not a skip.
 		if stats.Files < payloadSampleMin {
 			problems = append(problems, fmt.Sprintf("%d payload files, want at least %d", stats.Files, payloadSampleMin))
 		}
@@ -2292,10 +2120,6 @@ func evalPayloadFilesAreZstd(c *invariantContext) ([]AssertionResult, any) {
 	return checks, c.in.PayloadFiles
 }
 
-// ---- no-http-5xx-on-honest-hosts: honest hosts get no http_5xx attempt failures (GW-prom; from #1988) ----
-
-// isHTTP5xxFailure matches the gateway attempt-failure reasons a 5xx maps to:
-// http_503, and http_error for any other status, a 500 included.
 func isHTTP5xxFailure(reason string) bool {
 	return reason == "http_503" || reason == "http_error"
 }
@@ -2355,8 +2179,6 @@ func overlapsAnyAfter(delta timeSpan, spans []timeSpan) bool {
 	}
 	return false
 }
-
-// ---- no-escrow-falsely-marked-missing: no escrow marked inactive as missing while mock-chain has it (compose log, Chain; gateway-restart-while-participant-absent) ----
 
 func evalNoEscrowFalselyMarkedMissing(c *invariantContext) ([]AssertionResult, any) {
 	if c.in.EscrowMissing == nil {

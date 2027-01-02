@@ -10,25 +10,8 @@ import (
 	"devshard/types"
 )
 
-// A roster spread hundreds of blocks apart, far past D = 2. Nothing here is
-// misbehaviour: a host that fell behind its own chain follower looks exactly
-// like this, and the escrow has to keep serving through it.
-//
-// Slot 3 sits ~1000 blocks under the rest, which used to be past W_conf and so
-// took the producer rule's omit branch. That branch is gone with W_conf, and
-// this spread is what proves it: slot 3 now carries the floor like everyone
-// else, and a lone host claim seeds the floor at any distance.
 var divergedOracleHeights = []int64{1000, 998, 900, 5}
 
-// TestHeightSync_E2E_WideDivergenceNeverBlocksInferences runs sustained
-// inference traffic across a roster whose tips disagree by ~1000 blocks, over
-// the real HTTP stack with real producer stamping and real diff validation.
-//
-// The state-level test writes stamps by hand; this one proves the shipping
-// producers choose stamps a verifier accepts. That is the part that regressed
-// before: the user stamps starts from the roster maximum while each executor
-// confirms from its own follower, so a rule comparing those two directly turned
-// every lagging host into an HTTP 500 and halted the escrow.
 func TestHeightSync_E2E_WideDivergenceNeverBlocksInferences(t *testing.T) {
 	ctx := context.Background()
 
@@ -40,11 +23,6 @@ func TestHeightSync_E2E_WideDivergenceNeverBlocksInferences(t *testing.T) {
 	seedHTTPSession(t, st.Session)
 	params := defaultInferenceParams()
 
-	// Twelve nonces: two full sync turns (1–4, 8–11) with the omit window
-	// between them, and every slot serving as executor three times. Each
-	// SendInference is start + confirm + finish through validate-then-apply on
-	// the sequencer and on the receiving host, so a single divergence-driven
-	// INVALID anywhere in that path fails here.
 	const nonces = 12
 	for n := uint64(1); n <= nonces; n++ {
 		_, err := st.Session.SendInference(ctx, params)
@@ -57,12 +35,6 @@ func TestHeightSync_E2E_WideDivergenceNeverBlocksInferences(t *testing.T) {
 	require.Equal(t, uint64(nonces), sm.LatestNonce())
 	snap := sm.SnapshotState()
 
-	// Divergence must survive the round trip rather than being clamped to one
-	// roster-wide number — and the place it survives is the **envelope**, not the
-	// log. Each host's response-leg anchor carries its own first-party tip, which
-	// is what the gateway's collectors aggregate into a divergence surface. The
-	// log deliberately holds one shared reference height instead, so the audit
-	// ring is the only plane where the spread is visible at all.
 	seen := make(map[int64]bool)
 	for i, srv := range st.Servers {
 		ar := srv.HeightSyncAuditRing()
@@ -121,15 +93,6 @@ func TestHeightSync_E2E_WideDivergenceNeverBlocksInferences(t *testing.T) {
 			"inference %d: slot %d stamps the settled floor", id, hostIdxForNonce(id))
 	}
 
-	// Lag is not blame. A host hundreds of blocks behind never authored a false
-	// claim, so nothing may be attributed to it; the only marks divergence may
-	// produce here are L5a admission records, which phase F settles with a
-	// Strong proof rather than by refusing the exchange.
-	//
-	// The L4 assertion is the sharper one. Each ack carries max(anchor, F(m))
-	// while the anchor beside it carries the host's raw tip, so the two differ by
-	// design on every lagging host — and a receiver that had kept the old strict
-	// equality would name all of them originators of a dispute.
 	for i, srv := range st.Servers {
 		ml := srv.HeightSyncMarks()
 		if ml == nil {
@@ -147,9 +110,6 @@ func TestHeightSync_E2E_WideDivergenceNeverBlocksInferences(t *testing.T) {
 		"a roster ~1000 blocks apart must leave the escrow serving")
 	require.Len(t, snap.Inferences, nonces)
 
-	// Every inference has settled except the last, whose finish leg still rides
-	// the pending diff. Completion is the assertion that matters: a stamp the
-	// verifier refused would leave its inference stuck mid-flight instead.
 	var finished int
 	for _, rec := range snap.Inferences {
 		if rec.Status == types.StatusFinished {

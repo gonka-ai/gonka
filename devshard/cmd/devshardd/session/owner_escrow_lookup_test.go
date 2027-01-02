@@ -48,7 +48,6 @@ func warmEscrowRow(t *testing.T, store storage.Storage, info *bridge.EscrowInfo)
 	}))
 }
 
-// fillLookupFloor spends n floor charges with one stranger per unknown id.
 func fillLookupFloor(t *testing.T, mgr *HostManager, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
@@ -164,8 +163,6 @@ func TestFetchEscrowForBind_KnownCreatorRefundsChainUnavailable(t *testing.T) {
 	require.ErrorIs(t, err, bridge.ErrEscrowLookupLimited, "a stranger is still charged while the chain is down")
 }
 
-// Recovery binds from the store with no fetchEscrowForBind, so only the
-// install hook can mark the owner known after a restart.
 func TestRecoverSessions_NotesOwnerAsKnownCreator(t *testing.T) {
 	store := newManagerTestStore(t)
 	group, user, hostSigner := populateStore(t, store, 2)

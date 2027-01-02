@@ -17,18 +17,11 @@ import (
 )
 
 const (
-	keyringAppName = "inferenced"
-	keyringFileDir = "keyring-file"
-	// File keyring reads the passphrase for unlock and again per import; supply
-	// enough newline-terminated copies so gencompose never prompts on a TTY.
+	keyringAppName    = "inferenced"
+	keyringFileDir    = "keyring-file"
 	passphraseRepeats = 32
 )
 
-// MaterializeHosts writes a shared Cosmos file keyring under baseDir with one key
-// per host (key name = host id). Keys come from hosts[].private_key_hex; derived
-// addresses must match hosts[].address.
-//
-// baseDir is typically testenv/keyring/ (gitignored runtime data, not this package).
 func MaterializeHosts(baseDir string, cfg *config.File) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")

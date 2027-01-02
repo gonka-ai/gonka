@@ -17,13 +17,10 @@ import (
 )
 
 const (
-	validatorPower = 10
-	// blockchainInfoLimit is CometBFT's cap on one blockchain response.
+	validatorPower      = 10
 	blockchainInfoLimit = 20
 )
 
-// chainHeaders fabricates the chain's headers and signs their commits with one fixed validator, so a light client that checks signatures accepts what the RPC serves.
-// A header takes its time when it is first built and keeps it: heights up to the store's starting one lie behind it at the block interval, later ones are stamped now but at least 1µs after the previous header, so a burst of N blocks leaves the tip at most about N µs ahead of the clock.
 type chainHeaders struct {
 	st       *store.Store
 	key      ed25519.PrivKey
@@ -32,7 +29,7 @@ type chainHeaders struct {
 	interval time.Duration
 
 	mu          sync.Mutex
-	headers     []*cmttypes.Header // headers[h-1] is the header at height h
+	headers     []*cmttypes.Header
 	startHeight int64
 	startTime   time.Time
 }
@@ -65,7 +62,6 @@ func (c *chainHeaders) headerAt(height int64) *cmttypes.Header {
 	return c.headers[height-1]
 }
 
-// build makes the header at height from its predecessor; the caller holds c.mu.
 func (c *chainHeaders) build(height int64) *cmttypes.Header {
 	var lastBlockID cmttypes.BlockID
 	at := c.startTime.Add(-time.Duration(c.startHeight-height) * c.interval)
@@ -119,7 +115,6 @@ func (c *chainHeaders) commitAt(height int64) *cmttypes.Commit {
 	return commit
 }
 
-// BlockAt is the header and block id the RPC serves at height; a nil height asks for the latest.
 func (s *Service) BlockAt(height *int64) (*cmttypes.Header, cmttypes.BlockID, error) {
 	resolved, err := s.chain.resolve(height)
 	if err != nil {
@@ -129,7 +124,6 @@ func (s *Service) BlockAt(height *int64) (*cmttypes.Header, cmttypes.BlockID, er
 	return header, blockIDOf(header), nil
 }
 
-// resolve turns an optional height into a served one, with CometBFT's wording for the refusals.
 func (c *chainHeaders) resolve(heightPtr *int64) (int64, error) {
 	latest := c.st.GetBlockHeight()
 	height := latest

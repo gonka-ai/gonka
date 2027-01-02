@@ -31,10 +31,8 @@ type RunnerConfig struct {
 	KeepStack       bool
 	LoadDataset     string
 	MetricsInterval time.Duration
-	// StrictXFail fails the run when a known_bug case passes (XPASS).
-	StrictXFail bool
-	// CheckHistory is the file of outcomes that span runs (see recordCheckHistory); empty means check-history.json beside OutputDir.
-	CheckHistory string
+	StrictXFail     bool
+	CheckHistory    string
 }
 
 type RunResult struct {
@@ -65,20 +63,15 @@ type MLNodeStats struct {
 	Error               string `json:"error,omitempty"`
 }
 
-// AssertionResult is one human-readable load-test assertion outcome.
 type AssertionResult struct {
-	Name     string `json:"name"`
-	Passed   bool   `json:"passed"`
-	Expected string `json:"expected"`
-	Actual   string `json:"actual"`
-	Details  string `json:"details,omitempty"`
-	// Case links the check to a scenario case; Status is XFAIL or XPASS for
-	// known_bug cases, or INVALID when a harness stall covers the check.
-	Case   string `json:"case,omitempty"`
-	Status string `json:"status,omitempty"`
-	// spans are the windows the check judged; see markInvalid.
-	spans []timeSpan
-	// fixOnRepeat marks a failure that is a FIX only when it repeats; see recordCheckHistory.
+	Name        string `json:"name"`
+	Passed      bool   `json:"passed"`
+	Expected    string `json:"expected"`
+	Actual      string `json:"actual"`
+	Details     string `json:"details,omitempty"`
+	Case        string `json:"case,omitempty"`
+	Status      string `json:"status,omitempty"`
+	spans       []timeSpan
 	fixOnRepeat bool
 }
 
@@ -106,22 +99,14 @@ func formatAssertionFailure(check AssertionResult) string {
 	return message
 }
 
-// TerminalSummary describes all DevShard inference records observed during the
-// orphan check. It can differ from the number of client requests because the
-// gateway may serve cache hits or create speculative attempts.
-// Sealed counts unfinished records of deactivated escrows, whose settlement
-// escrow-accounting-reconciles judges, except challenged ones under a pending-age bound on an escrow not yet sealed;
-// InFlight counts unfinished records still within the pending-age bound.
 type TerminalSummary struct {
-	Finished int `json:"finished"`
-	Ghost    int `json:"ghost"`
-	// GhostExcluded counts burns left out of Ghost and Total: burns a fault caused on a host inside its fault window.
-	GhostExcluded int `json:"ghost_excluded"`
-	Total         int `json:"total"`
-	Orphaned      int `json:"orphaned"`
-	Sealed        int `json:"sealed"`
-	InFlight      int `json:"in_flight"`
-	// ChallengedAtSeal counts the sealed records still challenged on an escrow settled on chain or parked with settlement off.
+	Finished                 int            `json:"finished"`
+	Ghost                    int            `json:"ghost"`
+	GhostExcluded            int            `json:"ghost_excluded"`
+	Total                    int            `json:"total"`
+	Orphaned                 int            `json:"orphaned"`
+	Sealed                   int            `json:"sealed"`
+	InFlight                 int            `json:"in_flight"`
 	ChallengedAtSeal         int            `json:"challenged_at_seal"`
 	ChallengedAtSealByEscrow map[string]int `json:"challenged_at_seal_by_escrow,omitempty"`
 	GhostRate                float64        `json:"ghost_rate"`
@@ -422,8 +407,6 @@ func RunScenario(ctx context.Context, opts RunnerConfig) (result RunResult, err 
 	return result, nil
 }
 
-// rotationModelSettings expands the scenario rotation into one model entry per rotated model, with
-// the per-model settlement overrides.
 func rotationModelSettings(rotation GatewayEscrowRotation, rotationModels []string) ([]map[string]any, error) {
 	overrides := map[string]*bool{}
 	for _, model := range rotation.Models {
@@ -490,8 +473,6 @@ func rotationModelIDs(cfg *config.File, replayModels []string, scenario Scenario
 	return models
 }
 
-// baseRunnerConfig loads config/config.yaml. That file is generated and git-ignored,
-// so a clean worktree starts from the gencompose defaults instead.
 func baseRunnerConfig(testenvDir string) (*config.File, error) {
 	cfg, err := config.Load(filepath.Join(testenvDir, "config", "config.yaml"))
 	if !errors.Is(err, os.ErrNotExist) {
@@ -533,7 +514,6 @@ func writeRunnerConfig(testenvDir, workDir string, scenario Scenario, profiles m
 			return err
 		}
 	} else if models := scenario.RequestModels(); len(models) > 1 {
-		// A multi-model mix needs one escrow and epoch group per model, as replay does.
 		if err := configureReplayModels(cfg, models); err != nil {
 			return err
 		}
@@ -566,9 +546,8 @@ func writeRunnerConfig(testenvDir, workDir string, scenario Scenario, profiles m
 			HTTPStatus:       profile.HTTPStatus,
 			TTFTP99:          profile.TTFTP99,
 			TokenIntervalP99: profile.TokenIntervalP99,
-			// Offset by node index so jittered nodes do not draw in lockstep.
-			JitterSeed: uint64(scenario.Seed) + uint64(i),
-			Host:       node.Host,
+			JitterSeed:       uint64(scenario.Seed) + uint64(i),
+			Host:             node.Host,
 		})
 	}
 	if err := randomizeTestenv(cfg); err != nil {
@@ -577,9 +556,6 @@ func writeRunnerConfig(testenvDir, workDir string, scenario Scenario, profiles m
 	return cfg.Save(filepath.Join(workDir, "config.yaml"))
 }
 
-// configureReplayModels makes the generated chain and Gateway topology match
-// the models captured in the replay dataset. Each model needs its own escrow
-// because the on-chain escrow model_id is the Gateway runtime identity.
 func configureReplayModels(cfg *config.File, models []string) error {
 	if cfg == nil {
 		return fmt.Errorf("configure replay models: nil config")
@@ -628,15 +604,12 @@ func configureReplayModels(cfg *config.File, models []string) error {
 	return nil
 }
 
-// configureParticipants keeps the default HA pair as one participant and
-// adds independent solo hosts for every additional participant requested by a
-// scenario. One escrow slot per identity makes the local roster explicit.
 func configureParticipants(cfg *config.File, participants int) {
 	if cfg == nil || participants == 0 {
 		return
 	}
 
-	hostCount := participants + 1 // versiond-0 and versiond-1 form the HA pair.
+	hostCount := participants + 1
 	if len(cfg.Hosts) > hostCount {
 		cfg.Hosts = cfg.Hosts[:hostCount]
 	}
@@ -710,9 +683,6 @@ func fixComposePaths(composePath, testenvDir string) error {
 	return os.WriteFile(composePath, []byte(text), 0o644)
 }
 
-// The runner uses Compose DNS names, not the fixture's fixed container IPs.
-// Let Docker choose a network subnet so parallel or interrupted runs cannot
-// collide with an existing local route or Compose network.
 func stripStaticNetworking(compose string) string {
 	lines := strings.Split(compose, "\n")
 	filtered := make([]string, 0, len(lines))
@@ -755,10 +725,6 @@ func dockerServerArch(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-// loadTestComposeEnv selects the v6 peer-RPC transport for this isolated
-// stack: HTTP/2 (the client default) on versiond-router:8080 with native
-// gRPC. The normal testenv Compose defaults remain unchanged for non-loadtest
-// testenv and citest runs.
 func loadTestComposeEnv() []string {
 	env := os.Environ()
 	env = removeEnvValue(env, "DEVSHARD_RPC_H2_UPGRADE")
@@ -864,9 +830,6 @@ func writeMLNodeStats(outputDir string, stats map[string]MLNodeStats) error {
 	return os.WriteFile(filepath.Join(outputDir, "ml-stats.json"), append(body, '\n'), 0o644)
 }
 
-// scopedGatewayURL selects a runtime in multi-DevShard mode for diagnostic
-// endpoints. Client traffic intentionally keeps using the Gateway root URL,
-// which performs model-based routing.
 func scopedGatewayURL(gatewayURL, escrowID string) string {
 	base := strings.TrimRight(gatewayURL, "/")
 	id := strings.Trim(strings.TrimSpace(escrowID), "/")
@@ -876,8 +839,7 @@ func scopedGatewayURL(gatewayURL, escrowID string) string {
 	return base + "/devshard/" + id
 }
 
-// assertRun judges the request, mock ML, escrow rotation and drain checks from the run's summary
-// and saved inputs.
+// See README.md, "Why the checks judge this way".
 func assertRun(scenario Scenario, summary Summary, inputs RunInputs, events []EventRecord) []AssertionResult {
 	checks := make([]AssertionResult, 0, 5)
 	addCheck := func(name, expected, actual, details string, passed bool) {
@@ -960,7 +922,6 @@ func assertRun(scenario Scenario, summary Summary, inputs RunInputs, events []Ev
 	return checks
 }
 
-// orphanJudgeFor builds the drain check's judge; the live poll and the saved-run evaluation share it.
 func orphanJudgeFor(scenario Scenario, inputs RunInputs, events []EventRecord) orphanJudge {
 	settings := resolveInvariantSettings(scenario)
 	judge := orphanJudge{MaxGhostRate: scenario.Assertions.Devshard.MaxGhostRate, Timeout: scenario.DrainDuration()}
@@ -1008,7 +969,6 @@ type debugInferencesResponse struct {
 	Inferences json.RawMessage `json:"inferences"`
 }
 
-// decodeDebugInferences reads the drain check's view of the debug inference records.
 func decodeDebugInferences(raw json.RawMessage) (map[string]debugInference, error) {
 	records, err := decodeInferenceRecords(raw)
 	if err != nil {
@@ -1021,32 +981,24 @@ func decodeDebugInferences(raw json.RawMessage) (map[string]debugInference, erro
 	return inferences, nil
 }
 
-// orphanJudge is what devshard.no_orphaned_work judges a debug read by.
 type orphanJudge struct {
 	MaxGhostRate  float64
-	MaxPendingAge time.Duration // above zero, unfinished records younger than it stay in flight
+	MaxPendingAge time.Duration
 	Timeout       time.Duration
 	Ghosts        ghostSet
-	// Escrows is the mock chain's view of each escrow by ID; SettlementOff reports a model whose escrows park on deactivation.
 	Escrows       map[string]ledgerface.EscrowView
 	SettlementOff func(model string) bool
-	// ChainURL, when set, is the mock chain the live poll reads Escrows from before each judgement.
-	ChainURL string
+	ChainURL      string
 }
 
-// escrowState is how far a runtime's escrow is from final for the orphan check.
 type escrowState int
 
 const (
 	escrowActive escrowState = iota
-	// escrowDeactivated is due a settlement the chain has not recorded, or its chain state is unknown.
 	escrowDeactivated
-	// escrowSealed is settled on chain or parked with settlement off: no diff reaches it again.
 	escrowSealed
 )
 
-// stateOf places a runtime's escrow for the orphan check. An escrow the chain read does not show stays
-// escrowDeactivated, so its challenged records keep being judged by age.
 func (j orphanJudge) stateOf(runtime orphanRuntime) escrowState {
 	if runtime.Active {
 		return escrowActive
@@ -1058,22 +1010,17 @@ func (j orphanJudge) stateOf(runtime orphanRuntime) escrowState {
 	return escrowDeactivated
 }
 
-// orphanRuntime is one runtime's /v1/debug/inferences; EscrowID is empty for a runtime read
-// without its escrow.
 type orphanRuntime struct {
 	EscrowID   string                    `json:"escrow_id,omitempty"`
 	Active     bool                      `json:"active"`
 	Inferences map[string]debugInference `json:"inferences"`
 }
 
-// orphanSnapshot is one successful read of every runtime by the drain check.
 type orphanSnapshot struct {
 	At       time.Time       `json:"at"`
 	Runtimes []orphanRuntime `json:"runtimes"`
 }
 
-// orphanPoll is how the drain check ended: its last successful read, the error of a later failed
-// read, and whether the deadline ended it. judgeOrphans gives the same verdict on a saved poll.
 type orphanPoll struct {
 	Last      *orphanSnapshot `json:"last,omitempty"`
 	ReadError string          `json:"read_error,omitempty"`
@@ -1081,7 +1028,6 @@ type orphanPoll struct {
 	Cancelled string          `json:"cancelled,omitempty"`
 }
 
-// waitForNoOrphanedWork polls until judgeOrphans reaches a verdict or the deadline passes.
 func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge orphanJudge) (orphanPoll, TerminalSummary, error) {
 	log.Printf("loadtest: stage=devshard_orphan_check_start timeout=%s max_ghost_rate=%.2f%%", judge.Timeout, judge.MaxGhostRate*100)
 	deadline := time.NewTimer(judge.Timeout)
@@ -1128,9 +1074,6 @@ func waitForNoOrphanedWork(ctx context.Context, gatewayURL, apiKey string, judge
 	}
 }
 
-// judgeOrphans returns the summary of the poll's last read and, once done, the verdict: a ghost
-// rate above the limit fails, no orphaned and no in-flight record passes, and at the deadline no
-// orphaned record passes.
 func judgeOrphans(poll orphanPoll, judge orphanJudge) (TerminalSummary, bool, error) {
 	if poll.Last == nil {
 		switch {
@@ -1367,13 +1310,11 @@ func summarizeDebugInferences(inferences map[string]debugInference, ghosts map[s
 		}
 		switch {
 		case isTerminalInferenceStatus(inference.Status):
-		// Settlement seals a challenged record as it stands and pays its executor; a parked escrow gets no further diff.
 		case state == escrowSealed:
 			summary.Sealed++
 			if inference.Status == "challenged" {
 				summary.ChallengedAtSeal++
 			}
-		// Until the escrow settles, Finalize still folds the hosts' challenge votes in, so a challenged record is judged by age.
 		case state == escrowDeactivated && (inference.Status != "challenged" || maxPendingAge == 0):
 			summary.Sealed++
 		case maxPendingAge > 0 && inference.StartedAt > 0 && now.Sub(time.Unix(inference.StartedAt, 0)) <= maxPendingAge:
@@ -1397,7 +1338,6 @@ func isTerminalInferenceStatus(status string) bool {
 	}
 }
 
-// formatEscrowCounts lists per-escrow counts as "id:count" in escrow ID order.
 func formatEscrowCounts(counts map[string]int) string {
 	ids := make([]string, 0, len(counts))
 	for id := range counts {
@@ -1463,7 +1403,6 @@ func writeComposeLogsTo(outputDir, testenvDir, project, composePath, filename, t
 	if err != nil {
 		return err
 	}
-	// Stream complete logs to disk instead of buffering them in memory.
 	cmd := exec.Command("docker", "compose", "-p", project, "-f", composePath, "logs", "--no-color", "--tail", tail)
 	cmd.Dir = testenvDir
 	cmd.Stdout = file
@@ -1553,8 +1492,6 @@ func eventAssertions(records []EventRecord) []AssertionResult {
 	return checks
 }
 
-// markKnownBugs turns failures of known_bug cases into passing XFAIL checks.
-// A passing known_bug check is XPASS: logged loudly, and a failure if strict.
 func markKnownBugs(checks []AssertionResult, cases []Case, strict bool) []AssertionResult {
 	knownBugs := map[string]string{}
 	for _, c := range cases {
@@ -1582,8 +1519,6 @@ func markKnownBugs(checks []AssertionResult, cases []Case, strict bool) []Assert
 	return marked
 }
 
-// refuseConcurrentStacks stops a run while another load-test stack is up: two
-// stacks do not fit the Docker VM memory and skew each other's measurements.
 func refuseConcurrentStacks(ctx context.Context, list func(context.Context) ([]string, error)) error {
 	projects, err := list(ctx)
 	if err != nil {
@@ -1623,8 +1558,6 @@ func parseComposeProjects(output []byte) ([]string, error) {
 	return names, nil
 }
 
-// checkChildBinaryArch fails when the mounted devshardd cannot run in the
-// natively built versiond image: versiond then never starts a child.
 func checkChildBinaryArch(path, dockerArch string) error {
 	file, err := elf.Open(path)
 	if err != nil {

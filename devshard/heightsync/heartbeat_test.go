@@ -17,8 +17,6 @@ func TestHeartbeat_QuietSessionOpensTurn(t *testing.T) {
 	hb.SetRoster(4, 3)
 	t0 := time.Unix(1_700_000_000, 0)
 
-	// No turnover yet, so the first check is due regardless of the clock: the
-	// producer cannot have agreed on a height with anyone.
 	due, reason := hb.Due(t0, 500)
 	require.True(t, due)
 	require.Equal(t, heightsync.ReasonQuietSession, reason)
@@ -58,7 +56,7 @@ func TestHeartbeat_StalledTurnReopensAfterTurnTimeout(t *testing.T) {
 	hb.SetRoster(4, 3)
 	t0 := time.Unix(1_700_000_000, 0)
 	hb.OpenTurn(t0)
-	hb.NoteClaim(0, t0) // below quorum: this turn never turns over
+	hb.NoteClaim(0, t0)
 
 	due, _ := hb.Due(t0.Add(cfg.TurnTimeout-time.Millisecond), 500)
 	require.False(t, due)
@@ -73,9 +71,6 @@ func TestHeartbeat_StalledTurnReopensAfterTurnTimeout(t *testing.T) {
 }
 
 func TestHeartbeat_NextWakeFollowsTurnoverNotTwoIntervals(t *testing.T) {
-	// Production: a ticker fired every Interval, the turnover landed just after
-	// that tick, the next tick was not yet due, and the open after that was
-	// almost 2·Interval later (measured gaps of 48s on a 24s interval).
 	cfg := heightsync.DefaultHeartbeatConfig()
 	hb := heightsync.NewHeartbeat(cfg)
 	hb.SetRoster(4, 3)
@@ -93,8 +88,6 @@ func TestHeartbeat_NextWakeFollowsTurnoverNotTwoIntervals(t *testing.T) {
 	require.False(t, hb.NoteClaim(1, turnoverAt))
 	require.True(t, hb.NoteClaim(2, turnoverAt))
 
-	// The old ticker's next fire, one Interval after the open. Age is still
-	// short of Interval, so this must not be treated as the next open.
 	tickerNext := t0.Add(cfg.Interval)
 	remain := hb.NextWake(tickerNext)
 	require.Equal(t, turnoverAt.Add(cfg.Interval).Sub(tickerNext), remain)
@@ -111,8 +104,6 @@ func TestHeartbeat_NextWakeFollowsTurnoverNotTwoIntervals(t *testing.T) {
 }
 
 func TestHeartbeat_SettledTurnDoesNotWaitOutTurnTimeout(t *testing.T) {
-	// A degraded record leaves nothing to wait for, so the producer may retry
-	// immediately instead of burning the rest of TurnTimeout.
 	hb := heightsync.NewHeartbeat(heightsync.DefaultHeartbeatConfig())
 	hb.SetRoster(4, 3)
 	t0 := time.Unix(1_700_000_000, 0)
@@ -202,7 +193,6 @@ func TestSlotsWithBlockAckDropsASlotWhenItsTurnIsPruned(t *testing.T) {
 	}, 100)
 	require.Equal(t, 2, tr.SlotsWithBlockAck())
 
-	// Replacing slot 1's block ack with an empty one drops it immediately.
 	tr.Observe(3, []*types.DevshardTx{&types.DevshardTx{Tx: &types.DevshardTx_HeightAck{HeightAck: &types.MsgHeightAck{
 		RefNonce: 1, SlotId: 1, SyncState: types.SyncState_ORACLE_UNAVAILABLE,
 	}}}}, 100)
@@ -211,8 +201,6 @@ func TestSlotsWithBlockAckDropsASlotWhenItsTurnIsPruned(t *testing.T) {
 	tr.Observe(4, []*types.DevshardTx{ack(1, 1, 100)}, 100)
 	require.Equal(t, 2, tr.SlotsWithBlockAck())
 
-	// Slot 1 acks only the opening turn. After the retain window drops that
-	// turn, the count is the slot that kept acking.
 	for i := uint64(0); i < 70; i++ {
 		n := 10 + i*2
 		tr.Observe(n, []*types.DevshardTx{heartbeatTx(200+i, 1)}, 200+i)
@@ -223,8 +211,6 @@ func TestSlotsWithBlockAckDropsASlotWhenItsTurnIsPruned(t *testing.T) {
 }
 
 func TestHeartbeat_SameBlockRequestAndAckCompletes(t *testing.T) {
-	// The record is still evaluated on logged heights: request span and acks at
-	// the same height complete the turn, whatever the producer's clock did.
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
 	tr.Observe(14, []*types.DevshardTx{
@@ -275,8 +261,6 @@ func TestTurnTracker_QuorumCompletesTurn(t *testing.T) {
 	require.True(t, tr.CompletedAtOrAbove(500), "bookkeeping only: turn completion is not a height certificate")
 }
 
-// pastAckWindow is the first height at which the shipped ack window has closed
-// on a turn requested at h_req.
 func pastAckWindow(hReq uint64) uint64 {
 	return hReq + heightsync.DefaultHeartbeatConfig().AckDeadlineBlocks + 1
 }
@@ -318,7 +302,6 @@ func TestLateAck_DoesNotClearDegraded(t *testing.T) {
 }
 
 func TestTurnTracker_IngestNextBlockSameStampCompletes(t *testing.T) {
-	// Ingest height may tick during transport; stamps still at h_req count.
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
 	tr.Observe(14, []*types.DevshardTx{
@@ -332,18 +315,10 @@ func TestTurnTracker_IngestNextBlockSameStampCompletes(t *testing.T) {
 	require.True(t, tr.CompletedAtOrAbove(500))
 }
 
-// TestTurnTracker_SpanAcrossBlockBoundariesCompletes: a four-slot span is
-// dispatched slot by slot, so the acks answering it are stamped at climbing
-// heights while h_req stays at the height the whole span was composed at. The
-// window covers the producer's own turnover budget (proposal §10.3 / §20), so
-// the turn completes and nothing is owed a repair probe. Against a one-block
-// window every ack past the first block was late and the turn degraded in
-// steady state — asserted below, so the regression cannot come back quietly.
 func TestTurnTracker_SpanAcrossBlockBoundariesCompletes(t *testing.T) {
 	span := func(cfg heightsync.HeartbeatConfig) *heightsync.TurnTracker {
 		tr := heightsync.NewTurnTracker(4, 3, cfg)
 		for i, nonce := range heightsync.SpanNonces(10, 4) {
-			// The span carries one height; the chain ticks as it is dispatched.
 			tr.Observe(nonce, []*types.DevshardTx{heartbeatTx(500, 4)}, 500+uint64(i))
 		}
 		tr.Observe(14, []*types.DevshardTx{
@@ -374,8 +349,6 @@ func TestTurnTracker_SpanAcrossBlockBoundariesCompletes(t *testing.T) {
 }
 
 func TestTurnTracker_StampPastDeadlineDegrades(t *testing.T) {
-	// observed_height > h_req + D_ack is late even if ingest is still inside the
-	// window: the ack's own stamp is the host's timestamp on its answer.
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
 	past := pastAckWindow(500)
@@ -409,9 +382,6 @@ func TestTurnTracker_AckDeadlineDoesNotWrap(t *testing.T) {
 	require.Equal(t, heightsync.TurnComplete, rec.State)
 }
 
-// TestTurnTracker_CompletedTurnIsFinal closes the mirror of attack 22: a slot
-// that answered in time re-acks at a height past the deadline, which would
-// otherwise drag its own record late and pull the count back under quorum.
 func TestTurnTracker_CompletedTurnIsFinal(t *testing.T) {
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
@@ -430,10 +400,6 @@ func TestTurnTracker_CompletedTurnIsFinal(t *testing.T) {
 		"h_last records where the turn closed, not how far the log has since run")
 }
 
-// TestTurnTracker_HashlessHeartbeatDoesNotPinTheWindow keeps the spec §14
-// presence rule out of the turn window: a height with no hash is not a stamp,
-// so it cannot pin
-// h_req low and make every honest ack late.
 func TestTurnTracker_HashlessHeartbeatDoesNotPinTheWindow(t *testing.T) {
 	hashless := heartbeatTx(400, 4)
 	hashless.GetHeartbeat().ObservedBlockHash = nil
@@ -451,11 +417,6 @@ func TestTurnTracker_HashlessHeartbeatDoesNotPinTheWindow(t *testing.T) {
 	require.Equal(t, heightsync.TurnComplete, tr.Record(tr.LatestTurnStart()).State)
 }
 
-// TestHeightAck_OracleUnavailableCountsTowardQuorum pins the liveness half of
-// withdrawing (C-turn): a turn now certifies reachability, so a host with a dead
-// follower holds up its end of the cadence. It echoes the floor from the log it
-// already applies (here 500, the height its own heartbeat carried) and labels
-// itself honestly. Under (C-turn) this slot was a permanent hole.
 func TestHeightAck_OracleUnavailableCountsTowardQuorum(t *testing.T) {
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
@@ -482,8 +443,6 @@ func TestTurnTracker_InferenceStampAdvancesHLast(t *testing.T) {
 }
 
 func TestTurnTracker_UserStampDoesNotDegradeOpenTurn(t *testing.T) {
-	// P1: a user heartbeat/start at 1<<40 must not close an honest turn via
-	// windowClosed. hNow / stampHeight follow host-signed stamps only.
 	tr := heightsync.NewTurnTracker(4, 3, heightsync.DefaultHeartbeatConfig())
 	tr.Observe(10, []*types.DevshardTx{heartbeatTx(500, 4)}, 500)
 	require.Equal(t, heightsync.TurnOpen, tr.Record(tr.LatestTurnStart()).State)
@@ -507,9 +466,6 @@ func TestTurnTracker_UserStampDoesNotDegradeOpenTurn(t *testing.T) {
 }
 
 func TestHeartbeat_ExecutorClaimsDischargeCadence(t *testing.T) {
-	// A stamped executor response proves the same round-trip a heartbeat ack
-	// does, which is why a busy session owes no heartbeat. The producer's own
-	// stamp is not a claim: it proves nothing about what any host saw.
 	cfg := heightsync.DefaultHeartbeatConfig()
 	hb := heightsync.NewHeartbeat(cfg)
 	hb.SetRoster(3, 2)
@@ -527,8 +483,6 @@ func TestTurnTracker_PrunesCompletedTurns(t *testing.T) {
 	const slots uint64 = 3
 	tr := heightsync.NewTurnTracker(slots, 2, heightsync.DefaultHeartbeatConfig())
 	const n = 200
-	// A turn owns slots_num consecutive nonces, so there is one turn per span
-	// rather than one per nonce: starts run 1, 1+slots, 1+2*slots, ...
 	turnStart := func(i uint64) uint64 { return 1 + (i-1)*slots }
 	for i := uint64(1); i <= n; i++ {
 		h := 100 + i

@@ -21,17 +21,13 @@ import (
 )
 
 const (
-	// versiondDataDir is VERSIOND_DATA_DIR in the gencompose template; versiond
-	// passes {VERSIOND_DATA_DIR}/{version} as --data-dir and devshardd keeps payloads under {data-dir}/payloads.
-	versiondDataDir = "/opt/versiond/data"
-	// payloadSampleMin is the payload-files-are-zstd floor of payload files; payloadSampleMax caps the files copied out.
+	versiondDataDir  = "/opt/versiond/data"
 	payloadSampleMin = 20
 	payloadSampleMax = 256
 )
 
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 
-// PayloadFileStats is the payload-files-are-zstd sample of one host's payload directory.
 type PayloadFileStats struct {
 	Files        int      `json:"files"`
 	NotZstd      []string `json:"not_zstd,omitempty"`
@@ -41,7 +37,6 @@ type PayloadFileStats struct {
 	Error        string   `json:"error,omitempty"`
 }
 
-// zstdPayloadHosts lists the hosts whose scenario env puts payloads in files only.
 func zstdPayloadHosts(s Scenario) []string {
 	var hosts []string
 	for _, host := range s.Topology.Hosts {
@@ -53,8 +48,6 @@ func zstdPayloadHosts(s Scenario) []string {
 	return hosts
 }
 
-// leaseExcludedHosts maps each host no-skipped-validation-leases skips to the reason, or is nil when none is.
-// sqlite hosts never write the Postgres lease table, so their Postgres is not probed.
 func leaseExcludedHosts(s Scenario) map[string]string {
 	var excluded map[string]string
 	for _, host := range zstdPayloadHosts(s) {
@@ -66,12 +59,9 @@ func leaseExcludedHosts(s Scenario) map[string]string {
 	return excluded
 }
 
-// payloadSampleProbe tars up to $2 payload files under $1; a missing dir yields an empty stream.
 const payloadSampleProbe = `cd "$1" 2>/dev/null || exit 0
 find . -type f ! -name '*.tmp' | sort | head -n "$2" | xargs -r tar -cf -`
 
-// samplePayloadFiles copies a sample of the host's payload files into dest
-// with docker exec, then scans the copy.
 func samplePayloadFiles(ctx context.Context, dir, project, compose, service, versionName, dest string) PayloadFileStats {
 	payloadDir := path.Join(versiondDataDir, versionName, "payloads")
 	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "-f", compose, "exec", "-T", service,
@@ -90,8 +80,6 @@ func samplePayloadFiles(ctx context.Context, dir, project, compose, service, ver
 	return scanPayloadDir(dest)
 }
 
-// extractPayloadTar writes the regular files of a tar stream under dest and
-// refuses entries that would land outside it.
 func extractPayloadTar(r io.Reader, dest string) error {
 	tr := tar.NewReader(r)
 	for {
@@ -127,14 +115,11 @@ func extractPayloadTar(r io.Reader, dest string) error {
 	}
 }
 
-// storedPayload mirrors the JSON that common/storage/payloads writes per file.
 type storedPayload struct {
 	PromptPayload   []byte `json:"prompt_payload"`
 	ResponsePayload []byte `json:"response_payload"`
 }
 
-// scanPayloadDir checks every payload file under dir for the zstd magic and
-// decompresses it into the stored payload JSON. Plain files count their size on both sides.
 func scanPayloadDir(dir string) PayloadFileStats {
 	var stats PayloadFileStats
 	decoder, err := zstd.NewReader(nil)

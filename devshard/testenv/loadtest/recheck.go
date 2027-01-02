@@ -20,10 +20,7 @@ const (
 	notSaved      = "not saved by this run (no run-inputs.json)"
 )
 
-// RunInputs is what the checks read from the live stack after the workload. A run saves it to
-// run-inputs.json, so EvaluateSavedRun judges the run directory again without a stack.
 type RunInputs struct {
-	// Started is the workload start the invariants and the ghost-rate fault windows are planned against.
 	Started            time.Time          `json:"started"`
 	Hosts              []InvariantHost    `json:"hosts"`
 	Allocations        map[string]uint64  `json:"allocations"`
@@ -35,22 +32,16 @@ type RunInputs struct {
 	Accounting         *AccountingReport  `json:"accounting"`
 	AccountingError    string             `json:"accounting_error,omitempty"`
 	Invariants         *invariantEndState `json:"invariants"`
-	// ChainLedger is the run-summary spend source when Invariants did not read the chain.
-	ChainLedger *chainLedger `json:"chain_ledger,omitempty"`
+	ChainLedger        *chainLedger       `json:"chain_ledger,omitempty"`
 }
 
-// invariantEndState is what the invariants read once after drain, from the stack and the logs.
-// Nil fields were not read; the evaluators report them as unavailable.
 type invariantEndState struct {
-	// MetricsBytes is the prefix of metrics.jsonl the evaluation reads; the collector appends after it.
 	MetricsBytes       int64                                `json:"metrics_bytes"`
 	SettlementDisabled map[string]bool                      `json:"settlement_disabled"`
 	ReconcileTicks     map[string][]time.Time               `json:"reconcile_ticks"`
 	Devshards          []GatewayDevshard                    `json:"devshards"`
 	Inferences         map[string]map[string]DebugInference `json:"inferences"`
-	// PendingSettleFrom is when the pending poller turned from its schedule to settle polls after drain.
-	PendingSettleFrom time.Time `json:"pending_settle_from,omitzero"`
-	// LastLiveInferences is the last list the pending poller read for each escrow Inferences lacks, such as one settled and pruned before drain.
+	PendingSettleFrom  time.Time                            `json:"pending_settle_from,omitzero"`
 	LastLiveInferences map[string]map[string]DebugInference `json:"last_live_inferences,omitempty"`
 	SettleTxs          []ledgerface.TxView                  `json:"settle_txs"`
 	Escrows            []ledgerface.EscrowView              `json:"escrows"`
@@ -71,10 +62,6 @@ func writeRunInputs(dir string, inputs RunInputs) error {
 	return os.WriteFile(filepath.Join(dir, runInputsFile), append(body, '\n'), 0o644)
 }
 
-// EvaluateSavedRun judges every check of a saved run again from its directory, without a stack,
-// and rewrites its assertions.json and invariants.json. A run without run-inputs.json is judged
-// from what its other files hold; the notes name what could not be recomputed. history is the
-// check history file; empty means check-history.json beside dir.
 func EvaluateSavedRun(dir string, strictXFail bool, history string) (bool, []string, error) {
 	checks, notes, err := recheckRun(dir, strictXFail, history)
 	if err != nil {
@@ -87,8 +74,6 @@ func EvaluateSavedRun(dir string, strictXFail bool, history string) (bool, []str
 	return verdict == nil, notes, writeAssertions(dir, checks, verdict)
 }
 
-// recheckRun is the one evaluation both the live run and EvaluateSavedRun use: it reads the
-// scenario, the inputs and the artifacts back from dir.
 func recheckRun(dir string, strictXFail bool, history string) ([]AssertionResult, []string, error) {
 	scenario, err := LoadScenario(filepath.Join(dir, "run.yaml"))
 	if err != nil {
@@ -185,7 +170,6 @@ func evaluateRunInvariants(dir string, scenario Scenario, events []EventRecord, 
 	return checks, nil
 }
 
-// readSamples reads a poller's JSONL artifact; a missing or unreadable file yields what it holds.
 func readSamples[T any](dir, name string) []T {
 	file, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
@@ -212,7 +196,6 @@ func readSamples[T any](dir, name string) []T {
 	return samples
 }
 
-// readMetricsSamplesUpTo reads the first limit bytes of metrics.jsonl, or all of it when limit is 0.
 func readMetricsSamplesUpTo(dir string, limit int64) ([]MetricsSample, error) {
 	file, err := os.Open(filepath.Join(dir, "metrics.jsonl"))
 	if err != nil {
@@ -236,8 +219,6 @@ func readMetricsSamplesUpTo(dir string, limit int64) ([]MetricsSample, error) {
 	}
 }
 
-// completeLinesSize is the size of path up to its last newline: the records the collector has
-// finished writing.
 func completeLinesSize(path string) (int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -265,8 +246,6 @@ func completeLinesSize(path string) (int64, error) {
 	return 0, nil
 }
 
-// legacyRunInputs rebuilds what it can of the inputs of a run saved before run-inputs.json, and
-// names the rest.
 func legacyRunInputs(dir string, scenario Scenario, summary Summary) (RunInputs, []string) {
 	inputs := RunInputs{Started: summary.StartedAt}
 	notes := []string{"invariants are judged from summary.json started_at, a moment after the invariant pollers started"}

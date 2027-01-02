@@ -44,7 +44,6 @@ type AccountingParticipant struct {
 	Counters              []AccountingCounter `json:"counters"`
 }
 
-// AccountingCounter is one classified bucket of the gateway's nonce ledger, keyed flat beside its count.
 type AccountingCounter struct {
 	EscrowID      string `json:"escrow_id"`
 	SlotID        uint32 `json:"slot_id"`
@@ -153,7 +152,6 @@ func AccountingDispositionTotal(resp AccountingParticipantsResponse) uint64 {
 	return total
 }
 
-// AccountingParticipantRow finds one participant's row, by its address.
 func AccountingParticipantRow(resp AccountingParticipantsResponse, participant string) (AccountingParticipant, bool) {
 	for _, row := range resp.Participants {
 		if row.Participant == participant {
@@ -171,7 +169,6 @@ func AccountingDispositionCount(resp AccountingParticipantsResponse, disposition
 	return total
 }
 
-// AccountingGhostCounterCount sums the ghost burns the ledger filed under one reason, or under any reason when it is empty.
 func AccountingGhostCounterCount(resp AccountingParticipantsResponse, ghostReason string) uint64 {
 	var total uint64
 	for _, participant := range resp.Participants {
@@ -220,7 +217,6 @@ func AccountingCrossCheckHostMissedTotal(resp AccountingParticipantsResponse) ui
 	return total
 }
 
-// AccountingParticipantServiceNonceTotal counts the slot's nonces a diff with no inference spent, such as a floor heartbeat; the ledger counts them as accounted.
 func AccountingParticipantServiceNonceTotal(participant AccountingParticipant) uint64 {
 	var total uint64
 	for _, count := range participant.ServiceNonces {

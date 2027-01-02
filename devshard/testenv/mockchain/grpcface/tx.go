@@ -16,7 +16,6 @@ import (
 	"devshard/testenv/mockchain/txledger"
 )
 
-// TxServer implements cosmos.tx.v1beta1 Service for mock-chain broadcasts.
 type TxServer struct {
 	txtypes.UnimplementedServiceServer
 	store  *store.Store

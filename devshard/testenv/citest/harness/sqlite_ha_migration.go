@@ -18,13 +18,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// BootSQLiteHAMigrationStack boots the 2×versiond + Postgres stack patched for
-// §3.3 Phase 0–1: DEVSHARD_STORAGE_MODE=sqlite, GONKA_HA empty so the router
-// does not stamp Devshard-Ha, and VERSIOND_NON_HA_VERSIONS pinned to the running
-// VersionName (a real child — HAProxy L7-checks /{version}/healthz). versiond-1
-// is stopped so SQLite sessions land on the legacy host volume. The pin is
-// applied before Up so phase 0 does not recreate the router while the gateway
-// is seeding.
 func BootSQLiteHAMigrationStack(t *testing.T, prefix string) (*Stack, *config.File, Endpoints) {
 	t.Helper()
 	stack := NewStack(t, prefix)
@@ -44,8 +37,6 @@ func BootSQLiteHAMigrationStack(t *testing.T, prefix string) (*Stack, *config.Fi
 	return stack, cfg, stack.Endpoints(t, cfg)
 }
 
-// RecreateRouterNonHAVersions sets VERSIOND_NON_HA_VERSIONS and force-recreates
-// versiond-router. Empty versions clears the pin. Host-published ports remap.
 func RecreateRouterNonHAVersions(t *testing.T, stack *Stack, cfg *config.File, versions string) Endpoints {
 	t.Helper()
 	value := `""`
@@ -57,8 +48,6 @@ func RecreateRouterNonHAVersions(t *testing.T, stack *Stack, cfg *config.File, v
 	return stack.Endpoints(t, cfg)
 }
 
-// RecreateServices force-recreates named services (picks up compose env changes).
-// Does not re-register Down cleanup (Up already did).
 func (s *Stack) RecreateServices(t *testing.T, services ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
@@ -77,7 +66,6 @@ func (s *Stack) RecreateServices(t *testing.T, services ...string) {
 	}
 }
 
-// ComposeExec runs `docker compose exec -T service cmd...` and returns stdout+stderr.
 func (s *Stack) ComposeExec(t *testing.T, service string, cmdArgs ...string) string {
 	t.Helper()
 	out, err := s.ComposeExecOutput(service, cmdArgs...)
@@ -85,12 +73,10 @@ func (s *Stack) ComposeExec(t *testing.T, service string, cmdArgs ...string) str
 	return out
 }
 
-// ComposeExecOutput runs `docker compose exec -T service cmd...` and returns stdout+stderr.
 func (s *Stack) ComposeExecOutput(service string, cmdArgs ...string) (string, error) {
 	return s.ComposeExecOutputTimeout(2*time.Minute, service, cmdArgs...)
 }
 
-// ComposeExecOutputTimeout is ComposeExecOutput with a caller-chosen bound.
 func (s *Stack) ComposeExecOutputTimeout(timeout time.Duration, service string, cmdArgs ...string) (string, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
@@ -110,19 +96,16 @@ func (s *Stack) ComposeExecOutputTimeout(timeout time.Duration, service string, 
 	return string(out), nil
 }
 
-// VersionStoreDir is the host path for a versiond child's per-version data dir.
 func VersionStoreDir(stack *Stack, hostID, versionName string) string {
 	return filepath.Join(stack.WorkDir, "data", hostID, versionName)
 }
 
-// SQLiteSessionInventory is a Phase-1 snapshot of local SQLite session ownership.
 type SQLiteSessionInventory struct {
 	StoreDir  string
 	EscrowIDs []string
 	EpochByID map[string]int64
 }
 
-// InventorySQLiteVersionStore reads escrow_epoch from {storeDir}/_meta.db.
 func InventorySQLiteVersionStore(t *testing.T, storeDir string) SQLiteSessionInventory {
 	t.Helper()
 	metaPath := filepath.Join(storeDir, "_meta.db")
@@ -152,7 +135,6 @@ func InventorySQLiteVersionStore(t *testing.T, storeDir string) SQLiteSessionInv
 	return inv
 }
 
-// RequireSQLiteQuarantined asserts boot-migrate renamed local SQLite artifacts.
 func RequireSQLiteQuarantined(t *testing.T, storeDir string) {
 	t.Helper()
 	entries, err := os.ReadDir(storeDir)
@@ -170,13 +152,11 @@ func RequireSQLiteQuarantined(t *testing.T, storeDir string) {
 	require.Greater(t, migrated, 0, "expected *.migrated.* artifacts under %s", storeDir)
 }
 
-// RequirePGBoundMarker asserts .pg-bound exists after Postgres bind.
 func RequirePGBoundMarker(t *testing.T, storeDir string) {
 	t.Helper()
 	require.FileExists(t, filepath.Join(storeDir, ".pg-bound"))
 }
 
-// PostgresSessionIndex lists escrow_id → epoch_id from shared Postgres.
 func (s *Stack) PostgresSessionIndex(t *testing.T, cfg *config.File) map[string]int64 {
 	t.Helper()
 	user := cfg.Postgres.User
@@ -213,7 +193,6 @@ func (s *Stack) PostgresSessionIndex(t *testing.T, cfg *config.File) map[string]
 	return got
 }
 
-// RequirePostgresMatchesInventory asserts PG session index covers the SQLite snapshot.
 func RequirePostgresMatchesInventory(t *testing.T, stack *Stack, cfg *config.File, inv SQLiteSessionInventory) {
 	t.Helper()
 	pg := stack.PostgresSessionIndex(t, cfg)
@@ -226,9 +205,6 @@ func RequirePostgresMatchesInventory(t *testing.T, stack *Stack, cfg *config.Fil
 	}
 }
 
-// WaitRoutedStatus polls until GET returns an allowed status with
-// X-Versiond-Backend set. HAProxy catalog NOSRV is also 503 but has no routing
-// headers; this wait skips that empty 503.
 func WaitRoutedStatus(t *testing.T, client *http.Client, url string, timeout time.Duration, label string, allowed ...int) int {
 	t.Helper()
 	if client == nil {
@@ -265,7 +241,6 @@ func WaitRoutedStatus(t *testing.T, client *http.Client, url string, timeout tim
 	return last
 }
 
-// WaitGETStatus polls until GET returns one of the allowed status codes.
 func WaitGETStatus(t *testing.T, client *http.Client, url string, timeout time.Duration, label string, allowed ...int) int {
 	t.Helper()
 	if client == nil {

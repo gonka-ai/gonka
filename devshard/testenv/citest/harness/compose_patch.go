@@ -12,19 +12,13 @@ import (
 )
 
 const (
-	// EnvVersiondImage pins compose versiond services to a prebuilt image
-	// (Phase 6 baseline: devshard-versiond:0.2.15-v5). Empty uses :latest from this tree.
-	EnvVersiondImage = "TESTENV_VERSIOND_IMAGE"
-	// EnvVersiondRouterImage pins versiond-router. Set together with EnvVersiondImage.
+	EnvVersiondImage       = "TESTENV_VERSIOND_IMAGE"
 	EnvVersiondRouterImage = "TESTENV_VERSIOND_ROUTER_IMAGE"
 
 	composeVersiondImageLatest       = "devshard-versiond:latest"
 	composeVersiondRouterImageLatest = "devshard-versiond-router:latest"
 )
 
-// PinVersiondImagesFromEnv rewrites generated compose to use prebuilt versiond
-// and versiond-router images and drops their build: blocks so compose cannot
-// overwrite the pin with this tree. No-op when both env vars are empty.
 func PinVersiondImagesFromEnv(t *testing.T, composePath string) {
 	t.Helper()
 	versiond := strings.TrimSpace(os.Getenv(EnvVersiondImage))
@@ -75,10 +69,6 @@ func pinVersiondCompose(text, versiondImage, routerImage string) (string, error)
 	return text, nil
 }
 
-// PinVersiondServiceImage retags one versiond service and drops its build:
-// block so compose cannot replace the pin with this tree. Other versiond
-// services stay on devshard-versiond:latest. Used by the §8.2 mixed fleet
-// (versiond-0 on 0.2.15-v5, versiond-1 on this tree).
 func PinVersiondServiceImage(t *testing.T, composePath, service, image string) {
 	t.Helper()
 	requireDockerImage(t, image)
@@ -89,10 +79,6 @@ func PinVersiondServiceImage(t *testing.T, composePath, service, image string) {
 	require.NoError(t, os.WriteFile(composePath, []byte(updated), 0o644))
 }
 
-// PinVersiondRouterServiceImage retags only the generated versiond-router
-// service and drops its build block, leaving all versiond services on the
-// current tree. This is used by router compatibility tests that need to run a
-// legacy router against current versiond hosts.
 func PinVersiondRouterServiceImage(t *testing.T, composePath, image string) {
 	t.Helper()
 	requireDockerImage(t, image)
@@ -103,9 +89,6 @@ func PinVersiondRouterServiceImage(t *testing.T, composePath, image string) {
 	require.NoError(t, os.WriteFile(composePath, []byte(updated), 0o644))
 }
 
-// PatchComposeServiceImage replaces the image reference for one generated
-// service. Unlike the Pin helpers it does not require a build block, so it can
-// switch an already-pinned service back and forth during a rolling-deploy test.
 func PatchComposeServiceImage(t *testing.T, composePath, service, image string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -175,7 +158,6 @@ func dropComposeBuildBeforeImage(text, image string) (string, error) {
 	return updated, nil
 }
 
-// PatchComposeEnvKey replaces every `KEY: ...` environment line in a compose file.
 func PatchComposeEnvKey(t *testing.T, composePath, key, value string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -186,10 +168,6 @@ func PatchComposeEnvKey(t *testing.T, composePath, key, value string) {
 	require.NoError(t, os.WriteFile(composePath, updated, 0o644))
 }
 
-// PatchRouterHADeployment changes the authoritative HA declaration. The router
-// also has a runtime multi-host fallback, so tests that disable this declaration
-// must keep only one pool host usable. Recreate the router afterwards for the
-// declaration to take effect.
 func PatchRouterHADeployment(t *testing.T, composePath string, ha bool) {
 	t.Helper()
 	value := `""`
@@ -199,14 +177,11 @@ func PatchRouterHADeployment(t *testing.T, composePath string, ha bool) {
 	PatchComposeEnvKey(t, composePath, "GONKA_HA", value)
 }
 
-// PatchVersiondStorageMode sets DEVSHARD_STORAGE_MODE on all versiond services.
 func PatchVersiondStorageMode(t *testing.T, composePath, mode string) {
 	t.Helper()
 	PatchComposeEnvKey(t, composePath, "DEVSHARD_STORAGE_MODE", mode)
 }
 
-// PatchComposeUseRandomHostPorts lets Docker assign localhost host ports while
-// keeping the configured container ports unchanged for in-network service calls.
 func PatchComposeUseRandomHostPorts(t *testing.T, composePath string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -217,7 +192,6 @@ func PatchComposeUseRandomHostPorts(t *testing.T, composePath string) {
 	require.NoError(t, os.WriteFile(composePath, updated, 0o644))
 }
 
-// PatchComposeRemoveEnvKey removes every `KEY: ...` environment line in a compose file.
 func PatchComposeRemoveEnvKey(t *testing.T, composePath, key string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -228,7 +202,6 @@ func PatchComposeRemoveEnvKey(t *testing.T, composePath, key string) {
 	require.NoError(t, os.WriteFile(composePath, updated, 0o644))
 }
 
-// PatchComposeInsertEnvAfter adds environment lines after the first matching env key.
 func PatchComposeInsertEnvAfter(t *testing.T, composePath, afterKey string, lines ...string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -253,7 +226,6 @@ func PatchComposeInsertEnvAfter(t *testing.T, composePath, afterKey string, line
 	require.NoError(t, os.WriteFile(composePath, updated, 0o644))
 }
 
-// PatchComposeInsertEnvAfterAll adds environment lines after every matching env key.
 func PatchComposeInsertEnvAfterAll(t *testing.T, composePath, afterKey string, lines ...string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -284,9 +256,6 @@ func PatchComposeInsertEnvAfterAll(t *testing.T, composePath, afterKey string, l
 
 var mockDapiHTTPOriginRe = regexp.MustCompile(`(?m)^\s*(?:DEVSHARD_PUBLIC_API|VERSIOND_ORACLE_URL):\s*(http://mock-dapi:\d+)`)
 
-// mockDapiHTTPOriginFromCompose copies the generated mock-dapi HTTP origin
-// (host:port). Citest picks a free container port; :9100 is only the default
-// YAML and is often not listening.
 func mockDapiHTTPOriginFromCompose(body []byte) string {
 	m := mockDapiHTTPOriginRe.FindSubmatch(body)
 	if m == nil {
@@ -295,11 +264,6 @@ func mockDapiHTTPOriginFromCompose(body []byte) string {
 	return string(m[1])
 }
 
-// EnableHeightSyncCompose injects DEVSHARD_CHAINORACLE_URL (dapi /block/*)
-// into a generated compose file. Height-sync itself is always on when
-// NODE_RPC_URL / chain RPC is present; this patch only adds the dapi lookup.
-// The oracle URL copies the generated mock-dapi HTTP port rather than
-// hardcoding :9100.
 func EnableHeightSyncCompose(t *testing.T, composePath string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -318,14 +282,11 @@ func EnableHeightSyncCompose(t *testing.T, composePath string) {
 	)
 }
 
-// DisableHostRPCStatsCompose turns the gateway's host RPC stats poll off, so its HTTP/1.1 reads of /devshard/stats/rpc leave no keep-alive connection to the host's child in a test that counts them.
 func DisableHostRPCStatsCompose(t *testing.T, composePath string) {
 	t.Helper()
 	PatchComposeInsertEnvAfterAll(t, composePath, "DEVSHARD_PUBLIC_API", `DEVSHARD_GATEWAY_RPC_STATS_ENABLED: "false"`)
 }
 
-// EnableLegacyDapiCompose makes mock-dapi omit /block/* (0.2.15 / pre-mount
-// dapi). Height-sync still points at mock-dapi; hosts failover to direct chain.
 func EnableLegacyDapiCompose(t *testing.T, composePath string) {
 	t.Helper()
 	PatchComposeInsertEnvAfterAll(t, composePath, "MOCK_DAPI_HTTP_ADDR",
@@ -333,10 +294,7 @@ func EnableLegacyDapiCompose(t *testing.T, composePath string) {
 	)
 }
 
-// PatchComposeServiceEnv replaces one `KEY: ...` line inside a single service
-// block and returns the value it replaced. Unlike PatchComposeEnvKey this does
-// not touch the other services, which is what makes it usable for putting one
-// host into a state its siblings are not in.
+// See README.md, "Compose patching".
 func PatchComposeServiceEnv(t *testing.T, composePath, service, key, value string) string {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -354,8 +312,6 @@ func PatchComposeServiceEnv(t *testing.T, composePath, service, key, value strin
 
 	entry := regexp.MustCompile(`^(\s+` + regexp.QuoteMeta(key) + `:\s*)(.*)$`)
 	for i := start + 1; i < len(lines); i++ {
-		// A line indented by two or less starts the next service or a top-level
-		// key, so the service block has ended.
 		if trimmed := strings.TrimLeft(lines[i], " "); trimmed != "" &&
 			len(lines[i])-len(trimmed) <= 2 {
 			break
@@ -372,9 +328,6 @@ func PatchComposeServiceEnv(t *testing.T, composePath, service, key, value strin
 	return ""
 }
 
-// PatchVersiondServiceBinaryMount replaces the host-side devshardd mount for
-// one versiond service. This is intentionally service-scoped so a citest can
-// run two child generations under the same current versiond/router fleet.
 func PatchVersiondServiceBinaryMount(t *testing.T, composePath, service, hostPath string) {
 	t.Helper()
 	body, err := os.ReadFile(composePath)
@@ -407,10 +360,6 @@ func PatchVersiondServiceBinaryMount(t *testing.T, composePath, service, hostPat
 	t.Fatalf("compose %s: service %q has no devshardd binary mount", composePath, service)
 }
 
-// PatchComposeServiceInsertEnv adds environment lines after afterKey inside a
-// single service block. Unlike PatchComposeInsertEnvAfterAll this does not
-// touch sibling services, which is what makes it usable for putting one host
-// on a testenv oracle overlay its siblings are not on.
 func PatchComposeServiceInsertEnv(t *testing.T, composePath, service, afterKey string, lines ...string) {
 	t.Helper()
 	require.NotEmpty(t, lines, "compose %s: no env lines to insert into %q", composePath, service)

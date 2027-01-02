@@ -1067,3 +1067,24 @@ pattern and **no `t.Parallel()`**.
 
 To parallelize on a single host, parameterize `network.subnet` / `base_ip` per
 stack (e.g. derive from a worker index); it is hard-coded today.
+
+## Scenario design notes
+
+### Height-sync in-process scenarios
+
+The scenarios under `testenv/scenarios` run real HTTP hosts and a user session in one process.
+
+- The echo servers are pinned to the HTTP client: an environment-selected RPC set would wrap every peer call in Connect and `Attach` would never become ready. The package permits loopback dials past the SSRF guard. The protocol pin is `v6`, which accepts an empty first start before any floor exists, and these stacks skip gateway warm-up, so each test runs the session-open seed itself.
+- A heartbeat's height is the floor, and only a host stamp seeds it, so a session that has never inferred has nothing to heartbeat with; the first start is hashless and confirm and finish on the next request raise it.
+- Courier tests warm the peer-tip cache from host oracles or responses and must record verified-shaped blobs, because the cache requires them by default. Replay tests widen the courier freshness while the host keeps the default, since the attack is the replay.
+- Divergence of hundreds of blocks must never block inference: lag is not blame, and the difference survives in the response envelope, not in the log, which lifts to the floor. Only admission marks may appear.
+- A scripted oracle that lags, runs ahead or fabricates a hash models the three host-claim cases: auto-alignment, an untrusted peer tip beyond `D`, and reconciliation when the honest follower reaches the height.
+
+### Stack scenarios
+
+- Height-sync stacks use two identities or more: the default two-container stack is one identity that owns every slot, so stopping a replica proves nothing about an unreachable slot. Stopping the solo identity does.
+- The timeout-evidence and error-miss rosters need three distinct identities, so that two non-executor verifiers can exceed the vote threshold.
+- Sticky-failover and replica tests must warm both replicas, and always stop the same replica regardless of which one the search found first.
+- Peer-RPC limit scenarios open their load together on one HTTP/2 connection, and the control request must get an HTTP answer. Tests rewrite the HAProxy ceilings only in the booted stack's copy. HTTP/2 PING does not reset `http-keep-alive` on a connection with no open stream.
+- Host evacuation compresses production's shutdown contract but keeps the phase order; declared versions are health-checked through their own pool, so that pool is read. Nothing may fail while the host leaves, and a restarted router may rebuild its pool in any address order.
+- The HTTP/2 fail-closed check pins a baseline versiond commit (`baselineVersiondPin`) and fetches it with `git fetch --depth=1` when a shallow checkout does not have it.

@@ -12,9 +12,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Operation owns a span plus the metric attribute set used to publish
-// duration/error/active counters when Finish is called. Methods are nil-safe
-// so call sites can skip defensive nil checks.
 type Operation struct {
 	ctx         context.Context
 	span        trace.Span
@@ -22,7 +19,6 @@ type Operation struct {
 	metricAttrs []attribute.KeyValue
 }
 
-// StartOperation begins a span and records the started-operation tick.
 func StartOperation(
 	ctx context.Context,
 	tracer tracerID,
@@ -46,7 +42,6 @@ func StartOperation(
 	}
 }
 
-// Context returns the span-aware context.
 func (o *Operation) Context() context.Context {
 	if o == nil {
 		return context.Background()
@@ -54,7 +49,6 @@ func (o *Operation) Context() context.Context {
 	return o.ctx
 }
 
-// Span returns the underlying span (no-op when Operation is nil).
 func (o *Operation) Span() trace.Span {
 	if o == nil {
 		return trace.SpanFromContext(context.Background())
@@ -62,7 +56,6 @@ func (o *Operation) Span() trace.Span {
 	return o.span
 }
 
-// SetAttributes attaches attributes to the span.
 func (o *Operation) SetAttributes(attrs ...attribute.KeyValue) {
 	if o == nil || len(attrs) == 0 {
 		return
@@ -70,7 +63,6 @@ func (o *Operation) SetAttributes(attrs ...attribute.KeyValue) {
 	o.span.SetAttributes(attrs...)
 }
 
-// AddEvent appends a span event.
 func (o *Operation) AddEvent(name string, attrs ...attribute.KeyValue) {
 	if o == nil {
 		return
@@ -78,7 +70,6 @@ func (o *Operation) AddEvent(name string, attrs ...attribute.KeyValue) {
 	o.span.AddEvent(name, trace.WithAttributes(attrs...))
 }
 
-// Finish closes the span and publishes duration/error metrics.
 func (o *Operation) Finish(err error, attrs ...attribute.KeyValue) {
 	if o == nil {
 		return
@@ -96,7 +87,6 @@ func (o *Operation) Finish(err error, attrs ...attribute.KeyValue) {
 	o.span.End()
 }
 
-// FinishErr is the deferred-named-error variant of Finish.
 func (o *Operation) FinishErr(err *error, attrs ...attribute.KeyValue) {
 	if err == nil {
 		o.Finish(nil, attrs...)
@@ -105,12 +95,10 @@ func (o *Operation) FinishErr(err *error, attrs ...attribute.KeyValue) {
 	o.Finish(*err, attrs...)
 }
 
-// ExtractRequestContext lifts trace context from incoming HTTP headers.
 func ExtractRequestContext(ctx context.Context, headers http.Header) context.Context {
 	return otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(headers))
 }
 
-// InjectRequestContext writes trace context into outgoing HTTP headers.
 func InjectRequestContext(ctx context.Context, headers http.Header) {
 	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(headers))
 }

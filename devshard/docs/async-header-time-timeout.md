@@ -1,7 +1,7 @@
 # Async header time for timeout and challenge
 
-**Status:** Implemented (timeout trigger/answer). Seal/drain clock path superseded by [stamped-block-time-plan.md](stamped-block-time-plan.md).  
-**Implementation:** [async-header-time-timeout-plan.md](async-header-time-timeout-plan.md)  
+**Status:** Implemented (timeout trigger/answer). Seal/drain clock path superseded by [stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md).  
+**Implementation:** [async-header-time-timeout-plan.md](timeouts/async-header-time-timeout-plan.md)  
 **Related:** height-sync floor `F`, `DeltaBlocks` (default 2), legacy `started_at` / `confirmed_at`, stamped `observed_time_ms`, [attacks.md](./attacks.md#future-carried-stamp-time)  
 **Scope:** Where a block time is learned, which messages may wait for it, and how a gateway triggers a timeout challenge.
 
@@ -23,7 +23,7 @@ Today:
 
 - dapi's event listener subscribes to `tm.event='NewBlock'` and keeps `BlockInfo{Height, Hash, Time, ChainID}` inside the dapi process.
 - A host's own chain listener parses the same event into `NewBlockEvent{BlockHeight, BlockHash, Time, ChainID}` and records it on the height-sync tip cache.
-- dapi's NodeManager long-poll (`GetHostEvents`) carries escrow and maintenance events. It does not carry blocks.
+- dapi's NodeManager long-poll (`GetHostEvents`) carries escrow and maintenance events and blocks, see [hostevents](../hostevents/README.md).
 
 ### dapi block long-poll
 
@@ -51,7 +51,7 @@ A lookup reads the map. It does not call out. A missing entry means "this proces
 
 ## Messages that carry a stamp and do not wait
 
-> **Superseded for stamp times:** every height stamp now also carries `observed_time_ms` ([stamped-block-time-plan.md](stamped-block-time-plan.md)). Compose fills it from the map or an optimistic candidate (floor/tip); apply copies it onto the record, except that a start is never dated before the floor it copies. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as before.
+> **Superseded for stamp times:** every height stamp now also carries `observed_time_ms` ([stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md)). Compose fills it from the map or an optimistic candidate (floor/tip); apply copies it onto the record, except that a start is never dated before the floor it copies. Wire wall-clock `started_at` / `confirmed_at` stay reserved/absent as before.
 
 ### Gateway, `MsgStartInference`
 
@@ -80,7 +80,7 @@ A host that has several of its own `MsgConfirmStart` messages queued for one inf
 
 ## Where header time is used
 
-Header time is used for the gateway deciding to open a timeout challenge and for a verifier deciding whether to answer one; both read the local map. Seal and drain use **carried** stamp / floor times ([stamped-block-time-plan.md](stamped-block-time-plan.md)); the pre-apply map wait in [Seal and drain wait for the map](#seal-and-drain-wait-for-the-map) is historical. Timeout apply does not read the map: it counts votes only.
+Header time is used for the gateway deciding to open a timeout challenge and for a verifier deciding whether to answer one; both read the local map. Seal and drain use **carried** stamp / floor times ([stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md)); the pre-apply map wait in [Seal and drain wait for the map](#seal-and-drain-wait-for-the-map) is historical. Timeout apply does not read the map: it counts votes only.
 
 `event_height` is the height stamp on the message being judged: the start stamp for a refusal, the confirm stamp for an execution timeout. `timeout_interval` is the existing second bound (`RefusalTimeout` or `ExecutionTimeout`).
 
@@ -135,7 +135,7 @@ The 60 second bounds are these waits only. They are not a period during which an
 
 With `HeightsyncTimeoutClock` off the verifier checks its own wall clock against the signed `started_at` or `confirmed_at` instead, and answers with the same window: due, it answers now; under 60 seconds early, it schedules the check once and answers then; 60 seconds or more early, it rejects the challenge with the same warning. A verifier whose clock runs a little behind the gateway's therefore votes instead of rejecting, so the vote does not fall short on clock skew alone.
 
-A second `VerifyTimeout` for the same inference and the same reason is refused on the host, from memory, not from the state machine. While the check above is held, the later call returns `accept=false` with an empty body and a warning, and the held check is the one that answers. After that check has returned a vote, the pair stays remembered and a later call is refused the same way. An answer that carried no vote is not remembered. A refusal and an execution timeout are separate pairs. The remembered pair is dropped when the local record leaves `Pending` for a refusal or `Started` for an execution, and a restart drops it. The implementation step is [step 6](async-header-time-timeout-plan.md#step-6-refuse-a-duplicate-challenge) of the timeout plan.
+A second `VerifyTimeout` for the same inference and the same reason is refused on the host, from memory, not from the state machine. While the check above is held, the later call returns `accept=false` with an empty body and a warning, and the held check is the one that answers. After that check has returned a vote, the pair stays remembered and a later call is refused the same way. An answer that carried no vote is not remembered. A refusal and an execution timeout are separate pairs. The remembered pair is dropped when the local record leaves `Pending` for a refusal or `Started` for an execution, and a restart drops it. The implementation step is [step 6](timeouts/async-header-time-timeout-plan.md#step-6-refuse-a-duplicate-challenge) of the timeout plan.
 
 ### Why a stamp cannot point past the chain
 
@@ -171,7 +171,7 @@ The paying gateway is the party that refuses to sign the two stamps: both times 
 
 ## Seal and drain wait for the map
 
-> **Superseded.** Seal and drain read carried `StartedAtTimeMs` / `ConfirmedAtTimeMs` and the carried floor time at least 4 blocks below the current floor ([stamped-block-time-plan.md](stamped-block-time-plan.md) steps 4–6). `TimeoutDue` reads the carried time of the current floor. There is no pre-apply map snapshot, no `DiffRecord.HeaderTimes` write, and no map wait. A zero carried time fails closed with `ErrFloorTimeMissing`. A map row that disagrees is a warning; a later dispute rolls that timeout back. Historical map-wait text below is kept for context only.
+> **Superseded.** Seal and drain read carried `StartedAtTimeMs` / `ConfirmedAtTimeMs` and the carried floor time at least 4 blocks below the current floor ([stamped-block-time-plan.md](timeouts/stamped-block-time-plan.md) steps 4–6). `TimeoutDue` reads the carried time of the current floor. There is no pre-apply map snapshot, no `DiffRecord.HeaderTimes` write, and no map wait. A zero carried time fails closed with `ErrFloorTimeMissing`. A map row that disagrees is a warning. Historical map-wait text below is kept for context only.
 
 Seal and drain write `SealedAcc`, balances, and host stats. Those values are in the state root, so both replicas have to use the same clocks. Carried stamp times make that deterministic without a map wait. Timeout apply no longer uses those rows.
 

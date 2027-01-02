@@ -97,7 +97,6 @@ func PostRawE(client *http.Client, url, contentType string, body []byte, bearerT
 	}, nil
 }
 
-// GetRaw reads a URL with an optional bearer token and returns the response unparsed.
 func GetRaw(t *testing.T, client *http.Client, url, bearerToken string) RawResponse {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, url, nil)

@@ -147,8 +147,6 @@ func TestHAStorageGuard_CapturesStorageVerdictAtConstruction(t *testing.T) {
 	t.Setenv("PGHOST", "")
 	middleware := haStorageGuard()
 
-	// A running process cannot change its own inherited environment. Keep the
-	// request path tied to the configuration used when its middleware was built.
 	t.Setenv(mode.EnvStorageMode, "postgres")
 	t.Setenv("PGHOST", "db.example")
 

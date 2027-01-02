@@ -19,28 +19,21 @@ import (
 	"google.golang.org/grpc"
 )
 
-// Fetcher is one hash-only block source (gRPC or Comet RPC).
 type Fetcher interface {
 	Latest(ctx context.Context) (*blocks.Header, error)
 	At(ctx context.Context, height int64) (*blocks.Header, error)
 }
 
-// Oracle prefers primary (gRPC) and falls back to secondary (Comet RPC).
-// Commit is always empty (hash-only; Strong needs LightBlock).
+// See ../../README.md, "Block oracles".
 type Oracle struct {
 	primary   Fetcher
 	secondary Fetcher
 }
 
-// New constructs a hash-only direct-chain oracle. Either fetcher may be nil.
 func New(primary, secondary Fetcher) *Oracle {
 	return &Oracle{primary: primary, secondary: secondary}
 }
 
-// NewFromChain attaches gRPC GetLatestBlock / GetBlockByHeight. failover
-// Latest() uses this Latest() after the Comet cache and GetBlockHeader.
-// HTTP GET /block is not attached. GetBlockByHeight is not an ABCI query,
-// so this does not ride chain.Client's query-fallback conn.
 func NewFromChain(c *chain.Client) *Oracle {
 	if c == nil {
 		return New(nil, nil)
@@ -100,13 +93,11 @@ func (o *Oracle) Subscribe(ctx context.Context, fromHeight int64) (<-chan *block
 	return ch, nil
 }
 
-// cometBlocks is the slice of cmtservice.ServiceClient used for hash-only headers.
 type cometBlocks interface {
 	GetLatestBlock(ctx context.Context, in *cmtservice.GetLatestBlockRequest, opts ...grpc.CallOption) (*cmtservice.GetLatestBlockResponse, error)
 	GetBlockByHeight(ctx context.Context, in *cmtservice.GetBlockByHeightRequest, opts ...grpc.CallOption) (*cmtservice.GetBlockByHeightResponse, error)
 }
 
-// GRPCFetcher reads GetLatestBlock / GetBlockByHeight.
 type GRPCFetcher struct {
 	cli cometBlocks
 }
@@ -149,8 +140,6 @@ func headerFromSDKBlock(id *types.BlockID, sdkBlock *cmtservice.Block) (*blocks.
 	return blocks.HashOnlyHeader(hdr.Height, hdr.Time, hdr.ChainID, hash), nil
 }
 
-// RPCFetcher reads CometBFT JSON-RPC GET /block. Height-sync does not
-// attach this; it is kept for direct-oracle tests of the JSON shape.
 type RPCFetcher struct {
 	base string
 	hc   *http.Client

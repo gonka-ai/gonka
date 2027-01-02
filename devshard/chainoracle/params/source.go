@@ -8,9 +8,7 @@ import (
 	commrc "common/runtimeconfig"
 )
 
-// CachedSource implements runtimeconfig SnapshotSource, EpochSource, and
-// Notifier from a SnapshotFetcher. Refresh polls the fetcher; when
-// params_block_height advances, waiters on NotifyChan are woken.
+// See ../README.md, "Chain parameters".
 type CachedSource struct {
 	mu        sync.Mutex
 	fetcher   SnapshotFetcher
@@ -19,8 +17,6 @@ type CachedSource struct {
 	ch        chan struct{}
 }
 
-// NewCachedSource seeds defaults then performs an initial Refresh. When fetcher
-// is nil, the source stays at defaults and Refresh is a no-op.
 func NewCachedSource(ctx context.Context, fetcher SnapshotFetcher, defaults commrc.Snapshot) (*CachedSource, error) {
 	c := &CachedSource{
 		fetcher: fetcher,
@@ -55,8 +51,6 @@ func (c *CachedSource) NotifyChan() (<-chan struct{}, bool) {
 	return c.ch, true
 }
 
-// Refresh fetches the latest snapshot from chain. When params_block_height
-// advances, subscribers are notified.
 func (c *CachedSource) Refresh(ctx context.Context) error {
 	if c.fetcher == nil {
 		return nil
@@ -75,13 +69,10 @@ func (c *CachedSource) Refresh(ctx context.Context) error {
 		c.ch = make(chan struct{})
 		return nil
 	}
-	// Same or regressed height: update fields in place without waking waiters.
 	c.snap = next
 	return nil
 }
 
-// SetSnapshot replaces the cached snapshot and wakes waiters when height advances.
-// Used by testenv fault injection before mock-chain wiring is complete.
 func (c *CachedSource) SetSnapshot(snap commrc.Snapshot) {
 	if snap.ServedAt.IsZero() {
 		snap.ServedAt = time.Now().UTC()
@@ -114,9 +105,6 @@ func laneCContentEqual(a, b commrc.Snapshot) bool {
 		a.HeightSync == b.HeightSync
 }
 
-// ApplyBlockIfChanged mirrors decentralized-api ApplyRuntimeConfigBlockIfChanged:
-// params are read via gRPC at the observed block height; params_block_height advances
-// only when lane-C content or epoch changes.
 func (c *CachedSource) ApplyBlockIfChanged(blockHeight int64, epochID uint64, next commrc.Snapshot) bool {
 	next.ServedAt = time.Now().UTC()
 	next.CurrentEpochID = epochID
@@ -147,8 +135,6 @@ func (c *CachedSource) ApplyBlockIfChanged(blockHeight int64, epochID uint64, ne
 	return true
 }
 
-// ApplyRevision publishes a snapshot when mock-chain admin bumped params_block_height
-// without waiting for the next block tick (fault injection / citest).
 func (c *CachedSource) ApplyRevision(next commrc.Snapshot) bool {
 	next.ServedAt = time.Now().UTC()
 

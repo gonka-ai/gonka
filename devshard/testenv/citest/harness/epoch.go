@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// MockChainSnapshot holds block height and epoch from mock-chain queries.
 type MockChainSnapshot struct {
 	BlockHeight       int64
 	EpochIndex        uint64
@@ -28,7 +27,6 @@ type MockChainSnapshot struct {
 	ParamsBlockHeight int64
 }
 
-// GetMockChainSnapshot queries mock-chain gRPC EpochInfo and optional admin revision.
 func GetMockChainSnapshot(t *testing.T, cfg *config.File, eps Endpoints, client *http.Client) MockChainSnapshot {
 	t.Helper()
 	snap := queryMockChainEpochInfo(t, eps.MockChainGRPC)
@@ -51,7 +49,6 @@ func GetMockChainSnapshot(t *testing.T, cfg *config.File, eps Endpoints, client 
 	return snap
 }
 
-// MockChainBlockHeight is the mock-chain admin revision height.
 func MockChainBlockHeight(t *testing.T, client *http.Client, eps Endpoints) int64 {
 	t.Helper()
 	if client == nil {
@@ -62,8 +59,6 @@ func MockChainBlockHeight(t *testing.T, client *http.Client, eps Endpoints) int6
 	return rev.BlockHeight
 }
 
-// WaitMockChainAdvance waits until mock-chain height is greater than the
-// snapshot taken at the call. Returns the new height.
 func WaitMockChainAdvance(t *testing.T, client *http.Client, eps Endpoints, timeout time.Duration) int64 {
 	t.Helper()
 	if timeout <= 0 {
@@ -110,7 +105,6 @@ func tryMockChainRevision(client *http.Client, adminURL string) (adminface.Revis
 	return rev, nil
 }
 
-// PatchTestenvEpochAdvance posts advance=true to mock-dapi /testenv/epoch proxy.
 func PatchTestenvEpochAdvance(t *testing.T, client *http.Client, mockDapiHTTP string) {
 	t.Helper()
 	data, err := json.Marshal(adminface.EpochRequest{Advance: true})

@@ -23,12 +23,9 @@ import (
 const (
 	snapshotRecoveryWarnThreshold = 30 * time.Second
 	snapshotRecoveryFailThreshold = 60 * time.Second
-	corruptSnapshotHex            = "6e6f742d612d70726f746f2d736e617073686f74" // "not-a-proto-snapshot"
+	corruptSnapshotHex            = "6e6f742d612d70726f746f2d736e617073686f74"
 )
 
-// TestVersiondSnapshotRecoveryUsesSnapshotAfterRestart verifies the production
-// versiond stack can recover a long-enough journal through a persisted host
-// snapshot instead of replaying from nonce 1.
 func TestVersiondSnapshotRecoveryUsesSnapshotAfterRestart(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
@@ -146,10 +143,6 @@ func TestVersiondSnapshotRecoveryUsesSnapshotAfterRestart(t *testing.T) {
 	}
 }
 
-// TestVersiondSnapshotRecoveryCorruptSnapshotFallsBack verifies a corrupt
-// persisted snapshot does not strand a production versiond host: recovery logs
-// the rejected snapshot, replays the journal from nonce 1, repairs the snapshot,
-// and the session remains usable.
 func TestVersiondSnapshotRecoveryCorruptSnapshotFallsBack(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)

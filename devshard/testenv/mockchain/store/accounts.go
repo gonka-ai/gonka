@@ -6,7 +6,6 @@ import (
 	inferencetypes "github.com/productscience/inference/x/inference/types"
 )
 
-// ListEscrows returns copies of all escrows ordered by id.
 func (s *Store) ListEscrows() []inferencetypes.DevshardEscrow {
 	s.mu.RLock()
 	out := make([]inferencetypes.DevshardEscrow, 0, len(s.Escrows))
@@ -23,7 +22,6 @@ func (s *Store) ListEscrows() []inferencetypes.DevshardEscrow {
 	return out
 }
 
-// GetOrCreateAccount returns auth metadata for address, allocating defaults when missing.
 func (s *Store) GetOrCreateAccount(address string) Account {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -38,7 +36,6 @@ func (s *Store) GetOrCreateAccount(address string) Account {
 	return *acc
 }
 
-// IncrementSequence bumps the account sequence after a successful broadcast.
 func (s *Store) IncrementSequence(address string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -50,7 +47,6 @@ func (s *Store) IncrementSequence(address string) {
 	acc.Sequence++
 }
 
-// AllocateEscrowID returns the next escrow id and advances the counter.
 func (s *Store) AllocateEscrowID() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,7 +84,6 @@ func cloneAccountMap(in map[string]*Account) map[string]*Account {
 	return out
 }
 
-// TemplateEscrow returns a seeded escrow used to fill defaults on REST create.
 func (s *Store) TemplateEscrow() *inferencetypes.DevshardEscrow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -104,7 +99,6 @@ func (s *Store) TemplateEscrow() *inferencetypes.DevshardEscrow {
 	return nil
 }
 
-// MarkEscrowSettled marks an escrow settled in the store.
 func (s *Store) MarkEscrowSettled(id uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

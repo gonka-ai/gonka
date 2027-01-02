@@ -16,16 +16,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// hostEventsMaxWaitCap bounds server-side long-poll duration in the mock.
 const hostEventsMaxWaitCap = 30 * time.Second
 
-// maxHostEventsPage is the most events one GetHostEvents response may hold.
 const maxHostEventsPage = 1000
 
 var errHostEventsNoHeight = errors.New("no height committed")
 
-// hostEventRing is an in-memory append-only log that answers the production
-// GetHostEvents cursor table. It is not a store.
 type hostEventRing struct {
 	mu          sync.Mutex
 	generation  uint64
@@ -72,7 +68,6 @@ func (r *hostEventRing) appendLocked(ev *gen.HostEvent) uint64 {
 	return ev.Seq
 }
 
-// AppendEscrowCreated records an escrow-created event and wakes waiters.
 func (r *hostEventRing) AppendEscrowCreated(p *gen.EscrowPayload) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -82,7 +77,6 @@ func (r *hostEventRing) AppendEscrowCreated(p *gen.EscrowPayload) uint64 {
 	})
 }
 
-// AppendWarmKey records a grant or a revoke and wakes waiters.
 func (r *hostEventRing) AppendWarmKey(p *gen.WarmKeyPayload) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -96,7 +90,6 @@ func (r *hostEventRing) AppendWarmKey(p *gen.WarmKeyPayload) uint64 {
 	})
 }
 
-// AppendBlock records BLOCK(H) and raises emitted_height. Wakes waiters.
 func (r *hostEventRing) AppendBlock(p *gen.BlockPayload) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -119,7 +112,6 @@ func (r *hostEventRing) AppendBlock(p *gen.BlockPayload) uint64 {
 	return seq
 }
 
-// SetStalled makes GetHostEvents return Unavailable until cleared.
 func (r *hostEventRing) SetStalled(stalled bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -135,7 +127,6 @@ func (r *hostEventRing) Stalled() bool {
 	return r.stalled
 }
 
-// BumpGeneration starts a new generation at the current tip with no rows below it.
 func (r *hostEventRing) BumpGeneration() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -243,13 +234,6 @@ func (r *hostEventRing) collect(cursor, clientGen, afterHeight uint64, want map[
 	return out, nil
 }
 
-// nodeManagerServer augments the chainoracle params NodeManager (GetRuntimeConfig
-// + AcquireMLNode + …) with a mock GetHostEvents producer for the escrow
-// long-poll warm scenario. Other RPCs are inherited from the embedded params server.
-//
-// When a test-only ML pool is configured, AcquireMLNode still goes through
-// params.Server so mlnode_acquire/release Stage lines and lock tracking stay
-// truthful; this wrapper only tallies /testenv/ml-allocations.
 type nodeManagerServer struct {
 	*params.Server
 	ring         *hostEventRing
@@ -258,8 +242,7 @@ type nodeManagerServer struct {
 	mlNodes      []MLNode
 	allocationMu sync.Mutex
 	allocations  map[string]uint64
-	// hosts is nil in unit tests that build the server directly.
-	hosts *hostPools
+	hosts        *hostPools
 }
 
 func newNodeManagerServer(paramsSrv *params.Server, ring *hostEventRing, oracle blocks.BlockOracle, omitBlocks bool, configured ...[]MLNode) *nodeManagerServer {
@@ -273,10 +256,6 @@ func newNodeManagerServer(paramsSrv *params.Server, ring *hostEventRing, oracle 
 	}
 }
 
-// AcquireMLNode delegates to params.Server (stage logs + lock table) and, when
-// a test-only pool is configured, increments /testenv/ml-allocations. A caller
-// mapped to a host draws only from that host's nodes; a challenged host gets
-// ResourceExhausted, as real dapi answers when every node is in PoC.
 func (s *nodeManagerServer) AcquireMLNode(ctx context.Context, req *gen.AcquireMLNodeRequest) (*gen.AcquireMLNodeResponse, error) {
 	host := ""
 	if s.hosts != nil {
@@ -353,7 +332,6 @@ func (s *nodeManagerServer) hostEventsResponse(page hostEventPage, unchanged, ne
 	}
 }
 
-// GetHostEvents implements the NodeManager long-poll over the mock ring.
 func (s *nodeManagerServer) GetHostEvents(ctx context.Context, req *gen.GetHostEventsRequest) (*gen.GetHostEventsResponse, error) {
 	if s.ring == nil {
 		return nil, status.Error(codes.FailedPrecondition, "host events: ring not configured")

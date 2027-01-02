@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// RepairSkip is why a planned probe was not sent. Empty means send.
 type RepairSkip string
 
 const (
@@ -25,9 +24,7 @@ type turnSlot struct {
 	slot uint32
 }
 
-// RepairBudget is the per-prober §11.4 state machine: one probe per
-// (turn, slot), R_max per cadence window, stagger, exponential backoff.
-// Counters are local (gateway /metrics is a separate operator surface).
+// See README.md, "Repair".
 type RepairBudget struct {
 	mu sync.Mutex
 
@@ -47,11 +44,6 @@ type RepairBudget struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// NewRepairBudget constructs a prober budget. MaxProbesPerWindow ≤ 0 uses
-// slotsNum. Stagger is used as-is (zero means no wait; tests rely on that).
-// window is the cadence interval R_max is counted over; a prober that is
-// missing acks is by definition not learning heights, so the window is elapsed
-// time rather than a span of blocks it cannot see.
 func NewRepairBudget(cfg RepairConfig, slotsNum, vSlot uint32, window time.Duration) *RepairBudget {
 	if slotsNum == 0 {
 		slotsNum = 1
@@ -76,7 +68,6 @@ func NewRepairBudget(cfg RepairConfig, slotsNum, vSlot uint32, window time.Durat
 	}
 }
 
-// SetClock replaces now/sleep (tests).
 func (b *RepairBudget) SetClock(now func() time.Time, sleep func(time.Duration)) {
 	if b == nil {
 		return
@@ -97,7 +88,6 @@ func (b *RepairBudget) SetClock(now func() time.Time, sleep func(time.Duration))
 	}
 }
 
-// Count returns the local counter for an outcome / skip reason.
 func (b *RepairBudget) Count(outcome string) int {
 	if b == nil {
 		return 0
@@ -107,7 +97,6 @@ func (b *RepairBudget) Count(outcome string) int {
 	return b.counts[outcome]
 }
 
-// InBackoff reports whether slot j is still backing off.
 func (b *RepairBudget) InBackoff(slot uint32) bool {
 	if b == nil {
 		return false
@@ -121,7 +110,6 @@ func (b *RepairBudget) InBackoff(slot uint32) bool {
 	return b.now().Before(until)
 }
 
-// FailCount is the UNREACHABLE count for slot j (tests).
 func (b *RepairBudget) FailCount(slot uint32) int {
 	if b == nil {
 		return 0
@@ -131,7 +119,6 @@ func (b *RepairBudget) FailCount(slot uint32) int {
 	return b.failCount[slot]
 }
 
-// ProbeStagger is ((V_slot − j) mod slots_num) · δ_probe.
 func ProbeStagger(vSlot, j, slotsNum uint32, d time.Duration) time.Duration {
 	if slotsNum == 0 || d <= 0 {
 		return 0
@@ -143,8 +130,6 @@ func ProbeStagger(vSlot, j, slotsNum uint32, d time.Duration) time.Duration {
 	return time.Duration(diff) * d
 }
 
-// Begin decides whether to wait-then-probe slot j of turnStart.
-// Armed stops the whole prober: callers should not continue the loop.
 func (b *RepairBudget) Begin(turnStart uint64, slot uint32, armed bool) (delay time.Duration, skip RepairSkip) {
 	if b == nil {
 		return 0, RepairSkipBudget
@@ -199,8 +184,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Sleep waits delay using the injected clock. No-op when delay ≤ 0.
-// Returns ctx.Err() if the context is cancelled while waiting.
 func (b *RepairBudget) Sleep(ctx context.Context, delay time.Duration) error {
 	if b == nil || delay <= 0 {
 		if ctx != nil {
@@ -217,8 +200,6 @@ func (b *RepairBudget) Sleep(ctx context.Context, delay time.Duration) error {
 	return sleep(ctx, delay)
 }
 
-// AfterWait re-checks ack-in-Diff after the stagger. A landed ack spends no
-// unicast and still consumes the (turn, slot) probe slot so we do not retry.
 func (b *RepairBudget) AfterWait(turnStart uint64, slot uint32, ackLanded bool) RepairSkip {
 	if b == nil {
 		return RepairSkipBudget
@@ -234,8 +215,6 @@ func (b *RepairBudget) AfterWait(turnStart uint64, slot uint32, ackLanded bool) 
 	return RepairSkipNone
 }
 
-// Record stores a unicast outcome. HEIGHT / UNREACHABLE consume R_max.
-// UNREACHABLE starts exponential backoff for slot j.
 func (b *RepairBudget) Record(turnStart uint64, slot uint32, outcome string) {
 	if b == nil {
 		return
@@ -270,13 +249,6 @@ func (b *RepairBudget) rollWindowLocked() {
 	}
 }
 
-// retainedTurnCutoff is the oldest turn id to keep so that at most
-// DefaultTurnRetain distinct turns survive.
-//
-// Turn ids are span-start nonces, so retention has to count turns instead of
-// subtracting from the newest id. Nonces advance by a whole span (and by any
-// interleaved traffic) per turn, so "newest - 64" would have kept a handful of
-// turns rather than 64.
 func retainedTurnCutoff[V any](turns map[turnSlot]V) uint64 {
 	seen := make(map[uint64]struct{}, len(turns))
 	for k := range turns {
@@ -293,7 +265,6 @@ func retainedTurnCutoff[V any](turns map[turnSlot]V) uint64 {
 	return starts[uint64(len(starts))-DefaultTurnRetain]
 }
 
-// Prune keeps (turn, slot) entries for the newest DefaultTurnRetain turns.
 func (b *RepairBudget) Prune() {
 	if b == nil {
 		return
@@ -312,7 +283,6 @@ func (b *RepairBudget) pruneLocked() {
 	}
 }
 
-// ProbedCount is the size of the (turn, slot) map.
 func (b *RepairBudget) ProbedCount() int {
 	if b == nil {
 		return 0
@@ -322,14 +292,6 @@ func (b *RepairBudget) ProbedCount() int {
 	return len(b.probed)
 }
 
-// RepairResponderBudget is the target-side mirror of RepairBudget: one HEIGHT
-// build per (turn, requester slot), R_max per Interval window. It does not
-// assign blame and does not consult close-ready — answering a probe is not
-// probing.
-//
-// served records an admission. A nil value means the oracle read was spent
-// but no signed body exists yet (or signing failed). A non-nil value is the
-// signed response to replay. pruneLocked drops both with the turn.
 type RepairResponderBudget struct {
 	mu sync.Mutex
 
@@ -342,9 +304,6 @@ type RepairResponderBudget struct {
 	now               func() time.Time
 }
 
-// NewRepairResponderBudget constructs the incoming-probe budget. Defaults
-// match NewRepairBudget: MaxProbesPerWindow ≤ 0 uses slotsNum; window ≤ 0
-// uses DefaultHeartbeatInterval.
 func NewRepairResponderBudget(cfg RepairConfig, slotsNum uint32, window time.Duration) *RepairResponderBudget {
 	if slotsNum == 0 {
 		slotsNum = 1
@@ -364,7 +323,6 @@ func NewRepairResponderBudget(cfg RepairConfig, slotsNum uint32, window time.Dur
 	}
 }
 
-// SetClock replaces now (tests).
 func (b *RepairResponderBudget) SetClock(now func() time.Time) {
 	if b == nil {
 		return
@@ -376,7 +334,6 @@ func (b *RepairResponderBudget) SetClock(now func() time.Time) {
 	}
 }
 
-// Count returns the local counter for an outcome / skip reason.
 func (b *RepairResponderBudget) Count(outcome string) int {
 	if b == nil {
 		return 0
@@ -386,13 +343,6 @@ func (b *RepairResponderBudget) Count(outcome string) int {
 	return b.counts[outcome]
 }
 
-// Allow reports whether this (turn, requester) may spend an oracle read.
-// Unknown-turn rejection is the caller's job and must happen first so a
-// flood of invented turn_seqs never reaches here.
-//
-// A pair that was already admitted returns false whether or not a signed
-// body was stored. Call Replay first: a stored body is the answer, not a
-// second admission.
 func (b *RepairResponderBudget) Allow(turnStart uint64, requesterSlot uint32) bool {
 	if b == nil {
 		return true
@@ -416,10 +366,6 @@ func (b *RepairResponderBudget) Allow(turnStart uint64, requesterSlot uint32) bo
 	return true
 }
 
-// Replay returns the signed HEIGHT already stored for this (turn, requester).
-// Nil means there is nothing to replay: the pair was never admitted, or it
-// was admitted and signing did not finish. The caller still has to ask Allow
-// in that case.
 func (b *RepairResponderBudget) Replay(turnStart uint64, requesterSlot uint32) *RepairResponse {
 	if b == nil {
 		return nil
@@ -430,9 +376,6 @@ func (b *RepairResponderBudget) Replay(turnStart uint64, requesterSlot uint32) *
 	return cloneRepairResponse(resp)
 }
 
-// Remember stores a successfully signed response for a pair Allow already
-// admitted. A key that was never admitted is ignored, so an invalid request
-// cannot occupy the map. The window counter is not touched.
 func (b *RepairResponderBudget) Remember(turnStart uint64, requesterSlot uint32, resp *RepairResponse) {
 	if b == nil || resp == nil {
 		return
@@ -463,7 +406,6 @@ func (b *RepairResponderBudget) pruneLocked() {
 	}
 }
 
-// ServedCount is the size of the (turn, requester) map.
 func (b *RepairResponderBudget) ServedCount() int {
 	if b == nil {
 		return 0

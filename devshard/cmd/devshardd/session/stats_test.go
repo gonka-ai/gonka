@@ -135,7 +135,6 @@ func TestStatsShardsListsNonPrunedActiveWithoutDetails(t *testing.T) {
 	require.Equal(t, "v6", resp.ProtocolVersion)
 	require.Equal(t, "0.2.14-v4-r2", resp.BinaryVersion)
 	require.Equal(t, uint64(7), resp.CurrentEpochID)
-	// Lexicographic escrow id order from boundVersionActiveSessions.
 	require.Equal(t, []string{"escrow-current", "escrow-old"}, resp.ActiveEscrows)
 	require.Len(t, resp.Shards, 2)
 	require.Equal(t, "escrow-current", resp.Shards[0].EscrowID)
@@ -259,7 +258,6 @@ func TestStatsShardDetailReturnsStatsOnly(t *testing.T) {
 func TestStatsShardDetailServesPriorEpochSession(t *testing.T) {
 	base := newManagerTestStore(t)
 	group, user, hostSigner := createStoredSession(t, base, "9501", 6, 1)
-	// Chain has advanced; session remains active until prune.
 	store := currentEpochStore{Storage: base, epoch: 7}
 	addresses := make([]string, len(group))
 	for i, s := range group {
@@ -302,8 +300,6 @@ func TestStatsShardDetailSkipsForeignVersionSession(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 }
 
-// Counters are atomic because session recovery calls the store from several
-// workers at once.
 type countingMetaStore struct {
 	storage.Storage
 	metaCalls atomic.Int64
@@ -397,7 +393,6 @@ func TestStatsShardDetailSkipsSettledSession(t *testing.T) {
 	require.Equal(t, int64(1), counting.metaCalls.Load())
 	require.Equal(t, int64(0), counting.listCalls.Load())
 
-	// Settled must not be revived into the live session map.
 	_, ok := mgr.existingServer("escrow-settled")
 	require.False(t, ok)
 

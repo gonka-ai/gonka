@@ -440,7 +440,6 @@ func writeCompose(cfg *config.File, outPath string) error {
 	if err := tmpl.Execute(&rendered, cfg); err != nil {
 		return fmt.Errorf("execute template: %w", err)
 	}
-	// Per-host env can collide with a fixed key; YAML rejects duplicate keys.
 	var parsed map[string]any
 	if err := yaml.Unmarshal(rendered.Bytes(), &parsed); err != nil {
 		return fmt.Errorf("generated compose is invalid: %w", err)
@@ -488,8 +487,6 @@ func mockMLNodesEnv(cfg *config.File) string {
 	return strings.Join(entries, ",")
 }
 
-// mockMLNodeHostsEnv formats MOCK_ML_NODE_HOSTS ("node=host,...") for nodes
-// bound to one host.
 func mockMLNodeHostsEnv(cfg *config.File) string {
 	var entries []string
 	for _, node := range mockMLNodes(cfg) {
@@ -500,9 +497,6 @@ func mockMLNodeHostsEnv(cfg *config.File) string {
 	return strings.Join(entries, ",")
 }
 
-// mockDapiHostAddrsEnv formats MOCK_DAPI_HOST_ADDRS ("name=host,...") so
-// mock-dapi can tell which host an AcquireMLNode call comes from. Keys are
-// service names resolved through Docker DNS: the runner drops static IPs.
 func mockDapiHostAddrsEnv(cfg *config.File) string {
 	var entries []string
 	for _, host := range cfg.Hosts {
@@ -517,8 +511,6 @@ func versionEnvSuffix(versionName string) string {
 	return strings.ReplaceAll(versionName, ".", "_")
 }
 
-// haDeployment is "true" when the sticky pool has more than one member, which
-// is exactly when a devshardd child can have a sibling serving the same escrow.
 func haDeployment(cfg *config.File) string {
 	if len(strings.Fields(versiondHosts(cfg))) > 1 {
 		return "true"
@@ -526,8 +518,6 @@ func haDeployment(cfg *config.File) string {
 	return ""
 }
 
-// routingActivationMinReady keeps catalog admission possible in single mode
-// while requiring both members of the sticky HA pair in multi mode.
 func routingActivationMinReady(cfg *config.File) int {
 	if len(strings.Fields(versiondHosts(cfg))) > 1 {
 		return 2
@@ -535,9 +525,7 @@ func routingActivationMinReady(cfg *config.File) int {
 	return 1
 }
 
-// inVersiondPool reports whether the router should route sticky traffic to this
-// host. It is the membership rule behind the versiond-pool DNS alias, and must
-// stay in step with versiondHosts.
+// See ../../README.md, "Config and compose generation".
 func inVersiondPool(cfg *config.File, h config.HostCfg) bool {
 	if cfg == nil {
 		return false
@@ -554,18 +542,13 @@ func versiondHosts(cfg *config.File) string {
 	if cfg == nil {
 		return ""
 	}
-	// Sticky HA pool is the replicas of one KEY_NAME. Solo participants are
-	// reached via direct InferenceURL, not through the router pool.
 	return strings.Join(config.RouterPoolHostIDs(cfg), " ")
 }
 
-// versiondKeyName is the Cosmos keyring entry each versiond child loads.
 func versiondKeyName(cfg *config.File, h config.HostCfg) string {
 	return config.VersiondKeyName(cfg, h)
 }
 
-// isHAReplica reports whether h shares its KEY_NAME with another container,
-// i.e. it is one replica of a replicated identity.
 func isHAReplica(cfg *config.File, h config.HostCfg) bool {
 	if cfg == nil || cfg.Versiond.Mode != config.VersiondModeMulti {
 		return false
@@ -573,13 +556,10 @@ func isHAReplica(cfg *config.File, h config.HostCfg) bool {
 	return config.KeyNameReplicaCount(cfg, h) > 1
 }
 
-// participantPostgresIP is the address of participant i's Postgres service,
-// above the mock ML node range (BaseIP.200+i).
 func participantPostgresIP(cfg *config.File, i int) string {
 	return fmt.Sprintf("%s.%d", cfg.Network.BaseIP, 200+i)
 }
 
-// legacyVersiondHost is the versiond instance that owns pre-HA SQLite data dirs.
 func legacyVersiondHost(cfg *config.File) string {
 	if len(cfg.Hosts) == 0 {
 		return ""
@@ -614,7 +594,6 @@ func primaryMLEndpoint(cfg *config.File) string {
 	return fmt.Sprintf("http://%s:%d", nodes[0].Name, port)
 }
 
-// mlNodeHostPort publishes a distinct host port per pool member (container port unchanged).
 func mlNodeHostPort(cfg *config.File, i int) int {
 	port := config.DefaultMockOpenAIHTTPPort
 	if cfg != nil && cfg.MockOpenAI.HTTPPort > 0 {
@@ -623,7 +602,6 @@ func mlNodeHostPort(cfg *config.File, i int) int {
 	return port + i
 }
 
-// gatewayDevshardsJSON seeds cmd/gateway with every configured escrow, signed by the testenv user key.
 func gatewayDevshardsJSON(cfg *config.File) (string, error) {
 	type seedDevshard struct {
 		ID            string `json:"id"`
@@ -647,8 +625,6 @@ func gatewayDevshardsJSON(cfg *config.File) (string, error) {
 	return strconv.Quote(string(encoded)), nil
 }
 
-// overridableHostEnv lists the versiond keys rendered through hostEnv, so a
-// host's env replaces their default instead of adding a second key.
 var overridableHostEnv = map[string]bool{
 	"DEVSHARD_VALIDATION_LEASE_TTL":                   true,
 	"DEVSHARD_VALIDATION_RETRY_INTERVAL":              true,

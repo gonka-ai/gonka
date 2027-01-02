@@ -954,3 +954,17 @@ what happened during and after the drain.
 | `resources/` | Optional captured request datasets. |
 | `traffic.go` | Traffic-profile validation and request scheduling. |
 | `results/` | Local artifacts from completed and failed runs; not committed. |
+
+## Why the checks judge this way
+
+- The miss rate comes from protocol misses over newly assigned nonces, never from mock ML HTTP failures. Nonces the gateway committed and never sent (ghosts) are left out of the ghost rate only when the scenario's events explain them for that host: an ejection or cut-off inside a non-background event window plus grace, or a peer-budget throttle inside the window, plus grace, of an event that sets `observe: host_rate_limited`.
+- A gap longer than both three times the median heartbeat period and 10 seconds, and not overlapping a fault injected into that heartbeat's source, means the harness or VM stalled; checks whose every judged window overlaps such a stall, extended by grace, are reported `INVALID`, pass or fail, because they prove nothing about devshard. Background markers (a condition held all run) do not block other events on their host and yield to real fault windows.
+- A fault's revert runs even when apply failed or was cancelled, since a failure can be ambiguous. A throttle restores the limit read before it, and lifting a CPU limit needs the host CPU count, as `--cpus 0` changes nothing.
+- By default, grace is refusal plus execution timeouts plus the gateway's sweep grace and tick, because a stuck nonce is only voted out that long after its window; a scenario's `grace` setting overrides it.
+- Heap growth is fitted over the live heap after GC (the minimum of each time bucket, median over shifted grids), after the chat cache and validation queues are subtracted, and only after a process has served requests for a while; a restarted process is cold again.
+- A known-bug check must pass as `XPASS` several times in a row before the report suggests dropping its marker, and a failure marked fix-on-repeat must fail twice in a window of runs; a fault that never fired invalidates the run instead of turning into `XFAIL`.
+- The lease check cannot see sqlite hosts (their lease store is a no-op), and an unreadable Postgres fails it.
+- The orphan check judges by escrow state: an unsettled or unknown escrow may still fold challenge votes, so a challenged record is judged by age; a sealed or parked one will see no diff again.
+- The process probe reads only `comm`, `stat` and `status` under `/proc`, never a command line or environment.
+- Saved runs are judged again from their artifacts without a stack; the report reads only files the run wrote.
+- The runner refuses a second concurrent stack (memory and skew), checks that the mounted `devshardd` matches the image architecture, picks a `172.31.x.0/24` network subnet from the clock, and enables the v6 peer RPC transport only for its own stack.

@@ -1,6 +1,3 @@
-// Package tipcache is a BlockOracle tip fed by Observe (Comet NewBlock).
-// Latest/Subscribe do not use HTTP /block/latest or /block/stream.
-// At() is served from the last HistoryWindow heights (Observe + Remember).
 package tipcache
 
 import (
@@ -15,13 +12,11 @@ import (
 
 const subBufSize = 16
 
-// HistoryWindow is how many recent heights Observe/Remember retain for At().
 const HistoryWindow = 100
 
 var errNoHeader = errors.New("blockoracle/tipcache: no header yet")
 
-// Cache holds the latest observed header, the last HistoryWindow heights,
-// and fans new tips out to subscribers.
+// See ../../README.md, "Tip cache".
 type Cache struct {
 	staleAfter time.Duration
 
@@ -40,7 +35,6 @@ type subscription struct {
 	cancel context.CancelFunc
 }
 
-// New returns an empty cache. staleAfter ≤ 0 defaults to 10s.
 func New(staleAfter time.Duration) *Cache {
 	if staleAfter <= 0 {
 		staleAfter = 10 * time.Second
@@ -52,9 +46,6 @@ func New(staleAfter time.Duration) *Cache {
 	}
 }
 
-// Observe records a committed header from the Comet NewBlock feed.
-// Heights at or above the current tip become the tip; older heights in
-// the last HistoryWindow are kept for At() and do not move Latest().
 func (c *Cache) Observe(h *blocks.Header) {
 	if c == nil || h == nil || h.Height <= 0 || blocks.IsDummyHeader(h) {
 		return
@@ -84,8 +75,6 @@ func (c *Cache) Observe(h *blocks.Header) {
 	}
 }
 
-// Remember stores a non-dummy header in the last HistoryWindow for At().
-// It never moves Latest() or freshness; use Observe for Comet NewBlock.
 func (c *Cache) Remember(h *blocks.Header) {
 	if c == nil || h == nil || h.Height <= 0 || blocks.IsDummyHeader(h) {
 		return
@@ -160,7 +149,6 @@ func (c *Cache) Subscribe(ctx context.Context, fromHeight int64) (<-chan *blocks
 	return sub.ch, nil
 }
 
-// LastObservedAt is when Observe last advanced the tip. Zero means never.
 func (c *Cache) LastObservedAt() time.Time {
 	if c == nil {
 		return time.Time{}
@@ -172,8 +160,6 @@ func (c *Cache) LastObservedAt() time.Time {
 	return time.Unix(0, last)
 }
 
-// Stale is true when nothing has been observed, or the last Observe is older
-// than staleAfter. Callers that apply their own budget should use LastObservedAt.
 func (c *Cache) Stale() bool {
 	last := c.LastObservedAt()
 	if last.IsZero() {

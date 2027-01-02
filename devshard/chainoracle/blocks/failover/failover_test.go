@@ -229,8 +229,6 @@ type timedTip struct {
 func (t *timedTip) LastObservedAt() time.Time { return t.at }
 
 func TestOracle_CometMaxAgeAuthoritativeOverCacheStaleAfter(t *testing.T) {
-	// Failover is authoritative: Cache.Stale() / staleAfter do not cut Latest.
-	// A 10s cache still serves Comet until CometMaxAge (20s) on Oracle.now().
 	nm := &recOracle{hdr: nmHdr()}
 	cache := tipcache.New(10 * time.Second)
 	cache.Observe(chainHdr())

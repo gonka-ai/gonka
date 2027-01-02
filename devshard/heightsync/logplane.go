@@ -18,64 +18,37 @@ var (
 	ErrBadFraming       = errors.New("INVALID(bad_framing)")
 	ErrAckSigInvalid    = errors.New("INVALID(ack_sig_invalid)")
 	ErrAckCausality     = errors.New("INVALID(ack_causality)")
-	// ErrStrongRequired belongs to the transport plane only, where refusing an
-	// exchange is a local admission decision (L5a). The log plane has no
-	// counterpart: divergence between followers is monitoring, permanently, so
-	// there is nothing in Diff for it to adjudicate. Strong (§8 / §15) sharpens
-	// the refusal into a proof obligation without widening its scope.
-	ErrStrongRequired = errors.New("INVALID(strong_required)")
+	ErrStrongRequired   = errors.New("INVALID(strong_required)")
 )
 
-// MaxObservedBlockHashBytes is Tendermint SHA-256. Empty remains legal
-// (StampPresent is false); only an upper bound is enforced so short test
-// hashes still pass L1.
 const MaxObservedBlockHashBytes = 32
 
-// MaxMainnetBlockHashHexChars is MaxObservedBlockHashBytes as unprefixed hex.
 const MaxMainnetBlockHashHexChars = MaxObservedBlockHashBytes * 2
 
-// MaxOriginSignatureBytes is a recoverable secp256k1 signature (R‖S‖recid).
 const MaxOriginSignatureBytes = 65
 
-// LogPlaneInput is one diff presented to CheckDiffLogPlane.
 type LogPlaneInput struct {
 	Nonce        uint64
 	Txs          []*types.DevshardTx
-	Sec          *HeightSyncSection // nil skips L4 and L5a (replay / catch-up / gossip)
-	LocalAligned uint64             // verifier tip for L5a; 0 skips the live band
-	Oracle       blocks.BlockOracle // L6; nil leaves pairs pending
+	Sec          *HeightSyncSection
+	LocalAligned uint64
+	Oracle       blocks.BlockOracle
 	RequestLeg   *RequestLegEvidence
-	// Floor lets L4 check the full producer identity max(anchor, F(m)) rather
-	// than the weaker "at least the anchor", and lets L6 tell a carried pair
-	// from a first-party one. CheckDiffLogPlane fills it from LogPlaneState;
-	// transport-edge callers that have no log view leave it nil.
-	Floor *FloorIndex
+	Floor        *FloorIndex
 }
 
-// LogPlaneState is frozen verifier state from already-accepted diffs.
 type LogPlaneState struct {
-	SlotsNum uint64
-	SlotKeys map[uint32]string
-	// WarmKeys are bound acting keys per slot (same map as escrow state).
-	// Hosts sign height acks with the warm key after cutover; L2 accepts
-	// the cold slot key, this slot's binding, or a sibling slot's binding
-	// for the same validator. Nil or missing slots are fine.
-	WarmKeys map[uint32]string
-	// AcceptWarm is the non-mutating counterpart of finish/vote warm-key
-	// resolution (authz / CheckWarmKey). Live apply and compose both see it,
-	// so a first-time warm ack does not pass sequencer best-effort and then
-	// fail host applyCore. Nil means cache-only (replay, tests). Must not
-	// write WarmKeys: dropped trial txs must not bind a key.
+	SlotsNum   uint64
+	SlotKeys   map[uint32]string
+	WarmKeys   map[uint32]string
 	AcceptWarm func(slotID uint32, recovered, expected string) bool
 	Verifier   signing.Verifier
 	Tracker    *TurnTracker
-	// Floor answers F(m) for L0. Nil disables the check.
-	Floor    *FloorIndex
-	Cfg      HeartbeatConfig
-	EscrowID string
+	Floor      *FloorIndex
+	Cfg        HeartbeatConfig
+	EscrowID   string
 }
 
-// LogPlaneResult is the replay-stable verdict plus edge/deferred marks.
 type LogPlaneResult struct {
 	Err           error
 	Reason        string
@@ -87,26 +60,14 @@ type LogPlaneResult struct {
 
 const MaxEnvelopeBindingMarks = 256
 
-// MaxDiffLogPlaneMarks caps the marks CheckDiffLogPlane returns for one diff.
-// They land in a MarkLog ring of DefaultMarkLogCapacity, so more could not be
-// retained anyway. Inbound diffs are already tx-budgeted; this bounds diffs
-// that never pass an inbound budget (replay, stored diffs).
 const MaxDiffLogPlaneMarks = DefaultMarkLogCapacity
 
-// invalid and mark are metric-free on purpose. One diff is evaluated many
-// times — the compose trial loop re-checks a growing prefix per tx, replay and
-// catch-up re-check the same bytes, and a rolled-back apply discards its
-// verdict — so counting here would multiply one event by the number of
-// evaluations. Rejections are counted where the verdict is acted on
-// (ObserveLogPlaneReject); marks are counted where they enter a MarkLog.
 func (r LogPlaneResult) invalid(err error, reason string) LogPlaneResult {
 	r.Err = err
 	r.Reason = reason
 	return r
 }
 
-// mark appends m unless the result is at its limit. Sites that build a costly
-// blob call admit first; the check here covers the rest.
 func (r *LogPlaneResult) mark(m AttributableMark) {
 	if !r.admit() {
 		return
@@ -122,11 +83,7 @@ func (r *LogPlaneResult) admit() bool {
 	return true
 }
 
-// CheckDiffLogPlane runs L0–L7 against one diff.
-//
-// Pure Diff (always): L0, L0b, L1, L2, L3, L7 — L0–L3 may INVALID.
-// Edge (sec != nil): L4, L5a — mark only.
-// Deferred: L6 — DEFERRED_FAIL once the oracle has block H.
+// See README.md, "Log-plane checks".
 func CheckDiffLogPlane(ctx context.Context, in LogPlaneInput, st LogPlaneState) LogPlaneResult {
 	st.Cfg = st.Cfg.withDefaults()
 	if st.SlotsNum == 0 {
@@ -173,8 +130,6 @@ func CheckDiffLogPlane(ctx context.Context, in LogPlaneInput, st LogPlaneState) 
 	return out
 }
 
-// CheckEnvelopeBinding runs L4 and L5a only. Used at the transport edge where
-// the HeightSyncSection is still attached. Never INVALID-ates a diff.
 func CheckEnvelopeBinding(in LogPlaneInput, cfg HeartbeatConfig) []AttributableMark {
 	if in.Sec == nil {
 		return nil
@@ -186,8 +141,6 @@ func CheckEnvelopeBinding(in LogPlaneInput, cfg HeartbeatConfig) []AttributableM
 	cfg = cfg.withDefaults()
 	out := LogPlaneResult{limit: MaxEnvelopeBindingMarks}
 	hbs, acks := collectLogPlaneTxs(in.Nonce, in.Txs)
-	// Transport edge: no fold is available, so marks carry the turn start only
-	// when the heartbeat opening it is in this diff.
 	idx := newTurnIndex(hbs, LogPlaneState{Cfg: cfg})
 	checkL4(in, hbs, acks, idx, &out)
 	checkL5a(in, hbs, acks, idx, cfg, &out)
@@ -228,10 +181,6 @@ func collectLogPlaneTxs(diffNonce uint64, txs []*types.DevshardTx) ([]heartbeatR
 	return hbs, acks
 }
 
-// checkL1 frames heartbeats and acks. It has no turn-id rule: a turn is named by
-// its span-start nonce, which the log assigns, so there is no sequencer-supplied
-// counter left to bound. The stay-or-next rule this once needed existed only to
-// stop a heartbeat naming turn 2^60 and pruning the retain window.
 func checkL1(nonce uint64, hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 	_ = nonce
 	for _, ref := range hbs {
@@ -271,9 +220,6 @@ func peerSeenMaxBytes(slots uint64) int {
 	return int((slots + 7) / 8)
 }
 
-// PeerSeenByteLenValid reports whether bits has a length acceptable for
-// slots_num — the same framing bound as log-plane L1. Empty is valid only
-// when slots_num is 0; otherwise length must be exactly ceil(slots_num/8).
 func PeerSeenByteLenValid(bits []byte, slotsNum uint32) bool {
 	n := len(bits)
 	if slotsNum == 0 {
@@ -282,19 +228,7 @@ func PeerSeenByteLenValid(bits []byte, slotsNum uint32) bool {
 	return 8*n >= int(slotsNum) && n <= peerSeenMaxBytes(uint64(slotsNum))
 }
 
-// checkL2 verifies host_sig with signing.SlotActors — the same identity set
-// confirm/finish/vote/repair/settlement use. Hosts sign acks with the acting
-// (warm) key after cutover; an unbound or mismatched signer is still INVALID
-// so a user cannot fabricate an ack.
-//
-// WarmKeys is per-slot and filled lazily on the first applied host-signed
-// message for that slot (confirm/finish/vote/ack). A heartbeat ack can name
-// any slot the host owns, including one that has never executed, so L2 also
-// accepts:
-//   - a warm key already bound on a sibling slot of the same validator
-//   - AcceptWarm, the same authz check finishes use, so applyCore (which
-//     L2-checks the signed set before applyTx) agrees with compose (which
-//     may bind WarmKeys mid-nonce via an earlier confirm)
+// See README.md, "Log-plane checks".
 func checkL2(acks []ackRef, st LogPlaneState) error {
 	if st.Verifier == nil {
 		if len(acks) == 0 {
@@ -327,11 +261,6 @@ func (st LogPlaneState) actors() signing.SlotActors {
 	}
 }
 
-// checkL3 is ack causality: ref_nonce must name a heartbeat, in this diff or
-// already folded. That is the whole rule now. It used to also require the ack's
-// turn_seq to equal the turn of its ref_nonce, which was a check on a field the
-// sender derived from ref_nonce and the verifier re-derived the same way; with
-// the field gone there is no second opinion to disagree with.
 func checkL3(hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 	inDiff := make(map[uint64]struct{}, len(hbs))
 	for _, ref := range hbs {
@@ -352,29 +281,7 @@ func checkL3(hbs []heartbeatRef, acks []ackRef, st LogPlaneState) error {
 	return nil
 }
 
-// checkL0 enforces reference-height monotonicity against the floor the stamp's
-// *producer* could have known, and pins sequencer-composed stamps to F(m)
-// exactly.
-//
-// Scope is every Diff-resident height, heartbeats and acks included: the log has
-// one height semantics, not two (spec §14). Basis is F(producing nonce), not
-// F(landing nonce) — see RefProducingNonce for how each message type names it.
-//
-// An honest producer can always satisfy the lower bound — it stamps
-// max(own_tip, F(m)) or omits — so a violation is real misbehaviour and INVALID
-// carries no false positives.
-//
-// The upper bound applies to sequencer stamps only (heartbeat / start). The user
-// holds no protocol oracle, so its only truthful stamp is the floor a host
-// already seeded (§10.3.1): anything above F(m) is a number it made up.
-// Recording it is a MARK, not an INVALID — rejecting the diff would let one
-// stale replica's lower floor stall an escrow, and the claim is inert anyway
-// (rule 3 keeps it out of F, and the turn clock reads host stamps only). The
-// error-level log line is today's whole signal; §18 turns it into a dispute.
-//
-// Host stamps have no upper bound here. A host's first-party reading is what
-// establishes logical time, and a fabricated one is caught where it enters —
-// envelope admission demands Strong proof past |Δ| > D (§8/§15).
+// See README.md, "Log-plane checks".
 func checkL0(nonce uint64, txs []*types.DevshardTx, st LogPlaneState, out *LogPlaneResult) error {
 	if st.Floor == nil {
 		return nil
@@ -395,10 +302,6 @@ func checkL0(nonce uint64, txs []*types.DevshardTx, st LogPlaneState, out *LogPl
 		if h < floor {
 			err := fmt.Errorf("%w: %s height %d < floor %d as of nonce %d",
 				ErrHeightRegression, refLegName(tx), h, floor, m)
-			// Honest producers lift to F(m) or omit, so this firing is a
-			// shipping bug, a stale-floor replica, or authored misbehaviour.
-			// The nonce is not consumed; retries of the same payload will
-			// keep failing until the stamp is lifted or omitted.
 			logLogPlane(nonce, 0, "L0", "INVALID", err.Error(),
 				"escrow", st.EscrowID,
 				LogFieldLeg, refLegName(tx),
@@ -445,15 +348,6 @@ func refLegName(tx *types.DevshardTx) string {
 	return "stamp"
 }
 
-// checkL0b keeps the one per-inference ordering that is same-signer.
-//
-// confirm and finish are both produced by the executor, so confirm ≤ finish is
-// genuine per-signer monotonicity. start is user-signed and carries a possibly
-// higher carried reference, so start-vs-confirm and start-vs-finish are
-// cross-signer comparisons: an executor legitimately behind the height the user
-// carried is not a regression, and those pairs are deliberately not checked.
-//
-// Presence is keyed on hash; unstamped legs are skipped (spec §14).
 func checkL0b(nonce uint64, txs []*types.DevshardTx, st LogPlaneState) error {
 	type infStamps struct {
 		confirm, finish       uint64
@@ -516,16 +410,8 @@ func inferenceStamp(msg any) (uint64, bool) {
 	return s.GetObservedHeight(), true
 }
 
-// turnIndex resolves the turn a heartbeat or ack in this diff belongs to, as a
-// span-start nonce. Nothing on the wire names a turn, so every check that wants
-// a turn id for a mark asks here.
-//
-// The walk continues the fold the tracker will perform rather than reading
-// committed state per message: a batched span puts two heartbeats in one diff,
-// and the second joins the turn the first opened, which is not yet visible in
-// the tracker.
 type turnIndex struct {
-	byHeartbeat map[uint64]uint64 // heartbeat nonce → turn start
+	byHeartbeat map[uint64]uint64
 	tracker     *TurnTracker
 }
 
@@ -558,13 +444,10 @@ func newTurnIndex(hbs []heartbeatRef, st LogPlaneState) turnIndex {
 	return idx
 }
 
-// forHeartbeat is the turn of a heartbeat landing at nonce in this diff.
 func (idx turnIndex) forHeartbeat(nonce uint64) uint64 {
 	return idx.byHeartbeat[nonce]
 }
 
-// forAck is the turn named by an ack's ref_nonce, from this diff or the fold.
-// L3 has already rejected an ack whose ref_nonce names no heartbeat.
 func (idx turnIndex) forAck(refNonce uint64) uint64 {
 	if start, ok := idx.byHeartbeat[refNonce]; ok {
 		return start
@@ -624,32 +507,13 @@ func checkL7(hbs []heartbeatRef, acks []ackRef, idx turnIndex, tracker *TurnTrac
 	}
 }
 
-// checkL4 binds the Diff-resident height to the height in the envelope of the
-// same exchange. The two legs are bound differently because they are asymmetric.
-//
-// Request leg / heartbeat: the section is the sequencer's own first-party read
-// while the heartbeat is a reference height, so the two are tied by the same
-// producer rule as the response leg — max(anchor, F(m)) — and not by equality.
-// Strict equality named every lagging honest sequencer the author of a carrier
-// dispute, because lifting to a floor above its own tip is what L0 obliges it
-// to do. What survives is the half that is a genuine self-contradiction: a
-// heartbeat *below* the height its own signed envelope reports.
-//
-// Response leg / ack: the section anchor is the host's first-party oracle read
-// while the ack is a reference height, so they differ by design and the producer
-// rule ties them as max(anchor, F(ref_nonce)). A receiver holds the anchor and
-// the log, so it can evaluate that identity exactly — catching a host that
-// understates its tip in the anchor *or* overstates its reference height in the
-// log. Without a floor view (transport-edge callers) it degrades to the
-// floor-free half, ack >= anchor, which is all that is checkable there.
+// See README.md, "Log-plane checks".
 func checkL4(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex, out *LogPlaneResult) {
 	sec := in.Sec
 	if !IsAnchorSection(sec) {
 		return
 	}
 	envH := uint64(sec.MainnetHeight)
-	// expect reports the height the producer rule demands, and whether the
-	// bound is exact. m is the producing nonce of the leg being checked.
 	expect := func(m uint64) (uint64, bool) {
 		if in.Floor == nil {
 			return envH, false
@@ -706,11 +570,6 @@ func checkL4(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex,
 		}
 		return
 	}
-	// A carry-forward section relays some peer's tip, so the sequencer's own
-	// reading is not on the wire at all and there is nothing first-party left to
-	// bind the heartbeat against. Evading the check this way costs an attacker
-	// nothing it did not already have: the only thing it dodges is understating
-	// against its own envelope, which a self-consistent liar never does.
 	if isCarryForwardAnchor(sec) {
 		return
 	}
@@ -733,8 +592,6 @@ func checkL4(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex,
 			continue
 		}
 		if !ready && in.RequestLeg != nil {
-			// Digest, not the HTTP body: CanonicalRequestLegBytes is already
-			// what the signature covers (spec §15 request leg).
 			blob = CanonicalRequestLegBytes(in.RequestLeg.EscrowID, in.RequestLeg.Body, in.RequestLeg.Timestamp)
 			sig = in.RequestLeg.Sig
 			ts = in.RequestLeg.Timestamp
@@ -788,15 +645,7 @@ func checkL5a(in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex
 	}
 }
 
-// checkL6 reconciles a Diff-resident (height, hash) against the verifier's own
-// follower and attributes what it finds.
-//
-// Attribution is the point, not detection. The producer rule obliges a party
-// behind the floor to carry F(m), so an unreconcilable pair spreads: every
-// honest carrier repeats it. A verifier holds the log, so it can separate the
-// two exactly — a pair identical to F(m) is the floor being echoed — and the
-// mark then names the signer that established that floor. Blame staying with the
-// originator is what makes lifting to the floor safe for the party lifting.
+// See README.md, "Log-plane checks".
 func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []ackRef, idx turnIndex, out *LogPlaneResult) {
 	if in.Oracle == nil {
 		return
@@ -810,10 +659,10 @@ func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []a
 		}
 		hdr, err := in.Oracle.At(ctx, int64(h))
 		if err != nil || hdr == nil {
-			return // still pending
+			return
 		}
 		if blocks.IsDummyHeader(hdr) {
-			return // old dapi / no /block/:height; do not mark
+			return
 		}
 		if bytes.Equal(hdr.BlockHash, hash) {
 			return
@@ -848,9 +697,6 @@ func checkL6(ctx context.Context, in LogPlaneInput, hbs []heartbeatRef, acks []a
 	}
 }
 
-// carriedFrom reports the floor a stamp reproduces exactly, if any. Equality on
-// both height and hash is the test: the producer rule offers a carrier no other
-// value, and a party inventing a pair cannot land on one already in the log.
 func carriedFrom(floor *FloorIndex, producedAt, h uint64, hash []byte) (FloorPoint, bool) {
 	if floor == nil {
 		return FloorPoint{}, false
@@ -873,20 +719,12 @@ func logLogPlane(nonce uint64, slot uint32, check, verdict, reason string, extra
 	kvs := logPlaneFields(nonce, slot, check, verdict, reason, extra...)
 	switch verdict {
 	case "INVALID":
-		// L0–L3 reject the whole diff and do not consume the nonce. A
-		// producer that keeps sending the same payload will loop on this
-		// line until it lifts to F(m) or omits.
 		logging.Error("heightsync: logplane", kvs...)
 	default:
 		logging.Debug("heightsync: logplane", kvs...)
 	}
 }
 
-// logLogPlaneMisbehaviour is a MARK that names authored misbehaviour rather than
-// a divergence to watch, so it goes out at error level. Ordinary marks are debug:
-// they are recorded for later aggregation and most of them (L5a, L6) fire on
-// honest lag. This one cannot — the producer had the log in front of it — and
-// until the dispute path lands (§18) the log line is the entire signal.
 func logLogPlaneMisbehaviour(nonce uint64, slot uint32, check, reason string, extra ...any) {
 	logging.Error("heightsync: logplane",
 		logPlaneFields(nonce, slot, check, "MARK", reason, extra...)...)

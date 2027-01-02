@@ -11,16 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Router pool states as reported by the router's pool-status diagnostic.
 const (
 	RouterSlotUp    = "UP"
 	RouterSlotDown  = "DOWN"
 	RouterSlotDrain = "DRAIN"
 )
 
-// RouterSlot is one server slot in one of the router's backends. Backend matters:
-// the same host is a separate server in each, with its own health and therefore
-// its own state.
 type RouterSlot struct {
 	Backend string
 	Name    string
@@ -28,9 +24,6 @@ type RouterSlot struct {
 	State   string
 }
 
-// RouterPool asks the router what it currently believes about the pool. This is
-// the whole control surface now: membership arrives over DNS and health over
-// active /readyz checks, so the router's own view is the only authority.
 func RouterPool(t *testing.T, stack *Stack) []RouterSlot {
 	t.Helper()
 	slots, err := routerPool(stack)
@@ -46,9 +39,6 @@ func routerPool(stack *Stack) ([]RouterSlot, error) {
 	return parseRouterPool(out), nil
 }
 
-// routerPoolStatusBin is the router's read-only pool diagnostic. Off PATH on
-// purpose — it is an internal formatter over the HAProxy Runtime API, and this
-// harness is its primary consumer.
 const routerPoolStatusBin = "/usr/local/lib/versiond-router/pool-status"
 
 const routerVersionMapQuery = `
@@ -57,8 +47,6 @@ sock=${HAPROXY_RECONCILER_SOCKET:-/var/run/haproxy/reconciler.sock}
 printf 'show map %s\n' "$map" | socat stdio "UNIX-CONNECT:$sock"
 `
 
-// parseRouterPool reads pool-status output: each backend followed by its
-// indented servers.
 func parseRouterPool(out string) []RouterSlot {
 	var slots []RouterSlot
 	backend := ""
@@ -84,10 +72,6 @@ func parseRouterPool(out string) []RouterSlot {
 	return slots
 }
 
-// WaitRouterVersionBackend resolves the backend currently assigned to version
-// through HAProxy's runtime map. Static bootstrap versions use versiond_pool_*
-// names, while governance versions use versiond_dynamic_* slots, so callers
-// must not derive the backend name from the version itself.
 func WaitRouterVersionBackend(t *testing.T, stack *Stack, version string, timeout time.Duration) string {
 	t.Helper()
 	var backend string
@@ -100,9 +84,6 @@ func WaitRouterVersionBackend(t *testing.T, stack *Stack, version string, timeou
 	return backend
 }
 
-// SetRouterServerEnabled toggles one HAProxy backend server through the
-// router's admin-only runtime socket. Tests use this to force a request onto a
-// particular versiond host without changing DNS or stopping the process.
 func SetRouterServerEnabled(t *testing.T, stack *Stack, backend, server string, enabled bool) {
 	t.Helper()
 	action := "disable"
@@ -140,8 +121,6 @@ func parseRouterVersionBackend(out, version string) (string, error) {
 	return backend, nil
 }
 
-// RouterPoolHostState maps each versiond host to the state the router sees in
-// one backend. Hosts the router cannot resolve at all are simply absent.
 func RouterPoolHostState(t *testing.T, stack *Stack, cfg *config.File, backend string) map[string]string {
 	t.Helper()
 	byHost := make(map[string]string)
@@ -156,10 +135,6 @@ func RouterPoolHostState(t *testing.T, stack *Stack, cfg *config.File, backend s
 	return byHost
 }
 
-// WaitRouterPoolState blocks until the router reports the host in wantState,
-// where the empty string means "not in the pool at all". A router that is itself
-// restarting is a normal transient here, so an unreachable router is retried
-// rather than failed.
 func WaitRouterPoolState(
 	t *testing.T,
 	stack *Stack,
@@ -186,7 +161,6 @@ func WaitRouterPoolState(
 	require.True(t, ok, "router never saw %s as %q in %s (last %q)", host, wantState, backend, last)
 }
 
-// RouterServingHosts lists the hosts currently taking new traffic in a backend.
 func RouterServingHosts(t *testing.T, stack *Stack, cfg *config.File, backend string) []string {
 	t.Helper()
 	var serving []string
@@ -198,7 +172,6 @@ func RouterServingHosts(t *testing.T, stack *Stack, cfg *config.File, backend st
 	return serving
 }
 
-// DescribeRouterPool renders the pool for failure messages.
 func DescribeRouterPool(t *testing.T, stack *Stack, cfg *config.File) string {
 	t.Helper()
 	var b strings.Builder

@@ -9,8 +9,6 @@ import (
 	chaintypes "github.com/productscience/inference/x/inference/types"
 )
 
-// chainParamsProvider queries inference module params and refreshes them in the
-// background so long-lived devshardd processes pick up governance changes.
 type chainParamsProvider struct {
 	mu           sync.Mutex
 	logprobsMode string

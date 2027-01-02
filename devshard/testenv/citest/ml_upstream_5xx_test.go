@@ -11,7 +11,6 @@ import (
 	"devshard/testenv/mockopenai"
 )
 
-// TestMLUpstream5xx verifies gateway chat fails when mock-openai returns HTTP 503.
 func TestMLUpstream5xx(t *testing.T) {
 	harness.SkipUnlessEnv(t, "TESTENV_CITEST")
 	harness.RequireDocker(t)
