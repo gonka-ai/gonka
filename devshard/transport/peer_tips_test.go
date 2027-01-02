@@ -60,8 +60,6 @@ func TestHeightSyncPeerTips_PerOriginator(t *testing.T) {
 func TestHeightSyncPeerTips_PerOriginatorMissingTimestampIsNotFresh(t *testing.T) {
 	tips := NewHeightSyncPeerTips()
 	blob, sig := testVerifiedBlob()
-	// No originator timestamp and no envelope timestamp: the carry path calls
-	// this arbitrarily old, so the operator view must not read it as age 0.
 	tips.RecordOriginWithBlob(&heightsync.HeightSyncSection{
 		ProofType:           heightsync.AnchorProofType,
 		MainnetHeight:       50,

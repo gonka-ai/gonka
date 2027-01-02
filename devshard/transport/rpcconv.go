@@ -6,9 +6,6 @@ import (
 	"devshard/types"
 )
 
-// DiffToProto is the Connect wire form of a domain Diff. Same field mapping
-// as DiffToJSON (Nonce, marshaled DiffContent Txs, UserSig, PostStateRoot)
-// without an intermediate DiffJSON.
 func DiffToProto(d types.Diff) (*rpcpb.Diff, error) {
 	txsBytes, err := marshalDiffWireTxs(d)
 	if err != nil {
@@ -22,7 +19,6 @@ func DiffToProto(d types.Diff) (*rpcpb.Diff, error) {
 	}, nil
 }
 
-// DiffJSONToProto is the Connect wire form of DiffJSON.
 func DiffJSONToProto(d DiffJSON) *rpcpb.Diff {
 	return &rpcpb.Diff{
 		Nonce:         d.Nonce,
@@ -32,7 +28,6 @@ func DiffJSONToProto(d DiffJSON) *rpcpb.Diff {
 	}
 }
 
-// DiffJSONFromProto reconstructs DiffJSON. A nil proto is a zero value.
 func DiffJSONFromProto(d *rpcpb.Diff) DiffJSON {
 	if d == nil {
 		return DiffJSON{}
@@ -67,7 +62,6 @@ func diffsJSONFromProto(in []*rpcpb.Diff) []DiffJSON {
 	return out
 }
 
-// PayloadJSONToProto is the Connect wire form of PayloadJSON.
 func PayloadJSONToProto(p *PayloadJSON) *rpcpb.Payload {
 	if p == nil {
 		return nil
@@ -81,7 +75,6 @@ func PayloadJSONToProto(p *PayloadJSON) *rpcpb.Payload {
 	}
 }
 
-// PayloadJSONFromProto reconstructs PayloadJSON. A nil proto is nil.
 func PayloadJSONFromProto(p *rpcpb.Payload) *PayloadJSON {
 	if p == nil {
 		return nil
@@ -95,7 +88,6 @@ func PayloadJSONFromProto(p *rpcpb.Payload) *PayloadJSON {
 	}
 }
 
-// HeightSyncSectionToProto is the Connect wire form of a height-sync section.
 func HeightSyncSectionToProto(s *heightsync.HeightSyncSection) *rpcpb.HeightSyncSection {
 	if s == nil {
 		return nil
@@ -114,7 +106,6 @@ func HeightSyncSectionToProto(s *heightsync.HeightSyncSection) *rpcpb.HeightSync
 	}
 }
 
-// HeightSyncSectionFromProto reconstructs a height-sync section.
 func HeightSyncSectionFromProto(s *rpcpb.HeightSyncSection) *heightsync.HeightSyncSection {
 	if s == nil {
 		return nil
@@ -133,7 +124,6 @@ func HeightSyncSectionFromProto(s *rpcpb.HeightSyncSection) *heightsync.HeightSy
 	}
 }
 
-// RepairRequestToProto is the Connect wire form of a repair probe.
 func RepairRequestToProto(r *heightsync.RepairRequest) *rpcpb.RepairRequest {
 	if r == nil {
 		return nil
@@ -148,7 +138,6 @@ func RepairRequestToProto(r *heightsync.RepairRequest) *rpcpb.RepairRequest {
 	}
 }
 
-// RepairRequestFromProto reconstructs a repair probe.
 func RepairRequestFromProto(r *rpcpb.RepairRequest) *heightsync.RepairRequest {
 	if r == nil {
 		return nil
@@ -163,7 +152,6 @@ func RepairRequestFromProto(r *rpcpb.RepairRequest) *heightsync.RepairRequest {
 	}
 }
 
-// RepairResponseToProto is the Connect wire form of a repair response.
 func RepairResponseToProto(r *heightsync.RepairResponse) *rpcpb.RepairResponse {
 	if r == nil {
 		return nil
@@ -178,7 +166,6 @@ func RepairResponseToProto(r *heightsync.RepairResponse) *rpcpb.RepairResponse {
 	}
 }
 
-// RepairResponseFromProto reconstructs a repair response.
 func RepairResponseFromProto(r *rpcpb.RepairResponse) *heightsync.RepairResponse {
 	if r == nil {
 		return nil
@@ -193,7 +180,6 @@ func RepairResponseFromProto(r *rpcpb.RepairResponse) *heightsync.RepairResponse
 	}
 }
 
-// VerifyTimeoutRequestToProto is the Connect inner payload for VerifyTimeout.
 func VerifyTimeoutRequestToProto(r VerifyTimeoutRequest) *rpcpb.VerifyTimeoutRequest {
 	return &rpcpb.VerifyTimeoutRequest{
 		InferenceId: r.InferenceID,
@@ -203,7 +189,6 @@ func VerifyTimeoutRequestToProto(r VerifyTimeoutRequest) *rpcpb.VerifyTimeoutReq
 	}
 }
 
-// VerifyTimeoutRequestFromProto reconstructs the JSON-shaped request.
 func VerifyTimeoutRequestFromProto(r *rpcpb.VerifyTimeoutRequest) VerifyTimeoutRequest {
 	if r == nil {
 		return VerifyTimeoutRequest{}
@@ -216,7 +201,6 @@ func VerifyTimeoutRequestFromProto(r *rpcpb.VerifyTimeoutRequest) VerifyTimeoutR
 	}
 }
 
-// VerifyTimeoutResponseToProto is the Connect form of VerifyTimeoutResponse.
 func VerifyTimeoutResponseToProto(r *VerifyTimeoutResponse) *rpcpb.VerifyTimeoutResponse {
 	if r == nil {
 		return nil
@@ -230,7 +214,6 @@ func VerifyTimeoutResponseToProto(r *VerifyTimeoutResponse) *rpcpb.VerifyTimeout
 	}
 }
 
-// VerifyTimeoutResponseFromProto reconstructs VerifyTimeoutResponse.
 func VerifyTimeoutResponseFromProto(r *rpcpb.VerifyTimeoutResponse) *VerifyTimeoutResponse {
 	if r == nil {
 		return nil
@@ -244,7 +227,6 @@ func VerifyTimeoutResponseFromProto(r *rpcpb.VerifyTimeoutResponse) *VerifyTimeo
 	}
 }
 
-// VerifyErrorMissRequestToProto is the Connect inner payload for VerifyErrorMiss.
 func VerifyErrorMissRequestToProto(r VerifyErrorMissRequest) *rpcpb.VerifyErrorMissRequest {
 	return &rpcpb.VerifyErrorMissRequest{
 		InferenceId:     r.InferenceID,
@@ -254,7 +236,6 @@ func VerifyErrorMissRequestToProto(r VerifyErrorMissRequest) *rpcpb.VerifyErrorM
 	}
 }
 
-// VerifyErrorMissRequestFromProto reconstructs the JSON-shaped request.
 func VerifyErrorMissRequestFromProto(r *rpcpb.VerifyErrorMissRequest) VerifyErrorMissRequest {
 	if r == nil {
 		return VerifyErrorMissRequest{}
@@ -267,7 +248,6 @@ func VerifyErrorMissRequestFromProto(r *rpcpb.VerifyErrorMissRequest) VerifyErro
 	}
 }
 
-// VerifyErrorMissResponseToProto is the Connect form of VerifyErrorMissResponse.
 func VerifyErrorMissResponseToProto(r *VerifyErrorMissResponse) *rpcpb.VerifyErrorMissResponse {
 	if r == nil {
 		return nil
@@ -281,7 +261,6 @@ func VerifyErrorMissResponseToProto(r *VerifyErrorMissResponse) *rpcpb.VerifyErr
 	}
 }
 
-// VerifyErrorMissResponseFromProto reconstructs VerifyErrorMissResponse.
 func VerifyErrorMissResponseFromProto(r *rpcpb.VerifyErrorMissResponse) *VerifyErrorMissResponse {
 	if r == nil {
 		return nil
@@ -295,7 +274,6 @@ func VerifyErrorMissResponseFromProto(r *rpcpb.VerifyErrorMissResponse) *VerifyE
 	}
 }
 
-// ChallengeReceiptRequestToProto is the Connect inner payload for ChallengeReceipt.
 func ChallengeReceiptRequestToProto(r ChallengeReceiptRequest) *rpcpb.ChallengeReceiptRequest {
 	return &rpcpb.ChallengeReceiptRequest{
 		InferenceId: r.InferenceID,
@@ -304,7 +282,6 @@ func ChallengeReceiptRequestToProto(r ChallengeReceiptRequest) *rpcpb.ChallengeR
 	}
 }
 
-// ChallengeReceiptRequestFromProto reconstructs the JSON-shaped request.
 func ChallengeReceiptRequestFromProto(r *rpcpb.ChallengeReceiptRequest) ChallengeReceiptRequest {
 	if r == nil {
 		return ChallengeReceiptRequest{}
@@ -316,7 +293,6 @@ func ChallengeReceiptRequestFromProto(r *rpcpb.ChallengeReceiptRequest) Challeng
 	}
 }
 
-// ChallengeReceiptResponseToProto is the Connect form of ChallengeReceiptResponse.
 func ChallengeReceiptResponseToProto(r *ChallengeReceiptResponse) *rpcpb.ChallengeReceiptResponse {
 	if r == nil {
 		return nil
@@ -327,7 +303,6 @@ func ChallengeReceiptResponseToProto(r *ChallengeReceiptResponse) *rpcpb.Challen
 	}
 }
 
-// ChallengeReceiptResponseFromProto reconstructs ChallengeReceiptResponse.
 func ChallengeReceiptResponseFromProto(r *rpcpb.ChallengeReceiptResponse) *ChallengeReceiptResponse {
 	if r == nil {
 		return nil
@@ -338,7 +313,6 @@ func ChallengeReceiptResponseFromProto(r *rpcpb.ChallengeReceiptResponse) *Chall
 	}
 }
 
-// GossipNonceRequestToProto is the Connect inner payload for GossipService.Nonce.
 func GossipNonceRequestToProto(r GossipNonceRequest) *rpcpb.GossipNonceRequest {
 	return &rpcpb.GossipNonceRequest{
 		Nonce:     r.Nonce,
@@ -348,7 +322,6 @@ func GossipNonceRequestToProto(r GossipNonceRequest) *rpcpb.GossipNonceRequest {
 	}
 }
 
-// GossipNonceRequestFromProto reconstructs GossipNonceRequest.
 func GossipNonceRequestFromProto(r *rpcpb.GossipNonceRequest) GossipNonceRequest {
 	if r == nil {
 		return GossipNonceRequest{}

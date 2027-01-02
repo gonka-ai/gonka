@@ -13,20 +13,14 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// originIPHeader is the client address stamped by nginx ($remote_addr) or
-// by proxy-router (src). The child does not use RemoteAddr: that is versiond.
 const originIPHeader = "X-Real-IP"
 
-// originAttachEntry is one origin's anonymous Attach budget. The list
-// element is the LRU position (front = oldest).
 type originAttachEntry struct {
 	key    string
 	bucket attachBucket
 	el     *list.Element
 }
 
-// originAttachTable is the bounded set of origin buckets. It is only
-// touched while PeerAuthHandler.attachMu is held.
 type originAttachTable struct {
 	byKey map[string]*originAttachEntry
 	order *list.List
@@ -39,9 +33,6 @@ func newOriginAttachTable() *originAttachTable {
 	}
 }
 
-// attachOriginKey is the origin bucket key: one IPv4 address, or one
-// IPv6 /64. An empty string means the header is missing or not an address,
-// and the caller must not invent a shared key for that case.
 func attachOriginKey(header http.Header) string {
 	if header == nil {
 		return ""
@@ -75,9 +66,6 @@ func attachOriginKey(header http.Header) string {
 	return prefix.String()
 }
 
-// originShare is want, or a fraction of process when want would meet or
-// exceed it. A process cap of 1 cannot be split, so the origin cap is 1
-// and the process floor still refuses the next address.
 func originShare(want, process float64) float64 {
 	if process <= 0 || want < process {
 		return want
@@ -103,10 +91,7 @@ func (h *PeerAuthHandler) originAttachLimit() (burst, perSec float64, maxIn int,
 		false
 }
 
-// acquireAttachVerify takes an origin token, when X-Real-IP parses, and
-// then a process-floor token, both before VerifyAttach. The origin refusal
-// does not spend the process token. A live session token does not call this.
-// The returned function releases both in-flight slots.
+// See README.md, "Attach budgets".
 func (h *PeerAuthHandler) acquireAttachVerify(header http.Header) (func(), error) {
 	release := func() {}
 	pBurst, pPerSec, pIn, unlimited := h.attachLimit()
@@ -141,10 +126,6 @@ func (h *PeerAuthHandler) warnAttach(zone rateLimitZone, key string) {
 	h.limiter.warnBanned(context.Background(), rpcpbconnect.PeerAuthServiceAttachProcedure, zone, key)
 }
 
-// takeAnonymousLocked spends the origin token first. A full origin table
-// whose oldest entries are all in flight returns a nil origin and leaves
-// that request on the process floor alone, so the table cannot refuse a
-// new address. Caller holds attachMu.
 func (h *PeerAuthHandler) takeAnonymousLocked(key string, now time.Time, pBurst, pPerSec float64, pIn int, oBurst, oPerSec float64, oIn int) (origin *originAttachEntry, originOK, processOK bool) {
 	originOK = true
 	if key != "" {
@@ -181,8 +162,6 @@ func (h *PeerAuthHandler) releaseAnonymous(origin *originAttachEntry) {
 	}
 }
 
-// originEntryLocked returns the entry for key, creating it when the table
-// has room. Front-of-list idle entries are dropped first. Caller holds attachMu.
 func (h *PeerAuthHandler) originEntryLocked(key string) *originAttachEntry {
 	if h.origins == nil {
 		h.origins = newOriginAttachTable()

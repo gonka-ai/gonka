@@ -13,15 +13,10 @@ import (
 
 const rpcGetPayloadRoute = "rpc_get_payload"
 
-// GetPayloadFunc is HostManager.ServeRPCGetPayload. Lookup and group
-// membership are already checked; srv is the resolved session.
 type GetPayloadFunc func(ctx context.Context, srv SessionCore, peer string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error)
 
-// UnboundGetPayloadFunc serves GetPayload when this host has no session row.
-// The implementation loads the chain roster; it must not CreateSession.
 type UnboundGetPayloadFunc func(ctx context.Context, peer string, req *rpcpb.GetPayloadRequest) (*rpcpb.GetPayloadResponse, error)
 
-// PayloadHandler implements PayloadService.
 type PayloadHandler struct {
 	rpcpbconnect.UnimplementedPayloadServiceHandler
 	sessionResolver
@@ -33,7 +28,6 @@ func NewPayloadHandler(lookup SessionLookup, serve GetPayloadFunc) *PayloadHandl
 	return &PayloadHandler{sessionResolver: newSessionResolver(lookup), serve: serve}
 }
 
-// SetUnboundGetPayload enables the chain-roster path when SessionServerExisting misses.
 func (h *PayloadHandler) SetUnboundGetPayload(fn UnboundGetPayloadFunc) {
 	if h == nil {
 		return

@@ -26,9 +26,6 @@ type pendingUntrustedTip struct {
 	PeerID        string
 }
 
-// WithHeightSync wires an anchor scheduler for outbound inference responses and
-// enables inbound height-sync audit logging when sched is non-nil. logOracle is
-// optional: when set, debug logs include local oracle height and Δ vs peer.
 func WithHeightSync(sched *heightsync.AnchorScheduler, logOracle blocks.BlockOracle) ServerOption {
 	return func(s *Server) {
 		s.heightSync = sched
@@ -37,28 +34,21 @@ func WithHeightSync(sched *heightsync.AnchorScheduler, logOracle blocks.BlockOra
 			s.heightSyncAudit = heightsync.NewAuditRing(0)
 			s.heightSyncMarks = heightsync.NewMarkLog()
 			s.pendingUntrustedBySession = make(map[string]*pendingUntrustedTip)
-			// Cold-start seed RPC (spec §18.5) is on whenever height sync is.
-			// WithHeightSyncSeedRPC(false) after this option still disables it
-			// (host stays correct, just unseedable).
 			s.heightSyncSeedRPC = true
 		}
 	}
 }
 
-// WithHeightSyncSeedRPC toggles POST /sessions/:id/height-sync for courier
-// cold-start cache seeding (spec §18.5). Defaults to on when WithHeightSync is set.
 func WithHeightSyncSeedRPC(enabled bool) ServerOption {
 	return func(s *Server) {
 		s.heightSyncSeedRPC = enabled
 	}
 }
 
-// HeightSyncAuditRing returns the inbound audit ring when height sync is enabled, or nil.
 func (s *Server) HeightSyncAuditRing() *heightsync.AuditRing {
 	return s.heightSyncAudit
 }
 
-// HeightSyncMarks returns L4/L5a marks recorded at the transport edge.
 func (s *Server) HeightSyncMarks() *heightsync.MarkLog {
 	if s == nil {
 		return nil
@@ -66,8 +56,6 @@ func (s *Server) HeightSyncMarks() *heightsync.MarkLog {
 	return s.heightSyncMarks
 }
 
-// SetHeightSyncResponseAfterSignHook registers a hook invoked after the host signs an
-// outbound response Anchor (testenv / negative tests only).
 func (s *Server) SetHeightSyncResponseAfterSignHook(fn func(sec *heightsync.HeightSyncSection, nonce uint64)) {
 	if s == nil {
 		return
@@ -75,10 +63,6 @@ func (s *Server) SetHeightSyncResponseAfterSignHook(fn func(sec *heightsync.Heig
 	s.heightSyncResponseAfterSignHook = fn
 }
 
-// SetHeightSyncSeedRPCEnabled toggles POST /sessions/:id/height-sync (tests only).
-// Held-response courier scenarios disable it so the cache warms from inference
-// responses rather than the cold-start seed round, which would MarkPropagated
-// the seed tip to every slot during the initial sync turn.
 func (s *Server) SetHeightSyncSeedRPCEnabled(enabled bool) {
 	if s == nil {
 		return
@@ -112,9 +96,6 @@ func (s *Server) oracleHeaderAt(height int64) *blocks.Header {
 	return hdr
 }
 
-// canonicalHeaderForClaim is the verifier's view of claimedH: Latest() when that
-// is already the tip, otherwise Oracle.At(H). Nil means the height is still
-// unknown (future tip, missing At, or dummy/old-dapi placeholder).
 func (s *Server) canonicalHeaderForClaim(claimedH int64, latest *blocks.Header) *blocks.Header {
 	if claimedH <= 0 {
 		return nil
@@ -168,8 +149,6 @@ func (s *Server) reconcilePendingUntrusted(sessionID string, oracleHdr *blocks.H
 
 	canon := s.canonicalHeaderForClaim(tip.MainnetHeight, oracleHdr)
 	if canon == nil {
-		// At(H) not ready (old dapi dummy / missing historical header). Keep
-		// pending so a later request can still warn.
 		return
 	}
 
@@ -205,8 +184,6 @@ func (s *Server) notePendingUntrustedInbound(sessionID, peerID string, hs *heigh
 		s.pendingUntrustedMu.Unlock()
 		return
 	}
-	// Courier delay / 1s blocks: the lie often arrives after local Latest()
-	// already reached or passed H. Compare now; do not wait for an exact-height tick.
 	canon := s.canonicalHeaderForClaim(hs.MainnetHeight, oracleHdr)
 	if canon == nil {
 		return
@@ -371,17 +348,7 @@ func (s *Server) logOutboundHeightSync(sec *heightsync.HeightSyncSection, nonce 
 	)
 }
 
-// recordForceRequestAnchorMissingIfApplicable emits a structured warn log and
-// appends a sentinel audit-ring entry when an inbound request whose nonce falls
-// inside an active forced sync turn arrives without a valid Anchor section.
-//
-// Per HEIGHT_SYNC_PROTOCOL_PROPOSAL forced sync turn
-// the diff that opened the turn is the only
-// authoritative trigger; hosts learn the window from their own escrow state
-// after applying the diff, NOT from a per-request HTTP signal. A user that
-// strips height_sync from its in-window requests is therefore self-inflicting
-// a violation of its own signed diff. The request still processes normally —
-// this path produces dispute evidence, not a rejection.
+// See README.md, "Height sync at the transport".
 func (s *Server) recordForceRequestAnchorMissingIfApplicable(peerID string, nonce uint64, hs *heightsync.HeightSyncSection, source string) {
 	if s.heightSync == nil {
 		return
@@ -449,13 +416,10 @@ func (s *Server) recordOutboundAnchorIfAnchor(hs *heightsync.HeightSyncSection, 
 	heightsync.IncOutboundAnchor(dir, s.host.EscrowID(), localID)
 }
 
-// heightSyncSeedResponse is the JSON body for POST .../height-sync (courier cold-start).
 type heightSyncSeedResponse struct {
 	HeightSync *heightsync.HeightSyncSection `json:"height_sync,omitempty"`
 }
 
-// HandleHeightSync emits one host Anchor (ForceAnchor) for courier cache seeding.
-// Requires WithHeightSync (seed RPC defaults on); escrow owner only.
 func (s *Server) HandleHeightSync(c echo.Context) error {
 	sender, err := getSender(c)
 	if err != nil {
@@ -479,8 +443,6 @@ func (s *Server) HandleHeightSync(c echo.Context) error {
 	return writeJSON(c, http.StatusOK, heightSyncSeedResponse{HeightSync: sec})
 }
 
-// ServeSeedHeightSync is the transport-neutral core behind POST .../height-sync
-// and SessionService.SeedHeightSync. Callers enforce owner-only.
 func (s *Server) ServeSeedHeightSync(ctx context.Context) (*heightsync.HeightSyncSection, error) {
 	if s.heightSync == nil || !s.heightSyncSeedRPC {
 		return nil, ErrHeightSyncSeedDisabled
@@ -531,8 +493,6 @@ func (s *Server) ServeSeedHeightSync(ctx context.Context) (*heightsync.HeightSyn
 	return sec, nil
 }
 
-// SetHeightSyncOriginSigner overrides the signer used for outbound response
-// origin signatures (negative tests only).
 func (s *Server) SetHeightSyncOriginSigner(signer signing.Signer) {
 	if s == nil {
 		return

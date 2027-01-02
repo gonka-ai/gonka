@@ -9,16 +9,13 @@ import (
 )
 
 const (
-	// HeaderSignature is the HTTP header carrying the request signature.
 	HeaderSignature = "X-Devshard-Signature"
-	// HeaderTimestamp is the HTTP header carrying the unix timestamp.
 	HeaderTimestamp = "X-Devshard-Timestamp"
 
-	// MaxTimestampDrift is the maximum allowed clock skew in seconds.
 	MaxTimestampDrift = 30
 )
 
-// signatureMessage builds the message to sign: sha256(escrow_id || body || timestamp_be8).
+// See README.md, "Signatures and authentication".
 func signatureMessage(escrowID string, body []byte, ts int64) []byte {
 	var tsBuf [8]byte
 	binary.BigEndian.PutUint64(tsBuf[:], uint64(ts))
@@ -30,15 +27,11 @@ func signatureMessage(escrowID string, body []byte, ts int64) []byte {
 	return h.Sum(nil)
 }
 
-// SignRequest signs the request body with the signer's key.
-// Returns the raw signature bytes.
 func SignRequest(signer signing.Signer, escrowID string, body []byte, ts int64) ([]byte, error) {
 	msg := signatureMessage(escrowID, body, ts)
 	return signer.Sign(msg)
 }
 
-// VerifyRequest verifies a signed request and returns the recovered sender address.
-// Returns an error if the signature is invalid or the timestamp is outside +-MaxTimestampDrift.
 func VerifyRequest(verifier signing.Verifier, escrowID string, body []byte, sig []byte, ts, now int64) (string, error) {
 	drift := ts - now
 	if drift < 0 {

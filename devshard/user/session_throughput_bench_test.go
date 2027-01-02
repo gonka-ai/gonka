@@ -45,10 +45,6 @@ type sentNonce struct {
 	response *host.HostResponse
 }
 
-// BenchmarkSessionNonceThroughput runs one session the way the gateway drives it: a single goroutine prepares
-// nonces, as an escrow's dispatcher does; `workers` goroutines send each to its in-process host, as attempts do;
-// and a response is processed only once `lag` later nonces were prepared, as a stream that outlives them is. It
-// reports nonces a second end to end and the session's step means.
 func BenchmarkSessionNonceThroughput(b *testing.B) {
 	for _, lag := range []int{0, maxRetainedDiffs + 44} {
 		for _, workers := range []int{1, 16, 64, 256} {

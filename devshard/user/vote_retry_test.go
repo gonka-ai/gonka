@@ -15,7 +15,6 @@ import (
 	"devshard/types"
 )
 
-// failFirstVerifier fails its first call with err, then delegates.
 type failFirstVerifier struct {
 	inner TimeoutVerifier
 	err   error
@@ -33,7 +32,9 @@ func (v *failFirstVerifier) VerifyErrorMiss(ctx context.Context, inferenceID uin
 	return v.inner.VerifyErrorMiss(ctx, inferenceID, diffs, artifacts)
 }
 
-// A round short of weight because a connection was stale is a round lost to nothing.
+// Test flow:
+// 1. Fail a vote on a stale connection.
+// 2. Require one retry, so the round keeps its weight.
 func TestAVoteThePeerNeverAnsweredIsAskedAgain(t *testing.T) {
 	fixture := newTimeoutVoteFixture(t)
 	verifier := &failFirstVerifier{
@@ -47,7 +48,9 @@ func TestAVoteThePeerNeverAnsweredIsAskedAgain(t *testing.T) {
 	require.Len(t, votes, 1, "the retry's vote must be counted")
 }
 
-// An answered request is the peer's verdict, so repeating it only spends the round's remaining time.
+// Test flow:
+// 1. Have the peer reject a vote with a status error, not a verdict.
+// 2. Require no retry and no vote counted.
 func TestAnAnsweredVoteIsNotAskedAgain(t *testing.T) {
 	fixture := newTimeoutVoteFixture(t)
 	verifier := &failFirstVerifier{

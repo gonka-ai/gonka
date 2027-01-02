@@ -12,11 +12,9 @@ import (
 	"devshard/types"
 )
 
-// A completed request queues ConfirmStart and Finish after the Start diff.
-// With the height-sync cadence off, nothing else composes them, so the
-// inference stays pending and the reservation stays held. DrainUnpinnedPending
-// is that compose. It must do the same when the cadence is on, without
-// opening a heartbeat turn.
+// Test flow:
+// 1. Complete a request with the cadence off and then on.
+// 2. Require `DrainUnpinnedPending` to publish the queued `ConfirmStart` and `Finish` without opening a heartbeat turn.
 func TestDrainUnpinnedPending_PublishesReceiptAndFinish(t *testing.T) {
 	for _, heartbeatOff := range []bool{false, true} {
 		name := "heartbeat_on"
@@ -32,9 +30,6 @@ func TestDrainUnpinnedPending_PublishesReceiptAndFinish(t *testing.T) {
 			nonceBefore := session.Nonce()
 			require.NotNil(t, pendingFinishFor(session, nonce))
 
-			// Heartbeat off returns immediately. Heartbeat on sends the unstamped
-			// opening span, which uses nonces, and leaves the queued receipt
-			// where it is. Drain is what publishes it.
 			require.NoError(t, session.MaybeHeartbeat(context.Background()))
 			still, ok := session.StateMachine().Inference(nonce)
 			require.True(t, ok)
@@ -62,9 +57,9 @@ func TestDrainUnpinnedPending_PublishesReceiptAndFinish(t *testing.T) {
 	}
 }
 
-// An error-miss Finish is pinned so the drain cannot apply it as a normal
-// finish. The receipt still has to land, or the record stays pending and the
-// execution timeout cannot be voted.
+// Test flow:
+// 1. Pin an error-miss finish and drain.
+// 2. Require the receipt to land while the finish stays pinned, so the execution timeout can be voted.
 func TestDrainUnpinnedPending_PinnedFinishStaysQueued(t *testing.T) {
 	for _, heartbeatOff := range []bool{false, true} {
 		name := "heartbeat_on"
@@ -120,10 +115,9 @@ func mustInference(t *testing.T, session *Session, nonce uint64) *types.Inferenc
 	return rec
 }
 
-// A following chat carries the queued receipt and Finish inside its Start
-// diff. That is one nonce for the new inference, not a second nonce for the
-// previous one. The quiet timer is armed the way the gateway arms it, and
-// must not fire once PrepareInference has taken the queue.
+// Test flow:
+// 1. Arm the quiet timer as the gateway does, then start the next chat.
+// 2. Require the queued txs to ride its start diff in one nonce, and the timer not to fire.
 func TestQuietSettle_SuccessorStartCarriesTheFinish(t *testing.T) {
 	for _, heartbeatOff := range []bool{false, true} {
 		name := "heartbeat_on"
@@ -153,8 +147,9 @@ func TestQuietSettle_SuccessorStartCarriesTheFinish(t *testing.T) {
 	}
 }
 
-// With no later chat, one quiet compose publishes the leftover. That nonce
-// is not an inference and does not open a heartbeat turn.
+// Test flow:
+// 1. Let the quiet timer expire with no later chat.
+// 2. Require one compose that is not an inference and opens no heartbeat turn.
 func TestQuietSettle_PublishesLeftoverWithoutASuccessor(t *testing.T) {
 	for _, heartbeatOff := range []bool{false, true} {
 		name := "heartbeat_on"
@@ -213,9 +208,9 @@ func TestQuietSettle_PinnedFinishStaysQueued(t *testing.T) {
 	}
 }
 
-// Each inference is one nonce. The receipt and Finish of inference K ride
-// the Start diff of inference K+1. A heartbeat span may add nonces, and
-// those diffs are not inferences.
+// Test flow:
+// 1. Run consecutive inferences.
+// 2. Require the receipt and finish of inference K to ride the start diff of K+1; only heartbeat spans add nonces.
 func TestOneNoncePerInferenceExceptHeartbeat(t *testing.T) {
 	params := InferenceParams{
 		Prompt:      testutil.TestPrompt,

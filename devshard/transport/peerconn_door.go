@@ -48,8 +48,7 @@ func (p *PeerConn) addDoor(id string) {
 	}
 }
 
-// preferDoor aims the next !liveSession Attach at id (WaitReady's escrow).
-// A killed door is not resurrected here (see reviveDoor).
+// See README.md, "Peer connections".
 func (p *PeerConn) preferDoor(id string) {
 	if p == nil || !validAttachDoorID(id) {
 		return
@@ -105,7 +104,6 @@ func (p *PeerConn) killDoor(id string) {
 	}
 }
 
-// doorKilled reports that the host itself closed door id at Attach.
 func (p *PeerConn) doorKilled(id string) bool {
 	if p == nil || !validAttachDoorID(id) {
 		return false
@@ -116,7 +114,6 @@ func (p *PeerConn) doorKilled(id string) bool {
 	return dead
 }
 
-// doorRefusals counts the host's dead-door answers for id, revived or not.
 func (p *PeerConn) doorRefusals(id string) uint64 {
 	if p == nil || !validAttachDoorID(id) {
 		return 0
@@ -126,7 +123,6 @@ func (p *PeerConn) doorRefusals(id string) uint64 {
 	return p.refusals[id]
 }
 
-// reviveDoor lets the next Attach try a killed door id again.
 func (p *PeerConn) reviveDoor(id string) {
 	if p == nil || !validAttachDoorID(id) {
 		return

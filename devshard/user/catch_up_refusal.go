@@ -11,8 +11,7 @@ const (
 	catchUpRefusalMaxBackoff   = 30 * time.Second
 )
 
-// catchUpRefusal remembers a host's last catch-up refusal, so a host that keeps refusing is not asked again on every
-// send and every timeout vote, each time with a chunk of diffs read from the store.
+// See README.md, "Catch-up".
 type catchUpRefusal struct {
 	mu      sync.Mutex
 	refused error
@@ -20,7 +19,6 @@ type catchUpRefusal struct {
 	backoff time.Duration
 }
 
-// standing is the host's last refusal while its backoff runs, else nil.
 func (r *catchUpRefusal) standing(now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -30,8 +28,6 @@ func (r *catchUpRefusal) standing(now time.Time) error {
 	return r.refused
 }
 
-// record keeps a refusal and doubles its backoff; a success clears both. A catch-up given up by its own context
-// says nothing about the host.
 func (r *catchUpRefusal) record(ctx context.Context, err error, now time.Time) {
 	if ctx.Err() != nil {
 		return
@@ -46,7 +42,6 @@ func (r *catchUpRefusal) record(ctx context.Context, err error, now time.Time) {
 	r.refused, r.retryAt = err, now.Add(r.backoff)
 }
 
-// hostCatchUpRefusal is the one refusal memory of a host index.
 func (s *Session) hostCatchUpRefusal(hostIdx int) *catchUpRefusal {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -48,8 +48,6 @@ func startLimitEnv(t *testing.T, cfg PeerAuthConfig, lookup SessionLookup, opts 
 	return startLimitEnvProto(t, false, cfg, lookup, opts...)
 }
 
-// startLimitEnvProto is startLimitEnv over prior-knowledge h2c when h2c is
-// true, the child's production listen.
 func startLimitEnvProto(t *testing.T, h2c bool, cfg PeerAuthConfig, lookup SessionLookup, opts ...MuxOption) limitEnv {
 	t.Helper()
 	auth := newTestAuth(cfg)
@@ -446,8 +444,6 @@ func TestChannelLimit_ConcurrentStreams(t *testing.T) {
 	for stream.Receive() {
 	}
 
-	// The client sees cancel before the server leaves Watch and releases
-	// the stream slot. Retry until that release; a single attempt races.
 	again := watchAfterSlotRelease(t, e)
 	_ = again.Close()
 }
@@ -526,8 +522,6 @@ type blockingChatCore struct {
 
 func (c blockingChatCore) ServeInference(ctx context.Context, call transport.InferenceCall) error {
 	if call.Sink != nil {
-		// A frame has to leave while this handler is still blocked. The chat
-		// gzip cut holds a short write until 1024 bytes or Close.
 		_, _ = call.Sink.Write([]byte("data: " + strings.Repeat("x", 1024) + "\n\n"))
 		call.Sink.Flush()
 	}
@@ -739,7 +733,6 @@ func TestChannelLimit_ProcessStreamCapRecordsStreamsZone(t *testing.T) {
 	require.NoError(t, auth.limiter.acquireStream(ctx, "a", chat))
 	err := auth.limiter.acquireStream(ctx, "b", chat)
 	requireResourceExhausted(t, err, "too many concurrent chats")
-	// Same observe the streaming interceptor runs on acquireStream failure.
 	auth.observeRPC(ctx, chat, "b", true, true, false, false)
 
 	snap := auth.Traffic().Snapshot(now.Add(time.Minute))
@@ -869,7 +862,6 @@ func TestChannelLimit_SelfThrottlingClient(t *testing.T) {
 	e := startLimitEnv(t, PeerAuthConfig{
 		Now: clock.Now,
 		Limits: &transport.ChannelLimitConfig{
-			// Production default: burst is 10% of the minute, not the minute.
 			MessagesPerMin: 20,
 		},
 	}, stubLookup{core: stubCore{}})

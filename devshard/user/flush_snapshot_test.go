@@ -16,11 +16,6 @@ import (
 	"devshard/types"
 )
 
-// replaySpyStore wraps a storage.Storage and records every GetDiffs range so a
-// test can distinguish diff replay from catch-up backfill. During recovery,
-// replayed diffs (fed through ApplyLocal to rebuild SM state) come from a
-// GetDiffs call whose range starts after the snapshot nonce; backfill calls
-// end at the snapshot nonce.
 type replaySpyStore struct {
 	storage.Storage
 	mu    sync.Mutex
@@ -40,7 +35,6 @@ func (s *replaySpyStore) GetDiffs(escrowID string, from, to uint64) ([]types.Dif
 	return recs, err
 }
 
-// clearSpyStore counts ClearValidationObs on top of the GetDiffs spy.
 type clearSpyStore struct {
 	*replaySpyStore
 	mu     sync.Mutex
@@ -60,7 +54,6 @@ func (s *clearSpyStore) clearCalls() int {
 	return s.clears
 }
 
-// diffRanges returns every GetDiffs window in call order.
 func (s *replaySpyStore) diffRanges() [][2]uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,8 +64,6 @@ func (s *replaySpyStore) diffRanges() [][2]uint64 {
 	return out
 }
 
-// replayedRecords sums records returned for calls whose range starts strictly
-// after snapNonce -- exactly the post-snapshot diffs RecoverSession replays.
 func (s *replaySpyStore) replayedRecords(snapNonce uint64) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,9 +76,6 @@ func (s *replaySpyStore) replayedRecords(snapNonce uint64) int {
 	return total
 }
 
-// buildLiveSession builds a storage-backed session and its state machine,
-// mirroring setupRecoverableSession but returning the live session so a test
-// can drive it and then flush a snapshot.
 func buildLiveSession(
 	t *testing.T, numHosts int, store storage.Storage,
 ) (*Session, *state.StateMachine, []types.SlotAssignment, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
@@ -128,14 +116,13 @@ func buildLiveSession(
 	return session, userSM, group, hosts, user
 }
 
-// TestFlushSnapshot_RetiredEscrowRebuildsWithoutReplay is the core guarantee of
-// the retire-time snapshot flush: an escrow whose nonce advanced past the last
-// periodic snapshot (here: none, since numInferences < snapshotInterval) must,
-// after FlushSnapshot, rebuild via RecoverSession with zero diff replay.
+// Test flow:
+// 1. Advance an escrow past its last periodic snapshot and call `FlushSnapshot`.
+// 2. Require `RecoverSession` to replay no diffs.
 func TestFlushSnapshot_RetiredEscrowRebuildsWithoutReplay(t *testing.T) {
 	store := newTestStore(t)
 	numHosts := 3
-	numInferences := 5 // < snapshotInterval, so no periodic snapshot is taken
+	numInferences := 5
 
 	session, liveSM, group, hosts, user := buildLiveSession(t, numHosts, store)
 
@@ -150,21 +137,15 @@ func TestFlushSnapshot_RetiredEscrowRebuildsWithoutReplay(t *testing.T) {
 	}
 	require.Equal(t, uint64(numInferences), session.Nonce())
 
-	// No periodic snapshot exists yet: a plain rebuild here would replay all
-	// numInferences diffs.
 	_, _, err := store.LoadSnapshot("escrow-1")
 	require.ErrorIs(t, err, storage.ErrSnapshotNotFound)
 
-	// Retire: flush a final snapshot at the current (frozen) nonce.
 	require.NoError(t, session.FlushSnapshot())
 
 	snapNonce, _, err := store.LoadSnapshot("escrow-1")
 	require.NoError(t, err)
 	require.Equal(t, uint64(numInferences), snapNonce, "flush must snapshot at the frozen nonce")
 
-	// Rebuild through a spy to observe replay. With a snapshot at LatestNonce,
-	// RecoverSession must take the early-return path and never fetch (let alone
-	// replay) any post-snapshot diff.
 	verifier := signing.NewSecp256k1Verifier()
 	spy := &replaySpyStore{Storage: store}
 	rec, recSM, err := recoverForTest(t, spy, user, verifier, "escrow-1", testutil.SessionVersion(), group, buildRecoveryClients(t, hosts, group, user))
@@ -172,7 +153,6 @@ func TestFlushSnapshot_RetiredEscrowRebuildsWithoutReplay(t *testing.T) {
 	require.Equal(t, uint64(numInferences), rec.Nonce())
 	require.Zero(t, spy.replayedRecords(snapNonce), "retired escrow must rebuild with zero diff replay")
 
-	// The rebuilt state must be identical to the live session's state.
 	recRoot, err := recSM.ComputeStateRoot()
 	require.NoError(t, err)
 	liveRoot, err := liveSM.ComputeStateRoot()
@@ -180,10 +160,10 @@ func TestFlushSnapshot_RetiredEscrowRebuildsWithoutReplay(t *testing.T) {
 	require.Equal(t, liveRoot, recRoot, "flushed snapshot must reproduce the live state root")
 }
 
-// TestFlushSnapshot_NoStoreOrEmptyIsNoop verifies FlushSnapshot is safe on
-// sessions with nothing to persist: no store configured, or nonce still 0.
+// Test flow:
+// 1. Call `FlushSnapshot` with no store and at nonce 0.
+// 2. Require a no-op.
 func TestFlushSnapshot_NoStoreOrEmptyIsNoop(t *testing.T) {
-	// nonce == 0 (no inferences) with a store: must not write a snapshot.
 	store := newTestStore(t)
 	session, _, _, _, _ := buildLiveSession(t, 3, store)
 	require.Equal(t, uint64(0), session.Nonce())
@@ -191,7 +171,6 @@ func TestFlushSnapshot_NoStoreOrEmptyIsNoop(t *testing.T) {
 	_, _, err := store.LoadSnapshot("escrow-1")
 	require.ErrorIs(t, err, storage.ErrSnapshotNotFound, "flush at nonce 0 must not write a snapshot")
 
-	// No store configured: flush is a no-op that returns nil.
 	verifier := signing.NewSecp256k1Verifier()
 	hostSigner := testutil.MustGenerateKey(t)
 	user := testutil.MustGenerateKey(t)

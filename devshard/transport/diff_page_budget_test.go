@@ -25,8 +25,6 @@ func emptyDevshardTxs(n int) []*types.DevshardTx {
 	return txs
 }
 
-// voteTxs is n timeout txs with a full votes list each, plus one tx with
-// extra votes when extra > 0.
 func voteTxs(n, extra int) []*types.DevshardTx {
 	vote := func(k int) *types.DevshardTx {
 		return &types.DevshardTx{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{
@@ -43,7 +41,6 @@ func voteTxs(n, extra int) []*types.DevshardTx {
 	return txs
 }
 
-// httpDiffsClient serves records as a GET .../diffs response.
 func httpDiffsClient(t *testing.T, records []types.DiffRecord) *transport.HTTPClient {
 	t.Helper()
 	type wire struct {
@@ -67,9 +64,9 @@ func httpDiffsClient(t *testing.T, records []types.DiffRecord) *transport.HTTPCl
 	return transport.NewHTTPClient(srv.URL, "escrow-1", devtest.MustGenerateKey(t), cfg)
 }
 
-// Both GetDiffs clients hold a page's records to one tx and entry budget
-// summed across them: a page at the budget decodes, one more tx or entry is
-// refused with ErrDiffPageLimit before any record is decoded.
+// Test flow:
+// 1. Serve a page at the summed tx and entry budget over both transports and require it to decode.
+// 2. Add one tx or entry and require ErrDiffPageLimit and ErrDecodeLimit.
 func TestGetDiffs_PageTxAndEntryBudgetOnBothTransports(t *testing.T) {
 	page := func(a, b []*types.DevshardTx) []types.DiffRecord {
 		return []types.DiffRecord{{Diff: types.Diff{Nonce: 1, Txs: a}}, {Diff: types.Diff{Nonce: 2, Txs: b}}}

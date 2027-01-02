@@ -16,19 +16,14 @@ import (
 const (
 	gzipEncoding           = "gzip"
 	minCompressedBodyBytes = 1 << 10
-	// MinGzipBodyBytes is the 1 KiB floor for optional gzip (plan §8.1 /
-	// Phase 4 /stats/rpc). Smaller bodies stay identity.
-	MinGzipBodyBytes = minCompressedBodyBytes
+	MinGzipBodyBytes       = minCompressedBodyBytes
 )
 
-// Pooled here because echo would build a new pool on every request.
 var (
-	// ResponseCompressionMiddleware compresses a response when the caller asks.
 	ResponseCompressionMiddleware = middleware.GzipWithConfig(middleware.GzipConfig{Level: gzip.BestSpeed})
 	gzipRequestReaders            = sync.Pool{New: func() any { return new(gzip.Reader) }}
 )
 
-// RequestDecompressionMiddleware unwraps a request body; mount it before auth.
 func RequestDecompressionMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		if !strings.EqualFold(c.Request().Header.Get(echo.HeaderContentEncoding), gzipEncoding) {
@@ -51,7 +46,6 @@ func RequestDecompressionMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		defer reader.Close()
 
-		// Neither header describes the body once the encoding is consumed.
 		c.Request().Header.Del(echo.HeaderContentEncoding)
 		c.Request().Header.Del(echo.HeaderContentLength)
 		c.Request().ContentLength = -1
@@ -60,7 +54,6 @@ func RequestDecompressionMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-// AcceptsGzip reports whether the caller asked for gzip (Accept-Encoding).
 func AcceptsGzip(h http.Header) bool {
 	if h == nil {
 		return false
@@ -74,7 +67,6 @@ func AcceptsGzip(h http.Header) bool {
 	return false
 }
 
-// GzipBestSpeed compresses src at BestSpeed. Caller sets Content-Encoding.
 func GzipBestSpeed(src []byte) ([]byte, error) {
 	var compressed bytes.Buffer
 	writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)

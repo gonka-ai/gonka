@@ -8,10 +8,9 @@ import (
 	"devshard/observability"
 )
 
-// TestServer_Inference_OwnerErr_RecordsTerminal locks in that the
-// FailNoReceipt path emits a request-terminal counter increment for the
-// owner-mismatch branch of HandleInference. Regression guard for the helper
-// extraction in transport/server.go.
+// Test flow:
+// 1. Send an inference from a non-owner.
+// 2. Require the request-terminal counter to count the `FailNoReceipt` path.
 func TestServer_Inference_OwnerErr_RecordsTerminal(t *testing.T) {
 	env := setupServerEnv(t)
 	counter := observability.RequestTerminalCounterForTest(

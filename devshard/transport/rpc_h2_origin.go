@@ -16,11 +16,7 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// originSwitchTransport sends Connect on InferenceUrl (HTTP/1.1) or rewrites
-// to H2URL on a prior-knowledge http2.Transport. Both are the same public
-// origin; the switch is which protocol this PeerConn speaks there. Never
-// uses http.Transport against the h2 origin (that would silently speak
-// HTTP/1.1 on a mux).
+// See README.md, "HTTP/2 upgrade".
 type originSwitchTransport struct {
 	h1       http.RoundTripper
 	h2       http.RoundTripper
@@ -37,9 +33,6 @@ func (t *originSwitchTransport) setH2(on bool) {
 	if t == nil || t.h2 == nil || t.h2URL == nil {
 		return
 	}
-	// This PeerConn only. The h2 RoundTripper is process-pooled; closing
-	// idle muxes here would tear down every other peer's connection to the
-	// same origin.
 	t.h2On.Store(on)
 }
 
@@ -47,9 +40,6 @@ func (t *originSwitchTransport) usingH2() bool {
 	return t != nil && t.h2On.Load()
 }
 
-// h2Only is a RoundTripper pinned to the h2 origin regardless of the
-// switch. The live-session HTTP/2 probe uses it so concurrent RPCs stay on
-// HTTP/1.1 until that probe has succeeded. Nil when there is no h2 origin.
 func (t *originSwitchTransport) h2Only() http.RoundTripper {
 	if t == nil || t.h2 == nil || t.h2URL == nil {
 		return nil
@@ -74,7 +64,6 @@ func (t *originSwitchTransport) CloseIdleConnections() {
 	if t == nil {
 		return
 	}
-	// h1 is owned by this PeerConn. h2 is the process pool (rpch2Clients).
 	closeIdleConnections(t.h1)
 }
 
@@ -88,10 +77,6 @@ func rewriteOrigin(req *http.Request, origin *url.URL) *http.Request {
 	return out
 }
 
-// rpch2ClientPool is the process-wide h2 client. PeerConns to the same
-// origin (one host's escrows, or several hosts behind one public proxy)
-// mux onto one TCP. Distinct origins stay separate. TLS also keys on SNI
-// so two InferenceUrl hostnames do not share a handshake.
 type rpch2ClientPool struct {
 	mu sync.Mutex
 	m  map[string]*http2.Transport
@@ -155,8 +140,6 @@ func newRPCH2Transport(dial func(context.Context, string, string) (net.Conn, err
 		ReadIdleTimeout: readIdle,
 		PingTimeout:     ping,
 		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-			// Probe covers dial and TLS only. The Attach RPC keeps the
-			// caller's deadline (DefaultAttachTimeout).
 			dialCtx, cancel := context.WithTimeout(ctx, probe)
 			defer cancel()
 			conn, err := dial(dialCtx, network, addr)
@@ -181,9 +164,6 @@ func newRPCH2Transport(dial func(context.Context, string, string) (net.Conn, err
 	}
 }
 
-// rpch2ProbeTimeoutError preserves the probe deadline for errors.Is.
-// The Attach RPC's own context deadline must stay a deadline so it is not
-// an h2 miss. Parent cancel is left unchanged.
 func rpch2ProbeTimeoutError(err error) error {
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -191,9 +171,6 @@ func rpch2ProbeTimeoutError(err error) error {
 	return fmt.Errorf("h2 probe: %w", err)
 }
 
-// rpch2TLSConfig clones cfg, sets ServerName to InferenceUrl's hostname,
-// and offers only PeerRPCALPN. x/net's newTLSConfig would otherwise offer
-// h2 and http/1.1, which the public proxy sends to nginx.
 func rpch2TLSConfig(cfg *tls.Config, serverName string) *tls.Config {
 	if cfg != nil {
 		cfg = cfg.Clone()
@@ -207,11 +184,6 @@ func rpch2TLSConfig(cfg *tls.Config, serverName string) *tls.Config {
 	return cfg
 }
 
-// rpch2RequireALPN replaces x/net's post-handshake check, which
-// DialTLSContext skips. The peer-RPC listener negotiates PeerRPCALPN.
-// A listener that offers something else, or nothing (nginx, a cert-only
-// proxy, an older wrapping), must not get an HTTP/2 preface: that is the
-// miss that sends this peer to HTTP/1.1.
 func rpch2RequireALPN(state tls.ConnectionState) error {
 	if p := state.NegotiatedProtocol; p != PeerRPCALPN {
 		return fmt.Errorf("http2: unexpected ALPN protocol %q; want %q", p, PeerRPCALPN)

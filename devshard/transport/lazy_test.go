@@ -17,7 +17,6 @@ func expireLazyFailure[T any](l *Lazy[T]) {
 	l.mu.Unlock()
 }
 
-// lazyBuilds counts builds of an int and blocks each one on gate when set.
 type lazyBuilds struct {
 	calls    atomic.Int32
 	err      atomic.Pointer[error]
@@ -40,9 +39,9 @@ func (b *lazyBuilds) release(int) { b.released.Add(1) }
 
 func (b *lazyBuilds) fail(err error) { b.err.Store(&err) }
 
-// Tests that a built value is kept and handed to every later caller.
-//  1. Get twice.
-//  2. Expect one build and the same value both times.
+// Test flow:
+// 1. Get twice.
+// 2. Expect one build and the same value both times.
 func TestLazy_KeepsBuiltValue(t *testing.T) {
 	b := &lazyBuilds{}
 	l := NewLazy(b.build, b.release, 0, 0)
@@ -58,10 +57,10 @@ func TestLazy_KeepsBuiltValue(t *testing.T) {
 	require.Equal(t, 1, v)
 }
 
-// Tests that a failed build answers until the retry window ends.
-//  1. Fail the build and Get twice; Start inside the window too.
-//  2. Expire the window and let the build succeed.
-//  3. Expect one build for the first calls, Failure reporting it, and the value after the window.
+// Test flow:
+// 1. Fail the build and Get twice; Start inside the window too.
+// 2. Expire the window and let the build succeed.
+// 3. Expect one build for the first calls, Failure reporting it, and the value after the window.
 func TestLazy_FailureHeldForRetryWindow(t *testing.T) {
 	b := &lazyBuilds{}
 	cause := errors.New("chain down")
@@ -87,10 +86,10 @@ func TestLazy_FailureHeldForRetryWindow(t *testing.T) {
 	require.NoError(t, err, "a held value clears the failure")
 }
 
-// Tests that concurrent callers share one build.
-//  1. Block the build and Get from eight goroutines.
-//  2. Release the build.
-//  3. Expect one build and every caller to get its value.
+// Test flow:
+// 1. Block the build and Get from eight goroutines.
+// 2. Release the build.
+// 3. Expect one build and every caller to get its value.
 func TestLazy_ConcurrentCallersShareOneBuild(t *testing.T) {
 	b := &lazyBuilds{gate: make(chan struct{})}
 	l := NewLazy(b.build, b.release, 0, 0)
@@ -122,10 +121,10 @@ func TestLazy_ConcurrentCallersShareOneBuild(t *testing.T) {
 	}
 }
 
-// Tests that a hung build holds a caller no longer than its context or the wait bound.
-//  1. Block the build and Get with a short context, then with no deadline under a short wait bound.
-//  2. Expect the context error, then ErrLazyTimeout.
-//  3. Release the build and expect the value to be kept for the next caller.
+// Test flow:
+// 1. Block the build and Get with a short context, then with no deadline under a short wait bound.
+// 2. Expect the context error, then ErrLazyTimeout.
+// 3. Release the build and expect the value to be kept for the next caller.
 func TestLazy_HungBuildIsBounded(t *testing.T) {
 	b := &lazyBuilds{gate: make(chan struct{})}
 	l := NewLazy(b.build, b.release, 20*time.Millisecond, 0)
@@ -145,10 +144,10 @@ func TestLazy_HungBuildIsBounded(t *testing.T) {
 	}, time.Second, time.Millisecond)
 }
 
-// Tests that Start builds without a caller waiting.
-//  1. Start, then Start again while the build is blocked.
-//  2. Release the build.
-//  3. Expect one build and the value held.
+// Test flow:
+// 1. Start, then Start again while the build is blocked.
+// 2. Release the build.
+// 3. Expect one build and the value held.
 func TestLazy_StartBuildsInBackground(t *testing.T) {
 	b := &lazyBuilds{gate: make(chan struct{})}
 	l := NewLazy(b.build, b.release, 0, 0)
@@ -167,10 +166,10 @@ func TestLazy_StartBuildsInBackground(t *testing.T) {
 	require.EqualValues(t, 1, b.calls.Load())
 }
 
-// Tests that Close releases a held value once and a build finishing after Close is released.
-//  1. Close a built Lazy twice; expect one release and ErrLazyClosed on Get.
-//  2. Close a Lazy whose build is blocked, then release the build.
-//  3. Expect the waiter to get ErrLazyClosed and the late value to be released.
+// Test flow:
+// 1. Close a built Lazy twice; expect one release and ErrLazyClosed on Get.
+// 2. Close a Lazy whose build is blocked, then release the build.
+// 3. Expect the waiter to get ErrLazyClosed and the late value to be released.
 func TestLazy_CloseReleases(t *testing.T) {
 	b := &lazyBuilds{}
 	l := NewLazy(b.build, b.release, 0, 0)

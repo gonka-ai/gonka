@@ -25,8 +25,6 @@ import (
 	"devshard/types"
 )
 
-// testTip is a block header a test host can stamp onto a confirm when the
-// floor is still empty. sessionMachine's poll fills the same pair on lookup.
 func testTip() *sessionOracle {
 	o := &sessionOracle{hash: []byte{0xaa}}
 	o.height.Store(100)
@@ -52,9 +50,6 @@ func setupSession(t *testing.T, numHosts int, balance uint64, grace uint64) (*Se
 	return setupSessionWithEngine(t, numHosts, balance, grace, nil)
 }
 
-// setupSessionWithOptions is like setupSession but forwards extra options to
-// NewSession. Useful for tests that want to inject a private verifier queue
-// so they don't share process-wide state with other parallel tests.
 func setupSessionWithOptions(t *testing.T, numHosts int, balance uint64, grace uint64, opts ...SessionOption) (*Session, []*signing.Secp256k1Signer, *signing.Secp256k1Signer) {
 	t.Helper()
 	hosts := make([]*signing.Secp256k1Signer, numHosts)
@@ -92,7 +87,6 @@ func setupSessionWithEngine(t *testing.T, numHosts int, balance uint64, grace ui
 	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Create hosts.
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		sm := sessionMachine(t, config, group, balance, user.Address(), verifier)
@@ -106,7 +100,6 @@ func setupSessionWithEngine(t *testing.T, numHosts int, balance uint64, grace ui
 		clients[i] = &InProcessClient{Host: h}
 	}
 
-	// Create user session.
 	userSM := sessionMachine(t, config, group, balance, user.Address(), verifier)
 	session, err := NewSession(userSM, user, "escrow-1", group, clients, verifier)
 	require.NoError(t, err)
@@ -123,13 +116,11 @@ func TestUser_RoundRobinSelection(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Nonce 1 -> host 1%3=1, nonce 2 -> host 2%3=2, nonce 3 -> host 3%3=0.
 	for i := 0; i < 6; i++ {
 		_, err := session.SendInference(ctx, params)
 		require.NoError(t, err)
 	}
 
-	// Verify round-robin pattern over 6 inferences.
 	require.Equal(t, uint64(6), session.Nonce())
 }
 
@@ -186,17 +177,13 @@ func TestUser_PipelinesReceipt(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// First inference.
 	result1, err := session.SendInference(ctx, params)
 	require.NoError(t, err)
 	require.NotNil(t, result1.Receipt, "executor should return receipt")
 
-	// After processing response, pendingTxs should have MsgConfirmStart + MsgFinishInference.
-	// Second inference should pipeline these.
 	_, err = session.SendInference(ctx, params)
 	require.NoError(t, err)
 
-	// Find MsgConfirmStart in diff at nonce 2.
 	diff2 := session.Diffs()[1]
 	var hasConfirm bool
 	for _, tx := range diff2.Txs {
@@ -294,13 +281,11 @@ func TestUser_CollectsSignatures(t *testing.T) {
 	sigs := session.Signatures()
 	require.NotEmpty(t, sigs, "should have signatures")
 
-	// The contacted host (slot 1 for nonce 1) should have signed.
 	nonce1Sigs, ok := sigs[1]
 	require.True(t, ok, "should have sigs for nonce 1")
 	require.NotNil(t, nonce1Sigs[1], "slot 1 should have signed")
 }
 
-// ErrorClient always returns an error.
 type ErrorClient struct {
 	Err error
 }
@@ -320,7 +305,6 @@ func TestUser_HostError_StateConsistency(t *testing.T) {
 	config := testutil.DefaultConfig(numHosts)
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Create real hosts for slots 0 and 2, error client for slot 1.
 	clients := make([]HostClient, numHosts)
 	for i := range hosts {
 		if i == 1 {
@@ -344,15 +328,12 @@ func TestUser_HostError_StateConsistency(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Nonce 1 -> host 1 (error client). Should fail.
 	_, err = session.SendInference(ctx, params)
 	require.Error(t, err, "send to error host should fail")
 
-	// User's local state should have advanced (diff was applied locally before send).
 	require.Equal(t, uint64(1), session.Nonce(), "nonce should have advanced")
 	require.Len(t, session.Diffs(), 1, "diff should be recorded")
 
-	// Next inference (nonce 2) -> host 2 (working). Should succeed with catch-up.
 	result, err := session.SendInference(ctx, params)
 	require.NoError(t, err)
 	require.NotNil(t, result)
@@ -367,7 +348,6 @@ func TestSession_SendPendingDiffRetriesReachableHost(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Advance to nonce 3 so the next pending diff targets slot 1.
 	for range 3 {
 		_, err := session.SendInference(ctx, params)
 		require.NoError(t, err)
@@ -377,8 +357,6 @@ func TestSession_SendPendingDiffRetriesReachableHost(t *testing.T) {
 	require.NoError(t, session.SendPendingDiff(ctx))
 	require.Equal(t, uint64(4), session.Nonce())
 
-	// Slot 1 is the deterministic target for nonce 4. The retry must deliver
-	// the diff, including its catch-up history, to the next reachable slot.
 	fallback := session.clients[2].(*InProcessClient)
 	require.Equal(t, uint64(4), fallback.Host.SnapshotState().LatestNonce)
 }
@@ -422,7 +400,6 @@ func TestUser_Finalize_CollectsSignatures(t *testing.T) {
 	err := session.Finalize(ctx)
 	require.NoError(t, err)
 
-	// Phase B visits all 3 hosts. Each should have signed at some nonce.
 	sigs := session.Signatures()
 	signedSlots := make(map[uint32]bool)
 	for _, slotSigs := range sigs {
@@ -455,9 +432,6 @@ func TestUser_Finalize_DiffCount(t *testing.T) {
 	err := session.Finalize(ctx)
 	require.NoError(t, err)
 
-	// Finalize adds N (Phase A) + 1 (drain) = N + 1. Phase B sends catch-up only.
-	// sess.diffs drops a prefix every host has applied, so the count is the
-	// composed journal, not the catch-up suffix.
 	expected := preFinalize + numHosts + 1
 	require.Equal(t, expected, composed,
 		"total diffs = pre-finalize(%d) + N+1(%d)", preFinalize, numHosts+1)
@@ -471,21 +445,17 @@ func TestUser_PendingTxDedup(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Send one inference to populate host mempool.
 	resp, err := session.SendInference(ctx, params)
 	require.NoError(t, err)
 
-	// ProcessResponse already queued mempool txs. Record count.
 	countBefore := len(session.PendingTxs())
 
-	// Simulate receiving the same mempool again (as if from another host).
 	err = session.ProcessResponse(0, &host.HostResponse{
 		Nonce:   resp.Nonce,
 		Mempool: resp.Mempool,
 	}, resp.Nonce)
 	require.NoError(t, err)
 
-	// Dedup should prevent growth.
 	require.Equal(t, countBefore, len(session.PendingTxs()),
 		"duplicate mempool txs should be deduplicated")
 }
@@ -566,15 +536,11 @@ func TestPendingTxDedupKeys_HostProposedIdentity(t *testing.T) {
 			require.Len(t, session.PendingTxs(), before+1,
 				"same host-proposed tx key must not be queued twice")
 
-			// Draining the queue without applying anything must release the
-			// key, so an honest tx is not shadowed by one that never landed.
 			session.clearPendingTxs()
 			session.addPendingTx(tc.tx)
 			require.Len(t, session.PendingTxs(), 1,
 				"a key that never applied must be reusable")
 
-			// Once it applies, the key is retained and later mempool copies
-			// from other hosts are ignored.
 			session.retainPendingLocked(nil, []*types.DevshardTx{tc.tx})
 			session.addPendingTx(tc.tx)
 			require.Empty(t, session.PendingTxs(),
@@ -700,11 +666,9 @@ func TestProcessResponse_DropsUserProposedMempoolTxs(t *testing.T) {
 	require.Equal(t, types.PhaseActive, session.StateMachine().SnapshotState().Phase)
 }
 
-// TestSendInference_HostInjectedStartIsDropped is the attack-shaped fixture:
-// the selected participant returns a valid nonce-1 receipt/Finish and also
-// appends an unsigned Start(2) to the same Mempool. The gateway must keep
-// Confirm/Finish and drop Start so ordinary Finalize cannot reserve attacker
-// cost on nonce 2.
+// Test flow:
+// 1. Return a valid finish plus an unsigned Start(2), Timeout(1) and Finalize in the same mempool.
+// 2. Require Finish1 kept, the injected Start2, Timeout and Finalize dropped, and no slot paid the injected reservation.
 func TestSendInference_HostInjectedStartIsDropped(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 8_000_000_000, 100)
 	ctx := context.Background()
@@ -713,7 +677,7 @@ func TestSendInference_HostInjectedStartIsDropped(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	execIdx := 1 // nonce 1 % 3
+	execIdx := 1
 	wrapHostWithMempoolInjection(session, execIdx, []*types.DevshardTx{
 		injectedStartTx(2),
 		{Tx: &types.DevshardTx_TimeoutInference{TimeoutInference: &types.MsgTimeoutInference{InferenceId: 1}}},
@@ -806,13 +770,9 @@ func TestProcessResponse_InjectedStartDoesNotReserveOnFinalize(t *testing.T) {
 	require.False(t, hasInjected, "injected Start must not create an inference record")
 }
 
-// TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm covers the dedup
-// half of the injection surface. A dedup key is claimed at enqueue time, so a
-// host that races in a bogus ConfirmStart used to burn confirm:<id> for the
-// lifetime of the session: the tx failed to apply and was discarded, but its
-// key survived and silently dropped the executor's real ConfirmStart, leaving
-// the inference unconfirmable and settling it at full reserved cost. Keys are
-// now retained only for txs that actually applied.
+// Test flow:
+// 1. Race a bogus `ConfirmStart` in ahead of the executor's real one.
+// 2. Require the bogus one to be refused before queuing, and the real confirm to land.
 func TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 100)
 	ctx := context.Background()
@@ -849,8 +809,6 @@ func TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm(t *testing.T) {
 		ExecutorSig: []byte("not-a-signature"),
 	}}}
 
-	// A non-executor host wins the race to confirm:<id>. The signature is
-	// checked before the dedup slot is claimed, so the forgery never occupies it.
 	nonExecIdx := (execIdx + 1) % len(session.clients)
 	require.NoError(t, session.ProcessResponse(nonExecIdx, &host.HostResponse{
 		Nonce:   nonce,
@@ -877,8 +835,9 @@ func TestProcessResponse_ForgedConfirmDoesNotShadowHonestConfirm(t *testing.T) {
 		"honest ConfirmStart must still be able to start the inference")
 }
 
-// TestProcessResponse_AppliedConfirmIsNotRequeued is the counterpart: once a tx
-// actually lands in a diff, another host's mempool copy must stay out.
+// Test flow:
+// 1. Apply a transaction, then receive another host's mempool copy.
+// 2. Require it not re-queued.
 func TestProcessResponse_AppliedConfirmIsNotRequeued(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 100)
 	ctx := context.Background()
@@ -925,11 +884,9 @@ func TestProcessResponse_AppliedConfirmIsNotRequeued(t *testing.T) {
 		"a ConfirmStart already in a diff must not be re-queued from another mempool")
 }
 
-// TestProcessResponse_DropsHostTxForUnknownInference pins the admission-time
-// existence check. Confirm, Validation and Vote for an id the sequencer does
-// not track can never apply, so admitting them only buys a signature recovery
-// at compose time -- and, since a failed tx now releases its dedup key, would
-// let a host park unbounded made-up ids in pending and replay them every round.
+// Test flow:
+// 1. Return host txs for an inference the sequencer does not track.
+// 2. Require them dropped at admission.
 func TestProcessResponse_DropsHostTxForUnknownInference(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 100000, 100)
 	params := InferenceParams{
@@ -953,7 +910,6 @@ func TestProcessResponse_DropsHostTxForUnknownInference(t *testing.T) {
 			{Tx: &types.DevshardTx_ValidationVote{ValidationVote: &types.MsgValidationVote{
 				InferenceId: unknownID, VoterSlot: 0,
 			}}},
-			// Slot-scoped txs carry no inference id and must be unaffected.
 			{Tx: &types.DevshardTx_HeightAck{HeightAck: &types.MsgHeightAck{RefNonce: 1, SlotId: 0}}},
 		},
 	}, nonce))
@@ -1077,8 +1033,6 @@ func TestHandleTimeout_RecoveryDropsInjectedStartAndUnsignedFinish(t *testing.T)
 		session.clients[i] = &timeoutRecoveryClient{HostClient: c, mempool: injected}
 	}
 
-	// The recovered receipt starts the record, and HandleTimeout goes on to
-	// wait out its execution deadline. The test stops it there.
 	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	result, err := session.HandleTimeout(waitCtx, nonce, time.Unix(0, 0), payload)
@@ -1193,8 +1147,9 @@ func TestProcessResponse_NilReturnsNamedError(t *testing.T) {
 	require.Equal(t, uint64(0), session.SnapshotHeightSync().Overlap.Total)
 }
 
-// A response without a state hash is not checked against a root, so a nonce
-// the session never composed must not move the host's cursor.
+// Test flow:
+// 1. Return a response with no state hash and a nonce never composed.
+// 2. Require the host cursor unmoved.
 func TestProcessResponse_NonceAheadOfSessionIsRejected(t *testing.T) {
 	session, _, _ := setupSession(t, 2, 100000, 100)
 	err := session.ProcessResponse(0, &host.HostResponse{Nonce: session.Nonce() + 1}, 1)
@@ -1220,9 +1175,6 @@ func TestProcessResponse_FailedVerifySkipsContactAndOverlap(t *testing.T) {
 }
 
 func TestCollectTimeoutVotes_WeightEarlyExit(t *testing.T) {
-	// 4 signers with slots [1, 1, 3, 1] (total 6 slots).
-	// VoteThreshold = 6/2 = 3. Need >3 weighted accept votes.
-	// Signer[2] (weight=3) + any other (weight=1) = 4 > 3. Should early-exit with 2 votes.
 	signers := make([]*signing.Secp256k1Signer, 4)
 	for i := range signers {
 		signers[i] = testutil.MustGenerateKey(t)
@@ -1234,11 +1186,10 @@ func TestCollectTimeoutVotes_WeightEarlyExit(t *testing.T) {
 		RefusalTimeout:   60,
 		ExecutionTimeout: 1200,
 		TokenPrice:       1,
-		VoteThreshold:    uint32(numSlots) / 2, // 6/2 = 3
+		VoteThreshold:    uint32(numSlots) / 2,
 	}
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Build per-slot hosts. Each slot gets a host with the correct signer.
 	clients := make([]HostClient, numSlots)
 	for i, slot := range group {
 		var slotSigner *signing.Secp256k1Signer
@@ -1268,8 +1219,6 @@ func TestCollectTimeoutVotes_WeightEarlyExit(t *testing.T) {
 	_, err = session.SendInference(ctx, params)
 	require.NoError(t, err)
 
-	// Executor = group[1%6].SlotID = 1 (signer[1]).
-	// Build mock verifiers for non-executor slots. Each mock signs with its slot's signer.
 	executorIdx := int(1 % uint64(numSlots))
 	verifiers := make(map[int]TimeoutVerifier)
 	for i, slot := range group {
@@ -1295,7 +1244,6 @@ func TestCollectTimeoutVotes_WeightEarlyExit(t *testing.T) {
 	}, verifiers, nil)
 	require.NoError(t, err)
 
-	// Compute total weight of returned votes.
 	var totalWeight uint32
 	for _, v := range votes {
 		addr := userSM.SlotAddress(v.VoterSlot)
@@ -1314,7 +1262,6 @@ func TestCollectTimeoutVotes_ExecutionDropsPrompt(t *testing.T) {
 		MaxTokens:   testutil.TestMaxTokens,
 		StartedAt:   1000,
 	}
-	// Nonce 1 is hosted by slot 1, so slot 0 is a verifier.
 	verifier := &payloadRecordingVerifier{}
 	verifiers := map[int]TimeoutVerifier{0: verifier}
 
@@ -1347,7 +1294,7 @@ type mockTimeoutVerifier struct {
 	signer      *signing.Secp256k1Signer
 	group       []types.SlotAssignment
 	slotIdx     int
-	escrowID    string // defaults to "escrow-1" when empty
+	escrowID    string
 	mempool     []*types.DevshardTx
 	rejectCause string
 	delay       time.Duration
@@ -1423,21 +1370,15 @@ func (m *mockTimeoutVerifier) VerifyErrorMiss(_ context.Context, inferenceID uin
 	return true, sig, voterSlot, nil, "", nil
 }
 
-// concurrencyMockVerifier is a TimeoutVerifier that records concurrency
-// observed at each verifier slot. It blocks inside VerifyTimeout until the
-// caller closes/sends on `release`, allowing tests to deterministically
-// observe how many calls are simultaneously in-flight against the same
-// verifier address. The same shared maps are passed to every verifier so
-// the observation is global across the whole CollectTimeoutVotes fan-out.
 type concurrencyMockVerifier struct {
 	slotIdx       int
 	group         []types.SlotAssignment
 	signer        *signing.Secp256k1Signer
-	perSlotActive map[int]*atomic.Int32 // slotIdx -> currently in-flight VerifyTimeout count
-	perSlotMax    map[int]*atomic.Int32 // slotIdx -> peak observed concurrency
-	totalEntered  *atomic.Int32         // total calls that have entered the critical section
-	enteredCh     chan int              // optional: receives slotIdx on every entry
-	release       <-chan struct{}       // VerifyTimeout returns when this is closed
+	perSlotActive map[int]*atomic.Int32
+	perSlotMax    map[int]*atomic.Int32
+	totalEntered  *atomic.Int32
+	enteredCh     chan int
+	release       <-chan struct{}
 }
 
 func (m *concurrencyMockVerifier) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, _ *host.InferencePayload, _ []types.Diff, _ host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
@@ -1490,7 +1431,6 @@ func (m *concurrencyMockVerifier) VerifyErrorMiss(ctx context.Context, inference
 	return false, nil, 0, nil, "", nil
 }
 
-// signerForSlot finds the signer whose address matches the slot's validator.
 func signerForSlot(t *testing.T, signers []*signing.Secp256k1Signer, slot types.SlotAssignment) *signing.Secp256k1Signer {
 	t.Helper()
 	for _, s := range signers {
@@ -1502,11 +1442,9 @@ func signerForSlot(t *testing.T, signers []*signing.Secp256k1Signer, slot types.
 	return nil
 }
 
-// TestCollectTimeoutVotes_SerializesPerVerifier verifies that two concurrent
-// CollectTimeoutVotes calls targeting the same verifier set never make more
-// than MaxConcurrentVerifierRPCs simultaneous VerifyTimeout calls against any
-// single verifier — even though within a single call different verifiers are
-// still hit in parallel.
+// Test flow:
+// 1. Run two `CollectTimeoutVotes` calls against the same verifiers.
+// 2. Require no verifier to exceed `MaxConcurrentVerifierRPCs`.
 func TestCollectTimeoutVotes_SerializesPerVerifier(t *testing.T) {
 	saved := MaxConcurrentVerifierRPCs
 	MaxConcurrentVerifierRPCs = 1
@@ -1572,17 +1510,10 @@ func TestCollectTimeoutVotes_SerializesPerVerifier(t *testing.T) {
 		}()
 	}
 
-	// With 3 hosts, executor=slot 1, there are 2 verifier slots (0 and 2).
-	// Two concurrent calls => 4 VerifyTimeout invocations total (2 per
-	// verifier). MaxConcurrentVerifierRPCs=1 means at any instant at most
-	// 1 call per verifier should be active. Different verifiers can run
-	// in parallel so total in-flight may briefly equal len(verifiers)=2.
 	require.Eventually(t, func() bool {
 		return totalEntered.Load() >= 2
 	}, 2*time.Second, 5*time.Millisecond, "at least one call per verifier should reach the critical section")
 
-	// Give the runtime a brief slice to (incorrectly) start a second call
-	// against the same verifier if the queue is broken.
 	time.Sleep(50 * time.Millisecond)
 
 	for slotIdx, peak := range perSlotMax {
@@ -1609,10 +1540,9 @@ func TestCollectTimeoutVotes_SerializesPerVerifier(t *testing.T) {
 	}
 }
 
-// TestCollectTimeoutVotes_DifferentVerifiersRunInParallel confirms the queue
-// is per-verifier: a single CollectTimeoutVotes call still hits N different
-// verifiers concurrently. Without parallelism here, the queue would be a
-// global serializer instead of per-host.
+// Test flow:
+// 1. Run one `CollectTimeoutVotes` call over several verifiers.
+// 2. Require them to be called concurrently.
 func TestCollectTimeoutVotes_DifferentVerifiersRunInParallel(t *testing.T) {
 	saved := MaxConcurrentVerifierRPCs
 	MaxConcurrentVerifierRPCs = 1
@@ -1686,11 +1616,9 @@ func TestCollectTimeoutVotes_DifferentVerifiersRunInParallel(t *testing.T) {
 	}
 }
 
-// TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines verifies that a
-// goroutine which cannot acquire its verifier's slot within
-// VerifierQueueWaitTimeout exits cleanly with an error instead of waiting
-// forever, and never fires VerifyTimeout. This is the safety net that
-// bounds goroutine growth when a verifier hangs.
+// Test flow:
+// 1. Hold a verifier's slot past `VerifierQueueWaitTimeout`.
+// 2. Require the waiter to return in under 2s (the queue wait is 50ms) with no votes and no error, and never send.
 func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 	savedCap := MaxConcurrentVerifierRPCs
 	MaxConcurrentVerifierRPCs = 1
@@ -1721,9 +1649,6 @@ func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 		perSlotMax[i] = &atomic.Int32{}
 	}
 
-	// First call's verifiers never return — they hold their slots until
-	// releaseFirst is closed. This simulates hung verifiers and forces
-	// the second call's goroutines to wait on the queue.
 	releaseFirst := make(chan struct{})
 	defer close(releaseFirst)
 
@@ -1744,8 +1669,6 @@ func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 		}
 	}
 
-	// Second call's verifiers should NEVER be entered — the queue wait
-	// should expire first.
 	var secondEntered atomic.Int32
 	secondVerifiers := make(map[int]TimeoutVerifier)
 	for i, slot := range session.group {
@@ -1759,8 +1682,6 @@ func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 			perSlotActive: perSlotActive,
 			perSlotMax:    perSlotMax,
 			totalEntered:  &secondEntered,
-			// no release: would block forever if reached, but we
-			// expect the wait-timeout to stop it before entry.
 		}
 	}
 
@@ -1769,21 +1690,17 @@ func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Launch the blocking first call so all verifier slots are occupied.
 	firstDone := make(chan struct{})
 	go func() {
 		_, _, _, _ = session.CollectTimeoutVotes(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, payload, firstVerifiers, nil)
 		close(firstDone)
 	}()
 
-	// Wait until the first call has actually grabbed every verifier slot.
 	expectedVerifiers := int32(len(session.group) - 1)
 	require.Eventually(t, func() bool {
 		return firstEntered.Load() == expectedVerifiers
 	}, time.Second, 5*time.Millisecond, "first call should occupy every verifier slot")
 
-	// Now fire the second call. Its goroutines should all time out on the
-	// queue (50ms) and return without calling VerifyTimeout.
 	start := time.Now()
 	votes, _, _, err := session.CollectTimeoutVotes(ctx, nonce, types.TimeoutReason_TIMEOUT_REASON_REFUSED, payload, secondVerifiers, nil)
 	elapsed := time.Since(start)
@@ -1791,15 +1708,13 @@ func TestCollectTimeoutVotes_WaitTimeoutDropsStaleGoroutines(t *testing.T) {
 	require.Empty(t, votes, "stale goroutines must not produce votes")
 	require.Zero(t, secondEntered.Load(), "second call's VerifyTimeout must never be invoked")
 
-	// The whole second call must return promptly — bounded by the wait
-	// timeout, not by the first call's blocked verifiers.
 	require.Less(t, elapsed, 2*time.Second,
 		"second CollectTimeoutVotes should return within ~VerifierQueueWaitTimeout; took %v", elapsed)
 }
 
-// TestCollectTimeoutVotes_DepthGreaterThanOne raises the per-verifier cap
-// to 2 and confirms two concurrent CollectTimeoutVotes calls can both be
-// inside VerifyTimeout on the same verifier at the same time.
+// Test flow:
+// 1. Raise the per-verifier cap to 2 and run two calls.
+// 2. Require both inside `VerifyTimeout` at once.
 func TestCollectTimeoutVotes_DepthGreaterThanOne(t *testing.T) {
 	saved := MaxConcurrentVerifierRPCs
 	MaxConcurrentVerifierRPCs = 2
@@ -1866,10 +1781,6 @@ func TestCollectTimeoutVotes_DepthGreaterThanOne(t *testing.T) {
 		}()
 	}
 
-	// Both calls together fire 4 VerifyTimeout invocations: 2 per verifier
-	// slot. With cap=2 we expect every verifier slot to reach 2 concurrent
-	// calls. Only count slots that actually have a verifier (i.e. exclude
-	// the executor slot, which has no entry in the verifiers map).
 	require.Eventually(t, func() bool {
 		for _, slotIdx := range verifierSlots {
 			if perSlotMax[slotIdx].Load() < 2 {
@@ -1884,7 +1795,6 @@ func TestCollectTimeoutVotes_DepthGreaterThanOne(t *testing.T) {
 	wg.Wait()
 }
 
-// Fixed private keys for reproducible finalize/settlement runs.
 var settlementFixedKeys = []string{
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -1904,7 +1814,7 @@ func TestUser_Finalize_SeedRevealAndSettlement(t *testing.T) {
 		ExecutionTimeout: 1200,
 		TokenPrice:       1,
 		VoteThreshold:    uint32(numHosts) / 2,
-		ValidationRate:   10000, // 100%
+		ValidationRate:   10000,
 	}
 	verifier := signing.NewSecp256k1Verifier()
 
@@ -1927,7 +1837,6 @@ func TestUser_Finalize_SeedRevealAndSettlement(t *testing.T) {
 		InputLength: 100, MaxTokens: testutil.TestMaxTokens, StartedAt: 1000,
 	}
 
-	// Send 3 inferences (one per host via round-robin).
 	for i := 0; i < numHosts; i++ {
 		_, err := session.SendInference(ctx, params)
 		require.NoError(t, err)
@@ -1943,7 +1852,6 @@ func TestUser_Finalize_SeedRevealAndSettlement(t *testing.T) {
 		require.Zero(t, hs.CompletedValidations, "slot %d completed validations must stay zero", slotID)
 	}
 
-	// Build settlement and verify via VerifySettlement.
 	finalNonce := session.Nonce()
 	sigs := session.Signatures()
 	latestSigs, ok := sigs[finalNonce]
@@ -1957,7 +1865,6 @@ func TestUser_Finalize_SeedRevealAndSettlement(t *testing.T) {
 	require.Len(t, root, 32)
 }
 
-// countingAbsentClient is a group member the chain no longer lists, counting how often it is asked.
 type countingAbsentClient struct {
 	calls atomic.Int32
 }
@@ -1996,8 +1903,6 @@ func TestCollectSignaturesAsksAHostAbsentFromTheChainOnce(t *testing.T) {
 	require.Equal(t, []int32{before[0] + 1, before[1] + 1}, []int32{absent[0].calls.Load(), absent[1].calls.Load()})
 }
 
-// setupDeadHostSession creates a session where only aliveCount hosts work.
-// Slots [0, aliveCount) are real InProcessClients; the rest are ErrorClients.
 func setupDeadHostSession(t *testing.T, numHosts, aliveCount int, balance uint64, grace uint64) *Session {
 	t.Helper()
 	hostSigners := make([]*signing.Secp256k1Signer, numHosts)
@@ -2066,7 +1971,6 @@ func TestFinalize_DoubleCall_AfterSuccess(t *testing.T) {
 }
 
 func TestFinalize_DoubleCall_InsufficientQuorum(t *testing.T) {
-	// 5 hosts, only slot 0 alive. Threshold = 2*5/3+1 = 4. Only 1 signature possible.
 	session := setupDeadHostSession(t, 5, 1, 100000, 100)
 	ctx := context.Background()
 	params := InferenceParams{
@@ -2095,9 +1999,9 @@ func TestFinalize_DoubleCall_InsufficientQuorum(t *testing.T) {
 	require.Equal(t, diffs1, len(session.Diffs()), "no new diffs on second call")
 }
 
-// After snapshot-only recovery, diffs and in-memory signatures are empty while
-// phase is already Settlement. Re-running Finalize must collect from hosts
-// using the live state-root fallback in fetchSignature.
+// Test flow:
+// 1. Finish a three-host session, then drop its diffs and swap in clients that serve only state-root signatures.
+// 2. Require Finalize to re-collect quorum at the final nonce from those hosts' signatures.
 func TestFinalize_SettlementRerun_EmptyDiffsCollectsFromHosts(t *testing.T) {
 	session, hosts, _ := setupSession(t, 3, 100000, 100)
 	ctx := context.Background()
@@ -2114,16 +2018,10 @@ func TestFinalize_SettlementRerun_EmptyDiffsCollectsFromHosts(t *testing.T) {
 	require.True(t, session.HasQuorumAt(session.Nonce()))
 
 	finalNonce := session.Nonce()
-	// Sign over the final post-state-root. The catch-up suffix may already
-	// have dropped that diff once every host applied it; the state machine
-	// still holds the root the hosts signed.
 	originalRoot, err := session.StateMachine().ComputeStateRoot()
 	require.NoError(t, err)
 	require.NotEmpty(t, originalRoot)
 
-	// Default in-process test hosts have no signature store (GET fails). Inject
-	// SignatureFetcher clients that serve valid cold-key signatures over the
-	// original root — the production HTTP path after hosts already signed.
 	fetchers := make([]HostClient, len(hosts))
 	for i, hostSigner := range hosts {
 		sigData, err := proto.Marshal(&types.StateSignatureContent{
@@ -2181,7 +2079,6 @@ func TestFinalize_SignatureStatus(t *testing.T) {
 }
 
 func TestFinalize_SignatureStatus_InsufficientQuorum(t *testing.T) {
-	// 5 hosts, only slot 0 alive. Threshold = 4.
 	session := setupDeadHostSession(t, 5, 1, 100000, 100)
 	ctx := context.Background()
 	params := InferenceParams{
@@ -2400,7 +2297,6 @@ func TestHandleTimeout_ExecutionTimeoutIgnoresConfirmStartRecovery(t *testing.T)
 	}
 
 	execIdx := int(prepared.diff.Nonce % uint64(len(session.clients)))
-	// TimeoutDeadline counts the execution deadline from the committed record, so the signed receipt itself has to carry a stamp whose deadline is already past.
 	const confirmedAt = int64(1000)
 	_, confirmTx := stampedReceiptResponse(t, session, hosts[execIdx], prepared.diff.Nonce)
 
@@ -2459,8 +2355,6 @@ func TestHandleTimeout_ExecutionTimeoutPrefersPendingFinishOverTimeoutVotes(t *t
 	require.NoError(t, err)
 	require.NotEmpty(t, liveReceipt)
 
-	// Confirm with a wall clock already past ExecutionTimeout so the vote path
-	// is due; the receipt and MsgConfirmStart ConfirmedAt must match.
 	const confirmedAt = int64(1000)
 	rec, ok := session.StateMachine().GetInference(prepared.diff.Nonce)
 	require.True(t, ok)
@@ -2594,8 +2488,6 @@ func TestHandleTimeout_UnapplicablePendingFinishStillVotes(t *testing.T) {
 	require.Equal(t, types.StatusTimedOut, session.StateMachine().SnapshotState().Inferences[prepared.diff.Nonce].Status)
 }
 
-// refusedRecoveryClient rejects a refusal with the receipt it was given, and
-// votes on an execution timeout like mockTimeoutVerifier.
 type refusedRecoveryClient struct {
 	HostClient
 	*mockTimeoutVerifier
@@ -2609,9 +2501,9 @@ func (c *refusedRecoveryClient) VerifyTimeout(ctx context.Context, inferenceID u
 	return c.mockTimeoutVerifier.VerifyTimeout(ctx, inferenceID, reason, payload, diffs, artifacts)
 }
 
-// A receipt recovered through a refusal vote starts the record. The executor
-// then owes a finish, so the execution timeout must still run: settling a
-// started record pays the full reservation.
+// Test flow:
+// 1. Recover a receipt through a refusal vote.
+// 2. Require the execution timeout to still run.
 func TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout(t *testing.T) {
 	prevTimeoutBuffer := TimeoutBuffer
 	TimeoutBuffer = 0
@@ -2669,8 +2561,9 @@ func TestHandleTimeout_RecoveredReceiptContinuesToExecutionTimeout(t *testing.T)
 	require.Equal(t, types.StatusTimedOut, session.StateMachine().SnapshotState().Inferences[nonce].Status)
 }
 
-// A queued finish that closes the record is published before the deadline
-// wait, and no vote runs.
+// Test flow:
+// 1. Queue a finish that closes the record before the deadline.
+// 2. Require it published and no vote run.
 func TestHandleTimeout_PendingFinishClosesBeforeDeadline(t *testing.T) {
 	session, signers, _, rig := setupArmedSession(t, 3, 100000, 10)
 	params := InferenceParams{
@@ -2708,8 +2601,9 @@ func TestHandleTimeout_PendingFinishClosesBeforeDeadline(t *testing.T) {
 	require.Equal(t, types.StatusFinished, session.StateMachine().SnapshotState().Inferences[nonce].Status)
 }
 
-// A finish that lands during the execution wait closes the record, and the
-// wait returns then. It does not run out the execution deadline.
+// Test flow:
+// 1. Land a finish during the execution wait.
+// 2. Require the wait to return then.
 func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 	prev := timeoutClosePollInterval
 	timeoutClosePollInterval = 20 * time.Millisecond
@@ -2742,7 +2636,6 @@ func TestHandleTimeout_WaitStopsWhenRecordCloses(t *testing.T) {
 		errCh <- err
 	}()
 
-	// The deadline is the execution window. The wait is still running here.
 	select {
 	case err := <-errCh:
 		t.Fatalf("returned before the finish landed: %v %+v", err, <-resultCh)
@@ -2866,9 +2759,6 @@ func TestHandleTimeout_DroppedReceiptFallsBackToRefusalVote(t *testing.T) {
 	TimeoutBuffer = 0
 	t.Cleanup(func() { TimeoutBuffer = previous })
 
-	// Both clocks vote refusal when a receipt time is remembered and no
-	// ConfirmStart is queued. Legacy clears that time so the deadline is the
-	// v6 refusal arm. Header mode never treats it as the execution clock.
 	for _, tc := range []struct {
 		name             string
 		header           bool

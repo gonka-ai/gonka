@@ -11,31 +11,23 @@ import (
 	"devshard/types"
 )
 
-// CurrentInferenceEnvelopeSchemaVersion is the schema_version field for protobuf envelopes.
 const CurrentInferenceEnvelopeSchemaVersion = 1
 
-// UnwrappedInferenceRequest is the result of decoding an inference POST body.
 type UnwrappedInferenceRequest struct {
 	SchemaVersion int
 	HeightSync    *heightsync.HeightSyncSection
 	Request       InferenceRequest
-	// WholeBodyJSON is true when the body was legacy JSON (InferenceRequest only),
-	// with no protobuf envelope. Height sync is treated as omitted (HeightSync nil).
 	WholeBodyJSON bool
 }
 
-// UnwrappedInferenceResponse is the result of decoding an inference response body.
 type UnwrappedInferenceResponse struct {
 	SchemaVersion int
 	HeightSync    *heightsync.HeightSyncSection
 	Response      InferenceResponse
-	// WholeBodyJSON is true when the body was legacy JSON (InferenceResponse only).
-	// Height sync is treated as omitted (HeightSync nil).
 	WholeBodyJSON bool
 }
 
-// MarshalWrappedInferenceRequest protobuf-encodes schema_version, optional height_sync, and nested JSON InferenceRequest bytes.
-// The chat prompt is envelope field 4 (raw bytes). The nested JSON carries a null prompt so the JSON marshaler does not base64 it.
+// See README.md, "Inference streams".
 func MarshalWrappedInferenceRequest(schemaVersion int, hs *heightsync.HeightSyncSection, req InferenceRequest) ([]byte, error) {
 	req, prompt := detachChatPrompt(req)
 	inner, err := json.Marshal(req)
@@ -55,7 +47,6 @@ func MarshalWrappedInferenceRequest(schemaVersion int, hs *heightsync.HeightSync
 	return out, nil
 }
 
-// MarshalWrappedInferenceResponse protobuf-encodes schema_version, optional height_sync, and nested JSON InferenceResponse bytes.
 func MarshalWrappedInferenceResponse(schemaVersion int, hs *heightsync.HeightSyncSection, resp InferenceResponse) ([]byte, error) {
 	inner, err := json.Marshal(resp)
 	if err != nil {
@@ -73,12 +64,6 @@ func MarshalWrappedInferenceResponse(schemaVersion int, hs *heightsync.HeightSyn
 	return out, nil
 }
 
-// UnwrapInferenceRequestBody decodes either:
-//   - Legacy whole-body JSON InferenceRequest (existing clients): HeightSync nil, WholeBodyJSON true; or
-//   - Protobuf InferenceRequestEnvelope (see proto/devshard/v1/inference_envelope.proto).
-//
-// Bodies whose first non-whitespace byte is '{' are parsed as JSON. A top-level
-// "message" key is rejected (deprecated JSON envelope shape).
 func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -111,8 +96,6 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 	if len(env.InferenceRequestJson) == 0 {
 		return UnwrappedInferenceRequest{}, fmt.Errorf("inference_request_json is empty")
 	}
-	// HostRequestFromJSON counts the decoded diffs; this stops the records
-	// being allocated first.
 	if err := CheckDiffsJSONBody(env.InferenceRequestJson, CatchUpLimits); err != nil {
 		return UnwrappedInferenceRequest{}, err
 	}
@@ -138,9 +121,6 @@ func UnwrapInferenceRequestBody(raw []byte) (UnwrappedInferenceRequest, error) {
 	}, nil
 }
 
-// marshalChatBody is the chat wire body shared by HTTP POST and Connect Chat.
-// A non-empty prompt, or any height-sync section, is an InferenceRequestEnvelope:
-// the prompt is raw protobuf bytes. A catch-up with neither stays whole-body JSON.
 func marshalChatBody(hs *heightsync.HeightSyncSection, ir InferenceRequest) (body []byte, contentType string, err error) {
 	promptLen := 0
 	if ir.Payload != nil {
@@ -160,8 +140,6 @@ func marshalChatBody(hs *heightsync.HeightSyncSection, ir InferenceRequest) (bod
 	return body, "application/x-protobuf", nil
 }
 
-// detachChatPrompt copies the prompt out of the JSON document. A nil payload is unchanged.
-// The returned request has a nil prompt so json.Marshal emits "prompt":null instead of a base64 string.
 func detachChatPrompt(req InferenceRequest) (InferenceRequest, []byte) {
 	if req.Payload == nil || len(req.Payload.Prompt) == 0 {
 		return req, nil
@@ -173,7 +151,6 @@ func detachChatPrompt(req InferenceRequest) (InferenceRequest, []byte) {
 	return req, prompt
 }
 
-// UnwrapInferenceResponseBody decodes legacy whole-body JSON InferenceResponse or protobuf InferenceResponseEnvelope.
 func UnwrapInferenceResponseBody(raw []byte) (UnwrappedInferenceResponse, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {

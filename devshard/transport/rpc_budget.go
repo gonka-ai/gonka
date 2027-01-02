@@ -12,19 +12,11 @@ import (
 )
 
 const (
-	// minAdvertisedPeerMessagesPerMin is the lowest messages/min the client
-	// will pace to. Below that (including a MITM rewrite to 1) is treated
-	// as not advertised: no local wait, server still enforces (finding 20).
 	minAdvertisedPeerMessagesPerMin uint32 = 10
-	// maxAdvertisedPeerMessagesPerMin is the highest finite messages/min
-	// (and burst) the client will pace to. UnlimitedRPCLimit is already
-	// "not advertised". Values above this are the same.
 	maxAdvertisedPeerMessagesPerMin uint32 = 1_000_000
 )
 
-// peerRPCBudget is the outbound peer-weight bucket for one Attach session.
-// RPCClient clones share the PeerConn that owns this, matching the server's
-// per-peer key. The child does not pace Attach by origin IP.
+// See README.md, "Rate limits and traffic statistics".
 type peerRPCBudget struct {
 	mu     sync.Mutex
 	bucket *peerBucket
@@ -37,10 +29,6 @@ type peerBucket struct {
 	burst      float64
 }
 
-// applyAttachLimits stores advertised peer messages/min and burst.
-// Protobuf 0 / nil means the peer did not advertise (old child) — do not
-// pace. UnlimitedRPCLimit and out-of-range values skip pacing (finding 20).
-// Re-Attach updates rate and burst without resetting remaining tokens.
 func (b *peerRPCBudget) apply(limits *rpcpb.RateLimits, now time.Time) {
 	rate, burst, unlimited := advertisedPeerMessages(limits)
 	b.mu.Lock()
@@ -126,9 +114,6 @@ func (b *peerRPCBudget) take(ctx context.Context, procedure string, nowFn func()
 		if wait <= 0 {
 			return nil
 		}
-		// A wait that cannot fit in the retry budget (or the RPC
-		// deadline) would park until context.DeadlineExceeded with no
-		// byte on the wire. Skip pacing instead (finding 20).
 		endpoint := rpcBudgetEndpoint(procedure)
 		if wait >= peerBudgetWaitCap(ctx) {
 			observability.IncPeerRPCBudgetWaitSkipped(endpoint)
@@ -222,8 +207,6 @@ func (bk *peerBucket) refund(now time.Time, cost float64) {
 	bk.tokens = math.Min(bk.burst, bk.tokens+cost)
 }
 
-// RPCEndpointName is the snapshot / metric label for a Connect procedure
-// (the last path segment: GetDiffs, Attach, Chat, …).
 func RPCEndpointName(procedure string) string {
 	return rpcBudgetEndpoint(procedure)
 }
@@ -243,12 +226,9 @@ const (
 	maxAdvertisedMaxStreams uint32 = 1_000_000
 )
 
-// peerStreamBudget is the client's advertised max_streams cap (Watch + Chat).
-// Chat uses at most max-1 when max>1 so Watch can still acquire (finding 3).
-// max==1 stays Chat-or-Watch.
 type peerStreamBudget struct {
 	mu    sync.Mutex
-	max   uint32 // 0 = not advertised
+	max   uint32
 	inUse int
 	chats int
 }

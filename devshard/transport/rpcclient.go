@@ -23,50 +23,29 @@ import (
 	"devshard/types"
 )
 
-// RPCClient is the dual-stack peer client. Named endpoints go over Connect
-// via PeerConn; everything else delegates to HTTPClient. Default config
-// (empty EndpointSet) never constructs this type.
+// See README.md, "Routes and clients".
 type RPCClient struct {
 	*HTTPClient
-	conn         *PeerConn
-	endpoints    EndpointSet
-	session      rpcpbconnect.SessionServiceClient
-	sessionQuery rpcpbconnect.SessionServiceClient
-	// sessionLarge is a third SessionServiceClient with the 10 MiB dispute
-	// read cap (VerifyTimeout, VerifyErrorMiss, and a decoded
-	// ChallengeReceipt). Catch-up pages use challengeLarge with the same
-	// gzip options.
-	sessionLarge rpcpbconnect.SessionServiceClient
-	// challengeLarge sends ChallengeReceipt: a nil-payload catch-up page and
-	// the page that carries the payload. The codec writes the page into
-	// Connect's send buffer, so no separate body is kept while the executor
-	// applies it, and Connect gzips that buffer once it reaches
-	// MinGzipBodyBytes. The read cap is 10 MiB.
+	conn                               *PeerConn
+	endpoints                          EndpointSet
+	session                            rpcpbconnect.SessionServiceClient
+	sessionQuery                       rpcpbconnect.SessionServiceClient
+	sessionLarge                       rpcpbconnect.SessionServiceClient
 	challengeLarge, challengeLargeGRPC challengeClient
-	// sessionChat is SessionService.Chat: 10 MiB envelope, no per-frame gzip.
-	sessionChat rpcpbconnect.SessionServiceClient
-	gossip      rpcpbconnect.GossipServiceClient
-	// payload is GetPayload stubs, one per rpcPayloadReadBuckets entry.
-	// Connect applies WithReadMaxBytes per client, not per RPC, so
-	// payloadClient picks the smallest bucket >= PayloadReadLimit.
-	payload          [rpcPayloadReadBucketCount]rpcpbconnect.PayloadServiceClient
-	payloadMu        *sync.Mutex
-	sessionGRPC      rpcpbconnect.SessionServiceClient
-	sessionQueryGRPC rpcpbconnect.SessionServiceClient
-	sessionLargeGRPC rpcpbconnect.SessionServiceClient
-	sessionChatGRPC  rpcpbconnect.SessionServiceClient
-	gossipGRPC       rpcpbconnect.GossipServiceClient
-	payloadGRPC      [rpcPayloadReadBucketCount]rpcpbconnect.PayloadServiceClient
-	// closeOnce is a pointer so WithoutAdmission can copy RPCClient without
-	// copying a sync.Once (go vet copylocks).
-	closeOnce *sync.Once
-	// ownsConn is true only on the SelectTransport / NewRPCClient value that
-	// holds the registry ref. Finalize clones must not Release.
-	ownsConn bool
+	sessionChat                        rpcpbconnect.SessionServiceClient
+	gossip                             rpcpbconnect.GossipServiceClient
+	payload                            [rpcPayloadReadBucketCount]rpcpbconnect.PayloadServiceClient
+	payloadMu                          *sync.Mutex
+	sessionGRPC                        rpcpbconnect.SessionServiceClient
+	sessionQueryGRPC                   rpcpbconnect.SessionServiceClient
+	sessionLargeGRPC                   rpcpbconnect.SessionServiceClient
+	sessionChatGRPC                    rpcpbconnect.SessionServiceClient
+	gossipGRPC                         rpcpbconnect.GossipServiceClient
+	payloadGRPC                        [rpcPayloadReadBucketCount]rpcpbconnect.PayloadServiceClient
+	closeOnce                          *sync.Once
+	ownsConn                           bool
 }
 
-// NewRPCClient wraps http with a shared PeerConn. conn may be nil only in
-// tests that never call an RPC-selected method.
 func NewRPCClient(httpClient *HTTPClient, conn *PeerConn, endpoints EndpointSet) *RPCClient {
 	c := &RPCClient{
 		HTTPClient: httpClient,
@@ -78,9 +57,6 @@ func NewRPCClient(httpClient *HTTPClient, conn *PeerConn, endpoints EndpointSet)
 	}
 	if conn != nil && httpClient != nil {
 		conn.addDoor(httpClient.escrowID)
-		// Registry-backed conns (refs > 0) start here so the creator door
-		// is registered before the first Attach. NewPeerConn tests (refs 0)
-		// still call Start themselves.
 		if conn.refs.Load() > 0 {
 			conn.Start()
 		}
@@ -105,17 +81,10 @@ func NewRPCClient(httpClient *HTTPClient, conn *PeerConn, endpoints EndpointSet)
 	return c
 }
 
-// Uses is whether this client sends `name` over Connect. Opt-in
-// (EndpointSet.Has) is not enough: a name stays HTTP until it is on
-// attachRPCEndpoints.
 func (c *RPCClient) Uses(name string) bool {
 	return c != nil && c.endpoints.Has(name) && isAttachRPCEndpoint(name)
 }
 
-// WaitReady blocks until Attach has published a live token or ctx is done.
-// It aims the next first-handshake Attach at this client's escrow. If no
-// live escrow remains as an Attach door (all settled / not found), it
-// returns ErrPeerNotReady immediately so the caller can use JSON.
 func (c *RPCClient) WaitReady(ctx context.Context) error {
 	if c == nil || c.conn == nil {
 		return ErrPeerNotReady
@@ -159,8 +128,6 @@ func (c *RPCClient) WaitReady(ctx context.Context) error {
 	}
 }
 
-// DoorRefused reports that the remote host closed this client's escrow
-// door at Attach with a dead-door answer. That is the host's claim.
 func (c *RPCClient) DoorRefused() bool {
 	if c == nil || c.conn == nil || c.HTTPClient == nil {
 		return false
@@ -168,8 +135,6 @@ func (c *RPCClient) DoorRefused() bool {
 	return c.conn.doorKilled(c.HTTPClient.escrowID)
 }
 
-// DoorRefusals counts dead-door answers for this client's escrow; unlike
-// DoorRefused it survives another caller's ReviveDoor.
 func (c *RPCClient) DoorRefusals() uint64 {
 	if c == nil || c.conn == nil || c.HTTPClient == nil {
 		return 0
@@ -177,7 +142,6 @@ func (c *RPCClient) DoorRefusals() uint64 {
 	return c.conn.doorRefusals(c.HTTPClient.escrowID)
 }
 
-// ReviveDoor lets the next Attach try this client's refused escrow door again.
 func (c *RPCClient) ReviveDoor() {
 	if c == nil || c.conn == nil || c.HTTPClient == nil {
 		return
@@ -226,17 +190,10 @@ func tokenRequest[T any](ctx context.Context, c *RPCClient, msg *T) (*connect.Re
 	}
 	req := connect.NewRequest(msg)
 	SetSessionHeader(req.Header(), tok)
-	// W3C traceparent + X-Request-Id so versiond EchoMiddleware joins the
-	// gateway span. Connect/gRPC carries these as HTTP/2 headers through the
-	// router; without them the host opens a new root trace.
 	observability.InjectOutboundHeaders(ctx, req.Header())
 	return req, nil
 }
 
-// unauthenticatedRetryDelay is the pause before the single Unauthenticated
-// retry when the token is still live. It covers the usual apply lag. A
-// cleared token does not use this pause as its deadline: the retry waits
-// for the next Attach inside the non-inference budget.
 const unauthenticatedRetryDelay = 200 * time.Millisecond
 
 func rpcRetry(ctx context.Context, fn func() error) error {
@@ -299,9 +256,6 @@ func (c *RPCClient) withPeerBudget(ctx context.Context, procedure string, fn fun
 }
 
 func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() error) error {
-	// Same admission as HTTP doPostRaw: one check for the logical call, then
-	// the limiter sees only the final result. A local rejection is not a
-	// host fault.
 	path := ""
 	if c != nil && c.HTTPClient != nil {
 		path = connectAdmissionPath(c.escrowID, procedure)
@@ -312,9 +266,6 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 	attempt := 0
 	err := rpcRetry(ctx, func() error {
 		attempt++
-		// The 200ms pause already ran. If Watch cleared the token during
-		// that pause, wait for the replacement Attach instead of failing
-		// the retry with ErrPeerNotReady.
 		if attempt > 1 && c != nil && c.conn != nil && !c.conn.Ready() {
 			if err := c.waitReadyForRetry(ctx); err != nil {
 				return err
@@ -332,8 +283,6 @@ func (c *RPCClient) rpcAttempt(ctx context.Context, procedure string, fn func() 
 	return err
 }
 
-// waitReadyForRetry blocks until Attach publishes a token or the
-// non-inference retry budget runs out. The caller's deadline still applies.
 func (c *RPCClient) waitReadyForRetry(ctx context.Context) error {
 	waitCtx, cancel := context.WithDeadline(ctx, nonInferenceRetryDeadline(ctx))
 	defer cancel()
@@ -342,10 +291,6 @@ func (c *RPCClient) waitReadyForRetry(ctx context.Context) error {
 
 const maxUnauthenticatedRPCRetries = 1
 
-// isRetryableRPC is the Connect retry policy. Unavailable and 429-style
-// ResourceExhausted use the shared 5 s budget. Message-size ResourceExhausted
-// fails fast (IsRetryableNonInference). Unauthenticated is one extra attempt
-// for a token rotation race; a stable unauthenticated session fails fast.
 func isRetryableRPC(err error, unauthRetries *int) bool {
 	if IsRetryableNonInference(err) {
 		return true
@@ -418,11 +363,6 @@ func (c *RPCClient) gossipClient() rpcpbconnect.GossipServiceClient {
 	return c.gossip
 }
 
-// chatClientOptions gzips the request envelope (prompt + catch-up diffs) like
-// the unary clients and HTTP Send, from MinGzipBodyBytes up, or from compressMinBytes when it is positive. withGzipReadCap keeps that gzip registered
-// for WithSendGzip and stops response inflation at the read cap. The handler
-// never compresses ChatFrames, so response chunks are still one application
-// gzip stream and are not compressed twice.
 func chatClientOptions(compressMinBytes int) []connect.ClientOption {
 	options := []connect.ClientOption{
 		connect.WithReadMaxBytes(int(DefaultMaxBodySize)),
@@ -510,9 +450,6 @@ func (c *RPCClient) GetDiffs(ctx context.Context, from, to uint64) ([]types.Diff
 	return diffs, nil
 }
 
-// SessionHead is the executor tip read for a refused-timeout retry. It calls
-// SessionService.GetState on the peer session, using the gRPC codec when the
-// connection has it. The session token and AllowsSender gate that RPC.
 func (c *RPCClient) SessionHead(ctx context.Context) (uint64, []byte, error) {
 	if c == nil || !c.Uses(EndpointState) {
 		return 0, nil, fmt.Errorf("session head requires the state rpc")
@@ -643,8 +580,6 @@ func (c *RPCClient) SeedHeightSync(ctx context.Context) (ok bool, err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.heightSeedTimeout())
 	defer cancel()
-	// HTTP seed admits once and does not retry. Status results stay off the
-	// limiter (height-sync path); a dial failure is still a transport fault.
 	path := connectAdmissionPath(c.escrowID, rpcpbconnect.SessionServiceSeedHeightSyncProcedure)
 	if err := c.allowRequest(path); err != nil {
 		return false, err
@@ -811,9 +746,6 @@ func (c *RPCClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, pa
 	return c.challengeReceiptRaw(ctx, raw)
 }
 
-// ChallengeReceiptWires sends the payload and one page of stored wires. The
-// page is not decoded. It is encoded into Connect's send buffer and dropped;
-// a retry reads it again through reload. A nil reload keeps the page.
 func (c *RPCClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.DiffWire, reload host.WireReload) ([]byte, []*types.DevshardTx, error) {
 	if !c.Uses(EndpointChallengeReceipt) {
 		return c.HTTPClient.ChallengeReceiptWires(ctx, inferenceID, payload, diffs, reload)
@@ -863,8 +795,6 @@ func (c *RPCClient) challengeReceiptRaw(ctx context.Context, raw []byte) ([]byte
 	return receipt, mempool, nil
 }
 
-// ChallengeCatchUp sends one encoded page with a nil payload and drops the
-// response.
 func (c *RPCClient) ChallengeCatchUp(ctx context.Context, inferenceID uint64, diffs []types.DiffWire, protocolVersion string) error {
 	send, err := c.PrepareChallengeCatchUp(inferenceID, diffs, nil, protocolVersion)
 	if err != nil {
@@ -873,10 +803,6 @@ func (c *RPCClient) ChallengeCatchUp(ctx context.Context, inferenceID uint64, di
 	return send(ctx)
 }
 
-// PrepareChallengeCatchUp returns the send for one page. Each attempt encodes
-// the page into Connect's send buffer. With a reload, the first attempt drops
-// the page and a retry reads it again, so the send func does not reference
-// diffs while the executor applies them. A nil reload keeps the page.
 func (c *RPCClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.DiffWire, reload host.WireReload, protocolVersion string) (func(context.Context) error, error) {
 	if !c.Uses(EndpointChallengeReceipt) {
 		return c.HTTPClient.PrepareChallengeCatchUp(inferenceID, diffs, reload, protocolVersion)
@@ -898,10 +824,6 @@ func (c *RPCClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.Di
 	}, nil
 }
 
-// ChallengeReceiptWireBody is the Connect payload of a challenge that carries
-// the prompt and one page of stored wires. Each diff's Txs is the stored blob
-// with the nonce field prepended. The page is not decoded. RPCClient encodes
-// these bytes straight into the envelope it sends.
 func ChallengeReceiptWireBody(inferenceID uint64, payload *host.InferencePayload, diffs []types.DiffWire) ([]byte, error) {
 	body, err := newChallengeBody(inferenceID, payload, diffs)
 	if err != nil {
@@ -910,14 +832,10 @@ func ChallengeReceiptWireBody(inferenceID uint64, payload *host.InferencePayload
 	return body.appendTo(nil), nil
 }
 
-// ChallengeCatchUpBody is the Connect payload of a nil-payload catch-up page.
-// Each diff's Txs is the stored blob with the nonce field prepended.
 func ChallengeCatchUpBody(inferenceID uint64, diffs []types.DiffWire) ([]byte, error) {
 	return ChallengeReceiptWireBody(inferenceID, nil, diffs)
 }
 
-// VerifyTimeout must be on *RPCClient: the HTTP wrapper calls SendVerifyTimeout
-// on its own receiver, which would skip Connect.
 func (c *RPCClient) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
 	_ = artifacts
 	var djList []DiffJSON
@@ -975,8 +893,6 @@ const (
 	rpcPayloadReadBucketCount = 4
 )
 
-// rpcPayloadReadBuckets is WithReadMaxBytes on the cached GetPayload stubs.
-// payloadClient picks the smallest entry >= PayloadReadLimit(maxBytes).
 var rpcPayloadReadBuckets = [rpcPayloadReadBucketCount]int{
 	rpcPayloadRead32,
 	DefaultRPCPayloadMaxBytes,
@@ -998,10 +914,6 @@ func payloadReadBucket(maxBytes int64) int {
 	return rpcPayloadReadBuckets[payloadReadBucketIndex(maxBytes)]
 }
 
-// payloadDecodedSize is the per-inference pin: prompt + response bytes after
-// decode. HTTP GET bounds the JSON body with cappedReader; Connect
-// WithReadMaxBytes is the stub bucket (32 / 64 / 256 / 512 MiB), so this
-// is what keeps the two transports on the same limit.
 func payloadDecodedSize(resp *rpcpb.GetPayloadResponse) int64 {
 	if resp == nil {
 		return 0
@@ -1010,15 +922,10 @@ func payloadDecodedSize(resp *rpcpb.GetPayloadResponse) int64 {
 }
 
 func errPayloadDecodedTooLarge(n, limit int64) error {
-	// "larger than configured max" is isConnectMessageTooLarge: not retryable.
 	return connect.NewError(connect.CodeResourceExhausted,
 		fmt.Errorf("payload decoded size %d is larger than configured max %d", n, limit))
 }
 
-// payloadClient is the Connect GetPayload stub for this call's read cap.
-// Connect applies WithReadMaxBytes per client, not per RPC. The need is
-// PayloadReadLimit(maxBytes); the stub is the smallest prebuilt bucket
-// that is still >= that need (32 / 64 / 256 / 512 MiB).
 func (c *RPCClient) payloadClient(maxBytes int64) (rpcpbconnect.PayloadServiceClient, error) {
 	if c == nil {
 		return nil, fmt.Errorf("no peer connection")
@@ -1048,27 +955,13 @@ func (c *RPCClient) payloadClient(maxBytes int64) (rpcpbconnect.PayloadServiceCl
 	return client, nil
 }
 
-// GetPayload fetches inference payloads over Connect. maxBytes is the
-// per-inference read cap (PayloadResponseByteLimit); <=0 uses
-// DefaultRPCPayloadMaxBytes (64 MiB), matching HTTP GET. The Connect
-// stub is the smallest rpcPayloadReadBuckets entry >=
-// PayloadReadLimit(maxBytes) (32 / 64 / 256 / 512 MiB) — a transport
-// backstop. After decode, prompt+response must still fit
-// PayloadReadLimit(maxBytes) or the call is ResourceExhausted (dropped,
-// not truncated), same as HTTP cappedReader.
 func (c *RPCClient) GetPayload(ctx context.Context, req *rpcpb.GetPayloadRequest, maxBytes int64) (*rpcpb.GetPayloadResponse, error) {
 	if !c.Uses(EndpointPayload) {
 		return nil, fmt.Errorf("get payload: rpc endpoint not opted in")
 	}
-	// Signature must be the HTTP Authorization header value (base64 text)
-	// as UTF-8 bytes, not raw ECDSA. The server adapter does
-	// string(req.GetSignature()) then base64-decodes that string.
 	readyCtx, cancelReady := context.WithTimeout(ctx, chatReadyTimeout)
 	defer cancelReady()
 	if err := c.WaitReady(readyCtx); err != nil {
-		// The handshake budget expired while the caller is still running:
-		// the executor never became ready. A closed local session returns
-		// before that budget and stays a plain ErrPeerNotReady.
 		if readyCtx.Err() != nil && ctx.Err() == nil {
 			return nil, fmt.Errorf("get payload: %w", ErrPeerPayloadUnanswered)
 		}
@@ -1106,13 +999,6 @@ func (c *RPCClient) GetPayload(ctx context.Context, req *rpcpb.GetPayloadRequest
 	return out, nil
 }
 
-// cloneWithSigner keeps the PeerConn, Attach token, and endpoint set, and
-// replaces HTTPClient.signer. signEnvelope uses the new key, so openSigned
-// rejects a different address (PermissionDenied "envelope signer does not
-// match handshake"). RepairProbe clones to s.host.Signer(); that works
-// only when peerClients were stored host-signed (SetPeerClients). Do not
-// Attach as the clone's signer here — a second PeerConn is a product
-// feature no caller needs. ownsConn is false.
 func (c *RPCClient) cloneWithSigner(signer signing.Signer, timeout time.Duration) *RPCClient {
 	if c == nil {
 		return nil

@@ -82,7 +82,6 @@ func startCountedH2Host(t *testing.T, hostAddr string) *countedH2Host {
 	return host
 }
 
-// cutSessionRPC splits /devshard/{ver}/sessions/{escrow}/rpc/{procedure}.
 func cutSessionRPC(path string) (escrow, procedure string, ok bool) {
 	const marker = "/sessions/"
 	const rpc = "/rpc"
@@ -135,9 +134,9 @@ func waitPeerReadyTimeout(t *testing.T, pc *transport.PeerConn, d time.Duration)
 	}, d, 10*time.Millisecond)
 }
 
-// TestPeerConn_TenEscrowsShareOneH2Conn is one process in 10 escrows talking to
-// one host. Sessions stay per (host, version, signer); the TCP+h2
-// mux to that host is shared.
+// Test flow:
+// 1. Attach ten escrows of one process to one host.
+// 2. Require separate sessions per (host, version, signer) over one shared h2 connection.
 func TestPeerConn_TenEscrowsShareOneH2Conn(t *testing.T) {
 	const n = 10
 	httpguard.SetAllowPrivate(true)
@@ -168,8 +167,6 @@ func TestPeerConn_TenEscrowsShareOneH2Conn(t *testing.T) {
 	}
 	require.Len(t, tokens, n)
 
-	// Ready is published after Attach, before Watch starts asynchronously.
-	// Wait for server-side stream registration before checking the shared mux.
 	require.Eventually(t, func() bool {
 		return host.watches.Load() == int32(n)
 	}, 5*time.Second, 10*time.Millisecond, "each escrow keeps its own Watch stream")

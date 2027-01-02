@@ -10,7 +10,6 @@ import (
 	"devshard/logging"
 )
 
-// DEVSHARD_RPC_ENDPOINTS names (e.g. "gossip,diffs").
 const (
 	EndpointChat             = "chat"
 	EndpointGossip           = "gossip"
@@ -26,20 +25,10 @@ const (
 	EndpointPayload          = "payload"
 )
 
-// DefaultRPCMaxConnsPerPeer is MaxConnsPerHost on a PeerConn. Matches
-// DefaultRPCMaxStreams so concurrent Chats are not queued behind the
-// HTTP/1.1 pool, and so EffectiveMaxStreams is not clamped below the chat
-// cap. Advertised max_streams is still min(MaxStreams, MaxConns) if either
-// env is lowered.
 const DefaultRPCMaxConnsPerPeer = int(DefaultRPCMaxStreams)
 
-// DefaultRPCMaxIdleConnsPerPeer bounds the idle connections a PeerConn keeps per host; a burst's extra sockets close instead of waiting out IdleConnTimeout.
 const DefaultRPCMaxIdleConnsPerPeer = 128
 
-// HostRPCEscrowID is the URL escrow for Watch and live-session Attach
-// renewals. It is not a real escrow: the path keeps /sessions/:id/rpc/ so
-// versiond still matches the existing route shape. First Attach uses the
-// door escrow (AllowsSender). After that the token is the session.
 const HostRPCEscrowID = "_"
 
 const (
@@ -47,9 +36,6 @@ const (
 	envRPCMaxConnsPerPeer = "DEVSHARD_RPC_MAX_CONNS_PER_PEER"
 )
 
-// EndpointSet is the DEVSHARD_RPC_ENDPOINTS set. An empty set keeps the HTTP
-// client. Unset env is not empty: RPCEndpointsFromEnv returns every wired
-// method. "off" is the explicit empty set.
 type EndpointSet map[string]struct{}
 
 func (s EndpointSet) Empty() bool {
@@ -64,12 +50,6 @@ func (s EndpointSet) Has(name string) bool {
 	return ok
 }
 
-// attachRPCEndpoints are names whose client path currently sends
-// X-Devshard-Session. SelectTransport starts PeerConn only if the opt-in set
-// intersects this list. RPCClient.Uses is the same gate: an opted-in name
-// that is not on this list stays HTTP.
-//
-// Add a name here when that method actually calls Connect.
 var attachRPCEndpoints = []string{
 	EndpointChat,
 	EndpointSignatures,
@@ -102,9 +82,6 @@ var knownRPCEndpoints = map[string]struct{}{
 
 var unwiredRPCWarnOnce sync.Once
 
-// NeedsAttach is whether this set includes a method that currently needs
-// a host session token. Unknown names are kept in the set but do not
-// start Attach.
 func (s EndpointSet) NeedsAttach() bool {
 	for _, name := range attachRPCEndpoints {
 		if s.Has(name) {
@@ -114,8 +91,6 @@ func (s EndpointSet) NeedsAttach() bool {
 	return false
 }
 
-// ParseRPCEndpoints parses a comma-separated endpoint list. Unknown names
-// are kept so a future name is not silently dropped.
 func ParseRPCEndpoints(raw string) EndpointSet {
 	set := EndpointSet{}
 	for _, part := range strings.Split(raw, ",") {
@@ -128,7 +103,6 @@ func ParseRPCEndpoints(raw string) EndpointSet {
 	return set
 }
 
-// AllRPCEndpoints is every method that currently calls Connect.
 func AllRPCEndpoints() EndpointSet {
 	set := make(EndpointSet, len(attachRPCEndpoints))
 	for _, name := range attachRPCEndpoints {
@@ -142,9 +116,6 @@ var (
 	partialRPCWarnOnce   sync.Once
 )
 
-// ResolveRPCEndpoints returns every Connect method. An empty set is "not
-// set". A partial list, "off", or an unknown name is logged and replaced
-// with the full set so a retired Echo route is not the transport.
 func ResolveRPCEndpoints(set EndpointSet) EndpointSet {
 	if set.Empty() || endpointSetCoversAttach(set) {
 		if set.Empty() {
@@ -178,9 +149,6 @@ func endpointSetCoversAttach(set EndpointSet) bool {
 	return true
 }
 
-// RPCEndpointsFromEnv is every Connect method. DEVSHARD_RPC_ENDPOINTS is
-// ignored: a partial list or "off" used to send those methods to the retired
-// HTTP routes, which answer 410.
 func RPCEndpointsFromEnv() EndpointSet {
 	raw := strings.TrimSpace(os.Getenv(envRPCEndpoints))
 	if raw != "" {
@@ -203,8 +171,6 @@ func isAttachRPCEndpoint(name string) bool {
 	return false
 }
 
-// classifyUnwiredRPCEndpoints splits opt-in names that are not yet on
-// Connect (known names not in attachRPCEndpoints) from typos.
 func classifyUnwiredRPCEndpoints(s EndpointSet) (unwired, unknown []string) {
 	for name := range s {
 		if isAttachRPCEndpoint(name) {
@@ -236,7 +202,6 @@ func warnUnwiredRPCEndpoints(s EndpointSet) {
 	})
 }
 
-// RPCMaxConnsPerPeerFromEnv reads DEVSHARD_RPC_MAX_CONNS_PER_PEER.
 func RPCMaxConnsPerPeerFromEnv() int {
 	raw := strings.TrimSpace(os.Getenv(envRPCMaxConnsPerPeer))
 	if raw == "" {
@@ -249,11 +214,6 @@ func RPCMaxConnsPerPeerFromEnv() int {
 	return n
 }
 
-// SelectTransport returns http unchanged when no opted-in name needs a
-// host session token (empty set, typos, known names not yet wired) or
-// when hostAddress is empty (never share "@version"). Chat is on
-// attachRPCEndpoints: opt-in `chat` starts Attach. Otherwise it returns
-// an *RPCClient. The shared PeerConn attach loop starts from NewRPCClient.
 func SelectTransport(httpClient *HTTPClient, hostAddress string, endpoints EndpointSet, extra *ClientConfig) any {
 	warnUnwiredRPCEndpoints(endpoints)
 	if httpClient == nil || !endpoints.NeedsAttach() {

@@ -1,7 +1,7 @@
 # VerifyTimeout observability — proposal
 
 **Component:** gateway only (`devshard/user`, `logging.Stage`). No host change.
-**Status:** implemented (see `devshard/docs/verify-timeout-observability-plan.md`)
+**Status:** implemented
 **Related incident:** escrow `65405` nonce `12707` — `timeout_vote_queue_expired` on 4 verifiers after 120s, then `errors=4` / insufficient votes. A request-filtered dump could not show who held `SharedVerifierQueue`.
 
 Execution-timeout verify is a FinishInference mempool probe (`host.VerifyExecutionTimeout`). The queue still serializes those POSTs per verifier address (`MaxConcurrentVerifierRPCs`, default 10). When acquire fails, today's expire line includes who is in flight. Occupying RPCs live under **other** `request=` IDs; `inflight_snapshot` copies them onto the blocked request.

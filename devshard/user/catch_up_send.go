@@ -17,10 +17,6 @@ import (
 	"devshard/types"
 )
 
-// A failed catch-up chunk is resent in place before the catch-up gives up.
-// The host applies a chunk all or nothing and an identical resend is a no-op,
-// so a resend never skips or doubles a nonce. The cursor moves only on a
-// response, so a chunk that never succeeds is resent on the next run.
 var (
 	catchUpChunkAttempts  = 4
 	catchUpChunkRetryBase = 250 * time.Millisecond
@@ -29,21 +25,11 @@ var (
 
 var errCatchUpClosed = errors.New("session closed")
 
-// catchUpForSend returns the inline catch-up for a request to hostIdx that
-// carries target. A host more than one chunk behind is first sent every nonce
-// before target through chunked catch-up, so no request carries more than
-// one chunk: the host applies target only after every nonce before it.
-//
-// The chunked catch-up runs on the session's lifetime context, not ctx: an
-// attempt that is canceled stops waiting, but the host keeps being caught up
-// for the next request. Concurrent sends to the same host share it.
+// See README.md, "Catch-up".
 func (s *Session) catchUpForSend(ctx context.Context, hostIdx int, target uint64) ([]types.Diff, error) {
 	return s.catchUpForSendWith(ctx, hostIdx, target, nil)
 }
 
-// catchUpForSendWith is catchUpForSend that also runs onFault, once and on
-// the caller's goroutine, when the chunked catch-up it waits on finds the host
-// unreachable. See awaitHostCatchUp.
 func (s *Session) catchUpForSendWith(ctx context.Context, hostIdx int, target uint64, onFault func()) ([]types.Diff, error) {
 	s.mu.Lock()
 	diffs, ok, err := s.inlineCatchUpLocked(hostIdx, target)
@@ -72,9 +58,6 @@ func (s *Session) catchUpForSendWith(ctx context.Context, hostIdx int, target ui
 	return diffs, nil
 }
 
-// awaitHostCatchUp waits for hostIdx to be caught up through `through`.
-// onFault, when set, runs at most once: when a chunk try to the host goes
-// unanswered at the transport level, or at once if the host's last try did.
 func (s *Session) awaitHostCatchUp(ctx context.Context, hostIdx int, through uint64, onFault func()) error {
 	if refusal := s.hostCatchUpRefusal(hostIdx).standing(s.clock()); refusal != nil {
 		return refusal
@@ -98,9 +81,6 @@ func (s *Session) awaitHostCatchUp(ctx context.Context, hostIdx int, through uin
 	}
 }
 
-// hostCatchUpFault is closed at the first catch-up chunk try hostIdx leaves
-// unanswered and replaced once a chunk lands, so it is per host, not per run:
-// a send queued behind another run's turn hears of that run's faults too.
 func (s *Session) hostCatchUpFault(hostIdx int) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,7 +99,6 @@ func (s *Session) hostCatchUpFaultLocked(hostIdx int) chan struct{} {
 	return fault
 }
 
-// noteCatchUpTry records whether a chunk try reached hostIdx. See hostCatchUpFault.
 func (s *Session) noteCatchUpTry(hostIdx int, unreachable bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -136,10 +115,6 @@ func (s *Session) noteCatchUpTry(hostIdx int, unreachable bool) {
 	}
 }
 
-// catchUpTurn is one host's chunked catch-up lock. It is a channel rather than
-// a sync.Mutex so that a send waiting its turn is a durable block: inside a
-// synctest bubble a goroutine parked on a mutex stops the fake clock, and the
-// run holding the turn through a resend backoff would never wake.
 type catchUpTurn chan struct{}
 
 func (turn catchUpTurn) take() { turn <- struct{}{} }
@@ -155,18 +130,12 @@ func (turn catchUpTurn) tryTake() bool {
 
 func (turn catchUpTurn) give() { <-turn }
 
-// hostCatchUpRun is one background catch-up of a host. err is set before done
-// is closed.
 type hostCatchUpRun struct {
 	through uint64
 	done    chan struct{}
 	err     error
 }
 
-// startHostCatchUp brings hostIdx through `through` in the background. A send
-// that arrives while a run for the host is still waiting to start joins it and
-// raises its target, so a host that keeps failing costs one run at a time, not
-// one per send.
 func (s *Session) startHostCatchUp(hostIdx int, through uint64) *hostCatchUpRun {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,14 +194,10 @@ func (s *Session) noteCatchingUp(hostIdx int, delta int32) {
 	}
 }
 
-// HostCatchingUp reports whether a chunked catch-up to hostIdx is running.
-// It takes no lock, so a session-picker chooser may call it under s.mu.
 func (s *Session) HostCatchingUp(hostIdx int) bool {
 	return hostIdx >= 0 && hostIdx < len(s.catchingUp) && s.catchingUp[hostIdx].Load() > 0
 }
 
-// OtherHostReady reports whether some participant other than hostIdx's has no
-// chunked catch-up running. Lock-free like HostCatchingUp.
 func (s *Session) OtherHostReady(hostIdx int) bool {
 	if hostIdx < 0 || hostIdx >= len(s.group) {
 		return false
@@ -246,9 +211,6 @@ func (s *Session) OtherHostReady(hostIdx int) bool {
 	return false
 }
 
-// sendCatchUpChunk sends one chunk, resending it in place on a transient
-// failure. Each try has its own catchUpChunkTimeout; a try that used the whole
-// timeout is not repeated.
 func (s *Session) sendCatchUpChunk(ctx context.Context, hostIdx int, client HostClient, chunk []types.Diff) (*host.HostResponse, error) {
 	chunkNonce := chunk[len(chunk)-1].Nonce
 	delay := catchUpChunkRetryBase
@@ -282,9 +244,6 @@ func (s *Session) sendCatchUpChunk(ctx context.Context, hostIdx int, client Host
 	}
 }
 
-// catchUpHostUnreachable is a chunk try the host never answered: no HTTP
-// status and no Connect code a host sends. A host that answers, storage_busy
-// included, is applying its backlog at its own pace and is not one.
 func catchUpHostUnreachable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || transport.IsStorageBusy(err) {
 		return false
@@ -300,10 +259,6 @@ func catchUpHostUnreachable(err error) bool {
 	return true
 }
 
-// catchUpChunkRetryable is a failure an identical resend can clear: no
-// response, a 5xx or 429 (storage_busy among them), or a Connect code for the
-// same. A divergence, fork, other 4xx, or a host absent from the chain would
-// fail the same way again.
 func catchUpChunkRetryable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, transport.ErrHostRequestTooLarge) || errors.Is(err, ErrHostAbsentFromChain) {
 		return false

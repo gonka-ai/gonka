@@ -36,7 +36,6 @@ func TestAWallClockWaitIsNotOpenedByAFloorPastTheMark(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-// emptyHeaders is a header map that holds no row and counts how often it is read.
 type emptyHeaders struct{ reads atomic.Int32 }
 
 func (h *emptyHeaders) HeaderTimeMs(uint64, []byte) (int64, error) { return 0, types.ErrHeaderPending }
@@ -46,7 +45,6 @@ func (h *emptyHeaders) StoredAt(uint64) (headertime.Record, bool) {
 	return headertime.Record{}, false
 }
 
-// headerClockStarted confirms a nonce on the header clock and leaves its header map empty, so only the carried confirm time is known.
 func headerClockStarted(t *testing.T, windowSeconds int64) (*Session, uint64, *emptyHeaders) {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}

@@ -13,8 +13,6 @@ import (
 	"devshard/types"
 )
 
-// prepareNonce consumes one nonce so the session tracks an outcome for it, which is what
-// TimeoutDeadline reads.
 func prepareNonce(t *testing.T, session *Session) uint64 {
 	t.Helper()
 	prepared, err := session.PrepareInference(context.Background(), InferenceParams{
@@ -28,7 +26,6 @@ func prepareNonce(t *testing.T, session *Session) uint64 {
 	return prepared.Nonce()
 }
 
-// signedExecutorReceipt is the assigned executor's signature over the live record at confirmedAt.
 func signedExecutorReceipt(t *testing.T, session *Session, hosts []*signing.Secp256k1Signer, nonce uint64, confirmedAt int64) []byte {
 	t.Helper()
 	rec, ok := session.sm.GetInference(nonce)
@@ -41,10 +38,9 @@ func signedExecutorReceipt(t *testing.T, session *Session, hosts []*signing.Secp
 		rec.PromptHash, rec.Model, rec.InputLength, rec.MaxTokens, stamp)
 }
 
-// A confirmation timestamp only becomes chain state through the receipt that signs it. Without the
-// receipt no MsgConfirmStart is ever queued, so the record stays pending and an execution timeout —
-// the one this timestamp would select — is a vote every verifier has to reject. Believing the
-// timestamp alone lets a host bury each of its nonces in a round that can never pass.
+// Test flow:
+// 1. Report a confirmation time with no receipt.
+// 2. Require the nonce to stay answerable as a refusal.
 func TestProcessResponse_AConfirmationWithoutItsReceiptIsNotBelieved(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -59,8 +55,9 @@ func TestProcessResponse_AConfirmationWithoutItsReceiptIsNotBelieved(t *testing.
 		"an unproven confirmation must leave the nonce answerable as a refusal")
 }
 
-// Bytes that are not the executor's signature are not a confirmation. The chain rejects them,
-// the record stays pending, and a refusal is still the vote that can record the miss.
+// Test flow:
+// 1. Report bytes that are not the executor's signature.
+// 2. Require the refusal path to remain.
 func TestProcessResponse_AnUnverifiedReceiptIsNotBelieved(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -77,7 +74,9 @@ func TestProcessResponse_AnUnverifiedReceiptIsNotBelieved(t *testing.T) {
 	require.Empty(t, pendingConfirmStarts(session), "a receipt the chain would reject must not be queued")
 }
 
-// The assigned executor's signature is what the chain checks, so with one present the confirmation counts.
+// Test flow:
+// 1. Report the assigned executor's signature.
+// 2. Require the confirmation to count.
 func TestProcessResponse_AnExecutorSignedReceiptIsBelieved(t *testing.T) {
 	session, hosts, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -93,7 +92,9 @@ func TestProcessResponse_AnExecutorSignedReceiptIsBelieved(t *testing.T) {
 	require.Equal(t, "execution", reason)
 }
 
-// A signature from a different slot is not the assigned executor, so it must not cancel the refusal.
+// Test flow:
+// 1. Report a signature from another slot.
+// 2. Require the refusal not cancelled.
 func TestProcessResponse_AReceiptFromAnotherSlotIsNotBelieved(t *testing.T) {
 	session, hosts, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -116,8 +117,9 @@ func TestProcessResponse_AReceiptFromAnotherSlotIsNotBelieved(t *testing.T) {
 	require.Empty(t, pendingConfirmStarts(session))
 }
 
-// A forged confirm in the mempool shares the dedup key with the receipt. It must not be the message
-// that gets queued, and it must not be what cancels the refusal.
+// Test flow:
+// 1. Put a forged confirm in the mempool ahead of the receipt.
+// 2. Require the forged one neither queued nor cancelling the refusal.
 func TestProcessResponse_AForgedMempoolConfirmCannotShadowTheReceipt(t *testing.T) {
 	session, hosts, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)
@@ -164,7 +166,9 @@ func TestProcessResponse_AForgedMempoolConfirmIsNotBelieved(t *testing.T) {
 	require.Empty(t, pendingConfirmStarts(session))
 }
 
-// A host that reports neither is simply one that has not answered yet.
+// Test flow:
+// 1. Return neither a receipt nor a confirmation.
+// 2. Require the nonce to stay unanswered.
 func TestProcessResponse_NoConfirmationLeavesTheNonceRefusable(t *testing.T) {
 	session, _, _ := setupSession(t, 3, 1_000_000, 0)
 	nonce := prepareNonce(t, session)

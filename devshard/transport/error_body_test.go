@@ -10,8 +10,9 @@ import (
 	"devshard/internal/testutil"
 )
 
-// A host's error page reaches an error string, a metric label and a log line, so its size is the
-// host's choice unless the read is bounded.
+// Test flow:
+// 1. Return an error page three times the cap from a host.
+// 2. Require UpstreamStatusError.Body to keep exactly maxErrorBodyBytes.
 func TestAHugeErrorPageIsTruncatedBeforeItBecomesALabel(t *testing.T) {
 	oversized := strings.Repeat("x", maxErrorBodyBytes*3)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

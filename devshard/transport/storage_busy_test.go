@@ -23,7 +23,6 @@ import (
 	"devshard/types"
 )
 
-// poolFullStore never gets a connection for a diff batch.
 type poolFullStore struct {
 	*storage.Memory
 }
@@ -86,7 +85,6 @@ func TestIsHeaderPending(t *testing.T) {
 	require.True(t, IsRetryableNonInference(ce))
 }
 
-// cancelAwareEngine records whether its context was canceled while it ran.
 type cancelAwareEngine struct {
 	inner    *stub.InferenceEngine
 	started  chan struct{}
@@ -141,7 +139,6 @@ func TestServeInference_ClientCancelAfterReceiptStillFinishes(t *testing.T) {
 func TestHeaderPendingCannotServe(t *testing.T) {
 	ce := connect.NewError(connect.CodeUnavailable, errors.New("pending"))
 	ce.Meta().Set(HeaderDevshardError, DevshardErrorHeaderPending)
-	// Connect Unavailable is unreachable; a legacy header_pending tag does not change that.
 	require.True(t, executorUnreachable(ce))
 	require.True(t, executorUnreachable(connect.NewError(connect.CodeUnavailable, errors.New("draining"))))
 	require.False(t, executorUnreachable(types.ErrHeaderPending),

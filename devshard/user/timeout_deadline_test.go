@@ -56,9 +56,9 @@ func startedNonce(t *testing.T, session *Session, hosts []*signing.Secp256k1Sign
 }
 
 // Test flow:
-//  1. Start an inference whose executor receipt has landed in the record.
-//  2. Forget the session's in-memory outcome for it, as a gateway restart does.
-//  3. Expect an execution deadline from the wall clock against time(ConfirmedAtHeight). The forgotten wall clock of the receipt is not the deadline.
+// 1. Start an inference whose executor receipt has landed in the record.
+// 2. Forget the session's in-memory outcome for it, as a gateway restart does.
+// 3. Require the execution deadline to be the header-map time at ConfirmedAtHeight plus ExecutionTimeout.
 func TestTimeoutDeadlineReadsTheConfirmedHeightAfterARestart(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -84,9 +84,8 @@ func TestTimeoutDeadlineReadsTheConfirmedHeightAfterARestart(t *testing.T) {
 }
 
 // Test flow:
-//  1. Prepare an inference that no host has confirmed.
-//  2. Expect a refusal deadline counted from the send time plus TimeoutBuffer,
-//     the v6 legacy wall deadline.
+// 1. Prepare an inference that no host has confirmed.
+// 2. Require a refusal deadline of the send time plus the refusal window plus TimeoutBuffer, the v6 legacy wall deadline.
 func TestTimeoutDeadlineKeepsARecordWithoutTheStampRefused(t *testing.T) {
 	prev := TimeoutBuffer
 	TimeoutBuffer = 5 * time.Second
@@ -102,11 +101,6 @@ func TestTimeoutDeadlineKeepsARecordWithoutTheStampRefused(t *testing.T) {
 	require.Equal(t, sendTime.Add(time.Duration(session.sm.Config().RefusalTimeout)*time.Second+TimeoutBuffer), deadline)
 }
 
-// countingHeaders counts map reads. ms == 0 is an empty map. calls tracks
-// HeaderTimeMs, the floor-clock read the v7 timeout refinement makes on every
-// deadline check; storedCalls tracks StoredAt, the shadow's height-keyed
-// read. AwaitHeaderTimeMs and GetBlockHeader count calls the execution
-// trigger must not make.
 type countingHeaders struct {
 	calls       atomic.Int32
 	storedCalls atomic.Int32
@@ -134,8 +128,6 @@ func (c *countingHeaders) timeAt(height uint64) (int64, error) {
 	return 0, types.ErrHeaderPending
 }
 
-// StoredAt is the height-keyed read the execution deadline uses. It does not
-// fetch. A height that is not in the map stays a miss.
 func (c *countingHeaders) StoredAt(height uint64) (headertime.Record, bool) {
 	c.storedCalls.Add(1)
 	ms, err := c.timeAt(height)
@@ -145,7 +137,6 @@ func (c *countingHeaders) StoredAt(height uint64) (headertime.Record, bool) {
 	return headertime.Record{TimeMs: ms}, true
 }
 
-// setConfirmedHeightTime installs time(ConfirmedAtHeight). Other heights miss.
 func setConfirmedHeightTime(t *testing.T, session *Session, headers *countingHeaders, nonce uint64, ms int64) {
 	t.Helper()
 	rec, ok := session.sm.GetInference(nonce)
@@ -187,8 +178,6 @@ func TestRefusalOpensOnTheGatewayWallClock(t *testing.T) {
 	require.False(t, refusalPast(deadline.Add(-time.Millisecond), deadline), "one millisecond earlier is not past the deadline")
 	require.True(t, refusalPast(deadline.Add(time.Millisecond), deadline))
 
-	// A header time for the start stamp, far enough ahead that stamp Decide
-	// would be due. Legacy Active stays on the wall; the deadline does not move.
 	headers.ms.Store(time.Now().Add(24 * time.Hour).UnixMilli())
 	headers.calls.Store(0)
 	reason, filled := session.TimeoutDeadline(nonce, sendTime)
@@ -331,7 +320,6 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	require.Equal(t, "execution", result.Reason)
 	require.NotEqual(t, "skipped", result.Outcome)
 
-	// confirmed_at is already past and the map has no time: do not open, and log.
 	headers := &countingHeaders{}
 	session.StateMachine().SetHeaderTimes(headers)
 	session.mu.Lock()
@@ -352,8 +340,6 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	require.Zero(t, headers.awaited.Load())
 	require.Zero(t, headers.blockGets.Load())
 
-	// The poller's stamp is already past the interval. Putting that map back opens
-	// the challenge without a header fetch.
 	session.StateMachine().SetHeaderTimes(rig.gateway)
 	opened.Store(0)
 	result, _, _ = session.VoteTimeout(context.Background(), nonce, time.Now(), nil, types.TimeoutReason_TIMEOUT_REASON_EXECUTION)
@@ -363,8 +349,6 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	require.Zero(t, headers.awaited.Load(), "the gap did not call AwaitHeaderTimeMs")
 	require.Zero(t, headers.blockGets.Load(), "the gap did not call GetBlockHeader")
 
-	// Header-mode refusal needs a start stamp past RefusalTimeout (sendTime alone
-	// does not open). Seed the map for the pending nonce's start height.
 	pendingRec, ok := session.sm.GetInference(pending)
 	require.True(t, ok)
 	headers.byHeight = map[uint64]int64{pendingRec.StartedAtHeight: time.Now().Add(-refusal - time.Millisecond).UnixMilli()}
@@ -377,12 +361,10 @@ func TestExecutionOpensOnTheConfirmedHeight(t *testing.T) {
 	require.NotEqual(t, "skipped", result.Outcome)
 }
 
-// TestExecutionOpensWhenConfirmSitsBelowTheFloor is a confirm stamped at 102
-// after an ack has already raised F to 105. The floor index keeps running
-// maxima only, so 102 is not an entry. The header map still has that height.
-// ExecutionTimeout is 5s and the stored time is already older than that, so
-// the challenge is due. An empty map stays closed and the existing sweep
-// retries it; putting the row back opens the challenge.
+// Test flow:
+// 1. Confirm at height 102 after an ack raised `F` to 105, with the stored time past `ExecutionTimeout`.
+// 2. Require the challenge due from the header map.
+// 3. Require it closed with an empty map and open again once the row returns.
 func TestExecutionOpensWhenConfirmSitsBelowTheFloor(t *testing.T) {
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
 	config := testutil.DefaultConfig(len(hosts))
@@ -439,8 +421,6 @@ func TestExecutionOpensWhenConfirmSitsBelowTheFloor(t *testing.T) {
 	require.True(t, time.UnixMilli(stored.TimeMs).Add(exec).Before(time.Now()))
 	reason, deadline := session.TimeoutDeadline(nonce, time.Now())
 	require.Equal(t, "execution", reason)
-	// A due trigger is placed one millisecond in the past so the vote gate opens.
-	// A miss would wake in the future, on the feed poll.
 	require.True(t, deadline.Before(time.Now()))
 
 	session.mu.Lock()

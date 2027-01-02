@@ -50,7 +50,6 @@ func TestCappedGzipReaderStopsAcrossMembers(t *testing.T) {
 	require.ErrorIs(t, err, errGzipInflateCap)
 	require.Equal(t, afterLimit, src.n, "the over-cap Read must not pull more compressed bytes")
 
-	// A later message on the pooled reader still decodes.
 	require.NoError(t, r.Reset(bytes.NewReader(gzipBytes(t, []byte("ok")))))
 	again, err := io.ReadAll(r)
 	require.NoError(t, err)
@@ -99,8 +98,9 @@ func TestConnectClient_UnderCapGzipRoundTrip(t *testing.T) {
 	require.Empty(t, resp.Msg.GetRecords())
 }
 
-// connect-go decodes a non-200 unary error body without WithReadMaxBytes, so
-// the decompressor cap is the only bound on a gzipped error body.
+// Test flow:
+// 1. Return a gzipped non-200 unary error body.
+// 2. Require the decompressor cap to stop inflation, since connect-go applies no read limit to it.
 func TestConnectClient_GzipErrorBodyStopsInflating(t *testing.T) {
 	const capBytes = 16 << 10
 	wire := `{"code":"internal","message":"` + strings.Repeat("a", 4<<20) + `"}`
@@ -126,7 +126,7 @@ func TestChatClient_GzipBombStopsInflating(t *testing.T) {
 	bomb := gzipMembers(t, 1<<20, 12)
 	require.Less(t, len(bomb), int(DefaultMaxBodySize))
 	var env bytes.Buffer
-	env.WriteByte(0x01) // Connect envelope flag: compressed
+	env.WriteByte(0x01)
 	var size [4]byte
 	binary.BigEndian.PutUint32(size[:], uint32(len(bomb)))
 	env.Write(size[:])

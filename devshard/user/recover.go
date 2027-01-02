@@ -15,17 +15,9 @@ import (
 	"devshard/types"
 )
 
-// ErrLocalStateUnrecoverable marks a proven integrity failure in persisted
-// diff history: a nonce gap, a missing tail, or a state-root mismatch during
-// replay. Gateway startup deactivates and skips such escrows (like
-// bridge.ErrEscrowNotFound). Transient failures (I/O errors, full disk, chain
-// timeouts) are never classified and stay fatal, so escrow rotation cannot
-// mint replacements into a broken environment.
+// See README.md, "Retention and recovery".
 var ErrLocalStateUnrecoverable = errors.New("local session state unrecoverable")
 
-// validateDiffRange verifies the stored diffs cover [from, to] contiguously.
-// A missing tail (diffs end before latest_nonce) would otherwise recover
-// silently behind the hosts.
 func validateDiffRange(records []types.DiffRecord, from, to uint64) error {
 	expected := from
 	for _, rec := range records {
@@ -42,8 +34,6 @@ func validateDiffRange(records []types.DiffRecord, from, to uint64) error {
 	return nil
 }
 
-// unrecoverableRange turns a paged-read hole into the deactivate-and-skip
-// sentinel. Other errors (store failures, apply failures) pass through.
 func unrecoverableRange(scope string, from, to uint64, err error) error {
 	var gap *storage.DiffGapError
 	if errors.As(err, &gap) {
@@ -52,30 +42,9 @@ func unrecoverableRange(scope string, from, to uint64, err error) error {
 	return err
 }
 
-// snapshotInterval controls how often a state snapshot is saved -- both
-// during diff replay at recovery time AND during runtime via
-// Session.maybeSaveSnapshotLocked. After replay finishes, a final
-// snapshot is saved at the latest nonce so the next restart is fast.
-// During runtime, every snapshotInterval committed diffs trigger an
-// asynchronous snapshot so the persisted per-host catch-up cursor
-// (HostSyncNonce) stays fresh.
 const snapshotInterval = 500
 
-// sessionSnapshot is the on-disk wrapper for a session snapshot. It bundles
-// the state-machine state with the session-level per-host sync cursor so
-// that after a restart we can both:
-//   - restore the state machine without replaying every diff, AND
-//   - restore the per-host catch-up cursor so we know where each host left
-//     off applying diffs.
-//
-// Without (2), every host appears to be at nonce 0 after a restart and the
-// proxy sends only the newest diff in each request. Hosts that were behind
-// the snapshot at restart time then reject with "invalid nonce: must be
-// sequential: expected M, got N" because we never re-send the gap diffs.
-//
-// A blob with no state is not restored; recovery replays from nonce 1. A host
-// the cursor does not name has never answered, so it is at 0 and its prefix
-// is backfilled from the store.
+// See README.md, "Retention and recovery".
 type sessionSnapshot struct {
 	State            *types.EscrowState     `json:"state"`
 	HostSyncNonce    map[int]uint64         `json:"host_sync_nonce,omitempty"`
@@ -84,8 +53,6 @@ type sessionSnapshot struct {
 	HeightSyncFloor  *types.FloorIndexProto `json:"height_sync_floor,omitempty"`
 }
 
-// decodeSnapshot decodes a wrapped session snapshot. A bare EscrowState, or a
-// wrapper whose state is missing, is rejected.
 func decodeSnapshot(data []byte) (*types.EscrowState, map[int]uint64, map[uint64][]byte, map[uint64]uint64, *types.FloorIndexProto, error) {
 	var blob sessionSnapshot
 	if err := json.Unmarshal(data, &blob); err != nil {
@@ -97,9 +64,6 @@ func decodeSnapshot(data []byte) (*types.EscrowState, map[int]uint64, map[uint64
 	return blob.State, blob.HostSyncNonce, blob.CommittedEntries, blob.SealedNonces, blob.HeightSyncFloor, nil
 }
 
-// restoredHostCursor names every host in the group. A host the snapshot does
-// not name is at 0. A value past snapNonce can only be a host's unverified
-// claim, so it is clamped: no host can hold a nonce the journal does not.
 func restoredHostCursor(cursor map[int]uint64, groupSize int, snapNonce uint64) map[int]uint64 {
 	out := make(map[int]uint64, groupSize)
 	for h := 0; h < groupSize; h++ {
@@ -108,9 +72,6 @@ func restoredHostCursor(cursor map[int]uint64, groupSize int, snapNonce uint64) 
 	return out
 }
 
-// minHostSyncNonce returns the smallest cursor value across the group. A
-// missing host counts as 0. A host at 0 pulls the minimum to 0, and recovery
-// backfills that host from nonce 1.
 func minHostSyncNonce(cursor map[int]uint64, groupSize int) uint64 {
 	if len(cursor) == 0 || groupSize == 0 {
 		return 0
@@ -130,11 +91,7 @@ func minHostSyncNonce(cursor map[int]uint64, groupSize int) uint64 {
 	return minNonce
 }
 
-// RecoverSession rebuilds a user Session from persisted storage.
-// It loads session metadata and diffs, replays them through a fresh
-// StateMachine, and restores nonce, signatures, and diff history.
-// The group parameter must match the stored group; a mismatch returns an error.
-// Optional SMOptions (e.g. WithWarmKeyResolver) are forwarded to NewStateMachine.
+// See README.md, "Retention and recovery".
 func RecoverSession(
 	store storage.Storage,
 	signer signing.Signer,
@@ -190,7 +147,6 @@ func RecoverSession(
 		return finishRecover(sess, sm, 1)
 	}
 
-	// Try to restore from a snapshot to skip replaying old diffs.
 	var snapshotCursor map[int]uint64
 	snapshotRestored := false
 	replayFrom := uint64(1)
@@ -200,9 +156,6 @@ func RecoverSession(
 		if decodeErr != nil {
 			log.Printf("recover_session escrow=%s snapshot_nonce=%d unmarshal_failed=%v (replaying from 1)", escrowID, snapNonce, decodeErr)
 		} else {
-			// A rejected blob degrades to a journal replay; if that cannot run
-			// either, RestoreStateWithFloor fails closed rather than serving
-			// L0 from a floor we could not verify.
 			floor, floorErr := heightsync.FloorIndexFromProto(heightsync.FloorConfig{}, floorProto)
 			if floorErr != nil {
 				log.Printf("recover_session escrow=%s snapshot_nonce=%d floor_blob_rejected=%v (rebuilding from diffs)",
@@ -212,10 +165,6 @@ func RecoverSession(
 			if restErr := sm.RestoreStateWithFloor(snapState, floor); restErr != nil {
 				return nil, nil, fmt.Errorf("restore snapshot nonce %d: %w", snapNonce, restErr)
 			}
-			// A rejected blob has already advanced the machine, so replay from 1
-			// needs a fresh one. The snapshot root is not compared to the diff
-			// hash: a seal can fold into that nonce after the diff was stored,
-			// and replaying the diffs would drop it.
 			recreate := func() error {
 				fresh, ferr := state.NewStateMachine(
 					escrowID, meta.Config, meta.Group, meta.InitialBalance,
@@ -254,22 +203,10 @@ func RecoverSession(
 		log.Printf("recover_session escrow=%s snapshot_load_error=%v (replaying from 1)", escrowID, snapErr)
 	}
 
-	// Restore the per-host catch-up cursor.
 	for h, n := range snapshotCursor {
 		sess.hostSyncNonce[h] = n
 	}
 
-	// Backfill sess.diffs with pre-snapshot diffs that some host may still
-	// need. sess.diffs must contain a contiguous range covering every
-	// host's expected next-nonce, otherwise diffsForHost produces a
-	// non-contiguous slice and the host rejects (it requires sequential
-	// nonces, only silent-skipping diffs <= its currentNonce).
-	//
-	// A cursor whose slowest host is behind snapNonce backfills that suffix
-	// into sess.diffs. A host at 0, named or not, is included; the read is
-	// paged and sess.diffs stays capped. An ignored snapshot (future nonce,
-	// decode failure) replays from 1, which already covers the range, so
-	// this block does not run.
 	if snapshotRestored {
 		backfillFrom := minHostSyncNonce(sess.hostSyncNonce, len(group)) + 1
 		if backfillFrom <= snapNonce {
@@ -297,10 +234,6 @@ func RecoverSession(
 	}
 
 	if replayFrom > meta.LatestNonce {
-		// Snapshot-only path never runs the replay loop that restores
-		// signatures from DiffRecords. Reload the final-nonce signatures
-		// from the store so settlement can proceed without host round-trips
-		// when they were persisted before the restart.
 		if err := restoreSignaturesFromStore(sess, store, escrowID, meta.LatestNonce); err != nil {
 			return nil, nil, err
 		}
@@ -346,7 +279,6 @@ func RecoverSession(
 		return nil, nil, err
 	}
 
-	// Save a snapshot at the latest nonce so subsequent restarts are fast.
 	if replayFrom == 1 || uint64(replayed) >= snapshotInterval {
 		saveSnapshot(store, sm, escrowID, meta.LatestNonce, sess.hostSyncNonce)
 	}
@@ -354,11 +286,6 @@ func RecoverSession(
 	return finishRecover(sess, sm, replayFrom)
 }
 
-// restoreSignaturesFromStore loads persisted signatures for nonce into the
-// session. Used on the snapshot-only recovery path where the replay loop
-// (the usual signature restorer) is skipped. Missing/empty is not an error —
-// CollectSignatures can still refill from hosts after ComputeStateRoot
-// fallback in fetchSignature.
 func restoreSignaturesFromStore(sess *Session, store storage.Storage, escrowID string, nonce uint64) error {
 	if store == nil || nonce == 0 {
 		return nil
@@ -381,13 +308,8 @@ func finishRecover(sess *Session, sm *state.StateMachine, replayFrom uint64) (*S
 	if err := sm.RebuildSealedInferenceIndex(); err != nil {
 		return nil, nil, fmt.Errorf("rebuild sealed inference index: %w", err)
 	}
-	// A diff that stored its header rows replayed from those rows. Catch up
-	// from the lowest unfinished start so later timeout checks and the chat
-	// gate can read heights that were not on a diff record.
 	sm.WarmUnfinishedHeaders()
 	restoreHeartbeatProducer(sess, sm)
-	// Signatures are loaded only from the slowest cursor on; the trim marks
-	// the nonces below it as read-from-store.
 	sess.dropDiffPrefixLocked()
 	if sess.store == nil {
 		return sess, sm, nil
@@ -417,10 +339,6 @@ func finishRecover(sess *Session, sm *state.StateMachine, replayFrom uint64) (*S
 		}
 		return sess, sm, nil
 	}
-	// A tail replay or a snapshot restore keeps the obs rows on disk, so it
-	// rebuilds only when an earlier rebuild cleared them and never finished.
-	// That retry is best effort: obs is not state, and a failure keeps the
-	// mark for the next start instead of stopping the session.
 	pending, err := sess.store.ValidationObsRebuildPending(sess.escrowID)
 	if err != nil {
 		log.Printf("recover_session escrow=%s obs_rebuild_pending_read_failed=%v", sess.escrowID, err)
@@ -438,9 +356,6 @@ func finishRecover(sess *Session, sm *state.StateMachine, replayFrom uint64) (*S
 	return sess, sm, nil
 }
 
-// restoreAppliedTxKeys re-seeds the applied-key set from the journal so a host
-// mempool copy of an already-included tx is not re-queued. A hole leaves the
-// keys read so far: dedup is best effort, the state is already recovered.
 func restoreAppliedTxKeys(sess *Session, latest uint64) error {
 	err := storage.ReadDiffPages(sess.store, sess.escrowID, 1, latest, func(page []types.DiffRecord) error {
 		noteAppliedTxKeys(sess, page)
@@ -457,7 +372,6 @@ func restoreAppliedTxKeys(sess *Session, latest uint64) error {
 	return nil
 }
 
-// noteAppliedTxKeys records keys from one journal page. The page is not retained.
 func noteAppliedTxKeys(sess *Session, page []types.DiffRecord) {
 	if sess == nil {
 		return
@@ -480,14 +394,6 @@ func noteAppliedTxsLocked(sess *Session, txs []*types.DevshardTx) {
 	}
 }
 
-// restoreHeartbeatProducer restores the producer from the reconstructed log
-// (spec §10.4). There is no counter to carry over: a turn is named by the nonce
-// its span opens at, so the next span's identity follows from the restored
-// nonce. The session tracker is a clone of the SM's so compose can
-// report turn N's sync_vector without sharing the SM mutex. Wall-clock
-// lastTurnover is not persisted: a recovered quiet session is due immediately
-// rather than waiting out Interval from a lost t_last. An in-flight turn
-// still suppresses the next span until TurnTimeout, measured from recovery.
 func restoreHeartbeatProducer(sess *Session, sm *state.StateMachine) {
 	if sess == nil || sm == nil {
 		return
@@ -508,10 +414,6 @@ func restoreHeartbeatProducer(sess *Session, sm *state.StateMachine) {
 	sess.heartbeat.SettleTurn()
 }
 
-// saveSnapshot is the synchronous snapshot writer used during recovery.
-// It deep-copies state via sm.ExportState (under the SM RLock) and the
-// caller-provided cursor before marshaling, so the caller is free to
-// mutate hostSyncNonce after this returns.
 func saveSnapshot(store storage.Storage, sm *state.StateMachine, escrowID string, nonce uint64, hostSyncNonce map[int]uint64) {
 	cursor := make(map[int]uint64, len(hostSyncNonce))
 	for k, v := range hostSyncNonce {
@@ -520,18 +422,10 @@ func saveSnapshot(store storage.Storage, sm *state.StateMachine, escrowID string
 	writeSnapshot(store, escrowID, nonce, sm.ExportState(), cursor, sm.ExportCommittedEntries(), sm.ExportSealedNonces(), sm.ExportHeightSyncFloor())
 }
 
-// writeSnapshot persists a pre-prepared snapshot blob. The caller must
-// have already deep-copied state and cursor (so this function performs
-// only the JSON marshal + storage write and can run without any session
-// or state-machine locks held -- this is what enables async background
-// snapshots from the runtime hot path).
 func writeSnapshot(store storage.Storage, escrowID string, nonce uint64, state *types.EscrowState, cursor map[int]uint64, committedEntries map[uint64][]byte, sealedNonces map[uint64]uint64, heightSyncFloor *types.FloorIndexProto) {
 	_ = writeSnapshotErr(store, escrowID, nonce, state, cursor, committedEntries, sealedNonces, heightSyncFloor)
 }
 
-// writeSnapshotErr is writeSnapshot with an error return, for synchronous
-// callers (e.g. Session.FlushSnapshot on retire) that want to know whether the
-// snapshot landed. It logs on failure exactly like writeSnapshot.
 func writeSnapshotErr(store storage.Storage, escrowID string, nonce uint64, state *types.EscrowState, cursor map[int]uint64, committedEntries map[uint64][]byte, sealedNonces map[uint64]uint64, heightSyncFloor *types.FloorIndexProto) error {
 	blob := sessionSnapshot{State: state, HostSyncNonce: cursor, CommittedEntries: committedEntries, SealedNonces: sealedNonces, HeightSyncFloor: heightSyncFloor}
 	data, err := json.Marshal(blob)

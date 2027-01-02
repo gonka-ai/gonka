@@ -10,47 +10,16 @@ import (
 )
 
 const (
-	// DefaultRPCMessagesPerMin is the per-peer weight budget advertised and
-	// enforced after Attach.
-	DefaultRPCMessagesPerMin uint32 = 6000
-	// DefaultRPCMessagesBurst is the peer-bucket pulse (10% of the minute).
-	DefaultRPCMessagesBurst = DefaultRPCMessagesPerMin / 10
-	// DefaultRPCMaxChatsPerPeer is concurrent Chat streams for one peer.
-	// Watch has its own cap and does not spend this. It is a quarter of
-	// DefaultRPCMaxChatsTotal: one gateway that parks its streams cannot
-	// refuse every other gateway on the same child.
-	DefaultRPCMaxChatsPerPeer uint32 = 2560
-	// DefaultRPCMaxStreams is the per-peer non-Watch stream cap. Chat
-	// uses at most max-1 when max>1, so this stays one above the chat
-	// cap. This is the Connect interceptor, not HTTP/2 SETTINGS (per TCP).
-	DefaultRPCMaxStreams uint32 = DefaultRPCMaxChatsPerPeer + 1
-	// DefaultRPCMaxChatsTotal is the child-wide Chat ceiling. Watch does
-	// not spend this.
-	DefaultRPCMaxChatsTotal uint32 = 10240
-	// DefaultRPCMaxStreamsTotal is the child-wide non-Watch stream ceiling.
-	// Watch does not spend it; Watch is capped at MaxSessions. SETTINGS
-	// stays DefaultH2MaxConcurrentStreams so one mux can carry that roster.
-	DefaultRPCMaxStreamsTotal uint32 = DefaultRPCMaxChatsTotal + 1
-	// DefaultH2MaxConcurrentStreams is SETTINGS_MAX_CONCURRENT_STREAMS on
-	// the child h2c listen. Overlay muxes every peer's Watch onto one
-	// (or a few) versiond→child TCP connections, so this must match
-	// versiond's public listen and HAProxy tune.h2.max-concurrent-streams,
-	// and it stays above DefaultRPCMaxStreamsTotal. versioned copies the
-	// same value (versioned cannot import this module).
+	DefaultRPCMessagesPerMin      uint32 = 6000
+	DefaultRPCMessagesBurst              = DefaultRPCMessagesPerMin / 10
+	DefaultRPCMaxChatsPerPeer     uint32 = 2560
+	DefaultRPCMaxStreams          uint32 = DefaultRPCMaxChatsPerPeer + 1
+	DefaultRPCMaxChatsTotal       uint32 = 10240
+	DefaultRPCMaxStreamsTotal     uint32 = DefaultRPCMaxChatsTotal + 1
 	DefaultH2MaxConcurrentStreams uint32 = 16384
-	// DefaultRPCAttachFloorPerMin is the configured Attach ceiling. The
-	// enforced anonymous bucket is smaller: 50 tokens, refilled at 50 per
-	// second. A configured value below 50 is that burst and that refill.
-	DefaultRPCAttachFloorPerMin = 10_000
-	// MaxRPCAttachFloorPerMin is the highest DEVSHARD_RPC_ATTACH_PER_MIN_TOTAL
-	// we honor (10× default). Above that, parse / WithDefaults warn (env) or
-	// clamp. -1 stays unlimited. The enforced bucket does not grow with this.
-	MaxRPCAttachFloorPerMin = 100_000
-	// DefaultRPCLimiterMaxEntries is the per-map cap on distinct peer keys.
-	// Idle buckets older than a minute are evicted first. Peer maps then
-	// refuse a new key (finding 18: advertised rate stays the named bucket).
-	// Stream maps refuse new peers instead of clearing.
-	DefaultRPCLimiterMaxEntries = 100_000
+	DefaultRPCAttachFloorPerMin          = 10_000
+	MaxRPCAttachFloorPerMin              = 100_000
+	DefaultRPCLimiterMaxEntries          = 100_000
 )
 
 const (
@@ -62,49 +31,21 @@ const (
 	envRPCAttachPerMinTotal = "DEVSHARD_RPC_ATTACH_PER_MIN_TOTAL"
 )
 
-// UnlimitedRPCLimit is the sentinel for "do not enforce this cap".
 const UnlimitedRPCLimit uint32 = math.MaxUint32
 
-// ChannelLimitConfig is the env-resolved channel budget advertised on Attach
-// and enforced by the Connect interceptor. Zero fields mean defaults.
+// See README.md, "Rate limits and traffic statistics".
 type ChannelLimitConfig struct {
-	Disabled bool
-	// MessagesPerMin is the per-peer weight budget. UnlimitedRPCLimit disables it.
-	MessagesPerMin uint32
-	// MessagesBurst is tokens available at rest. Zero means 10% of MessagesPerMin.
-	MessagesBurst uint32
-	// MaxStreams is the configured Watch+Chat cap before min(MaxStreams, MaxConns).
-	MaxStreams uint32
-	// MaxStreamsTotal is the child-wide Watch+Chat cap. Zero means
-	// DefaultRPCMaxStreamsTotal. UnlimitedRPCLimit (-1) disables it.
-	// Not advertised: clients still pace max_streams per peer.
-	MaxStreamsTotal uint32
-	// MaxChatsTotal is the child-wide Chat cap. Zero means
-	// min(MaxStreamsTotal, DefaultRPCMaxChatsTotal). Watch does not spend it.
-	MaxChatsTotal uint32
-	// MaxConns is this process's HTTP/1.1 PeerConn pool
-	// (MaxConnsPerHost). Zero means
-	// DefaultRPCMaxConnsPerPeer / DEVSHARD_RPC_MAX_CONNS_PER_PEER.
-	// Advertised and enforced max_streams is min(MaxStreams, MaxConns).
-	MaxConns int
-	// AttachFloorPerMin sizes the anonymous Attach bucket. Zero means
-	// DefaultRPCAttachFloorPerMin. Values above MaxRPCAttachFloorPerMin are
-	// clamped. math.MaxInt is unlimited. A value of at least 50 enforces a
-	// 50-token bucket refilled at 50 per second; a smaller value is both
-	// the burst and the per-second refill.
+	Disabled          bool
+	MessagesPerMin    uint32
+	MessagesBurst     uint32
+	MaxStreams        uint32
+	MaxStreamsTotal   uint32
+	MaxChatsTotal     uint32
+	MaxConns          int
 	AttachFloorPerMin int
-	// MaxEntries caps distinct keys per limiter map. Zero means
-	// DefaultRPCLimiterMaxEntries. Tests lower it; production does not
-	// advertise it. Peer maps refuse a new key at cap.
-	MaxEntries int
+	MaxEntries        int
 }
 
-// LoadChannelLimitConfig reads DEVSHARD_RPC_* limit env vars. Unset →
-// default (no log). "0", invalid, or the numeric UnlimitedRPCLimit sentinel
-// (4294967295) → default and a warn. "-1" → unlimited for that cap.
-// DEVSHARD_RPC_LIMITS=off disables all interceptor buckets and the Attach
-// process floor. Per-IP Attach is not configured here; it belongs on
-// versiond / Phase 6 proxy (`src`).
 func LoadChannelLimitConfig() ChannelLimitConfig {
 	cfg := ChannelLimitConfig{
 		Disabled:          strings.EqualFold(strings.TrimSpace(os.Getenv(envRPCLimitsOff)), "off"),
@@ -118,8 +59,6 @@ func LoadChannelLimitConfig() ChannelLimitConfig {
 	return cfg.WithDefaults()
 }
 
-// WithDefaults fills zeros. Disabled configs skip per-cap defaults and set
-// the Attach process floor to unlimited.
 func (c ChannelLimitConfig) WithDefaults() ChannelLimitConfig {
 	if c.Disabled {
 		c.AttachFloorPerMin = math.MaxInt
@@ -162,16 +101,10 @@ func (c ChannelLimitConfig) WithDefaults() ChannelLimitConfig {
 	return c
 }
 
-// IsUnlimitedRPCLimit reports a cap that the interceptor must not enforce.
 func IsUnlimitedRPCLimit(n uint32) bool {
 	return n == UnlimitedRPCLimit
 }
 
-// ProcessStreamCaps is the child-wide Chat stream ceiling and the Chat
-// slice of it (one MLNode). Watch is not part of this ceiling. unlimited
-// is true when the process ceiling is off (DEVSHARD_RPC_LIMITS=off or
-// MAX_STREAMS_TOTAL=-1). SETTINGS stays DefaultH2MaxConcurrentStreams; this is the interceptor,
-// not the mux.
 func (c ChannelLimitConfig) ProcessStreamCaps() (streams, chats uint32, unlimited bool) {
 	if c.Disabled {
 		return UnlimitedRPCLimit, UnlimitedRPCLimit, true
@@ -212,11 +145,6 @@ func parseRPCLimit(env string, def uint32) uint32 {
 	return uint32(n)
 }
 
-// EffectiveMaxStreams is the Watch+Chat cap this process advertises and
-// enforces: min(MaxStreams, MaxConns) so Attach max_streams is not above
-// the HTTP/1.1 PeerConn pool. Unlimited MaxStreams is unchanged. Disabled
-// configs keep MaxStreams as WithDefaults left it (advertise path uses
-// UnlimitedRPCLimit).
 func (c ChannelLimitConfig) EffectiveMaxStreams() uint32 {
 	c = c.WithDefaults()
 	if c.Disabled || IsUnlimitedRPCLimit(c.MaxStreams) {
@@ -263,9 +191,6 @@ func parseRPCLimitInt(env string, def int) int {
 	return n
 }
 
-// ClampAttachFloorPerMin caps a configured Attach floor. math.MaxInt
-// (unlimited / Disabled) is unchanged. Zero and negative are left for
-// WithDefaults to replace with DefaultRPCAttachFloorPerMin.
 func ClampAttachFloorPerMin(n int) int {
 	if n <= 0 || n == math.MaxInt {
 		return n

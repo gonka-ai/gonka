@@ -19,14 +19,11 @@ import (
 	"devshard/types"
 )
 
-// InferenceSink is the SSE byte destination. HTTP uses Echo's Response
-// (gzip middleware). RPC wraps a gzip.Writer that emits ChatFrames.
 type InferenceSink interface {
 	http.ResponseWriter
 	http.Flusher
 }
 
-// InferenceCall is one Chat / HandleInference execution.
 type InferenceCall struct {
 	MempoolChunks bool
 	SessionID     string
@@ -39,8 +36,6 @@ type InferenceCall struct {
 	Op            *observability.Operation
 }
 
-// ServeInference is the transport-neutral core behind POST .../chat/completions
-// and SessionService.Chat. Callers enforce owner-only and supply a sink.
 func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	if call.Sink == nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "missing inference sink")
@@ -112,7 +107,6 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 				"HandleInference: storage busy", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
 		if errors.Is(err, types.ErrHeaderPending) {
-			// Ordinary 503: no header_pending tag (challenge/apply no longer need it).
 			return observability.FailNoReceipt(ctx, s.host.EscrowID(), reason, where,
 				"HandleInference: header pending", echo.NewHTTPError(http.StatusServiceUnavailable, err.Error()).SetInternal(err))
 		}
@@ -203,8 +197,6 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 			s.logOutboundHeightSync(nil, req.Nonce)
 		}
 	}
-	// The receipt's ConfirmStart is already in the mempool, so a receipt the
-	// client did not get still binds this host: execute without the client.
 	if werr := writeSSEEvent(w, receiptWrapper); werr != nil {
 		observability.RecordReceiptWriteFailure(ctx, s.host.EscrowID(), resp.InferenceID, resp.Nonce, observability.ReasonReceiptWriteErr, observability.WhereTransportWriteReceiptSSE)
 		if resp.ExecutionJob != nil {
@@ -282,11 +274,6 @@ func (s *Server) ServeInference(ctx context.Context, call InferenceCall) error {
 	return nil
 }
 
-// shouldStripReplayLogprobs reports whether a replayed stored response should
-// strip logprobs before forwarding to the gateway. Stored payloads retain
-// forced/compressed logprobs for validation; keep them on replay only when the
-// gateway explicitly disabled logprobs optimization or the caller requested
-// logprobs (matching completionapi.ModifyRequestBodyWithLogprobsMode).
 func shouldStripReplayLogprobs(req host.HostRequest) bool {
 	var prompt []byte
 	if req.Payload != nil {
@@ -295,7 +282,6 @@ func shouldStripReplayLogprobs(req host.HostRequest) bool {
 	return StripStoredReplayLogprobs(prompt, req.LogprobsOptimizationOverride)
 }
 
-// StripStoredReplayLogprobs reports whether a stored-response replay should drop logprobs.
 func StripStoredReplayLogprobs(prompt []byte, optimizationOverride *bool) bool {
 	if optimizationOverride != nil && !*optimizationOverride {
 		return false
@@ -314,19 +300,10 @@ func promptAsksForLogprobs(prompt []byte) bool {
 	return completionapi.RequestMapAsksForLogprobs(requestMap)
 }
 
-// frameSigningSink is a sink that can sign the frames it sends.
 type frameSigningSink interface {
 	SignFrames(*host.ChatFrameSchedule, *ChatFrameSigner)
 }
 
-// startFrameSigning signs this stream when the gateway asked for Chat frames
-// and this host is the inference's executor: it verified the payload against
-// the started record, so the frames carry its answer, run now or replayed
-// from storage. Nil ChatFrames means the gateway disabled join/sign for this
-// request, so the stream stays unsigned. A catch-up, a finalize or a host
-// that is not the executor keeps unsigned per-event frames. It runs before
-// the receipt is written, so the first signature covers the stream from its
-// first byte.
 func (s *Server) startFrameSigning(w InferenceSink, req host.HostRequest, resp *host.HostResponse) {
 	if req.ChatFrames == nil {
 		return

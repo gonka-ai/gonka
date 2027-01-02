@@ -1,6 +1,6 @@
 # Chat frame signatures and chunking
 
-**Status:** design. Sparse signing on `devshard/v7` is summarized in [sparse-chat-frame-signatures-pr.md](./sparse-chat-frame-signatures-pr.md). Steps and status: [chat-frame-sparse-signature-plan.md](./chat-frame-sparse-signature-plan.md). Challenge apply is on `ak/devshard-unified-gateway-challenge` ([unified-gateway-challenge-plan.md](./unified-gateway-challenge-plan.md)).
+**Status:** design. Sparse signing is implemented on `devshard/v7`.
 
 Gzip `ChatFrame`s are **transport only** (`Join`, 16 KiB spill, coalesce). Attestation binds **finished SSE events**, not gzip frame cuts. Each finished event is hashed; each signature chains those event hashes from the previous signature (or the stream seed) and binds a cumulative content-token count for that prefix. A later dispute opens one finished event plus sibling event hashes — not a spilled mid-event frame — so honest spills cannot false-strike.
 
@@ -163,6 +163,18 @@ The same rules at the defaults (`Join = 5`, `SignEvery = 61`), ten tokens, then 
 | 3 | tokens 7–10 and `[DONE]` | yes, tail. `token_count` 10 |
 
 No SignEvery checkpoint before the tail, because 61 content tokens are never reached.
+
+## Sink and verifier rules
+
+- Gzip frames are transport. A signature covers the finished events recorded so far, so an unsigned spill in the middle of an event carries none. A blank line `\n\n` or `\r\n\r\n` finishes an event; `\r\n\n` does not.
+- A content chunk that is released is the tail of what the sink holds. The receipt holds no content token, so it is signed without taking a chunk number.
+- The first content chunk waits for the next content token, a terminal event or the 15 s maximum hold. After it has left, `SignEvery` may flush without waiting for `Join`.
+- On an unsigned stream the first finished event after the receipt is the first model token and leaves even under the coalesce cut. After it a cut of zero flushes every finished event, and a positive cut holds events until that many bytes.
+- A role-only or finish line longer than the scan cap is not a content token, and its bytes are not kept. An unfinished line at close has no class and is not a token.
+- The verifier treats `[DONE]` without a `finish_reason` as a bad close, unless the stream ended with an error object, which is its own close.
+- A stream cursor may sit in the gap between events but must not reach the end of the next finished event, so an inflated `stream_bytes` cannot swallow a later window.
+- The first signature yields every key it recovers as candidates, and each later signature keeps only those it verifies under; a signature that matches none fails the stream. Incomplete coverage still authorizes, so the count of signed frames reflects those that did verify. `signing.RecoverCompactPubKeys` and `signing.VerifyCompact` reject high-S signatures from the first one.
+- A finalize or catch-up send has no answer to check. A request with a payload that names a signer but omits the prompt hash is an error, because the verifier would otherwise skip every frame. An early abort ignores signatures still in the unread buffer.
 
 ## Where this sits in the code
 

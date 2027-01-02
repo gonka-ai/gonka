@@ -592,8 +592,6 @@ func TestSelectTransport_UnwiredNamesWarnOnce(t *testing.T) {
 	_ = SelectTransport(httpClient, "gonka1warn", ParseRPCEndpoints("typo"), nil)
 	require.Len(t, capLog.warns, 1, "unwired-name warn is one-shot")
 
-	// A wired name starts the attach loop. A refused dial logs its own
-	// warning, so only the unwired-name warning is forbidden here.
 	resetUnwiredRPCWarnForTest()
 	before := len(capLog.warns)
 	wired := SelectTransport(httpClient, "gonka1warn", ParseRPCEndpoints(EndpointSignatures), nil)
@@ -827,8 +825,9 @@ func TestRPCClient_WithoutAdmissionCloseDoesNotRelease(t *testing.T) {
 	require.False(t, PeerConnRegistered(host, peerConnConfigFromClient(httpClient, host, nil).version()))
 }
 
-// CloneWithSigner must not open a second PeerConn. RepairProbe clones to
-// the host key on the stored Attach; a new handshake would be a product change.
+// Test flow:
+// 1. Clone an RPC client with the host signer.
+// 2. Require no second `PeerConn`: repair probes re-sign on the stored attach.
 func TestRPCClient_CloneWithSignerKeepsConn(t *testing.T) {
 	peer := devtest.MustGenerateKey(t)
 	host := "gonka1clonesigner"

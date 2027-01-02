@@ -1,11 +1,6 @@
 # Peer RPC connection setup
 
-Companion to [`grpc-transport-plan.md`](./grpc-transport-plan.md) (design) and
-[`grpc-transport-phases.md`](./grpc-transport-phases.md) (execution order). This page is the
-**mechanical** picture: how a peer opens an RPC session on InferenceUrl, why phases 1–5
-stay HTTP/1.1 (children are loopback-only), and how phase 6 carries HTTP/2 **end to end**
-on InferenceUrl's own port, recognised in band by the public proxy so that it **skips
-nginx**, with Connect over HTTP/1.1 as the fallback when a peer's origin does not speak it.
+This page is the **mechanical** picture: how a peer opens an RPC session on InferenceUrl, why phases 1–5 stay HTTP/1.1 (children are loopback-only), and how phase 6 carries HTTP/2 **end to end** on InferenceUrl's own port, recognised in band by the public proxy so that it **skips nginx**, with Connect over HTTP/1.1 as the fallback when a peer's origin does not speak it.
 
 Join hop inventory (JSON today, `/rpc/` after phase 6):
 [`high-availability-architecture.md`](./high-availability-architecture.md).
@@ -334,9 +329,7 @@ not the unknown-id budget and they do not key on gonka address.
 
 ### RPC channel weights
 
-One token bucket after handshake. Watch/Chat stay a **concurrent slot cap** (`max_streams`,
-default 2561, with Chat stopped at 2560; process-wide Chat stops at 10240). Only the escrow owner takes a Chat slot, after its envelope is read. Weights are protocol constants (not env). Effective max if that
-event is the only traffic is `floor(budget / weight)`.
+One token bucket after handshake. Chat stays a **concurrent slot cap** (`max_streams`, default 2561, with Chat stopped at 2560; process-wide Chat stops at 10240). Watch does not take a Chat slot and has its own caps (8 per peer, `MaxSessions` per child). Only the escrow owner takes a Chat slot, after its envelope is read. Weights are protocol constants (not env). Effective max if that event is the only traffic is `floor(budget / weight)`.
 
 | Bucket | Key | Default | Env |
 |---|---|---|---|
@@ -369,9 +362,7 @@ is unlimited).
 | GetDiffs | 60 | 100/min |
 | Attach / Watch | 0 | floor / stream cap, not this bucket |
 
-The handshake gate charges the process floor on a `Content-Length` larger
-than 4 KiB, then rejects with no decode. A token issued for a real door
-refunds the floor slot for a live/grace peer.
+The handshake gate refuses an Attach whose `Content-Length` is larger than 4 KiB with no decode and without taking a bucket token.
 
 GetDiffs shares the peer pie: 100 diffs at weight 60 is the whole 6000 for
 that minute. There are no dedicated GET buckets and no `attach_per_min` count

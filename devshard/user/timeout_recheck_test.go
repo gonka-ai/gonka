@@ -14,8 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The caller separates a settled vote from an unsettled one by unwrapping, so a refusal that arrives
-// unwrapped is read as success. This pins the wrapping at the source, where it has to happen.
+// Test flow:
+// 1. Make a timeout unapplied.
+// 2. Require the error to arrive wrapped, so it cannot read as success.
 func TestHandleTimeoutReportsAnUnappliedTimeoutAsSuchWhenTheGroupWillNotVote(t *testing.T) {
 	const escrowID = "escrow-novotes"
 	hostSigners := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -27,7 +28,6 @@ func TestHandleTimeoutReportsAnUnappliedTimeoutAsSuchWhenTheGroupWillNotVote(t *
 	}
 	verifier := signing.NewSecp256k1Verifier()
 
-	// Nil clients: every verifier is unreachable, so the vote can never reach the threshold.
 	clients := make([]HostClient, len(hostSigners))
 	userMachine, err := state.NewStateMachine(escrowID, configuration, group, 1_000_000, userKey.Address(), verifier,
 		testutil.MustMemoryStore(t, escrowID, userKey.Address(), configuration, group, 1_000_000))

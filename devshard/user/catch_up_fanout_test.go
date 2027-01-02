@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Releases every waiter only once all of them have arrived.
 type arrivalBarrier struct {
 	remaining atomic.Int32
 	released  chan struct{}

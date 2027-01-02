@@ -13,15 +13,12 @@ import (
 	"devshard/transport/rpcpb/rpcpbconnect"
 )
 
-// SessionHeader is the bearer from Attach. Every RPC except Attach must carry
-// it; requests without a completed handshake are dropped.
 const SessionHeader = transport.SessionHeader
 
 type peerKey struct{}
 type tokenKey struct{}
 type responseWriterKey struct{}
 
-// PeerFromContext is the address bound by a successful handshake.
 func PeerFromContext(ctx context.Context) string {
 	v, _ := ctx.Value(peerKey{}).(string)
 	return v
@@ -31,8 +28,6 @@ func withPeer(ctx context.Context, addr string) context.Context {
 	return context.WithValue(ctx, peerKey{}, addr)
 }
 
-// TokenFromContext is the Attach token the interceptor admitted. Watch uses
-// this instead of WatchRequest.session_token. Unary RPCs do not stash it.
 func TokenFromContext(ctx context.Context) []byte {
 	v, _ := ctx.Value(tokenKey{}).([]byte)
 	return v
@@ -51,12 +46,10 @@ func responseWriterFromContext(ctx context.Context) http.ResponseWriter {
 	return w
 }
 
-// EncodeSessionToken is the on-wire form of AttachResponse.session_token.
 func EncodeSessionToken(token []byte) string {
 	return transport.EncodeSessionToken(token)
 }
 
-// SetSessionHeader puts the Attach token on a Connect request.
 func SetSessionHeader(h http.Header, token []byte) {
 	transport.SetSessionHeader(h, token)
 }
@@ -74,15 +67,7 @@ func isImplementedRPC(implemented map[string]struct{}, path string) bool {
 	return ok
 }
 
-// handshakeGate admits non-Attach RPCs from the session header before Connect
-// reads the body. Unary interceptors run after protobuf decode; this wrapper
-// does not. The ResponseWriter is stashed on Watch and Chat, the session
-// token only on Watch. Unimplemented procedures (unmounted Gossip/Payload,
-// junk paths) are answered here before the peer budget is charged, so
-// Connect never reads the body. Chat is counted as pending here and gets a
-// read deadline; its stream slot and weight wait for the owner check
-// (admitChat). Attach's anonymous bucket bounds ECDSA. A body over 4 KiB is
-// refused here and does not take a bucket token.
+// See README.md, "Admission order".
 func handshakeGate(auth *PeerAuthHandler, next http.Handler, implemented map[string]struct{}) http.Handler {
 	ew := connect.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +110,6 @@ func handshakeGate(auth *PeerAuthHandler, next http.Handler, implemented map[str
 			defer gate.finish()
 			ctx = withChatGate(ctx, gate)
 		}
-		// Chat is charged by admitChat after acquireStream (finding 6).
-		// Watch is weight 0 so charging here is a no-op.
 		if !chat && !watch {
 			if err := auth.limiter.charge(ctx, PeerFromContext(ctx), r.URL.Path); err != nil {
 				auth.observeRPC(ctx, r.URL.Path, PeerFromContext(ctx), true, false, false, false)
@@ -172,12 +155,6 @@ func (s *sessionInterceptor) admit(ctx context.Context, procedure string, header
 	if isAttachPath(procedure) {
 		return ctx, nil
 	}
-	// handshakeGate already admitted this request before Connect read the
-	// body, and nothing off the wire can set a context value, so a bound peer
-	// means the token was decoded and looked up one layer out. Admitting again
-	// would double the hex decode and the read lock on every RPC. The fallback
-	// keeps this interceptor a complete gate on its own for any mux built
-	// without the wrapper.
 	if PeerFromContext(ctx) != "" {
 		return ctx, nil
 	}
@@ -207,8 +184,6 @@ func (s *rateLimitInterceptor) WrapStreamingHandler(next connect.StreamingHandle
 		procedure := conn.Spec().Procedure
 		peer := PeerFromContext(ctx)
 		if isChatPath(procedure) {
-			// This runs before Connect reads the envelope. Chat takes its
-			// slot and weight in SessionHandler.Chat (admitChat).
 			if chatGateFromContext(ctx) == nil {
 				ctx = withChatGate(ctx, &chatGate{auth: s.auth})
 			}
@@ -278,7 +253,6 @@ func admitSession(auth *PeerAuthHandler, ctx context.Context, header http.Header
 	observability.IncPeerRPCGate(gateReasonAdmitted)
 	ctx = withPeer(ctx, peer)
 	if stashToken {
-		// Watch is the only reader of TokenFromContext.
 		ctx = withToken(ctx, append([]byte(nil), raw...))
 	}
 	return ctx, nil
@@ -296,14 +270,10 @@ var errInvalidSessionToken = errors.New("invalid session token")
 
 func observeGateForged(ctx context.Context, err error) {
 	observability.IncPeerRPCGate(gateReasonForged)
-	// Debug, not warn: this path needs no credentials.
-	// gate_total{reason="forged"} is the operator signal.
 	observability.Log(ctx, observability.LevelDebug, "peer RPC handshake forged",
 		observability.StageRequest, observability.WherePeerRPCGate, EscrowIDFromContext(ctx), observability.ReasonInvalidSignature, err)
 }
 
-// requirePeer is the data-RPC identity: handshake peer + URL escrow.
-// Handlers must not read a sender from the request body.
 func requirePeer(ctx context.Context) (peer, escrow string, err error) {
 	peer = PeerFromContext(ctx)
 	if peer == "" {
@@ -320,9 +290,6 @@ func handshakeRequired() error {
 	return connect.NewError(connect.CodeUnauthenticated, errors.New("handshake required"))
 }
 
-// invalidSessionToken is handshakeRequired plus the header versiond counts.
-// Only a presented token uses it. An empty header stays handshakeRequired so
-// a client that has not attached yet does not spend the per-IP budget.
 func invalidSessionToken() error {
 	return withDevshardError(handshakeRequired(), transport.DevshardErrorInvalidSessionToken)
 }

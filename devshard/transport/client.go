@@ -41,9 +41,9 @@ import (
 	devshardpkg "devshard"
 )
 
-var sharedTransports sync.Map // baseURL -> *http.Transport
+var sharedTransports sync.Map
 
-// upstreamRequestFaults are the errors a host reports for a diff it could not apply. See race.md, "The outcome".
+// See devshard/cmd/gateway/docs/race.md, "The outcome".
 var upstreamRequestFaults = []error{
 	bridge.ErrEscrowNotFound,
 	types.ErrInvalidNonce,
@@ -63,9 +63,7 @@ func getTransport(baseURL string) *http.Transport {
 		return t.(*http.Transport)
 	}
 	fallbackAddress := transportAddress(baseURL)
-	// Dial-time SSRF guard: baseURL is a participant-controlled peer URL, so
-	// every dial is vetted against the private/internal ranges unless the
-	// process explicitly opts out (dev/test). See common/httpguard.
+	// SSRF guard: baseURL is a participant-controlled peer URL. See README.md, "Routes and clients".
 	dialer := httpguard.NewDialer()
 	t := &http.Transport{
 		MaxIdleConnsPerHost: 4,
@@ -77,7 +75,6 @@ func getTransport(baseURL string) *http.Transport {
 	return actual.(*http.Transport)
 }
 
-// DefaultRoutePrefix returns the versioned URL prefix clients use when none is configured.
 func DefaultRoutePrefix() string {
 	return devshardpkg.DefaultRoutePrefix()
 }
@@ -90,15 +87,10 @@ func transportAddress(baseURL string) string {
 	return strings.TrimSpace(baseURL)
 }
 
-// DefaultMaxSSEEventBytes is the hard default cap for a single SSE line/event read by the transport client.
 const DefaultMaxSSEEventBytes = MaxJSONResponseBytes
 
-// DefaultMaxSSEStreamBytes caps what one inference stream may decode to.
 const DefaultMaxSSEStreamBytes int64 = 256 << 20
 
-// sseReaderBufferSize is the bufio.Reader size used by parseSSEResponse.
-// Oversize aborts after at most DefaultMaxSSEEventBytes + this much unread
-// data in the reader buffer (not the full attacker payload).
 const sseReaderBufferSize = 64 << 10
 
 const (
@@ -108,7 +100,6 @@ const (
 	sseLineLogBytes    = 256
 )
 
-// sseStreamLogs counts the lines one stream has already written, so a flood logs once.
 type sseStreamLogs struct {
 	unexpectedLine   bool
 	receipt          bool
@@ -116,77 +107,37 @@ type sseStreamLogs struct {
 	metaUnmarshal    bool
 }
 
-// DefaultHeightSeedTimeout is the per-attempt bound for POST /height-sync.
-// QueryTimeout (30s) is far too long for a hung seed peer: one silent TCP
-// connection would dominate a seed round and chew the 2-minute retry budget.
 const DefaultHeightSeedTimeout = 5 * time.Second
 
-// ClientConfig holds per-endpoint timeout settings.
+// ClientConfig: see README.md, "Client failure classes".
 type ClientConfig struct {
-	InferenceTimeout time.Duration // /chat/completions, default 30m
-	GossipTimeout    time.Duration // gossip/nonce, gossip/txs, default 10s
-	VerifyTimeout    time.Duration // verify-timeout, default 3m
-	QueryTimeout     time.Duration // diffs, mempool GETs, default 30s
-	// HeightSeedTimeout bounds one POST /height-sync. Zero means
-	// DefaultHeightSeedTimeout. The session seed loop owns 429/503 retry.
+	InferenceTimeout  time.Duration
+	GossipTimeout     time.Duration
+	VerifyTimeout     time.Duration
+	QueryTimeout      time.Duration
 	HeightSeedTimeout time.Duration
-	StreamCallback    func(nonce uint64, line string) // if set, receives raw SSE data lines during inference
-	RoutePrefix       string                          // path prefix for all session routes; default /devshard/<version>
-	// MaxSSEEventBytes caps a single SSE line (including the trailing newline).
-	// Zero means DefaultMaxSSEEventBytes. Oversize lines abort with
-	// ErrSSEEventTooLarge; they are never silently truncated.
-	MaxSSEEventBytes int
-	// MaxSSEStreamBytes caps one decoded stream. Zero means the default.
+	StreamCallback    func(nonce uint64, line string)
+	RoutePrefix       string
+	MaxSSEEventBytes  int
 	MaxSSEStreamBytes int64
-	// ParticipantKey is the canonical participant identifier passed to
-	// the admission controller for both AllowRequest and ObserveResult.
-	// Callers MUST use the participant's gonka validator address
-	// (bech32, e.g. "gonka1abc..."); this is the same key used by
-	// chain-side state (weights, PoC preservation, escrow membership).
-	// Using anything else (URL host:port, IP, hostname, etc.) silently
-	// breaks throttle/recovery because the admission controller's bucket
-	// map will not align with the keys those other subsystems use.
-	ParticipantKey string
-	Admission      RequestAdmissionController
+	ParticipantKey    string
+	Admission         RequestAdmissionController
 
-	// HeightSync enables outbound Anchor sections on inference POST bodies (protobuf envelope).
-	HeightSync *heightsync.AnchorScheduler
-	// HeightSyncLogOracle optional Latest() for debug logs (local height vs peer).
-	HeightSyncLogOracle blocks.BlockOracle
-	// HeightSyncPeerTips shares observed peer tips across multiple HTTP clients
-	// in the same session (courier mode). When nil and HeightSync is set, the
-	// client allocates its own cache.
-	HeightSyncPeerTips *HeightSyncPeerTips
-	// HeightSyncRequestMutateHook runs after Decide and peer-tip carry-forward,
-	// before the request is marshaled. Tests / debug only.
+	HeightSync                  *heightsync.AnchorScheduler
+	HeightSyncLogOracle         blocks.BlockOracle
+	HeightSyncPeerTips          *HeightSyncPeerTips
 	HeightSyncRequestMutateHook func(sec *heightsync.HeightSyncSection, nonce uint64)
 
-	// RPCEndpoints names to send over Connect. A partial list or "off" is
-	// ignored by ResolveRPCEndpoints: every retired session method uses
-	// Connect. Empty means "not set".
-	RPCEndpoints EndpointSet
-	// AllowRetiredHTTPSession lets HTTPClient post the retired Echo session
-	// routes. Test servers that still mount those handlers set it. Production
-	// leaves it false, and the methods return ErrHTTPSessionRetired.
+	RPCEndpoints            EndpointSet
 	AllowRetiredHTTPSession bool
-	// RPCMaxConnsPerPeer is MaxConnsPerHost on the PeerConn pool. Zero uses
-	// DEVSHARD_RPC_MAX_CONNS_PER_PEER or DefaultRPCMaxConnsPerPeer.
-	RPCMaxConnsPerPeer int
-	// RPCAdoption is the gateway adoption tracker. Nil on hosts.
-	RPCAdoption          *PeerRPCAdoption
-	ChatCompressMinBytes int
+	RPCMaxConnsPerPeer      int
+	RPCAdoption             *PeerRPCAdoption
+	ChatCompressMinBytes    int
 }
 
-// RequestAdmissionController can reject participant-bound transport
-// requests before they are sent to the remote host. The
-// participantKey it receives is the gonka validator address as
-// configured on ClientConfig.ParticipantKey.
 type RequestAdmissionController interface {
 	AllowRequest(participantKey, path string) error
 	ObserveResult(participantKey, path string, statusCode int)
-	// ObserveTransportFailure is called when the request never
-	// received an HTTP response (dial error, connection reset, etc.).
-	// Implementations decide whether to quarantine based on path kind.
 	ObserveTransportFailure(participantKey, path string, err error)
 }
 
@@ -194,33 +145,16 @@ type requestAdmissionBodyObserver interface {
 	ObserveResultWithBody(participantKey, path string, statusCode int, body, devshardError, routerError string)
 }
 
-// ErrSSEStreamTruncated is returned when an SSE inference stream ends (clean EOF)
-// before the upstream emitted any terminator -- neither an OpenAI-style `data: [DONE]`
-// nor a protocol receipt event was observed. Treat it as truncation,
-// not as a successful completion: a typical cause is a peer / middlebox closing the
-// HTTP body early (HTTP/1.1 Connection: close, lying Content-Length, premature
-// HTTP/2 END_STREAM, idle-timeout on a proxy, etc.) which bufio readers cannot
-// distinguish from a normal end-of-response.
 var ErrSSEStreamTruncated = errors.New("sse stream ended without [DONE] or devshard_receipt")
 
-// ErrSSEEventTooLarge is returned when an SSE line exceeds the configured
-// MaxSSEEventBytes before a newline arrives. The oversize payload is discarded;
-// callers should treat this as a transport failure and escalate to another host.
 var ErrSSEEventTooLarge = errors.New("sse event exceeds size limit")
 
-// ErrSSEStreamTooLarge is returned when a stream decodes past MaxSSEStreamBytes.
 var ErrSSEStreamTooLarge = errors.New("sse stream exceeds size limit")
 
-// MaxJSONResponseBytes bounds non-streaming POST responses and mempool pages.
-// It matches the gateway's per-request wire-body ceiling.
 const MaxJSONResponseBytes = 16 << 20
 
-// ErrResponseBodyTooLarge is returned when a non-stream response body exceeds
-// MaxJSONResponseBytes.
 var ErrResponseBodyTooLarge = errors.New("response body exceeds size limit")
 
-// readBoundedResponseBody returns at most max bytes. It reads one extra byte
-// to detect an oversized response and returns an error instead of truncating.
 func readBoundedResponseBody(body io.Reader, max int64) ([]byte, error) {
 	if body == nil {
 		return nil, nil
@@ -235,8 +169,6 @@ func readBoundedResponseBody(body io.Reader, max int64) ([]byte, error) {
 	return read, nil
 }
 
-// maxErrorBodyBytes bounds the body kept from a failed response. It reaches an error string, a
-// metric label and a log line, none of which a host's error page should be free to size.
 const maxErrorBodyBytes = 64 << 10
 
 func readErrorBody(body io.Reader) string {
@@ -253,8 +185,7 @@ type UpstreamStatusError struct {
 	Body          string
 	DevshardError string
 	RouterError   string
-	// Headers are allowlisted response headers retained for empty-body diagnostics.
-	Headers map[string]string
+	Headers       map[string]string
 }
 
 func (e *UpstreamStatusError) Error() string {
@@ -267,9 +198,6 @@ func (e *UpstreamStatusError) Error() string {
 	return fmt.Sprintf("http %s: status %d: %s", e.Path, e.StatusCode, e.Body)
 }
 
-// IsUpstreamEscrowNotFound reports a host that could not find the escrow on
-// chain. HTTP sends 500 with that phrase. Connect sends FailedPrecondition
-// and X-Devshard-Error: escrow_not_found.
 func IsUpstreamEscrowNotFound(err error) bool {
 	if status, code, message, ok := ConnectApplicationStatus(err); ok {
 		if strings.EqualFold(strings.TrimSpace(code), DevshardErrorEscrowNotFound) {
@@ -285,7 +213,6 @@ func IsUpstreamEscrowNotFound(err error) bool {
 		strings.Contains(ue.Body, "escrow not found")
 }
 
-// IsUpstreamRequestFault reports a 5xx that blames what the gateway sent rather than the host, which must not be penalised for it.
 func IsUpstreamRequestFault(err error) bool {
 	var ue *UpstreamStatusError
 	if !errors.As(err, &ue) || ue.StatusCode < http.StatusInternalServerError {
@@ -299,9 +226,6 @@ func IsUpstreamRequestFault(err error) bool {
 	return false
 }
 
-// IsSessionNotFound reports a host that does not hold the escrow at all, as
-// opposed to holding it and disagreeing about a nonce. HTTP and Connect both
-// use 404 and the phrase "session not found".
 func IsSessionNotFound(err error) bool {
 	if status, _, message, ok := ConnectApplicationStatus(err); ok {
 		return status == http.StatusNotFound && strings.Contains(message, "session not found")
@@ -313,7 +237,6 @@ func IsSessionNotFound(err error) bool {
 	return ue.StatusCode == http.StatusNotFound && strings.Contains(ue.Body, "session not found")
 }
 
-// IsTransientWriteError reports a failure the peer never answered, whether or not it saw the request.
 func IsTransientWriteError(err error) bool {
 	if err == nil {
 		return false
@@ -339,7 +262,6 @@ func DefaultClientConfig() ClientConfig {
 	}
 }
 
-// HTTPClient implements user.HostClient over HTTP.
 type HTTPClient struct {
 	baseURL     string
 	routePrefix string
@@ -354,28 +276,16 @@ type HTTPClient struct {
 	heightSyncPeerTips  *HeightSyncPeerTips
 	heightSyncVerifier  signing.Verifier
 
-	// oneShot is shared by every clone of this client so the hook fires exactly
-	// once across all of them, and so no clone copies the mutex guarding it.
 	oneShot *oneShotHooks
 
-	// admissionOff disables admission control without mutating config, which is
-	// read unsynchronized on every request. Disabling is monotonic and per
-	// client, so a flag is enough and clones start from the parent's value.
 	admissionOff atomic.Bool
 }
 
-// oneShotHooks holds hook state that must not be duplicated when a client is
-// cloned: a hook consumed through one clone is consumed for all of them.
 type oneShotHooks struct {
 	mu               sync.Mutex
 	heightSyncMutate func(*heightsync.HeightSyncSection, uint64)
 }
 
-// CatalogHealthzURL is GET /devshard/{version}/healthz at this client's
-// public host base. The public proxy strips /devshard/ before forwarding
-// to the versiond-router catalog probe; direct routers accept either form.
-// Empty when the client has no valid versioned prefix or base URL. The GET
-// is unsigned and is not an inference request.
 func (c *HTTPClient) CatalogHealthzURL() string {
 	if c == nil {
 		return ""
@@ -391,8 +301,6 @@ func (c *HTTPClient) CatalogHealthzURL() string {
 	return base + devshardpkg.VersionedRoutePrefix(version) + "/healthz"
 }
 
-// NewHTTPClient creates an HTTP client for the devshard transport layer.
-// Uses shared transport for connection pooling, per-call context timeouts.
 func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs ...ClientConfig) *HTTPClient {
 	cfg := DefaultClientConfig()
 	if len(cfgs) > 0 {
@@ -427,16 +335,11 @@ func NewHTTPClient(baseURL, escrowID string, signer signing.Signer, cfgs ...Clie
 	return hc
 }
 
-// noFollowRedirects stops Go from forwarding Authorization / session headers
-// to a different host.
+// See README.md, "Routes and clients".
 func noFollowRedirects(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-// cloneSharing returns a copy that shares this client's HTTP transport,
-// height-sync collaborators, and one-shot hook state. Fields are copied
-// explicitly rather than with *c because HTTPClient carries a mutex (via
-// oneShot) and an atomic that must not be copied by value.
 func (c *HTTPClient) cloneSharing() *HTTPClient {
 	cp := &HTTPClient{
 		baseURL:             c.baseURL,
@@ -456,11 +359,8 @@ func (c *HTTPClient) cloneSharing() *HTTPClient {
 	return cp
 }
 
-// Close is a no-op. HTTPClient does not own a PeerConn; *RPCClient.Close
-// releases the handshake. HostPeerClient.Close is this method or the RPC override.
 func (c *HTTPClient) Close() {}
 
-// BaseURL returns the dial base URL for this host (no route prefix).
 func (c *HTTPClient) BaseURL() string {
 	if c == nil {
 		return ""
@@ -468,7 +368,6 @@ func (c *HTTPClient) BaseURL() string {
 	return c.baseURL
 }
 
-// RoutePrefix returns the versioned path prefix (e.g. /devshard/v2).
 func (c *HTTPClient) RoutePrefix() string {
 	if c == nil {
 		return ""
@@ -476,10 +375,6 @@ func (c *HTTPClient) RoutePrefix() string {
 	return c.routePrefix
 }
 
-// WithoutAdmission returns a shallow copy of the client with admission control
-// disabled. Used by finalize/signature collection paths that must reach
-// quarantined hosts to complete settlement. Returns any so callers across
-// package boundaries can duck-type without importing the HostClient interface.
 func (c *HTTPClient) WithoutAdmission() any {
 	if c == nil {
 		return (*HTTPClient)(nil)
@@ -489,7 +384,6 @@ func (c *HTTPClient) WithoutAdmission() any {
 	return cp
 }
 
-// ClearAdmission disables admission control on this client in-place.
 func (c *HTTPClient) ClearAdmission() {
 	if c == nil {
 		return
@@ -497,7 +391,6 @@ func (c *HTTPClient) ClearAdmission() {
 	c.admissionOff.Store(true)
 }
 
-// admissionController is the active controller, or nil when admission is off.
 func (c *HTTPClient) admissionController() RequestAdmissionController {
 	if c == nil || c.admissionOff.Load() {
 		return nil
@@ -513,8 +406,6 @@ func (c *HTTPClient) timestampHeader() string {
 	return HeaderTimestamp
 }
 
-// cloneWithSigner is a new HTTP client with signer. There is no Attach
-// identity, so a different key just re-signs JSON POSTs.
 func (c *HTTPClient) cloneWithSigner(signer signing.Signer, timeout time.Duration) *HTTPClient {
 	cfg := c.config
 	cfg.Admission = nil
@@ -525,14 +416,10 @@ func (c *HTTPClient) cloneWithSigner(signer signing.Signer, timeout time.Duratio
 	return NewHTTPClient(c.baseURL, c.escrowID, signer, cfg)
 }
 
-// post sends a signed POST request, marshaling req to JSON and unmarshaling into resp.
-// If resp is nil, the response body is discarded.
 func (c *HTTPClient) post(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
 	return c.postJSON(ctx, path, timeout, req, resp, false)
 }
 
-// postOnce is post without the non-inference 429/503 retry. SeedHeightSync
-// owns its own retry loop and must not nest inside doPostRaw's 5s budget.
 func (c *HTTPClient) postOnce(ctx context.Context, path string, timeout time.Duration, req, resp any) error {
 	return c.postJSON(ctx, path, timeout, req, resp, true)
 }
@@ -559,13 +446,10 @@ func (c *HTTPClient) postJSON(ctx context.Context, path string, timeout time.Dur
 	return nil
 }
 
-// get sends a GET request and unmarshals the response into resp.
 func (c *HTTPClient) get(ctx context.Context, path string, timeout time.Duration, resp any) error {
 	return c.getBounded(ctx, path, timeout, 0, resp)
 }
 
-// getBounded is get with the success body capped at maxBody bytes. A body past
-// the cap is ErrResponseBodyTooLarge; maxBody 0 reads the whole body.
 func (c *HTTPClient) getBounded(ctx context.Context, path string, timeout time.Duration, maxBody int64, resp any) error {
 	body, err := c.getBoundedBody(ctx, path, timeout, maxBody)
 	if err != nil {
@@ -581,7 +465,6 @@ func (c *HTTPClient) getBoundedBody(ctx context.Context, path string, timeout ti
 	return c.doGet(ctx, url, maxBody)
 }
 
-// Send implements user.HostClient.
 func (c *HTTPClient) errIfRetiredHTTP() error {
 	if c == nil || c.config.AllowRetiredHTTPSession {
 		return nil
@@ -595,8 +478,6 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 	}
 	timeout := c.config.InferenceTimeout
 	if req.Payload == nil {
-		// Finalize/catch-up sends only exchange protocol state, so a dead host
-		// should not hold the caller for the full model inference deadline.
 		timeout = c.config.QueryTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -637,9 +518,6 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 		return result, err
 	}
 
-	// Backward compat: JSON response. Bounded too, otherwise the SSE event cap is
-	// bypassable by a host that answers the same request with a non-stream
-	// content type and then never stops writing.
 	respBody, err := readBoundedResponseBody(resp.Body, MaxJSONResponseBytes)
 	if err != nil {
 		return nil, err
@@ -652,38 +530,13 @@ func (c *HTTPClient) Send(ctx context.Context, req host.HostRequest, stream io.W
 	if err != nil {
 		return nil, err
 	}
-	// An unacknowledged attempt is a refused one to everything downstream, so a host that answers JSON
-	// is read as never having started: its timeout is voted as a refusal against a record the chain
-	// already advanced, and every verifier rejects that. The SSE path fires on devshard_receipt; here
-	// the whole response is the acknowledgement.
 	if receiptHandler != nil {
 		receiptHandler(response)
 	}
 	return response, nil
 }
 
-// parseSSEResponse reads an SSE stream and extracts protocol receipt/meta events.
-// Non-protocol data lines are forwarded to stream if configured.
-//
-// The host writes OpenAI events (including a terminal error envelope and
-// [DONE]) first, then tails the body with devshard_meta carrying the mempool
-// (MsgFinishInference). This reader never stops at [DONE] or a stream-write
-// error: it keeps consuming until EOF so Finish is on the response before
-// Send returns. A cancelled context that wins the race with a complete meta
-// tail still returns that mempool rather than dropping the artifact.
-//
-// Uses bufio.Reader (not bufio.Scanner) so a clean EOF that arrives *after* a
-// terminator ([DONE] or devshard_receipt) can be told apart from a clean EOF
-// that arrives *before* one: bufio.Scanner squashes io.EOF into a nil error, so
-// the caller could not distinguish a successful completion from a peer /
-// middlebox closing the body early.
-//
-// Line size is hard-capped by MaxSSEEventBytes (default 16 MiB). A malicious
-// executor can otherwise open `data: ` and stream bytes without ever sending a
-// newline; the old unbounded ReadBytes('\n') grew the returned slice for the
-// whole inference deadline. Oversize aborts with ErrSSEEventTooLarge instead of
-// growing unbounded or silently truncating the way Scanner would (truncating
-// would mis-parse protocol events).
+// See README.md, "Inference streams".
 func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r io.Reader, stream io.Writer, receiptHandler func(*host.HostResponse)) (*host.HostResponse, error) {
 	br := bufio.NewReaderSize(r, sseReaderBufferSize)
 	maxLine := c.maxSSEEventBytes()
@@ -692,10 +545,10 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 	var result host.HostResponse
 	var writeErrLogged bool
 	var streamLogs sseStreamLogs
-	var sawTerminator bool // true once we observe [DONE] or a devshard_receipt event
+	var sawTerminator bool
 	var sawDone bool
 	var forwardedInference bool
-	var sawMeta bool // true once we observe a devshard_meta tail
+	var sawMeta bool
 	var pendingMeta bool
 	var chunkedMeta bool
 	mempool := sseMempoolRetention{escrowID: c.escrowID, inferenceID: inferenceID, replaceFrom: maxSSEMempoolEntries - 1}
@@ -720,13 +573,9 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 				event = append(event, raw...)
 			}
 			line := string(bytes.TrimRight(raw, "\r\n"))
-			// Handled before the bound: the line arrived whole.
 			if err := c.handleSSELine(line, stream, received, receiptHandler, &result, &writeErrLogged, &streamLogs, &sawTerminator, &sawDone, &forwardedInference, &sawMeta, &pendingMeta, &chunkedMeta, &mempool); err != nil {
 				return &result, err
 			}
-			// One open event is in hand, so the blank line can only sit at
-			// the end. The suffix check is the same `\n\n` / `\r\n\r\n`
-			// predicate without scanning the event from byte 0.
 			if notifier != nil && sseframe.EndsWithEvent(event) {
 				notifier.NoteEvent(event)
 				event = nil
@@ -738,12 +587,9 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 		}
 		if readErr != nil {
 			if errors.Is(readErr, ErrSSEEventTooLarge) {
-				// Returning aborts Send, whose deferred Close cancels the body so
-				// the host cannot keep streaming into a discarded buffer.
 				logging.Warn("sse_event_too_large", "subsystem", "transport", "escrow", c.escrowID, "limit_bytes", maxLine)
 				return &result, readErr
 			}
-			// A broken transfer: no terminator redeems a cut trailer.
 			if errors.Is(readErr, io.ErrUnexpectedEOF) {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return &result, fmt.Errorf("read SSE stream: %w", ctxErr)
@@ -751,23 +597,12 @@ func (c *HTTPClient) parseSSEResponse(ctx context.Context, inferenceID uint64, r
 				return &result, ErrSSEStreamTruncated
 			}
 			if readErr == io.EOF {
-				// A cancelled context (client disconnect, race resolved, drain)
-				// can surface as a clean EOF once the peer closes the body after
-				// we abort the request. The receipt event sets sawTerminator
-				// early, so without this check a cancelled stream that never
-				// carried content would be reported as a successful empty
-				// response and wrongly scored against the host. Report the
-				// cancellation as the error it is — unless the host already
-				// tailed devshard_meta: that mempool is the signed Finish
-				// artifact and must not be dropped.
 				if ctxErr := ctx.Err(); ctxErr != nil && !sawMeta {
 					return &result, fmt.Errorf("read SSE stream: %w", ctxErr)
 				}
 				if !sawTerminator || pendingMeta {
 					return &result, ErrSSEStreamTruncated
 				}
-				// Receipt (or [DONE]) still completes the read. A content-bearing
-				// body that never emitted [DONE] is logged and is not an extra miss.
 				if forwardedInference && !sawDone {
 					logging.Error("sse_content_without_done",
 						"subsystem", "transport",
@@ -797,18 +632,12 @@ func (c *HTTPClient) maxSSEStreamBytes() int64 {
 	return DefaultMaxSSEStreamBytes
 }
 
-// readBoundedSSELine reads up to and including the next '\n', aborting as soon
-// as the accumulated line would exceed max bytes. On oversize it returns
-// ErrSSEEventTooLarge and drops the partial buffer rather than retaining it.
-// A line that fits the reader's buffer is returned as a view valid only until the next read.
 func readBoundedSSELine(br *bufio.Reader, max int) ([]byte, error) {
 	if max <= 0 {
 		max = DefaultMaxSSEEventBytes
 	}
 	var buf []byte
 	for {
-		// ReadSlice returns a view into the reader's own buffer, valid only until
-		// the next read, so every fragment is copied out before looping.
 		fragment, err := br.ReadSlice('\n')
 		if err == nil && buf == nil {
 			if len(fragment) > max {
@@ -838,10 +667,6 @@ func readBoundedSSELine(br *bufio.Reader, max int) ([]byte, error) {
 	}
 }
 
-// handleSSELine processes a single SSE line (terminator already stripped).
-// It updates the result and flags in place and returns protocol errors in
-// devshard_meta. A stream-write failure (race loser, client gone) is logged
-// and ignored so the body is still drained through devshard_meta.
 func (c *HTTPClient) handleSSELine(
 	line string,
 	stream io.Writer,
@@ -877,7 +702,6 @@ func (c *HTTPClient) handleSSELine(
 		}
 		return nil
 	}
-	// Exact [DONE] only — shared with sseclass / ReceivedResponseHasher.
 	if completionapi.IsExactDonePayload(data) {
 		*sawTerminator = true
 		if sawDone != nil {
@@ -886,12 +710,8 @@ func (c *HTTPClient) handleSSELine(
 		forward("[DONE]")
 		return nil
 	}
-	// After exact [DONE], keep draining protocol envelopes (devshard_meta /
-	// receipt tails after the OpenAI body) but do not forward further
-	// inference data: lines to the client.
 	postDone := sawDone != nil && *sawDone
 
-	// Only a line that could spell a devshard_ key, literally or escaped, is decoded as an envelope.
 	if !strings.Contains(data, "devshard_") && !strings.Contains(data, `\u`) {
 		if postDone {
 			return nil
@@ -992,8 +812,6 @@ func (c *HTTPClient) handleSSELine(
 				return errors.New("invalid SSE mempool metadata")
 			}
 		}
-		// metaRaw is already an isolated JSON value. Calling the hook directly
-		// avoids copying the body before the count check.
 		if err := meta.UnmarshalJSON(metaRaw); err != nil {
 			if *chunkedMeta || (errors.Is(err, types.ErrDecodeLimit) && len(result.Receipt) == 0) {
 				return fmt.Errorf("decode SSE mempool: %w", err)
@@ -1022,7 +840,6 @@ func (c *HTTPClient) handleSSELine(
 		return nil
 	}
 
-	// Inference data line -- forward to callback (never after [DONE]).
 	if postDone {
 		return nil
 	}
@@ -1058,8 +875,6 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// NoteEvent reports one finished SSE event to the frame verifier. Write has
-// already hashed the bytes.
 func (cr *countingReader) NoteEvent(ev []byte) {
 	if cr.frames != nil {
 		cr.frames.NoteEvent(ev)
@@ -1085,7 +900,6 @@ func sseLineBytesForLog(line string) (int, string) {
 	return n, hex.EncodeToString([]byte(line))
 }
 
-// GossipNonce sends a nonce notification to a peer.
 func (c *HTTPClient) GossipNonce(ctx context.Context, nonce uint64, stateHash, stateSig []byte, slotID uint32) error {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return err
@@ -1094,7 +908,6 @@ func (c *HTTPClient) GossipNonce(ctx context.Context, nonce uint64, stateHash, s
 		GossipNonceRequest{Nonce: nonce, StateHash: stateHash, StateSig: stateSig, SlotID: slotID}, nil)
 }
 
-// GossipTxs sends transactions to a peer.
 func (c *HTTPClient) GossipTxs(ctx context.Context, txs []*types.DevshardTx) error {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return err
@@ -1107,7 +920,6 @@ func (c *HTTPClient) GossipTxs(ctx context.Context, txs []*types.DevshardTx) err
 		GossipTxsRequest{Txs: txBytes}, nil))
 }
 
-// SendVerifyTimeout asks a peer to verify a timeout (raw transport).
 func (c *HTTPClient) SendVerifyTimeout(ctx context.Context, req VerifyTimeoutRequest) (*VerifyTimeoutResponse, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return nil, err
@@ -1130,8 +942,6 @@ func (c *HTTPClient) SendVerifyErrorMiss(ctx context.Context, req VerifyErrorMis
 	return &resp, nil
 }
 
-// ChallengeReceipt forwards diffs + payload to the executor and returns the
-// receipt plus a snapshot of the executor mempool (recovery txs).
 func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.Diff) ([]byte, []*types.DevshardTx, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return nil, nil, err
@@ -1175,9 +985,6 @@ func (c *HTTPClient) ChallengeReceipt(ctx context.Context, inferenceID uint64, p
 	return resp.Receipt, mempool, nil
 }
 
-// ChallengeReceiptWires posts the payload and one page of stored wires. The
-// page is not decoded. The JSON session route is retired, so this returns
-// ErrHTTPSessionRetired unless the test client allows that route.
 func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint64, payload *host.InferencePayload, diffs []types.DiffWire, _ host.WireReload) ([]byte, []*types.DevshardTx, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return nil, nil, err
@@ -1220,8 +1027,6 @@ func (c *HTTPClient) ChallengeReceiptWires(ctx context.Context, inferenceID uint
 	return resp.Receipt, mempool, nil
 }
 
-// ChallengeCatchUp sends one encoded page with a nil payload. The body is one
-// JSON marshal of the stored bytes with the nonce field prepended.
 func (c *HTTPClient) ChallengeCatchUp(ctx context.Context, inferenceID uint64, diffs []types.DiffWire, protocolVersion string) error {
 	send, err := c.PrepareChallengeCatchUp(inferenceID, diffs, nil, protocolVersion)
 	if err != nil {
@@ -1230,9 +1035,6 @@ func (c *HTTPClient) ChallengeCatchUp(ctx context.Context, inferenceID uint64, d
 	return send(ctx)
 }
 
-// PrepareChallengeCatchUp marshals the page. The returned function posts that
-// body and does not reference diffs. The body is kept for retries, so reload
-// is not used.
 func (c *HTTPClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.DiffWire, _ host.WireReload, protocolVersion string) (func(context.Context) error, error) {
 	if err := c.errIfRetiredHTTP(); err != nil {
 		return nil, err
@@ -1268,7 +1070,6 @@ func (c *HTTPClient) PrepareChallengeCatchUp(inferenceID uint64, diffs []types.D
 	}, nil
 }
 
-// VerifyTimeout implements user.TimeoutVerifier over HTTP.
 func (c *HTTPClient) VerifyTimeout(ctx context.Context, inferenceID uint64, reason types.TimeoutReason, payload *host.InferencePayload, diffs []types.Diff, artifacts host.TimeoutArtifacts) (bool, []byte, uint32, []*types.DevshardTx, string, error) {
 	var djList []DiffJSON
 	if len(diffs) > 0 {
@@ -1319,7 +1120,6 @@ func (c *HTTPClient) VerifyErrorMiss(ctx context.Context, inferenceID uint64, di
 	return resp.Accept, resp.Signature, resp.VoterSlot, mempool, resp.RejectCause, nil
 }
 
-// RefusalQueryBudget is the tip-read budget a refused-timeout verifier uses.
 func (c *HTTPClient) RefusalQueryBudget() time.Duration {
 	if c == nil || c.config.QueryTimeout <= 0 {
 		return 30 * time.Second
@@ -1327,7 +1127,6 @@ func (c *HTTPClient) RefusalQueryBudget() time.Duration {
 	return c.config.QueryTimeout
 }
 
-// RefusalVerifyBudget bounds one refused-timeout check, including tip rechecks.
 func (c *HTTPClient) RefusalVerifyBudget() time.Duration {
 	if c == nil || c.config.VerifyTimeout <= 0 {
 		return 3 * time.Minute
@@ -1335,8 +1134,6 @@ func (c *HTTPClient) RefusalVerifyBudget() time.Duration {
 	return c.config.VerifyTimeout
 }
 
-// GetDiffs fetches one page of stored diffs. A range wider than one page
-// returns ErrDiffPageLimit. Walk a longer journal with GetDiffPages.
 func (c *HTTPClient) GetDiffs(ctx context.Context, from, to uint64) ([]types.Diff, error) {
 	diffs, err := c.getDiffWindow(ctx, from, to)
 	if err != nil {
@@ -1345,12 +1142,6 @@ func (c *HTTPClient) GetDiffs(ctx context.Context, from, to uint64) ([]types.Dif
 	return diffs, nil
 }
 
-// GetDiffPages fetches stored diffs from a peer and passes each page to fn
-// before the next request, so the range is never held in one slice. Each
-// request asks for at most one nonce page. A byte-budget rejection halves the
-// window until it fits; a single diff is always one page. Windows the peer
-// stores no diffs for are skipped. An error from fn stops the walk and is
-// returned unwrapped.
 func (c *HTTPClient) GetDiffPages(ctx context.Context, fromNonce, toNonce uint64, fn func([]types.Diff) error) error {
 	for from := fromNonce; from <= toNonce; {
 		hi := diffPageEnd(from, toNonce, storage.DiffPageMaxNonces)
@@ -1382,24 +1173,13 @@ func diffPageEnd(from, to uint64, maxNonces int) uint64 {
 	return from + uint64(maxNonces) - 1
 }
 
-// ErrDiffPageOversized is a diffs response that breaks the page rule the
-// server enforces: more than DiffPageMaxNonces records, or several records
-// over DiffPageMaxBytes. Only a faulty or hostile peer sends one.
 var ErrDiffPageOversized = errors.New("diffs response exceeds one page")
 
 const (
-	// diffRecordJSONOverhead bounds what one record adds to the body beyond
-	// its base64 txs: field names, nonce, user_sig, post_state_root and
-	// state_hash.
 	diffRecordJSONOverhead = 4 << 10
-	// diffWireNonceBytes is the nonce field DiffToJSON adds to the stored
-	// txs_proto: one tag byte and a varint.
-	diffWireNonceBytes = 1 + binary.MaxVarintLen64
+	diffWireNonceBytes     = 1 + binary.MaxVarintLen64
 )
 
-// maxDiffPageBodyBytes caps a diffs response body. A packed page is at most
-// DiffPageMaxBytes of txs. A single larger diff reached the host in a request
-// body of at most DefaultMaxBodySize, so the larger of the two covers it.
 var maxDiffPageBodyBytes = int64(max(
 	base64.StdEncoding.EncodedLen(storage.DiffPageMaxBytes+storage.DiffPageMaxNonces*diffWireNonceBytes),
 	int(DefaultMaxBodySize),
@@ -1422,14 +1202,7 @@ func checkDiffPageTxsBytes(n, total int) error {
 	return nil
 }
 
-// checkDiffPageTxs counts the txs of a page, and the entries inside them,
-// summed over its records, before any record is decoded. DecodeDiffWire caps
-// each record at MaxDecodedTxs, so records and bytes alone admit a page of
-// DiffPageMaxNonces records each at that cap. A host packs pages by bytes
-// only, so an honest page of many small txs can trip this too: the error is
-// ErrDiffPageLimit and GetDiffPages halves the window. A single record always
-// passes, since it is held to the same budget. A record that does not parse
-// is left to its decode.
+// See README.md, "Sizes and decode budgets".
 func checkDiffPageTxs(n int, txs func(i int) []byte) error {
 	if n <= 1 {
 		return nil
@@ -1489,7 +1262,6 @@ func (c *HTTPClient) getDiffWindow(ctx context.Context, from, to uint64) ([]type
 	return diffs, nil
 }
 
-// GetSignatures fetches accumulated signatures for a nonce from a host.
 func (c *HTTPClient) GetSignatures(ctx context.Context, nonce uint64) (map[uint32][]byte, error) {
 	var resp SignaturesResponse
 	path := fmt.Sprintf("/sessions/%s/signatures?nonce=%d", c.escrowID, nonce)
@@ -1499,7 +1271,6 @@ func (c *HTTPClient) GetSignatures(ctx context.Context, nonce uint64) (map[uint3
 	return resp.Signatures, nil
 }
 
-// GetMempool fetches the host's current mempool.
 func (c *HTTPClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.QueryTimeout)
 	defer cancel()
@@ -1524,11 +1295,6 @@ func (c *HTTPClient) GetMempool(ctx context.Context) ([]*types.DevshardTx, error
 	})
 }
 
-// doPostRaw sends a signed POST request and returns the raw http.Response.
-// Caller is responsible for closing resp.Body. Non-inference 429/503 and
-// transient dial failures retry with exponential delay up to 5s; admission
-// sees only the last attempt. A router undeclared-version 503 on a
-// non-inference path is not observed (SkipCatalogQuarantine).
 func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, contentType ...string) (*http.Response, error) {
 	ct := "application/json"
 	if len(contentType) > 0 && contentType[0] != "" {
@@ -1537,10 +1303,6 @@ func (c *HTTPClient) doPostRaw(ctx context.Context, path string, body []byte, co
 	if isInferencePath(path) {
 		return c.doPostRawOnce(ctx, path, body, ct, true)
 	}
-	// Admission is per logical request, not per attempt: checking it inside the
-	// loop would burn one slot per retry. A rejection here is our own limiter
-	// decision, so it must not reach observeNonInferenceFinal -- reporting it as
-	// a host transport fault would quarantine the host we just throttled.
 	if err := c.allowRequest(path); err != nil {
 		return nil, err
 	}
@@ -1589,8 +1351,6 @@ func (c *HTTPClient) doPostRawOnce(ctx context.Context, path string, body []byte
 	return c.postRawAttempt(ctx, path, body, contentType, observe)
 }
 
-// postRawAttempt is one signed POST with no admission check. Callers that may
-// retry admit once and then loop on this.
 func (c *HTTPClient) postRawAttempt(ctx context.Context, path string, body []byte, contentType string, observe bool) (*http.Response, error) {
 	url := c.baseURL + c.routePrefix + path
 
@@ -1610,8 +1370,6 @@ func (c *HTTPClient) postRawAttempt(ctx context.Context, path string, body []byt
 	}
 	req.Header.Set(c.signatureHeader(), hex.EncodeToString(sig))
 	req.Header.Set(c.timestampHeader(), strconv.FormatInt(ts, 10))
-	// Join the host span to the gateway (or caller) trace. versiond extracts
-	// W3C traceparent via EchoMiddleware on /sessions/:id/rpc and JSON routes.
 	observability.InjectOutboundHeaders(ctx, req.Header)
 
 	resp, err := c.http.Do(req)
@@ -1656,7 +1414,6 @@ func (c *HTTPClient) observeNonInferenceFinal(path string, err error) {
 	c.observeTransportFailure(path, err)
 }
 
-// doPost sends a signed POST request and reads or discards its bounded response body.
 func (c *HTTPClient) doPost(ctx context.Context, path string, body []byte, discardBody bool) ([]byte, error) {
 	resp, err := c.doPostRaw(ctx, path, body)
 	if err != nil {
@@ -1685,14 +1442,10 @@ func readPostResponseBody(body io.ReadCloser, discardBody bool) ([]byte, error) 
 	return nil, err
 }
 
-// doGet sends a GET request and returns the response body.
-// No auth signing -- GET endpoints skip auth on the server side for now.
 func (c *HTTPClient) doGet(ctx context.Context, url string, maxBody int64) ([]byte, error) {
 	if isInferencePath(url) {
 		return c.doGetOnce(ctx, url, true, maxBody)
 	}
-	// See doPostRaw: admit once per logical request, and never attribute a local
-	// limiter rejection to the host.
 	if err := c.allowRequest(url); err != nil {
 		return nil, err
 	}
@@ -1741,7 +1494,6 @@ func (c *HTTPClient) doGetOnce(ctx context.Context, url string, observe bool, ma
 	return c.getAttempt(ctx, url, observe, maxBody)
 }
 
-// getAttempt is one GET with no admission check. See postRawAttempt.
 func (c *HTTPClient) getAttempt(ctx context.Context, url string, observe bool, maxBody int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -1827,9 +1579,6 @@ func (c *HTTPClient) observeTransportFailure(path string, err error) {
 	if admission == nil || strings.TrimSpace(c.config.ParticipantKey) == "" {
 		return
 	}
-	// A cancelled request context is our own signal (client disconnect, race
-	// resolved, drain), not a fault of the host. Attributing it as a transport
-	// failure would quarantine a healthy host, so skip it.
 	if errors.Is(err, context.Canceled) {
 		return
 	}

@@ -25,7 +25,6 @@ import (
 
 const peerTestEscrow = "escrow-peers"
 
-// countingPeer is an executor that never answers a challenge.
 type countingPeer struct {
 	HostPeerClient
 	challenges atomic.Int32
@@ -39,11 +38,10 @@ func (p *countingPeer) ChallengeReceipt(context.Context, uint64, *host.Inference
 
 func (p *countingPeer) Close() { p.closed.Store(true) }
 
-// countingResolver hands out one countingPeer per call, or err.
 type countingResolver struct {
 	calls atomic.Int32
 	err   error
-	gate  chan struct{} // when non-nil, each call blocks until it is closed
+	gate  chan struct{}
 	mu    sync.Mutex
 	made  []*countingPeer
 }
@@ -72,17 +70,11 @@ func (r *countingResolver) last() *countingPeer {
 	return r.made[len(r.made)-1]
 }
 
-// newPeerTestServer is slot 0 of a two-host group holding a pending
-// inference 1 whose refusal deadline has passed. Slot 1 is its executor.
 func newPeerTestServer(t *testing.T) *Server {
 	t.Helper()
 	return newPeerTestServerClock(t, false)
 }
 
-// newPeerTestServerClock is newPeerTestServer with the escrow clock selected.
-// The start's StartedAt matches refusedVerifyRequest, so the refusal bind
-// passes. ArmRefusalDue makes the header stamp due; StartedAt 1000 is the
-// Unix epoch plus a thousand seconds, so the legacy wall is due too.
 func newPeerTestServerClock(t *testing.T, header bool) *Server {
 	t.Helper()
 	hosts := []*signing.Secp256k1Signer{testutil.MustGenerateKey(t), testutil.MustGenerateKey(t)}
@@ -134,10 +126,10 @@ func refusedVerifyRequest() VerifyTimeoutRequest {
 	}
 }
 
-// Tests that a verifier opened without the executor's client builds it on the first timeout vote and keeps it.
-//  1. Open the server with an empty roster and a resolver, as a bind that could not reach the chain leaves it.
-//  2. Vote a refused timeout twice.
-//  3. Expect the resolver to run once and the executor to be challenged on both votes.
+// Test flow:
+// 1. Open the server with an empty roster and a resolver, as a bind that could not reach the chain leaves it.
+// 2. Vote a refused timeout twice.
+// 3. Require one resolver run, the executor challenged on the first vote only, and the second vote replaying the stored accept.
 func TestServeVerifyTimeout_ResolvesMissingExecutorOnFirstVote(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "legacy"
@@ -173,10 +165,10 @@ func testResolvesMissingExecutorOnFirstVote(t *testing.T, header bool) {
 	require.Contains(t, srv.PeerClients(), 1)
 }
 
-// Tests that a verifier that cannot look up the executor abstains instead of voting.
-//  1. Give the server a resolver whose chain query fails.
-//  2. Vote a refused timeout.
-//  3. Expect ErrPeerUnresolved and no vote: accepting would count against an executor nobody challenged.
+// Test flow:
+// 1. Give the server a resolver whose chain query fails.
+// 2. Vote a refused timeout.
+// 3. Expect ErrPeerUnresolved and no vote: accepting would count against an executor nobody challenged.
 func TestServeVerifyTimeout_UnresolvedExecutorAbstains(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{err: fmt.Errorf("get host info: %w", bridge.ErrChainUnavailable)}
@@ -188,10 +180,10 @@ func TestServeVerifyTimeout_UnresolvedExecutorAbstains(t *testing.T) {
 	require.Nil(t, resp)
 }
 
-// Tests that an executor publishing no URL is treated as unreachable.
-//  1. Give the server a resolver that reports ErrPeerURLMissing for the executor.
-//  2. Vote a refused timeout.
-//  3. Expect accept: no one can dial that executor, the gateway included.
+// Test flow:
+// 1. Give the server a resolver that reports `ErrPeerURLMissing` for the executor.
+// 2. Vote a refused timeout.
+// 3. Require an accept, since no one can dial that executor.
 func TestServeVerifyTimeout_ExecutorWithoutURLIsUnreachable(t *testing.T) {
 	for _, header := range []bool{false, true} {
 		name := "legacy"
@@ -214,10 +206,10 @@ func testExecutorWithoutURLIsUnreachable(t *testing.T, header bool) {
 	require.True(t, resp.Accept)
 }
 
-// Tests that a failed lookup is reused for peerLookupRetry before the chain is asked again.
-//  1. Fail the resolver and ask for the slot twice.
-//  2. Expire the cached failure and let the resolver succeed.
-//  3. Expect one query for the first two calls, and the slot filled by the third.
+// Test flow:
+// 1. Fail the resolver and ask for the slot twice.
+// 2. Expire the cached failure and let the resolver succeed.
+// 3. Expect one query for the first two calls, and the slot filled by the third.
 func TestPeerClient_FailedLookupWaitsForRetryWindow(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{err: bridge.ErrChainUnavailable}
@@ -242,10 +234,10 @@ func TestPeerClient_FailedLookupWaitsForRetryWindow(t *testing.T) {
 	require.Contains(t, srv.PeerClients(), 1)
 }
 
-// Tests that concurrent callers for one slot share a single lookup.
-//  1. Block the resolver and ask for the slot from eight goroutines.
-//  2. Release the resolver.
-//  3. Expect one query and every caller to get the same client.
+// Test flow:
+// 1. Block the resolver and ask for the slot from eight goroutines.
+// 2. Release the resolver.
+// 3. Expect one query and every caller to get the same client.
 func TestPeerClient_ConcurrentCallersShareOneLookup(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{gate: make(chan struct{})}
@@ -279,10 +271,10 @@ func TestPeerClient_ConcurrentCallersShareOneLookup(t *testing.T) {
 	}
 }
 
-// Tests that a hung chain query does not hold the caller past its context.
-//  1. Block the resolver and ask for the slot with a short deadline.
-//  2. Expect the caller to return the deadline, not wait for the query.
-//  3. Release the resolver and expect the slot to be filled for the next caller.
+// Test flow:
+// 1. Block the resolver and ask for the slot with a short deadline.
+// 2. Expect the caller to return the deadline, not wait for the query.
+// 3. Release the resolver and expect the slot to be filled for the next caller.
 func TestPeerClient_HungLookupHonoursContext(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{gate: make(chan struct{})}
@@ -300,10 +292,10 @@ func TestPeerClient_HungLookupHonoursContext(t *testing.T) {
 	}, time.Second, time.Millisecond)
 }
 
-// Tests that a client resolved after the session closed is closed, not installed.
-//  1. Start a lookup that blocks in the resolver.
-//  2. Close the server's outbound clients, then release the resolver.
-//  3. Expect the late client to be closed and the slot to report the server closed.
+// Test flow:
+// 1. Start a lookup that blocks in the resolver.
+// 2. Close the outbound clients, then release the resolver.
+// 3. Require the late client closed and the slot to report the server closed.
 func TestPeerClient_LookupFinishingAfterCloseIsDiscarded(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{gate: make(chan struct{})}
@@ -326,10 +318,10 @@ func TestPeerClient_LookupFinishingAfterCloseIsDiscarded(t *testing.T) {
 	require.ErrorIs(t, err, errPeerClientsClosed)
 }
 
-// Tests that CloseOutbound closes clients the resolver installed.
-//  1. Resolve slot 1 lazily.
-//  2. Close the server's outbound clients.
-//  3. Expect that client to be closed.
+// Test flow:
+// 1. Resolve slot 1 lazily.
+// 2. Close the server's outbound clients.
+// 3. Expect that client to be closed.
 func TestCloseOutbound_ClosesResolvedClients(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{}
@@ -341,10 +333,10 @@ func TestCloseOutbound_ClosesResolvedClients(t *testing.T) {
 	require.True(t, r.last().closed.Load())
 }
 
-// Tests that StartPeerLookups resolves slots without anyone waiting on them.
-//  1. Give the server a resolver and start lookups for slots 0 and 1.
-//  2. Expect both slots to appear in PeerClients with no probe or vote.
-//  3. Vote a refused timeout and expect it to reuse slot 1 without another lookup.
+// Test flow:
+// 1. Give the server a resolver and start lookups for slots 0 and 1.
+// 2. Expect both slots to appear in PeerClients with no probe or vote.
+// 3. Vote a refused timeout and expect it to reuse slot 1 without another lookup.
 func TestStartPeerLookups_FillsSlotsInBackground(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{}
@@ -358,10 +350,10 @@ func TestStartPeerLookups_FillsSlotsInBackground(t *testing.T) {
 	require.EqualValues(t, 2, r.calls.Load())
 }
 
-// Tests that replacing the roster releases a lookup that was still running.
-//  1. Start a lookup for slot 1 that blocks in the resolver.
-//  2. Replace the roster with SetPeerClients, then release the resolver.
-//  3. Expect the late client to be closed and the new roster to be untouched.
+// Test flow:
+// 1. Start a lookup for slot 1 that blocks in the resolver.
+// 2. Replace the roster with SetPeerClients, then release the resolver.
+// 3. Expect the late client to be closed and the new roster to be untouched.
 func TestSetPeerClients_ReleasesReplacedLookup(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{gate: make(chan struct{})}
@@ -381,10 +373,10 @@ func TestSetPeerClients_ReleasesReplacedLookup(t *testing.T) {
 	require.False(t, replacement.closed.Load())
 }
 
-// Tests that a repair probe to a slot whose URL cannot be resolved fails as a probe error.
-//  1. Give the server a resolver whose chain query fails.
-//  2. Probe slot 1.
-//  3. Expect an error carrying the lookup cause; the host records that as UNREACHABLE.
+// Test flow:
+// 1. Give the server a resolver whose chain query fails.
+// 2. Probe slot 1.
+// 3. Require an error that carries the lookup cause.
 func TestRepairProbe_UnresolvedSlotIsProbeError(t *testing.T) {
 	srv := newPeerTestServer(t)
 	r := &countingResolver{err: bridge.ErrChainUnavailable}

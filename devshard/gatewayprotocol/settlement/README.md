@@ -3,7 +3,7 @@
 ## What it owns
 
 - `Message`, `HostStat` and `SlotSignature` hold the decoded settlement payload. The signer supplies the settler address. `HostStat` includes `Validated`, `Finished` and `Assigned`, which the runtime includes in the host-stats hash.
-- `NewFile` builds the JSON settlement file that `inferenced tx inference settle-devshard-escrow` reads. It writes the escrow ID as a decimal string, bytes as standard base64, and preserves list order. The optional host-stats counters `required_validations`, `completed_validations`, `validated`, `finished` and `assigned` are omitted when zero.
+- `NewFile` builds the JSON settlement file that `inferenced tx inference settle-devshard-escrow` reads. It writes the escrow ID as a decimal string, bytes as standard base64, the state-root-and-protocol-version string under the key `version`, and preserves list order. The optional host-stats counters `required_validations`, `completed_validations`, `validated`, `finished` and `assigned` are omitted when zero.
 - `Root`: the settlement state root, `state.ComputeHostStatsHash` over the payload's host stats followed by `state.ComputeStateRootFromRestHash` in `types.PhaseSettlement` with the payload's rest hash, fees and version. It hashes the host stats exactly as given and never filters them, so a caller gets the root of the map it passed.
 - `PresentStats`: a copy of a host-stats map without its nil entries.
 - `HostStatsBySlot` and `SignaturesBySlot`: the two lists of the message in ascending slot order. `HostStatsBySlot` expects every entry to be non-nil.

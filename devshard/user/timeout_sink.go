@@ -7,7 +7,6 @@ import (
 
 const unknownChainMaxNonce uint32 = 0
 
-// TimeoutSink receives a session's timeout facts under the session lock.
 type TimeoutSink interface {
 	Open(escrowID string)
 	FloorMoved(escrowID string, floorMs int64)
@@ -16,7 +15,6 @@ type TimeoutSink interface {
 	Close(escrowID string)
 }
 
-// AttachTimeoutSink opens one timeout lane on a recovered session. A second attach is ignored.
 func (s *Session) AttachTimeoutSink(sink TimeoutSink) {
 	if sink == nil {
 		return
@@ -30,7 +28,6 @@ func (s *Session) AttachTimeoutSink(sink TimeoutSink) {
 	s.openTimeoutLaneLocked()
 }
 
-// ChainMaxKnown reports that SetChainMaxNonce has replaced the unknown value.
 func (s *Session) ChainMaxKnown() bool {
 	return s.chainMaxNonce.Load() != unknownChainMaxNonce
 }
@@ -64,8 +61,6 @@ func (s *Session) closeTimeoutLaneLocked() {
 	s.timeoutLaneOpen = false
 }
 
-// noteTimeoutDiffLocked tells the sink what an applied diff changed. compose
-// holds the session lock.
 func (s *Session) noteTimeoutDiffLocked(applied []*types.DevshardTx) {
 	if s.timeoutSink == nil || !s.timeoutLaneOpen {
 		return

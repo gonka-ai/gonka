@@ -12,9 +12,7 @@ import (
 
 const catalogWaitTick = time.Second
 
-// catalogProbeClient dials each host's public base URL, which the host sets
-// on chain (InferenceUrl), so it carries the dial-time SSRF guard like the
-// signed transport. The guard re-checks every redirect hop's dial.
+// SSRF guard: the probed URL is host-controlled. See README.md, "Admission-free paths".
 var catalogProbeClient = newCatalogProbeClient()
 
 func newCatalogProbeClient() *http.Client {
@@ -27,15 +25,7 @@ type catalogHealthzSource interface {
 	CatalogHealthzURL() string
 }
 
-// WaitRouterCatalog polls GET /devshard/{version}/healthz on each HTTP
-// client's public host base until one returns 200 or ctx is done. The public
-// proxy forwards it to the versiond-router catalog probe /{version}/healthz.
-// Direct routers and e2e hosts also accept the public path. 503, 404, and
-// dial errors keep waiting — root /healthz is never consulted (router
-// process-up is not this version). Each tick rebuilds the URL list and
-// starts lazy lookups whose retry window has elapsed, so a host that
-// resolves after the first probe can admit the catalog. In-process clients
-// have no catalog URL and return immediately.
+// See README.md, "Admission-free paths".
 func (s *Session) WaitRouterCatalog(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -73,9 +63,6 @@ func (s *Session) WaitRouterCatalog(ctx context.Context) error {
 	}
 }
 
-// catalogHealthzURLs starts lazy host lookups that are allowed to run and
-// returns the catalog URLs those clients can answer now. pending is true
-// while a lazy host still has no client, so an empty list keeps waiting.
 func (s *Session) catalogHealthzURLs() (urls []string, pending bool) {
 	s.mu.Lock()
 	clients := append([]HostClient(nil), s.clients...)
@@ -112,8 +99,6 @@ const (
 	catalogProbeAdmitted
 )
 
-// probeRouterCatalog classifies the public catalog probes on the HTTP client bases.
-// 200 means this version is serving. Anything else keeps waiting.
 func probeRouterCatalog(client *http.Client, urls []string) catalogProbe {
 	if len(urls) == 0 {
 		return catalogProbeWait

@@ -10,23 +10,18 @@ import (
 	"devshard/logging"
 )
 
-// defaultPeerTipFreshness is the courier carry-forward budget F.
 const defaultPeerTipFreshness = heightsync.DefaultOriginatorFreshness
 
 var _ heightsync.LazyPropagator = (*HeightSyncPeerTips)(nil)
 
 type originTipEntry struct {
-	sec  *heightsync.HeightSyncSection
-	blob []byte
-	sig  []byte
-	// storedAt is the local receipt clock. It never feeds freshness — the
-	// protocol only trusts the originator's own observation time — but it lets
-	// an operator view age a claim that arrived without one.
+	sec      *heightsync.HeightSyncSection
+	blob     []byte
+	sig      []byte
 	storedAt time.Time
 }
 
-// HeightSyncPeerTips stores verbatim originator Anchor sections observed from hosts
-// and tracks per-recipient propagation for lazy carry-forward (spec §16).
+// See README.md, "Height sync at the transport".
 type HeightSyncPeerTips struct {
 	mu sync.Mutex
 
@@ -34,15 +29,10 @@ type HeightSyncPeerTips struct {
 	maxTip           *heightsync.HeightSyncSection
 	lastPropagated   map[string]uint64
 
-	// Freshness bounds MaxFresh and Carry; zero uses defaultPeerTipFreshness.
-	Freshness time.Duration
-	// RequireVerifiedBlob when true: MaxFresh/Carry only use entries stored via
-	// RecordOriginWithBlob (spec §15 courier path). NewHeightSyncPeerTips defaults
-	// this to true; tests that need unverified RecordOrigin entries opt out.
+	Freshness           time.Duration
 	RequireVerifiedBlob bool
 }
 
-// NewHeightSyncPeerTips creates an empty session-scoped peer-tip cache.
 func NewHeightSyncPeerTips() *HeightSyncPeerTips {
 	return &HeightSyncPeerTips{
 		tipsByOriginator:    make(map[string]*originTipEntry),
@@ -90,8 +80,6 @@ func originatorObservedAtMs(sec *heightsync.HeightSyncSection) int64 {
 func (s *HeightSyncPeerTips) isFreshLocked(sec *heightsync.HeightSyncSection, now time.Time, freshness time.Duration) bool {
 	ts := originatorObservedAtMs(sec)
 	if ts <= 0 {
-		// Missing originator time is arbitrarily old (proposal §14 step 5),
-		// matching inbound freshnessOK. A zero-ts cache entry must not drive Carry.
 		return false
 	}
 	return now.Sub(time.UnixMilli(ts)) <= freshness
@@ -138,7 +126,6 @@ func (s *HeightSyncPeerTips) storeOriginLocked(sec *heightsync.HeightSyncSection
 	s.recomputeMaxTipLocked()
 }
 
-// PeerTipCacheState is a point-in-time view of the courier peer-tip cache (debug / tests).
 type PeerTipCacheState struct {
 	CacheReady            bool
 	VerifiedOriginators   int
@@ -148,7 +135,6 @@ type PeerTipCacheState struct {
 	RequireVerifiedBlob   bool
 }
 
-// snapshotLocked builds cache state; caller must hold s.mu.
 func (s *HeightSyncPeerTips) snapshotLocked(now time.Time) PeerTipCacheState {
 	if s == nil {
 		return PeerTipCacheState{}
@@ -187,13 +173,11 @@ func (s *HeightSyncPeerTips) snapshotLocked(now time.Time) PeerTipCacheState {
 	return st
 }
 
-// DecidePeerTipSnapshot implements heightsync.PeerTipCacheDebug for decide logging.
 func (s *HeightSyncPeerTips) DecidePeerTipSnapshot(now time.Time) (cacheReady bool, verifiedOrigins int, maxFreshHeight int64) {
 	st := s.Snapshot(now)
 	return st.CacheReady, st.VerifiedOriginators, st.MaxFreshHeight
 }
 
-// Snapshot reports whether MaxFresh would return a tip and how many origins are cached.
 func (s *HeightSyncPeerTips) Snapshot(now time.Time) PeerTipCacheState {
 	if s == nil {
 		return PeerTipCacheState{}
@@ -235,13 +219,10 @@ func (s *HeightSyncPeerTips) logCache(event string, nonce uint64, extra ...any) 
 	logging.Debug("heightsync: peer_tip_cache", kvs...)
 }
 
-// LogCacheState emits a debug snapshot (for tests and operational visibility).
 func (s *HeightSyncPeerTips) LogCacheState(event string, nonce uint64) {
 	s.logCache(event, nonce)
 }
 
-// RecordOrigin stores a verbatim Anchor section keyed by originator identity.
-// Unverified entries are ignored by MaxFresh when RequireVerifiedBlob is set.
 func (s *HeightSyncPeerTips) RecordOrigin(sec *heightsync.HeightSyncSection) {
 	if s == nil {
 		return
@@ -267,7 +248,6 @@ func (s *HeightSyncPeerTips) RecordOrigin(sec *heightsync.HeightSyncSection) {
 	}
 }
 
-// RecordOriginWithBlob stores a verified response-leg Anchor and its signed blob (spec §15).
 func (s *HeightSyncPeerTips) RecordOriginWithBlob(sec *heightsync.HeightSyncSection, blob, sig []byte) {
 	if s == nil {
 		return
@@ -289,14 +269,12 @@ func (s *HeightSyncPeerTips) RecordOriginWithBlob(sec *heightsync.HeightSyncSect
 		heightsync.LogFieldHeight, height)
 }
 
-// OriginSignedBlobFor returns the stored signed blob for an originator at height h.
 func (s *HeightSyncPeerTips) OriginSignedBlobFor(originator string, h int64) (blob, sig []byte, ok bool) {
 	sec, blob, sig, ok := s.VerifiedAnchorFor(originator, h)
 	_ = sec
 	return blob, sig, ok
 }
 
-// VerifiedAnchorFor returns the cached section and its signed blob (spec §15).
 func (s *HeightSyncPeerTips) VerifiedAnchorFor(originator string, h int64) (*heightsync.HeightSyncSection, []byte, []byte, bool) {
 	if s == nil || originator == "" || h <= 0 {
 		return nil, nil, nil, false
@@ -313,13 +291,10 @@ func (s *HeightSyncPeerTips) VerifiedAnchorFor(originator string, h int64) (*hei
 		true
 }
 
-// Update records an observed peer tip (alias for RecordOrigin).
 func (s *HeightSyncPeerTips) Update(hs *heightsync.HeightSyncSection) {
 	s.RecordOrigin(hs)
 }
 
-// MaxFresh returns the highest-height cached section whose originator observation
-// is within freshness. Nil when the cache is empty or every entry is stale/ineligible.
 func (s *HeightSyncPeerTips) MaxFresh(now time.Time, freshness time.Duration) *heightsync.HeightSyncSection {
 	if s == nil {
 		return nil
@@ -343,27 +318,16 @@ func (s *HeightSyncPeerTips) MaxFresh(now time.Time, freshness time.Duration) *h
 	return cloneHeightSyncSection(best)
 }
 
-// OriginTipView is one cached originator's latest height claim for gateway
-// operator views (proposal §8.12).
 type OriginTipView struct {
-	Originator string
-	Height     int64
-	Age        time.Duration
-	Verified   bool
-	ObservedAt time.Time
-	// ObservedAtKnown is false when the claim carries no originator
-	// observation time. Such a claim is arbitrarily old to the protocol, so a
-	// consumer must not read Age (then measured from local receipt) as
-	// evidence of freshness.
+	Originator      string
+	Height          int64
+	Age             time.Duration
+	Verified        bool
+	ObservedAt      time.Time
 	ObservedAtKnown bool
-	// Eligible mirrors the admission rule the carry path applies: an
-	// ineligible tip is cached but never used, so it must not be reported as
-	// a live height either.
-	Eligible bool
+	Eligible        bool
 }
 
-// PerOriginator returns a copy of each originator's latest tip. Age is relative
-// to now. Slot identity is applied by the caller from the escrow roster.
 func (s *HeightSyncPeerTips) PerOriginator(now time.Time) []OriginTipView {
 	if s == nil {
 		return nil
@@ -403,7 +367,6 @@ func (s *HeightSyncPeerTips) PerOriginator(now time.Time) []OriginTipView {
 	return out
 }
 
-// ShouldPropagateTo reports whether height h has not yet been propagated to recipient.
 func (s *HeightSyncPeerTips) ShouldPropagateTo(recipient string, h uint64) bool {
 	if s == nil || recipient == "" || h == 0 {
 		return false
@@ -413,7 +376,6 @@ func (s *HeightSyncPeerTips) ShouldPropagateTo(recipient string, h uint64) bool 
 	return h > s.lastPropagated[recipient]
 }
 
-// MarkPropagated records that recipient has been sent tip height h (monotonic).
 func (s *HeightSyncPeerTips) MarkPropagated(recipient string, h uint64) {
 	if s == nil || recipient == "" || h == 0 {
 		return
@@ -426,8 +388,6 @@ func (s *HeightSyncPeerTips) MarkPropagated(recipient string, h uint64) {
 	s.lastPropagated[recipient] = h
 }
 
-// Carry merges the freshest cached peer tip into sec without overwriting the carrier's
-// timestamp; originator fields are taken from the cached origin section.
 func (s *HeightSyncPeerTips) Carry(sec *heightsync.HeightSyncSection) {
 	if s == nil || sec == nil {
 		return
@@ -453,6 +413,5 @@ func mergePeerTipOriginPreserving(dst, tip *heightsync.HeightSyncSection) {
 		dst.OriginatorSenderID = tip.OriginatorSenderID
 		dst.OriginatorTimestampMs = tip.OriginatorTimestampMs
 	}
-	// Request leg omits sender_signature per asymmetric verification spec.
 	dst.SenderSignature = nil
 }

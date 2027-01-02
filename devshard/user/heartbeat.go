@@ -14,11 +14,9 @@ import (
 )
 
 const (
-	heartbeatForceReason = "heartbeat"
-	// heartbeatBackoffMaxIntervals caps how many heartbeat intervals a failing host is skipped for.
+	heartbeatForceReason         = "heartbeat"
 	heartbeatBackoffMaxIntervals = 8
-	// heartbeatSendTimeout bounds one heartbeat send well under the heartbeat interval.
-	heartbeatSendTimeout = 5 * time.Second
+	heartbeatSendTimeout         = 5 * time.Second
 )
 
 type composedDiff struct {
@@ -26,12 +24,7 @@ type composedDiff struct {
 	hostIdx int
 }
 
-// MaybeHeartbeat opens a heartbeat turn when due, or flushes ack-carrying
-// diffs for an already-open turn. StartHeartbeatLoop calls it on a timer;
-// tests and the outbound path may call it directly. Span dispatch does not
-// wait for one host before addressing the next (§10.6) and does not abort
-// remaining slots on a single send failure. After MsgFinalizeRound the
-// session is no longer Active, so this is a no-op.
+// See devshard/docs/height-sync-session.md, "Heartbeat turns".
 func (s *Session) MaybeHeartbeat(ctx context.Context) error {
 	if s == nil || s.disableHeightSyncHeartbeat {
 		return nil
@@ -40,9 +33,6 @@ func (s *Session) MaybeHeartbeat(ctx context.Context) error {
 		return nil
 	}
 	span, err := s.composeHeartbeatSpan()
-	// Persist-first: any prefix already in the store must go out even when
-	// a later heartbeat fails L0. Catch-up on the next send is not enough
-	// if this tick is the one that lands the drain.
 	s.dispatchHeartbeatSpan(ctx, span)
 	if err != nil {
 		s.publishHeightSyncView()
@@ -53,16 +43,6 @@ func (s *Session) MaybeHeartbeat(ctx context.Context) error {
 	return err
 }
 
-// StartHeartbeatLoop waits for router catalog admission, then runs
-// MaybeHeartbeat immediately and again at each cadence deadline until
-// StopHeartbeatLoop or Close. The deadline is lastTurnover+Interval after a
-// turnover, or turnOpenedAt+TurnTimeout while a turn is still open — not a
-// free-running ticker, which opens a full Interval late. Idempotent. A Close
-// that races Start does not leave a goroutine behind. In-process clients
-// have no catalog URL and skip the wait. The unstamped bootstrap span starts
-// after catalog admission. This loop does not call the height-sync seed RPC.
-// When the producer cadence is disabled, no heartbeat goroutine starts; the
-// bootstrap span still does.
 func (s *Session) StartHeartbeatLoop() {
 	if s == nil {
 		return
@@ -93,8 +73,6 @@ func (s *Session) StartHeartbeatLoop() {
 	})
 }
 
-// StopHeartbeatLoop cancels the cadence goroutine and waits for it to exit.
-// Safe without StartHeartbeatLoop; Close calls it.
 func (s *Session) StopHeartbeatLoop() {
 	if s == nil {
 		return
@@ -120,12 +98,7 @@ func (s *Session) StopHeartbeatLoop() {
 	}
 }
 
-// startBootstrapSpan waits for router catalog admission, then sends one
-// unstamped heartbeat per slot while F is empty. Until a host ack raises F,
-// it retries once per heartbeat interval: the still-open bootstrap turn gets
-// its unacked heartbeats resent, and a closed one gets a new span. The seed
-// gate starts it, including when the quiet-session cadence is off. A session
-// that already has a floor sends nothing here.
+// See devshard/docs/height-sync-session.md, "The opening span".
 func (s *Session) startBootstrapSpan() {
 	if s == nil {
 		return
@@ -156,9 +129,6 @@ func (s *Session) startBootstrapSpan() {
 	})
 }
 
-// runBootstrapLoop sends the bootstrap span, then retries each heartbeat
-// interval until F is set, the session leaves Active, or ctx ends. Once F is
-// set, the ordinary cadence owns the floor.
 func (s *Session) runBootstrapLoop(ctx context.Context) {
 	for {
 		if err := s.sendBootstrapSpan(ctx); err != nil {
@@ -178,8 +148,6 @@ func (s *Session) runBootstrapLoop(ctx context.Context) {
 	}
 }
 
-// bootstrapSettled reports that the bootstrap loop has nothing left to do:
-// F is set or the session is no longer Active.
 func (s *Session) bootstrapSettled() bool {
 	if s.sm == nil || s.sm.Phase() != types.PhaseActive {
 		return true
@@ -196,7 +164,6 @@ func (s *Session) bootstrapRetryInterval() time.Duration {
 	return s.heartbeatIntervalLocked()
 }
 
-// heartbeatIntervalLocked is the cadence interval. Caller holds s.mu.
 func (s *Session) heartbeatIntervalLocked() time.Duration {
 	if s.heartbeat != nil {
 		if cfg := s.heartbeat.Config().Interval; cfg > 0 {
@@ -206,13 +173,6 @@ func (s *Session) heartbeatIntervalLocked() time.Duration {
 	return heightsync.DefaultHeartbeatInterval
 }
 
-// refreshFloorForChat sends the span the chat gate is waiting on. An empty
-// floor gets the unstamped opening span. A floor older than two cadence
-// intervals gets an ordinary span that copies F, so a newer host tip can
-// raise it. Chats of this session share that span: a second one inside the
-// same interval sends nothing and waits for the acks. A fresh floor, or a
-// floor whose map time is missing, sends nothing. Catalog admission is
-// unchanged: the caller only invokes this once the gate is pending.
 func (s *Session) refreshFloorForChat(ctx context.Context) error {
 	if s == nil || s.sm == nil || s.sm.Phase() != types.PhaseActive {
 		return nil
@@ -244,8 +204,6 @@ func (s *Session) refreshFloorForChat(ctx context.Context) error {
 	}
 }
 
-// floorSpanRecentLocked reports that this session opened a height span within
-// the last cadence interval. Caller holds s.mu.
 func (s *Session) floorSpanRecentLocked(now time.Time) bool {
 	if s.lastFloorSpanAt.IsZero() {
 		return false
@@ -253,9 +211,6 @@ func (s *Session) floorSpanRecentLocked(now time.Time) bool {
 	return now.Sub(s.lastFloorSpanAt) < s.heartbeatIntervalLocked()
 }
 
-// sendBootstrapSpan composes and dispatches the opening span when F is empty,
-// then flushes the acks those heartbeats solicit. A later call, after one ack
-// has raised F, does not send another unstamped span.
 func (s *Session) sendBootstrapSpan(ctx context.Context) error {
 	if s == nil || s.sm == nil || s.sm.Phase() != types.PhaseActive {
 		return nil
@@ -291,8 +246,6 @@ func (s *Session) runHeartbeatLoop(ctx context.Context) {
 			s.tickHeartbeat(ctx)
 			delay = s.heartbeatDelayAfterTick(past)
 		case <-s.heartbeatPoke:
-			// Turnover landed while sleeping. Re-arm from the new lastTurnover;
-			// do not open a span until that deadline.
 			delay = s.heartbeatDelay()
 		}
 		if !timer.Stop() {
@@ -312,7 +265,6 @@ func (s *Session) tickHeartbeat(ctx context.Context) {
 	}
 }
 
-// heartbeatDelay is the sleep until the next due check. See Heartbeat.NextWake.
 func (s *Session) heartbeatDelay() time.Duration {
 	if s == nil || s.heartbeat == nil {
 		return heightsync.DefaultHeartbeatInterval
@@ -320,11 +272,6 @@ func (s *Session) heartbeatDelay() time.Duration {
 	return s.heartbeat.NextWake(s.now())
 }
 
-// heartbeatDelayAfterTick is heartbeatDelay unless the deadline was already
-// past when the tick started and the tick left it there. NextWake then
-// reports 1ms, and a skipped tick (no height, session no longer active)
-// would spin. Poll once per Interval in that case. A deadline that expires
-// during the tick is woken immediately so an abandon is not postponed.
 func (s *Session) heartbeatDelayAfterTick(alreadyPast bool) time.Duration {
 	delay := s.heartbeatDelay()
 	if delay > time.Millisecond || !alreadyPast {
@@ -345,9 +292,6 @@ func (s *Session) now() time.Time {
 	return s.nowLocked()
 }
 
-// pokeHeartbeat asks the loop to recompute its deadline. Non-blocking: a
-// turnover that lands inside MaybeHeartbeat is already visible to the re-arm
-// after that call returns, so a missed poke there changes nothing.
 func (s *Session) pokeHeartbeat() {
 	if s == nil || s.heartbeatPoke == nil {
 		return
@@ -358,9 +302,6 @@ func (s *Session) pokeHeartbeat() {
 	}
 }
 
-// dispatchHeartbeatSpan unicasts every composed heartbeat concurrently so one
-// slow or dead host cannot hold the rest of the span. Failures are logged;
-// the caller still runs the ack flush for slots that answered.
 func (s *Session) dispatchHeartbeatSpan(ctx context.Context, span []composedDiff) {
 	if len(span) == 0 {
 		return
@@ -379,8 +320,6 @@ func (s *Session) dispatchHeartbeatSpan(ctx context.Context, span []composedDiff
 	wg.Wait()
 }
 
-// HeartbeatSkippedNoHeight counts Due() calls that skipped because no
-// observed height was available (spec §10.3).
 func (s *Session) HeartbeatSkippedNoHeight() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -390,22 +329,18 @@ func (s *Session) HeartbeatSkippedNoHeight() int {
 	return s.heartbeat.SkippedNoHeight()
 }
 
-// HeartbeatTurnovers counts full height-sync round-trips discharged so far,
-// whether by heartbeat acks or by executor stamps riding real traffic.
 func (s *Session) HeartbeatTurnovers() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.heartbeat.Turnovers()
 }
 
-// HeartbeatTurnTracker is the session's turn view (copy). Tests only.
 func (s *Session) HeartbeatTurnTracker() *heightsync.TurnTracker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turnTracker
 }
 
-// timeoutFloorRoundInterval spaces the rounds that push the floor toward a timeout mark.
 func (s *Session) timeoutFloorRoundInterval() time.Duration {
 	if interval := s.sm.HeartbeatConfig().BlockTime; interval > 0 {
 		return interval
@@ -441,8 +376,6 @@ func (s *Session) composeHeartbeatSpan() ([]composedDiff, error) {
 	return s.composeSpan(false)
 }
 
-// composeBootstrapOnly sends the opening span while F is empty and returns
-// nothing once a host stamp has raised it. Caller does not hold s.mu.
 func (s *Session) composeBootstrapOnly() ([]composedDiff, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -453,18 +386,10 @@ func (s *Session) composeBootstrapOnly() ([]composedDiff, error) {
 	return s.composeBootstrapSpanLocked(s.nowLocked())
 }
 
-// composeBootstrapSpanLocked emits one unstamped heartbeat per slot. The
-// gateway's polled tip is not written onto the message. Attempts are spaced
-// one heartbeat interval apart, so concurrent callers emit one span. A retry
-// while the bootstrap turn is still open resends that turn's unacked
-// heartbeats on their original nonces; an unstamped turn never closes by
-// deadline, and those acks still count toward it. Caller holds s.mu.
 func (s *Session) composeBootstrapSpanLocked(now time.Time) ([]composedDiff, error) {
 	if !s.bootstrapSentAt.IsZero() && now.Before(s.bootstrapSentAt.Add(s.heartbeatIntervalLocked())) {
 		return nil, nil
 	}
-	// No drain. A queued confirm or finish stays queued for the next start
-	// or an explicit drain. This span is only the unstamped heartbeats.
 	hNow, _, ok := s.referenceStampLocked(s.nonce + 1)
 	if ok && hNow != 0 {
 		return nil, nil
@@ -491,13 +416,6 @@ func (s *Session) composeBootstrapSpanLocked(now time.Time) ([]composedDiff, err
 		return nil, nil
 	}
 
-	// Keep a queued confirm or finish out of these diffs. The opening span
-	// is heartbeats only; drain and the next start publish the rest.
-	//
-	// No MsgForceHeightSyncTurn. Nonces 1..slots are already a sync window,
-	// so each host still attaches a response anchor. A force turn would
-	// require a request anchor, and this span goes out before any reply has
-	// filled the peer-tip cache.
 	parked := s.detachNonAckPendingLocked()
 	out := []composedDiff{}
 	for _, hbTx := range spanTxs {
@@ -535,11 +453,6 @@ func (s *Session) composeBootstrapSpanLocked(now time.Time) ([]composedDiff, err
 	return out, nil
 }
 
-// bootstrapResendLocked returns the heartbeats of the open bootstrap turn
-// whose slot has not acked, each addressed to its original host. ok is false
-// when the latest turn is not an open unstamped turn, or when a heartbeat
-// diff can no longer be read; the caller then composes a new span. Caller
-// holds s.mu.
 func (s *Session) bootstrapResendLocked() ([]composedDiff, bool) {
 	if s.turnTracker == nil || len(s.group) == 0 {
 		return nil, false
@@ -573,9 +486,6 @@ func (s *Session) composeSpan(force bool) ([]composedDiff, error) {
 		return s.composeBootstrapSpanLocked(now)
 	}
 
-	// Turn state is a function of the log. The live tip stamps the span; it
-	// must not AdvanceHeight the tracker (that is the dual of the SM oracle
-	// fold HeightSyncRepairDue used to do).
 	if rec := s.turnTracker.Latest(); rec != nil && rec.State != heightsync.TurnOpen {
 		if rec.State == heightsync.TurnDegraded && s.heartbeat.TurnOpen() {
 			s.heartbeat.RecordCadence(heightsync.CadenceEvent{
@@ -598,10 +508,6 @@ func (s *Session) composeSpan(force bool) ([]composedDiff, error) {
 		return nil, nil
 	}
 
-	// Host-signed pending (confirm/finish/ack) can raise F. Sequencer
-	// heartbeats may only copy F, so those raises must land on their own
-	// nonces before the span snapshots the floor. Mixing them into heartbeat
-	// 1 and freezing H at the old F makes later slots L0-invalid.
 	drain, err := s.drainUnpinnedPendingLocked()
 	if err != nil {
 		return drain, err
@@ -617,10 +523,6 @@ func (s *Session) composeSpan(force bool) ([]composedDiff, error) {
 	}
 
 	slots := uint64(len(s.group))
-	// The turn's identity is the nonce its first heartbeat lands at, so the
-	// producer reports it rather than choosing it. There is no counter to keep in
-	// step with the log: a span that never lands leaves nothing behind, and the
-	// next attempt is named by wherever it lands instead.
 	spanStart := s.nonce + 1
 	prev := s.turnTracker.Latest()
 	var prevStart uint64
@@ -683,9 +585,6 @@ func (s *Session) composeSpan(force bool) ([]composedDiff, error) {
 	return out, nil
 }
 
-// drainUnpinnedPendingLocked persists unpinned pending txs on their own
-// nonces so a later heartbeat span can stamp the post-raise floor. Pinned
-// finishes stay queued. Caller holds s.mu.
 func (s *Session) drainUnpinnedPendingLocked() ([]composedDiff, error) {
 	var out []composedDiff
 	limit := len(s.pendingTxs) + 1
@@ -715,16 +614,11 @@ func (s *Session) flushHeartbeatAckRounds(ctx context.Context) error {
 		return nil
 	}
 	defer s.ackFlushInFlight.Store(false)
-	// Clear the park flag on every exit, including compose and send errors.
-	// This defer runs before the in-flight flag drops, so the next flush
-	// does not observe a stale park.
 	defer func() {
 		s.mu.Lock()
 		s.bootstrapAckFlush = false
 		s.mu.Unlock()
 	}()
-	// Every slot acks at most once per turn, so the guaranteed round plus one
-	// round per slot bounds the loop without a cadence parameter.
 	maxRounds := len(s.group) + 1
 	for i := 0; i < maxRounds; i++ {
 		s.mu.Lock()
@@ -759,24 +653,16 @@ func (s *Session) flushHeartbeatAckRounds(ctx context.Context) error {
 	return nil
 }
 
-// indexedPending is a queued tx and the index it had in pendingTxs.
 type indexedPending struct {
 	tx    *types.DevshardTx
 	index int
 }
 
-// parkedPending is the split detachNonAckPendingLocked makes. parked txs
-// stay out of the ack flush. ackAt remembers where the acks sat so restore
-// can put every survivor back at its original index.
 type parkedPending struct {
 	parked []indexedPending
 	ackAt  []indexedPending
 }
 
-// detachNonAckPendingLocked pulls every queued tx that is not a height ack
-// out of the compose set. The opening span's flush uses it so a confirm or
-// finish that was already waiting is not published by that span. Caller holds
-// s.mu.
 func (s *Session) detachNonAckPendingLocked() parkedPending {
 	if len(s.pendingTxs) == 0 {
 		return parkedPending{}
@@ -799,9 +685,6 @@ func (s *Session) detachNonAckPendingLocked() parkedPending {
 	return split
 }
 
-// restoreParkedPendingLocked puts parked txs back among the acks that are
-// still queued, each at the index it had before the park. An ack the flush
-// applied is absent. Caller holds s.mu.
 func (s *Session) restoreParkedPendingLocked(split parkedPending) {
 	if len(split.parked) == 0 {
 		return
@@ -883,19 +766,7 @@ func (s *Session) hasPendingHeightAckLocked() bool {
 	return false
 }
 
-// referenceStampLocked is the producer side of L0 for the sequencer: a user
-// Diff-resident height is **exactly F(nonce)**, or absent.
-//
-// The user is not a height source (spec §10.3.1). Its own courier tip is a
-// collection of peer claims it did not read from any chain itself, so writing it
-// into Diff would put a user-chosen integer where the log keeps logical time —
-// the whole of P1. It stays where it belongs: on the request-leg envelope, where
-// the receiving host judges it against its own follower (|Δ| > D) and can demand
-// proof.
-//
-// Absent is the branch a session gets before its first host stamp: F does
-// not exist yet, so a heartbeat may not carry a height. The opening span is
-// the unstamped exception. The first host-signed stamp seeds F.
+// See devshard/docs/height-sync-session.md, "The sequencer is not a height source".
 func (s *Session) referenceStampLocked(nonce uint64) (uint64, []byte, bool) {
 	if !s.sm.HeightSyncFloorReady() {
 		return 0, nil, false
@@ -970,7 +841,6 @@ func (s *Session) sendComposedDiff(ctx context.Context, item composedDiff) error
 	return err
 }
 
-// noteHeartbeatSendFailure counts a failed heartbeat send and returns how long the host is skipped for.
 func (s *Session) noteHeartbeatSendFailure(hostIdx int) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -980,7 +850,6 @@ func (s *Session) noteHeartbeatSendFailure(hostIdx int) time.Duration {
 	return backoff
 }
 
-// heartbeatBackoff is zero for a first failure, then doubles per failure from one interval up to the cap.
 func heartbeatBackoff(consecutiveFailures int, interval time.Duration) time.Duration {
 	if consecutiveFailures < 2 {
 		return 0
@@ -989,7 +858,6 @@ func heartbeatBackoff(consecutiveFailures int, interval time.Duration) time.Dura
 	return time.Duration(intervals) * interval
 }
 
-// clearHeartbeatBackoffLocked lets a host that answered be sent heartbeats again. Caller holds s.mu.
 func (s *Session) clearHeartbeatBackoffLocked(hostIdx int) {
 	if hostIdx < 0 || hostIdx >= len(s.heartbeatSendFailures) {
 		return

@@ -186,8 +186,6 @@ func TestRPCClient_WaitReadyFailsWhenDoorsExhausted(t *testing.T) {
 
 	rpc99 := NewRPCClient(NewHTTPClient("http://127.0.0.1:1", "99", signer), pc, ParseRPCEndpoints(EndpointChat))
 	const liveDoorWait = 80 * time.Millisecond
-	// The deadline starts inside WithTimeout, before this clock. A timer can also
-	// fire a little early, so the floor sits under the nominal wait.
 	start = time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), liveDoorWait)
 	defer cancel()

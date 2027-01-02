@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// inflightVerify is one VerifyTimeout (or error-miss) HTTP call that has
-// acquired a queue token and started. Waiters are not inflight.
 type inflightVerify struct {
 	RequestID string
 	Escrow    string
@@ -25,12 +23,7 @@ type verifierSlotState struct {
 	waiters  int
 }
 
-// verifierHostQueue serializes outbound VerifyTimeout RPCs per verifier host.
-// Each verifier (keyed by validator address) gets a buffered channel acting
-// as a semaphore of capacity MaxConcurrentVerifierRPCs. Acquire is
-// ctx-aware so a cancelled timeout collection does not stay queued
-// forever. Occupancy (inflight + waiters) is stored on the same object so a
-// blocked round can log who is holding the slot.
+// See README.md, "Verifier queue".
 type verifierHostQueue struct {
 	mu    sync.Mutex
 	slots map[string]*verifierSlotState
@@ -40,11 +33,6 @@ func newVerifierHostQueue() *verifierHostQueue {
 	return &verifierHostQueue{slots: make(map[string]*verifierSlotState)}
 }
 
-// SharedVerifierQueue is the process-wide verifier-host limiter. All Sessions
-// created with NewSession share it by default, so one proxy runtime cannot
-// open more than MaxConcurrentVerifierRPCs concurrent VerifyTimeout RPCs to a
-// single verifier across all of its escrows. Tests may inject a private
-// queue via WithVerifierQueue to keep assertions isolated.
 var SharedVerifierQueue = newVerifierHostQueue()
 
 func (q *verifierHostQueue) state(addr string) *verifierSlotState {
@@ -75,8 +63,6 @@ func (q *verifierHostQueue) addWaiter(addr string, delta int) {
 	}
 }
 
-// acquire blocks until a slot is available for addr or ctx is cancelled.
-// Returns ctx.Err() if cancelled while waiting.
 func (q *verifierHostQueue) acquire(ctx context.Context, addr string) error {
 	st := q.state(addr)
 	q.addWaiter(addr, 1)
@@ -89,8 +75,6 @@ func (q *verifierHostQueue) acquire(ctx context.Context, addr string) error {
 	}
 }
 
-// release returns one slot to addr's semaphore. Must be called exactly once
-// after a successful acquire.
 func (q *verifierHostQueue) release(addr string) {
 	st := q.state(addr)
 	<-st.sem
@@ -121,12 +105,6 @@ func (q *verifierHostQueue) endInflight(addr string, rec inflightVerify) {
 	}
 }
 
-// snapshot reports who is holding addr's slots and how many rounds are still queued behind them.
-//
-// A round that calls this because its own wait expired is no longer counted: acquire drops its waiter
-// on the way out, so waiters means "others still queued", not queue depth including the caller. On the
-// line that reports a giving-up round that reads correctly — inflight=1 waiters=0 says one holder,
-// nobody else behind it, and me timing out.
 func (q *verifierHostQueue) snapshot(addr string) (inflight []inflightVerify, waiters int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

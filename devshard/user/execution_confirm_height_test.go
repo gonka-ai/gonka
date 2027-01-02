@@ -15,9 +15,6 @@ import (
 	"devshard/types"
 )
 
-// confirmBelowFloor builds the execution-timeout miss: acks raise F from 100
-// to 105, and height 102 is never a running maximum. The header map may still
-// hold 102. ExecutionTimeout is 5s.
 func confirmBelowFloor(t *testing.T, stamp time.Time, storeConfirm bool) (*Session, *headertime.Source) {
 	t.Helper()
 	signer := testutil.MustGenerateKey(t)
@@ -61,8 +58,6 @@ func TestConfirmedHeightTimeReadsBelowTheFloorMax(t *testing.T) {
 	stamp := time.Unix(1_700_000_000, 0).UTC()
 	session, _ := confirmBelowFloor(t, stamp, true)
 
-	// The record stores no confirm hash. The hash-checked map read cannot
-	// answer, which is why the floor index used to be the only way in.
 	_, ok := session.sm.LookupHeaderTimeMs(102, nil)
 	require.False(t, ok)
 	ms, ok := session.sm.LookupHeaderTimeMs(102, []byte{0xaa})
@@ -86,8 +81,6 @@ func TestExecutionDeadlineRetriesUntilConfirmHeightIsStored(t *testing.T) {
 	session, src := confirmBelowFloor(t, stamp, false)
 	window := 5 * time.Second
 
-	// The row is not stored yet. Past the timeout, the sweep waits and does
-	// not open. It does not fetch.
 	now := stamp.Add(window + time.Second)
 	outcome := &nonceOutcome{confirmedAt: stamp.Unix()}
 	deadline := deadlineForConfirm(session, 102, now, outcome)
@@ -96,15 +89,12 @@ func TestExecutionDeadlineRetriesUntilConfirmHeightIsStored(t *testing.T) {
 
 	src.Observe(blocks.HashOnlyHeader(102, stamp, "mockchain", []byte{0xaa}), headertime.OriginDAPI, true)
 
-	// Inside the window the row is visible and the challenge stays closed.
 	inside := stamp.Add(time.Second)
 	require.Equal(t, stamp.Add(window), deadlineForConfirm(session, 102, inside, outcome))
 
-	// A wall clock exactly on time(height)+ExecutionTimeout is not due.
 	edge := stamp.Add(window)
 	require.Equal(t, edge.Add(time.Millisecond), deadlineForConfirm(session, 102, edge, outcome))
 
-	// One millisecond later the same row opens the challenge.
 	due := edge.Add(time.Millisecond)
 	require.Equal(t, due.Add(-time.Millisecond), deadlineForConfirm(session, 102, due, outcome))
 }

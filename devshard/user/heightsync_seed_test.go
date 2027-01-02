@@ -83,15 +83,11 @@ type seedEnv struct {
 	slots    []seedSlot
 }
 
-// setupSeedSession gives each host its own block hash at height 55.
 func setupSeedSession(t *testing.T, seedRPC []bool, opts ...SessionOption) *seedEnv {
 	t.Helper()
 	return setupSeedSessionHashes(t, seedRPC, func(i int) []byte { return []byte{0xaa, byte(i + 1)} }, opts...)
 }
 
-// setupSeedSessionHashes is setupSeedSession with host i reporting hash(i).
-// Acks raise F only while they agree on the hash at a height, so a test that
-// needs several block acks gives every host the same hash.
 func setupSeedSessionHashes(t *testing.T, seedRPC []bool, hash func(i int) []byte, opts ...SessionOption) *seedEnv {
 	t.Helper()
 	n := len(seedRPC)
@@ -155,16 +151,10 @@ func setupSeedSessionHashes(t *testing.T, seedRPC []bool, hash func(i int) []byt
 	return &seedEnv{session: session, peerTips: peerTips, slots: slots}
 }
 
-// TestSeed_PrimesTheEnvelopeNotTheLog is where §18.5 (session-open seed) meets
-// §10.3.1 (a user stamp is F or absent).
-//
-// The seed is a real host-signed reading, and it does its job: the client can
-// anchor its request envelopes from the first exchange, which is what admission
-// and sync_state need. What it cannot do is put that height in Diff. A verifier
-// reading the log sees only the number; the Anchor that justified it never
-// entered the log, so a seeded stamp and an invented one are indistinguishable
-// there — and that is exactly the P1 hole. The seed itself writes nothing.
-// The opening heartbeat is unstamped; a host ack of its tip is what raises F.
+// Test flow:
+// 1. Open a session with height-seed required and host acks that carry height 55, but no seed RPC.
+// 2. Run the opening heartbeat and wait for the floor chat gate.
+// 3. Require no `/height-sync` seed POSTs, floor 55, and every host that acked a block present in the peer-tip cache.
 func TestBootstrapReply_FillsPeerTipsWithoutSeedRPC(t *testing.T) {
 	var seedPosts atomic.Int32
 	env := setupSeedSessionHashes(t, []bool{false, false, false},
@@ -188,8 +178,6 @@ func TestBootstrapReply_FillsPeerTipsWithoutSeedRPC(t *testing.T) {
 	}
 	env.session.clients = clients
 	env.session.MarkHeightSeedGate(time.Now().Add(heightSeedGate))
-	// Oracle, poller, and floor share one hash at height 55. The poller
-	// otherwise only has height 100, so the chat gate never sees time(F).
 	_, err := polledSource(t).HeaderTimeMs(55, []byte{0xaa, 0x01})
 	require.NoError(t, err)
 
@@ -260,8 +248,6 @@ func (f *fixedHeaderTimes) HeaderTimeMs(uint64, []byte) (int64, error) {
 	return f.ms, nil
 }
 
-// StoredAt is the row the chat gate reads. The hash is the one the oracle,
-// the poller, and the floor share in TestBootstrapReply_FillsPeerTipsWithoutSeedRPC.
 func (f *fixedHeaderTimes) StoredAt(height uint64) (headertime.Record, bool) {
 	if f == nil || f.ms <= 0 || height == 0 {
 		return headertime.Record{}, false
@@ -305,7 +291,6 @@ func TestSeed_PrimesTheEnvelopeNotTheLog(t *testing.T) {
 }
 
 func TestSeed_FanOutSurvivesDeadSlot(t *testing.T) {
-	// Slot 0 404s; slots 1 and 2 seed (2/3 ≥ half). Shared peer-tip cache holds both.
 	env := setupSeedSession(t, []bool{false, true, true})
 	env.session.SeedHeightSync(context.Background())
 
@@ -321,7 +306,6 @@ func TestSeed_FanOutSurvivesDeadSlot(t *testing.T) {
 }
 
 func TestSeed_BelowHalfMisses(t *testing.T) {
-	// One Anchor of three is below half; seed_missed even though a tip exists.
 	env := setupSeedSession(t, []bool{true, false, false})
 	env.session.SeedHeightSync(context.Background())
 	require.True(t, env.session.HeightSeedMissed())
@@ -340,7 +324,6 @@ func TestSeed_HalfOfTwoSucceeds(t *testing.T) {
 }
 
 func TestSeed_TotalMissDegradesNeverFails(t *testing.T) {
-	// All slots unseedable. Session stays usable; first due check skips.
 	env := setupSeedSession(t, []bool{false, false, false})
 	env.session.SeedHeightSync(context.Background())
 	require.True(t, env.session.HeightSeedMissed())
@@ -362,9 +345,6 @@ func TestSeed_TotalMissDegradesNeverFails(t *testing.T) {
 }
 
 func TestSeed_DoesNotAdvanceHLastOrConsumeNonce(t *testing.T) {
-	// Seed is a transport read: it proves nothing about the log, so it neither
-	// completes a turn nor consumes a nonce. The opening span that follows is
-	// unstamped; the seed anchor is not the height it carries.
 	env := setupSeedSession(t, []bool{true, true, true})
 	env.session.SeedHeightSync(context.Background())
 
@@ -511,10 +491,6 @@ func TestSeed_Catalog503ThenServingSucceeds(t *testing.T) {
 }
 
 func TestSeed_RetriesOnlyMissingThenSweepsAll(t *testing.T) {
-	// Slot 0 serves immediately. Slots 1 and 2 503 until later hits. Retry
-	// rounds must skip slot 0; once 2/3 quorum is reached the leftover slot
-	// is attempted once more as part of a full-roster sweep, not until it
-	// itself succeeds.
 	env := setupSeedSession(t, []bool{true, true, true})
 	var hits [3]atomic.Int32
 	clients := make([]HostClient, 3)
@@ -615,8 +591,8 @@ func TestSeed_HungSlotDoesNotWaitQueryTimeout(t *testing.T) {
 }
 
 // Test flow:
-//  1. Seed a session over two live slots and one that hangs until its attempt times out.
-//  2. Require the seed to finish as soon as the live slots make quorum, not after the hung slot's attempt timeout.
+// 1. Seed a session over two live slots and one slot whose call blocks until the test ends.
+// 2. Require the seed to return within 20 seconds, as the live slots make quorum, and the seed not to be missed.
 func TestSeed_QuorumFinishesWithoutWaitingForAHungSlot(t *testing.T) {
 	env := setupSeedSession(t, []bool{true, true, true})
 	release := make(chan struct{})
@@ -790,10 +766,6 @@ func TestHeartbeatDisabled_SeedGateStillBlocks(t *testing.T) {
 	require.Equal(t, HeightSeedStateCatalogPending, env.session.HeightSeedStatus().State)
 	require.Equal(t, base, env.session.Nonce())
 
-	// captureInfoLog restores logging.current in a cleanup, and cleanups run
-	// LIFO, so that write happens before setupSeedSession closes the session.
-	// The bootstrap span is still in WaitRouterCatalog calling logging.Debug
-	// until Close. Stop it here so the restore does not race that read.
 	require.NoError(t, env.session.Close())
 }
 

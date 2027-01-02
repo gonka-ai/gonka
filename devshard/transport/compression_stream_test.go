@@ -17,10 +17,8 @@ import (
 	"devshard/types"
 )
 
-// stubAnswerMarker is the content stub.InferenceEngine answers with.
 const stubAnswerMarker = `"content":"stub"`
 
-// requireSnapshotBetween asserts a flush carried written before pending.
 func requireSnapshotBetween(t *testing.T, snapshots [][]byte, written, pending string) {
 	t.Helper()
 	for _, snapshot := range snapshots {
@@ -32,7 +30,9 @@ func requireSnapshotBetween(t *testing.T, snapshots [][]byte, written, pending s
 	t.Fatalf("no flush carried %q before %q was written; the answer was held back", written, pending)
 }
 
-// Drives the real HandleInference and pins both flushes on the path.
+// Test flow:
+// 1. Drive the real `HandleInference` with compression.
+// 2. Require both flush points on the path to keep frame boundaries.
 func TestServer_CompressedStreamingInferenceStaysFrameByFrame(t *testing.T) {
 	env := setupServerEnv(t)
 

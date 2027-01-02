@@ -10,17 +10,14 @@ import (
 	"devshard/types"
 )
 
-// Close reports a signature whose bytes never arrived and whether the signer may sign.
 func (v *ChatFrameVerifier) Close() {
 	v.CloseWithContext(context.Background())
 }
 
-// CloseWithContext is Close with a caller context for the multi-candidate hook.
 func (v *ChatFrameVerifier) CloseWithContext(ctx context.Context) {
 	v.close(ctx, false)
 }
 
-// CloseAborted closes after an early abort and ignores signatures still in the unread buffer.
 func (v *ChatFrameVerifier) CloseAborted(ctx context.Context) {
 	v.close(ctx, true)
 }
@@ -60,10 +57,6 @@ func (v *ChatFrameVerifier) close(ctx context.Context, aborted bool) {
 			v.eventEnds = nil
 		}
 	}
-	// Two candidates are left only after a single signature, or when the
-	// second did not verify under either; the latter already failed, and
-	// its candidates are keys no one signed with. Incomplete coverage
-	// still authorizes so Signed reflects the frames that did verify.
 	if len(v.candidates) == 0 || (len(v.candidates) > 1 && v.check.Invalid != "" && !v.coverageIncomplete) {
 		return
 	}
@@ -136,9 +129,6 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSignature) {
 		v.fail("frame %d: signature covers %d bytes, before the %d-event prefix ending at %d", p.frameIndex, p.streamBytes, n, end)
 		return
 	}
-	// eventEnds is classified-event bytes (no inter-event stray blanks). A
-	// cursor may sit in that gap; it must not reach the end of the next
-	// finished event (inflated stream_bytes swallowing a later window).
 	if n < len(v.eventEnds) && p.streamBytes >= v.eventEnds[n] {
 		v.fail("frame %d: signature covers %d bytes, past event %d ending at %d", p.frameIndex, p.streamBytes, n+1, v.eventEnds[n])
 		return
@@ -163,8 +153,6 @@ func (v *ChatFrameVerifier) verify(p pendingFrameSignature) {
 		v.fail("%v", err)
 		return
 	}
-	// RecoverCompactPubKeys filters through VerifySignature, so the first
-	// signature already rejects high-S just like VerifyCompact.
 	first := v.candidates == nil
 	var kept [][]byte
 	if first {
@@ -202,7 +190,6 @@ func (v *ChatFrameVerifier) fail(format string, args ...any) {
 	v.eventEnds = nil
 }
 
-// Check returns the result, with Signed counted once Close has identified the signer.
 func (v *ChatFrameVerifier) Check() host.ChatFrameCheck {
 	return v.check
 }

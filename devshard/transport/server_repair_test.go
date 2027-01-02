@@ -101,9 +101,6 @@ func (p *repairPair) applyHeartbeatSpan(t *testing.T) {
 	}
 }
 
-// applyWindowClosedStamp lands a host-signed height past D_ack so the
-// tracker clock — not the local oracle or a user heartbeat — closes the
-// turn's ack window.
 func (p *repairPair) applyWindowClosedStamp(t *testing.T) {
 	t.Helper()
 	past := uint64(pastAckWindow())
@@ -123,9 +120,6 @@ func (p *repairPair) applyWindowClosedStamp(t *testing.T) {
 	}
 }
 
-// pastAckWindow is the first height at which the turn requested at 500 is
-// overdue: repair probes wait out the producer's whole turnover budget, so a
-// couple of blocks past h_req is still inside the window.
 func pastAckWindow() int64 {
 	return 500 + int64(heightsync.DefaultHeartbeatConfig().AckDeadlineBlocks) + 1
 }
@@ -217,8 +211,6 @@ func TestRepairProbe_DeadPeerBacksOff(t *testing.T) {
 }
 
 func TestRepairProbe_OracleAheadDoesNotDegradeOpenTurn(t *testing.T) {
-	// Two hosts apply the same diffs; A's oracle is past D_ack. Repair
-	// must not AdvanceHeight with that tip — both trackers stay TurnOpen.
 	p := setupRepairPair(t)
 	p.applyHeartbeatSpan(t)
 
@@ -343,9 +335,6 @@ func TestRepairProbe_DegradedOlderTurnStillProbed(t *testing.T) {
 	p.applyHeartbeatSpan(t)
 	p.applyWindowClosedStamp(t)
 
-	// Turn 2's span stamps F, which the window-closing ack has already moved to
-	// pastAckWindow(): a user stamp is exactly the floor (§10.3.1), and repeating
-	// turn 1's 500 would now be an L0 regression below it.
 	hash := []byte{0xaa}
 	floor := uint64(pastAckWindow())
 	d4 := testutil.SignDiff(t, p.user, "escrow-1", 4, []*types.DevshardTx{{

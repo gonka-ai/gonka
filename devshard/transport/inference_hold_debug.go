@@ -8,9 +8,6 @@ import (
 	"devshard/logging"
 )
 
-// ArmHoldInferenceResponse blocks the next HandleInference after the host has
-// processed the diff (Confirm is ready) but before any SSE bytes are written.
-// Used by testenv lost-first-response scenarios. One-shot per arm.
 func (s *Server) ArmHoldInferenceResponse() {
 	s.holdInferenceMu.Lock()
 	defer s.holdInferenceMu.Unlock()
@@ -18,7 +15,6 @@ func (s *Server) ArmHoldInferenceResponse() {
 	s.holdInferenceArmed = true
 }
 
-// ReleaseHoldInferenceResponse unblocks a held inference response.
 func (s *Server) ReleaseHoldInferenceResponse() {
 	s.holdInferenceMu.Lock()
 	defer s.holdInferenceMu.Unlock()

@@ -12,23 +12,13 @@ import (
 	"devshard/types"
 )
 
-// ErrHostUnresolved is a call to a host whose client could not be built yet
-// because its inference URL lookup failed or has not answered.
 var ErrHostUnresolved = errors.New("host client unresolved")
 
-// unresolvedHostChatWait is the ChatBudgetWait an unresolved host reports. It
-// is well past the gateway's spent-budget threshold, so the picker leaves the
-// host out instead of signing a start it cannot deliver.
 const unresolvedHostChatWait = time.Second
 
-// lazyHostClient stands in for a host that was not resolved when the session
-// opened. Calls that need the host build its client on first use; accessors
-// answer empty until it exists. Every optional client interface the session
-// and gateway probe for is forwarded once the client is built.
+// See README.md, "Opening a session".
 type lazyHostClient struct {
 	lazy *transport.Lazy[HostClient]
-	// view is a WithoutAdmission copy: it strips admission from the built
-	// client per call and does not own the shared Lazy.
 	view bool
 }
 
@@ -42,8 +32,6 @@ func releaseHostClient(c HostClient) {
 	}
 }
 
-// client builds or returns the host client. done releases the per-call
-// admission-stripped copy a view makes; call it once the call returns.
 func (c *lazyHostClient) client(ctx context.Context) (hc HostClient, done func(), err error) {
 	hc, err = c.lazy.Get(ctx)
 	if err != nil {
@@ -128,8 +116,6 @@ func (c *lazyHostClient) SeedHeightSync(ctx context.Context) (bool, error) {
 	return s.SeedHeightSync(ctx)
 }
 
-// WithoutAdmission returns a view that strips admission from the client once
-// it is built. Closing the view leaves the shared client open.
 func (c *lazyHostClient) WithoutAdmission() any {
 	if hc := c.built(); hc != nil {
 		if b, ok := hc.(interface{ WithoutAdmission() any }); ok {
@@ -140,8 +126,6 @@ func (c *lazyHostClient) WithoutAdmission() any {
 	return &lazyHostClient{lazy: c.lazy, view: true}
 }
 
-// ChatBudgetWait forwards the built client's budget. Unresolved, it starts a
-// lookup when the retry window allows and reports the host as spent.
 func (c *lazyHostClient) ChatBudgetWait() time.Duration {
 	if hc := c.built(); hc != nil {
 		if b, ok := hc.(interface{ ChatBudgetWait() time.Duration }); ok {

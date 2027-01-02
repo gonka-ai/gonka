@@ -44,7 +44,7 @@ func TestPeerRPCAdoption_TwoEscrowsOnePeerConn(t *testing.T) {
 	a.SetPeerConnReady(peer, true)
 	a.BindEscrow("escrow-a", peer)
 	a.BindEscrow("escrow-b", peer)
-	a.BindEscrow("escrow-a", peer) // already bound
+	a.BindEscrow("escrow-a", peer)
 
 	if got := sink.escrow[PeerRPCPathH2]; got != 2 {
 		t.Fatalf("escrow_sessions h2 = %d, want 2", got)
@@ -93,7 +93,7 @@ func TestPeerRPCAdoption_ReleaseLastJSONPeerDeletesHostRPC(t *testing.T) {
 		t.Fatalf("escrow_sessions json = %d, want 2 (counter must not decrement)", got)
 	}
 
-	a.ReleaseEscrow("escrow-b") // idempotent
+	a.ReleaseEscrow("escrow-b")
 	a.BindEscrow("escrow-a", peer)
 	if got := sink.escrow[PeerRPCPathJSON]; got != 3 {
 		t.Fatalf("re-bind after release must increment again, got %d", got)

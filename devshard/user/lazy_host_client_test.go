@@ -15,7 +15,6 @@ import (
 	"devshard/transport"
 )
 
-// fakeBuiltHost is a built host client that records sends, admission strips, and closes.
 type fakeBuiltHost struct {
 	stripped bool
 	sends    *atomic.Int32
@@ -44,10 +43,10 @@ func (f *fakeBuiltHost) Close()                        { f.closes.Add(1) }
 func (f *fakeBuiltHost) ChatBudgetWait() time.Duration { return f.wait }
 func (f *fakeBuiltHost) BaseURL() string               { return "http://built" }
 
-// Tests that an unresolved host refuses calls and reports itself spent to the chat picker.
-//  1. Wrap a lookup that fails.
-//  2. Send, and read ChatBudgetWait and the accessors.
-//  3. Expect ErrHostUnresolved carrying the cause, a spent budget, and empty accessors.
+// Test flow:
+// 1. Wrap a lookup that fails.
+// 2. Send, and read `ChatBudgetWait` and the accessors.
+// 3. Require `ErrHostUnresolved` with the cause, a spent budget and empty accessors.
 func TestLazyHostClient_UnresolvedRefusesAndReportsSpent(t *testing.T) {
 	cause := errors.New("chain down")
 	c := newLazyHostClient(transport.NewLazy(func() (HostClient, error) { return nil, cause }, releaseHostClient, 0, time.Hour))
@@ -67,10 +66,10 @@ func TestLazyHostClient_UnresolvedRefusesAndReportsSpent(t *testing.T) {
 	require.False(t, ok)
 }
 
-// Tests that the chat picker's budget poll retries a failed lookup once the retry window ends.
-//  1. Fail the first lookup under a short retry window.
-//  2. Heal the lookup, wait out the window, and poll ChatBudgetWait.
-//  3. Expect the poll to start a lookup and, once built, to forward the client's budget and accessors.
+// Test flow:
+// 1. Fail the first lookup under a short retry window.
+// 2. Heal the lookup, wait out the window, and poll ChatBudgetWait.
+// 3. Expect the poll to start a lookup and, once built, to forward the client's budget and accessors.
 func TestLazyHostClient_BudgetPollRetriesAfterWindow(t *testing.T) {
 	built := newFakeBuiltHost()
 	var healed atomic.Bool
@@ -99,10 +98,10 @@ func TestLazyHostClient_BudgetPollRetriesAfterWindow(t *testing.T) {
 	require.EqualValues(t, 1, built.sends.Load())
 }
 
-// Tests that a finalize view taken before the host resolved strips admission per call and owns nothing.
-//  1. Take WithoutAdmission while the lookup is still blocked, then let it build.
-//  2. Send through the view and close the view.
-//  3. Expect the send on an admission-stripped copy that is released after the call, and the shared client left open until the owner closes.
+// Test flow:
+// 1. Take WithoutAdmission while the lookup is still blocked, then let it build.
+// 2. Send through the view and close the view.
+// 3. Expect the send on an admission-stripped copy that is released after the call, and the shared client left open until the owner closes.
 func TestLazyHostClient_AdmissionViewBeforeResolve(t *testing.T) {
 	built := newFakeBuiltHost()
 	gate := make(chan struct{})
@@ -131,9 +130,9 @@ func TestLazyHostClient_AdmissionViewBeforeResolve(t *testing.T) {
 	require.IsType(t, &lazyHostClient{}, strippedAfter, "a closed owner no longer hands out its client")
 }
 
-// Tests that the wrapper answers every optional interface a production host client answers.
-//  1. List the methods the session and gateway type-assert on host clients.
-//  2. Expect each one that *transport.RPCClient implements to be implemented by lazyHostClient too.
+// Test flow:
+// 1. List the methods the session and gateway type-assert on host clients.
+// 2. Expect each one that *transport.RPCClient implements to be implemented by lazyHostClient too.
 func TestLazyHostClient_MatchesRPCClientMethodSet(t *testing.T) {
 	probed := []string{
 		"Send", "GetSignatures", "VerifyTimeout", "VerifyErrorMiss", "SeedHeightSync",
